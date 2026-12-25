@@ -43,6 +43,7 @@ import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 import StepTrail from './ui/StepTrail.vue'
+import { checkedText } from '../updates'
 
 const { t, te, n } = useI18n()
 
@@ -51,12 +52,7 @@ onMounted(() => {
   updateTexts.tabTitle = (core) => (core && core !== 'local' ? t('updates.tab.title', { host: hostOf(core) }) : t('updates.tab.titleLocal'))
   updateTexts.tabText = (core) => t(core === null ? 'updates.tab.textWindow' : 'updates.tab.text')
   updateTexts.restartReady = (version) => t('updates.restart.ready', { version })
-  updateTexts.checked = (s) => {
-    const words = { version: s.window.version, latest: s.latest ?? '' }
-    if (s.check !== 'done') return t('updates.check.failed')
-    const found = { outdated: 'available', newer: 'newer' } as Record<string, string>
-    return t(`updates.check.${found[s.window.freshness] ?? 'current'}`, words)
-  }
+  updateTexts.checked = (s) => checkedText(t, s)
   updateTexts.restartingTitle = t('updates.toast.restartingTitle')
   updateTexts.restartingText = t('updates.toast.restartingText')
   updateTexts.failedTitle = (target) => t(target === 'window' ? 'updates.toast.failedWindow' : 'updates.toast.failedCore')

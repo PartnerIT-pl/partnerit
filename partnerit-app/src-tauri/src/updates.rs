@@ -337,21 +337,33 @@ pub fn parse_release(body: &[u8], source: &Source) -> Result<Release, String> {
     Ok(Release { version, page, assets, protocols })
 }
 
+/// Why a check gave no release. `reached`: GitHub answered, but not with a release the window can use (its limit for
+/// requests without a login, a fault on its side, an answer that is not a release).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckFailure {
+    pub reached: bool,
+    /// For the log, in English.
+    pub detail: String,
+}
+
 /// Asks for the newest release.
-pub async fn fetch_latest(source: &Source) -> Result<Release, String> {
+pub async fn fetch_latest(source: &Source) -> Result<Release, CheckFailure> {
+    let answered = |detail: String| CheckFailure { reached: true, detail };
     let url = format!("{}/repos/{REPO}/releases/latest", source.api);
-    let r = client(source, CHECK_LIMIT)?
+    let r = client(source, CHECK_LIMIT)
+        .map_err(|detail| CheckFailure { reached: false, detail })?
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        // A refused redirect is an answer too.
+        .map_err(|e| CheckFailure { reached: e.is_redirect(), detail: e.to_string() })?;
     if !r.status().is_success() {
-        return Err(format!("HTTP {}", r.status().as_u16()));
+        return Err(answered(format!("HTTP {}", r.status().as_u16())));
     }
-    let body = read_limited(r, RELEASE_MAX).await?;
-    parse_release(&body, source)
+    let body = read_limited(r, RELEASE_MAX).await.map_err(answered)?;
+    parse_release(&body, source).map_err(answered)
 }
 
 // ---------------------------------------------------------------- the notes of a release
@@ -608,9 +620,12 @@ pub struct WindowPart {
 /// What `update_status` answers.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Status {
-    /// `not_asked` (nobody pressed the button since the start), `checking` (the check runs), `done`, `failed` (no answer: everything is `unknown`), `off` (a development build).
+    /// `not_asked` (nobody pressed the button since the start), `checking` (the check runs), `done`, `failed` (`problem` says why), `off` (a development build).
     pub check: &'static str,
-    /// The newest release's version, once known.
+    /// `failed`: `not_reached` (no connection to GitHub, or no answer in time) or `no_release` (GitHub answered, but not with a release).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<&'static str>,
+    /// The newest release's version, once known. A later check that runs or failed does not take it back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest: Option<String>,
     pub release_page: String,
@@ -904,8 +919,10 @@ enum Check {
     /// Nobody asked since the start.
     NotAsked,
     Running,
-    Done(Release),
-    Failed,
+    Done,
+    Failed {
+        reached: bool,
+    },
 }
 
 /// The last installation and version a core reported.
@@ -919,6 +936,8 @@ pub struct Updates {
     emit: Emit,
     source: Option<Source>,
     check: Mutex<Check>,
+    /// The release the last successful check found: kept while a repeat runs and after one that failed.
+    newest: Mutex<Option<Release>>,
     /// The window's installation, read once (in the background at start: it may ask the package database).
     window: OnceLock<Install>,
     /// The local core's installation (its program as `sidecar::locate` finds it), read once.
@@ -1011,7 +1030,7 @@ impl Updates {
         let cores = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let check = if source.is_some() { Check::NotAsked } else { Check::Off };
         let pending = Mutex::new(take_handover(&config_dir.join(HANDOVER_FILE)));
-        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending, notes: Mutex::new(BTreeMap::new()), restart: Mutex::default(), typed: Mutex::default(), links: OnceLock::new() })
+        Arc::new(Updates { emit, source, check: Mutex::new(check), newest: Mutex::default(), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending, notes: Mutex::new(BTreeMap::new()), restart: Mutex::default(), typed: Mutex::default(), links: OnceLock::new() })
     }
 
     /// Reports a failed hand-over of the previous process once the page asks for the status (its listeners are up by
@@ -1054,14 +1073,17 @@ impl Updates {
             *check = Check::Running;
         }
         self.tell_status();
-        let result = fetch_latest(&source).await;
-        *lock(&self.check) = match result {
-            Ok(r) => Check::Done(r),
+        let ended = match fetch_latest(&source).await {
+            Ok(r) => {
+                *lock(&self.newest) = Some(r);
+                Check::Done
+            }
             Err(e) => {
-                eprintln!("[PartnerIT] the newest release could not be read: {e}");
-                Check::Failed
+                eprintln!("[PartnerIT] the newest release could not be read: {}", e.detail);
+                Check::Failed { reached: e.reached }
             }
         };
+        *lock(&self.check) = ended;
         self.tell_status();
     }
 
@@ -1181,10 +1203,7 @@ impl Updates {
     }
 
     fn latest(&self) -> Option<Release> {
-        match &*lock(&self.check) {
-            Check::Done(r) => Some(r.clone()),
-            _ => None,
-        }
+        lock(&self.newest).clone()
     }
 
     fn window(&self) -> &Install {
@@ -1196,17 +1215,20 @@ impl Updates {
     }
 
     pub fn status(&self, local_core_linked: bool) -> Status {
-        let (check, latest) = match &*lock(&self.check) {
+        let (check, problem) = match &*lock(&self.check) {
             Check::Off => ("off", None),
             Check::NotAsked => ("not_asked", None),
             Check::Running => ("checking", None),
-            Check::Done(r) => ("done", Some(r.clone())),
-            Check::Failed => ("failed", None),
+            Check::Done => ("done", None),
+            Check::Failed { reached: false } => ("failed", Some("not_reached")),
+            Check::Failed { reached: true } => ("failed", Some("no_release")),
         };
+        let latest = self.latest();
         let pkexec = Path::new("/usr/bin/pkexec").exists();
         let window = window_part(self.window(), partnerit_link::VERSION, latest.as_ref(), pkexec, local_core_linked, self.window_local_core_with());
         Status {
             check,
+            problem,
             latest: latest.as_ref().map(|r| r.version.clone()),
             release_page: latest.as_ref().map_or_else(|| RELEASE_PAGE.to_string(), |r| r.page.clone()),
             window,

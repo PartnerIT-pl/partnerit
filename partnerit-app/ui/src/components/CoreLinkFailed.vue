@@ -18,7 +18,7 @@
 //     and "Update the core…" when the core can be updated (its command to copy, the core wizard, or the local core's
 //     package update): the update dialogs of UpdateDialogs.vue. The side that is too old comes first and is the primary
 //     action, since it is the step that repairs the link; while the newest version is not known and is what the update
-//     needs, "Check for updates" stands in its place, and a check that did not reach GitHub says how to go on without it; "Try again" alone would fail the same way.
+//     needs, "Check for updates" stands in its place, and a check that failed says how to go on without it; "Try again" alone would fail the same way.
 // The screen opens with the keyboard on its heading, as a view that has just opened does; the reason is in the same
 // region, so it is read next.
 import { computed, onMounted, ref, watch } from 'vue'
@@ -32,7 +32,7 @@ import BrandLockup from './ui/BrandLockup.vue'
 import Icon from './ui/Icon.vue'
 import { focusHeir } from '../focus-heir'
 import { offerOf, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, updates, windowState } from '../update-state'
-import { checkOffered } from '../updates'
+import { checkedText, checkOffered } from '../updates'
 import UpdateCheckButton from './UpdateCheckButton.vue'
 
 const { t, te } = useI18n()
@@ -95,6 +95,11 @@ const checkable = computed(() => {
   return forWindow || offerOf(core.value?.id) === 'check'
 })
 const checkFailed = computed(() => checkable.value && updates.status?.check === 'failed')
+const checkFailedText = computed(() => {
+  if (!checkFailed.value || !updates.status) return ''
+  if (failed.value.update === 'core') return checkedText(t, updates.status)
+  return t(updates.status.problem === 'not_reached' ? 'updates.check.failedWindow' : 'updates.check.refusedWindow')
+})
 /** What the check found about this window, beside its version. */
 const windowNote = computed(() => {
   if (windowState() === 'outdated') return t('updates.failed.newest', { latest: updates.status?.latest })
@@ -150,7 +155,7 @@ function openCores(): void {
         <dt>{{ t('updates.failed.core') }}</dt>
         <dd data-testid="core-failed-core-version">{{ corePart?.version ?? t('updates.failed.unknownVersion') }}</dd>
       </dl>
-      <p v-if="checkFailed" class="field-hint core-failed-check" data-testid="core-failed-check-failed"><Icon name="cloudOff" /><span>{{ t(failed.update === 'core' ? 'updates.check.failed' : 'updates.check.failedWindow') }}</span></p>
+      <p v-if="checkFailed" class="field-hint core-failed-check" data-testid="core-failed-check-failed"><Icon name="cloudOff" /><span>{{ checkFailedText }}</span></p>
       <details v-if="failed.detail && !failed.taken_over" class="tools-failed-details" data-testid="core-failed-details">
         <summary>{{ t('cores.failed.details') }}</summary>
         <code class="tools-failed-detail">{{ failed.code }}: {{ failed.detail }}</code>

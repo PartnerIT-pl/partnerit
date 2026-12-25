@@ -1370,6 +1370,8 @@ const VIEWS = [
   // local core's own update, and the screen of a core of another version.
   ['upd-not-asked', 'tab=1&update=not_asked'],
   ['upd-asked', 'tab=1&update=not_asked&updpress=1&updfound=never'],
+  ['upd-again-failed', 'tab=1&update=outdated&updmethod=package_file&updblocked=no_release_file&updfound=unknown&updproblem=no_release&upddialog=blocked&updagain=1'],
+  ['upd-refused', 'tab=1&update=not_asked&updfound=unknown&updproblem=no_release&updpress=1'],
   ['upd-core-behind', 'tab=1&update=not_asked&cores=remote&coreupd=outdated'],
   ['upd-link-check', 'screen=core-failed&link=version_mismatch&linkupdate=window&cores=remote&coreupd=window&updfound=outdated'],
   ['upd-link-check-failed', 'screen=core-failed&link=version_mismatch&linkupdate=window&cores=remote&coreupd=window&updfound=unknown&updpress=1'],
@@ -7051,6 +7053,43 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=core-failed-update-window]')`)
     await sleep(100)
     ok((await active()) === 'core-failed-update-window', 'the screen of a failed link: the update takes the check over', await active())
+    // GitHub answered, but not with a release: not called a missing connection.
+    await open(`tab=1&update=not_asked&updfound=unknown&updproblem=no_release&updpress=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-check][data-state=failed]')`)
+    ok(/newest version not known/.test(await words()), 'an answer without a release has its own words', await words())
+    // "Check again" in the dialog of an update whose file is missing: the keyboard goes from the dialog to the check that takes
+    // the update's place, and back to the update, which a failed repeat does not take away.
+    await open(`tab=1&update=outdated&updmethod=package_file&updblocked=no_release_file&updfound=unknown&updlate=800${extra}`)
+    await waitFor(`document.querySelector('button[data-testid=update-window]')`)
+    await evaluate(`document.querySelector('[data-testid=update-window]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-check-first]')`)
+    await evaluate(`document.querySelector('[data-testid=update-check-first]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-check][data-state=checking]')`)
+    await sleep(150)
+    ok((await active()) === 'update-check', 'Check again in the dialog: the keyboard is on the check that runs, not in the terminal', await active())
+    await waitFor(`document.querySelector('button[data-testid=update-window]')`)
+    await sleep(150)
+    ok((await active()) === 'update-window' && (await shown('toast-update-check')), 'a failed repeat keeps the update, with the keyboard, and says that it failed', await active())
+    // A core too old for a feature, updated by its own package: the check stays until the core's update takes its place.
+    await open(`view=kb&kbsel=shop&corecaps=old&update=not_asked&updfound=outdated&coreupd=package&updcorelate=500${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-too-old] [data-testid=update-check]')`)
+    await evaluate(`document.querySelector('[data-testid=core-too-old] [data-testid=update-check]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-too-old-update]')`)
+    await sleep(100)
+    ok((await active()) === 'core-too-old-update', 'a core too old for a feature: its update takes the check over, with the keyboard', await active())
+    // A compact window: what the button says in words elsewhere, its icon says.
+    const icon = () => evaluate(`[...document.querySelectorAll('[data-testid=update-check] .icon')].filter((e) => e.getClientRects().length).map((e) => e.innerHTML).join('|')`)
+    await setup({ width: 800, height: 600 })
+    await open(`tab=1&update=not_asked&updfound=current&updlate=800${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-check]')`)
+    const idle = await icon()
+    await evaluate(`document.querySelector('[data-testid=update-check]').focus()`)
+    await key('Enter')
+    await sleep(100)
+    ok((await state()) === 'checking' && (await icon()) !== idle && !(await icon()).includes('|'), 'in a compact window the icon says that it asks', '')
   })
   await group(mode, 'versions and updates', async (ok) => {
     // The newest version is quiet text; nothing to press.

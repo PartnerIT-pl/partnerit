@@ -5377,6 +5377,7 @@
       "current": "up to date",
       "newer": "newer than {latest}",
       "unknown": "GitHub not reached",
+      "refused": "newest version not known",
       "unknownTip": "Without internet access this is normal. You can check again at any time.",
       "off": "development build",
       "offTip": "A development build does not check for updates.",
@@ -5399,7 +5400,11 @@
       "newer": "PartnerIT {version} is newer than the release {latest}.",
       "available": "PartnerIT {latest} is available.",
       "failed": "GitHub could not be reached, so the newest version is not known.",
-      "failedWindow": "GitHub could not be reached. On a computer without internet access, install the newer version of PartnerIT the way you installed this one."
+      "failedWindow": "GitHub could not be reached. On a computer without internet access, install the newer version of PartnerIT the way you installed this one.",
+      "failedKnown": "GitHub could not be reached. The newest version known is {latest}.",
+      "refused": "GitHub did not give the newest version. Try again later.",
+      "refusedKnown": "GitHub did not give the newest version. The newest one known is {latest}. Try again later.",
+      "refusedWindow": "GitHub did not give the newest version. Try again later, or install the newer version of PartnerIT the way you installed this one."
     },
     "core": {
       "current": "Version {version}, the newest",

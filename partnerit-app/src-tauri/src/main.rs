@@ -160,7 +160,8 @@ fn main() {
             // Installing the core on another computer from the core wizard: its SSH logins use the window's askpass
             // endpoint, its RDP logons the RDP links' questions.
             app.manage(core_install::Installs::new(emit.clone(), shared.ssh().clone(), shared.rdp().clone(), app.package_info().version.to_string()));
-            // The window's and the cores' versions against the newest release: one check per start (job-q59c).
+            // The window's and the cores' versions against the newest release (job-q59c). `start` reads the installations only;
+            // GitHub is asked by the command `update_check`, when the person presses "Check for updates" (job-3kbw).
             let updates = updates::Updates::new(emit.clone(), &config_dir);
             updates.start();
             app.manage(updates);

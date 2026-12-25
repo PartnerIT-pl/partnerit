@@ -56,8 +56,8 @@ one; a core that somebody stopped stays stopped until "Try again".
 in the status bar, never by itself (`api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`). The request carries a generic program name and nothing
 else about you or the computer beyond what every HTTPS request shows, the computer's address; a development build does
 not ask. The status bar shows the window's version and, beside it, what the last check found: that it is up to date, or that
-GitHub was not reached, which is normal on a computer without internet access; you can press again
-at any time. The button becomes **Update to <version>** when a newer release exists, **Restart to use <version>** when another version is
+GitHub was not reached, which is normal on a computer without internet access, or did not give the newest version; you can press again
+at any time, and a check that fails does not take back a release found before. The button becomes **Update to <version>** when a newer release exists, **Restart to use <version>** when another version is
 installed already. The tooltip of the core button gives the
 core's version, and an arrow marks a core that needs its own update, which its menu offers; a core older than the window is marked
 without a check. The update follows how the

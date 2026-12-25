@@ -5377,6 +5377,7 @@
       "current": "wersja aktualna",
       "newer": "nowsza niż {latest}",
       "unknown": "GitHub niedostępny",
+      "refused": "najnowsza wersja nieznana",
       "unknownTip": "Bez dostępu do internetu to normalne. Możesz sprawdzić ponownie w każdej chwili.",
       "off": "wersja deweloperska",
       "offTip": "Wersja deweloperska nie sprawdza aktualizacji.",
@@ -5399,7 +5400,11 @@
       "newer": "PartnerIT {version} jest nowszy niż wydanie {latest}.",
       "available": "Dostępny jest PartnerIT {latest}.",
       "failed": "Nie udało się połączyć z GitHubem, więc najnowsza wersja nie jest znana.",
-      "failedWindow": "Nie udało się połączyć z GitHubem. Na komputerze bez dostępu do internetu zainstaluj nowszą wersję PartnerIT tak samo, jak zainstalowano tę."
+      "failedWindow": "Nie udało się połączyć z GitHubem. Na komputerze bez dostępu do internetu zainstaluj nowszą wersję PartnerIT tak samo, jak zainstalowano tę.",
+      "failedKnown": "Nie udało się połączyć z GitHubem. Najnowsza znana wersja to {latest}.",
+      "refused": "GitHub nie podał najnowszej wersji. Spróbuj ponownie później.",
+      "refusedKnown": "GitHub nie podał najnowszej wersji. Najnowsza znana to {latest}. Spróbuj ponownie później.",
+      "refusedWindow": "GitHub nie podał najnowszej wersji. Spróbuj ponownie później albo zainstaluj nowszą wersję PartnerIT tak samo, jak zainstalowano tę."
     },
     "core": {
       "current": "Wersja {version}, najnowsza",

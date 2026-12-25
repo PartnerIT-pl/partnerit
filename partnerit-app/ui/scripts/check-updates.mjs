@@ -2,7 +2,7 @@
 // that lists the cores that would stop matching and asks first, the terminal command typed into a tab on the right core
 // (or shown when no tab can open), a core's update by its method, and the prefill that waits for the shell's prompt and
 // never presses Enter. Needs a Node that runs TypeScript files (22.18 or later).
-import { askForUpdates, checkOffered, coreBadge, coreOffer, olderThan, openCoreUpdate, prefill, PREFILL_LIMIT_MS, PREFILL_QUIET_MS, startWindowUpdate, windowBadge } from '../src/updates.ts'
+import { askForUpdates, checkedText, checkOffered, coreBadge, coreOffer, olderThan, openCoreUpdate, prefill, PREFILL_LIMIT_MS, PREFILL_QUIET_MS, startWindowUpdate, windowBadge } from '../src/updates.ts'
 
 let failed = 0
 const check = (ok, what) => {
@@ -17,6 +17,14 @@ const status = (check, freshness) => ({ check, release_page: 'x', busy: false, w
 check(windowBadge(status('checking', 'unknown')) === 'checking', 'the window shows checking while the check runs')
 check(windowBadge(status('done', 'outdated')) === 'outdated', 'an older window is outdated')
 check(windowBadge(status('failed', 'unknown')) === 'unknown', 'a failed check is unknown, no error')
+check(windowBadge(status('failed', 'outdated')) === 'outdated' && !checkOffered(status('failed', 'outdated')), 'a failed repeat keeps the update that is known')
+check(windowBadge(status('checking', 'outdated')) === 'checking', 'a repeat that runs is shown, also beside a known release')
+{
+  const said = (more) => checkedText((key, w) => `${key} ${w.latest}`, { ...status('failed', 'unknown'), ...more })
+  check(said({ problem: 'not_reached' }) === 'updates.check.failed ' && said({ problem: 'no_release' }) === 'updates.check.refused ', 'no connection and an answer without a release have their own words')
+  check(said({ problem: 'not_reached', latest: '0.3.0' }) === 'updates.check.failedKnown 0.3.0' && said({ problem: 'no_release', latest: '0.3.0' }) === 'updates.check.refusedKnown 0.3.0', 'and name the release that is known')
+  check(said({ check: 'not_asked' }) === '' && said({ check: 'checking' }) === '' && said({ check: 'done' }) === 'updates.check.current ', 'nothing is said before the first answer')
+}
 check(windowBadge(status('off', 'unknown')) === 'unknown', 'a development build is unknown')
 check(coreBadge({ core: 'c', freshness: 'outdated', matches_window: false, linked: false, method: 'terminal', can_update: true }, 'done') === 'mismatch', 'a core whose protocol is not compatible with the window is a mismatch first')
 check(coreBadge({ core: 'c', freshness: 'current', matches_window: true, linked: true, method: 'terminal', can_update: false }, 'done') === 'current', 'a current core')
@@ -41,8 +49,11 @@ check(!checkOffered({ ...status('not_asked', 'unknown'), restart: { version: '0.
   check((await askForUpdates(deps)).window.freshness === 'current' && asked === 2, 'the second press asks again')
   check((await askForUpdates(deps)).window.freshness === 'outdated' && asked === 3, 'also after the newest version was found')
   check(seen.join() === 'checking,failed,checking,done,checking,done', `the page says that it asks each time: ${seen}`)
+  now = { ...status('done', 'outdated'), latest: '0.3.0' }
+  answers.push(() => Promise.reject(new Error('gone')))
+  check((await askForUpdates(deps)).latest === '0.3.0' && now.window.freshness === 'outdated' && asked === 4, 'a repeat that fails keeps the release')
   now = status('off', 'unknown')
-  check((await askForUpdates(deps)) === null && asked === 3, 'a development build asks nobody')
+  check((await askForUpdates(deps)) === null && asked === 4, 'a development build asks nobody')
 }
 
 // ---- a core while the newest release is not known
@@ -55,6 +66,7 @@ check(olderThan('0.2.9', '0.2.10') && olderThan('0.3.0-rc.1', '0.3.0') && !older
   check(offer(core({ matches_window: false, linked: false })) === 'update', 'a core refused as too old gets its command without a check')
   check(offer(core({ matches_window: false, update: 'window', version: '0.4.0' })) === null, 'a core newer than the window has no update of its own')
   check(offer(core({ matches_window: false, method: 'package_file' })) === 'check' && offer(core({ matches_window: false, method: 'package_file' }), 'failed') === 'check', 'an update from the release files waits for a check')
+  check(coreOffer(core({ matches_window: false, method: 'package_file' }), 'mismatch', 'failed', '0.3.0') === 'update', 'but not after a failed repeat, when the release is known')
   check(offer(core({ method: 'package' })) === 'check' && offer(core({ matches_window: false, method: 'package' })) === 'update', 'the package of a core that links waits for a check, that of a refused one does not')
   check(offer(core({ method: 'with_window' })) === null && offer(core({ method: 'wizard' })) === 'update', 'with the window: nothing of its own; the core wizard: at once')
 }

@@ -12,18 +12,28 @@ import type { CoreRow } from '../api'
 import { namedText } from '../cores'
 import { focusHeir } from '../focus-heir'
 import { offerOf, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, updates, windowState } from '../update-state'
-import { checkOffered } from '../updates'
+import { checkedText, checkOffered } from '../updates'
 import Icon from './ui/Icon.vue'
 import UpdateCheckButton from './UpdateCheckButton.vue'
 
 const props = defineProps<{ core: CoreRow }>()
 const { t } = useI18n()
 
+/** A check has answered and the core's part of the answer is still being read: "Check for updates" stays until the core's update
+ *  can take its place, and the keyboard with it. */
+const reading = ref(false)
+let reads = 0
 watch(
-  () => [props.core.id, updates.status?.check] as const,
-  ([id], before) => {
+  // Each on its own: the status is replaced twice by one answer (its event and the command's), which is one change here.
+  [() => props.core.id, () => updates.status?.check] as const,
+  async ([id, asked], before) => {
     // Also when a check has answered: what the core's update brings, and whether there is one, follows it.
-    if (updates.status && (before || !updates.cores[id])) void refreshCore(id)
+    if (!updates.status || (!before && updates.cores[id])) return
+    reading.value = before?.[0] === id && before[1] === 'checking' && asked === 'done'
+    const mine = ++reads
+    await refreshCore(id)
+    // The read that began while the window asked may end after the one that follows the answer has begun.
+    if (mine === reads) reading.value = false
   },
   { immediate: true },
 )
@@ -34,12 +44,12 @@ const action = computed<'core' | 'window' | null>(() => {
   if (offerOf(props.core.id) === 'update') return 'core'
   return withWindow.value && (windowState() === 'outdated' || restartVersion()) ? 'window' : null
 })
-const check = computed(() => !action.value && part.value !== undefined && checkOffered(updates.status))
+const check = computed(() => !action.value && part.value !== undefined && (checkOffered(updates.status) || (reading.value && !updates.status?.busy && !updates.status?.restart)))
 /** What the last check found, when it leaves nothing to press but the check again. */
 const found = computed(() => {
   const s = updates.status
-  if (!check.value || !s) return ''
-  if (s.check === 'failed') return t('updates.check.failed')
+  if (!check.value || !s || reading.value) return ''
+  if (s.check === 'failed') return checkedText(t, s)
   return s.check === 'done' ? t('updates.check.current', { version: s.window.version }) : ''
 })
 const root = ref<HTMLElement | null>(null)

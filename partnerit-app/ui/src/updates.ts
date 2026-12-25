@@ -79,8 +79,12 @@ export interface WindowPart {
 /** `update_status` and the event `app-update-status`. */
 export interface UpdateStatus {
   /** `not_asked`: the window asks nobody until the person presses the button (`update_check`); `checking` while it asks; `failed`: no
-   *  answer (everything `unknown`); `off`: a development build, which cannot ask. */
+   *  release (`problem` says why); `off`: a development build, which cannot ask. */
   check: 'not_asked' | 'checking' | 'done' | 'failed' | 'off'
+  /** `failed`: `not_reached` (no connection to GitHub, or no answer in time), `no_release` (an answer without a release:
+   *  its limit for requests without a login, a fault on its side). */
+  problem?: 'not_reached' | 'no_release'
+  /** The newest release that a check has found. A later check that runs or failed does not take it back. */
   latest?: string
   release_page: string
   window: WindowPart
@@ -194,12 +198,11 @@ export type Badge =
   /** A core: the newest release is not known, but the core is older than the window, so the window knows what to offer. */
   | 'behind'
 
-/** The window's state for the status bar. Before the first check, after a failed one and in a development build (`off`) it is
- *  `unknown`; `check` says which. */
+/** The window's state for the status bar. `unknown` before the first check, after a first one that failed and in a development
+ *  build (`off`); `check` says which. A failed repeat keeps what is known. While it asks it is `checking`, also when a release
+ *  is known: the answer may name another one, so no update starts until it has come. */
 export function windowBadge(s: UpdateStatus): Badge {
-  if (s.check === 'checking') return 'checking'
-  if (s.check !== 'done') return 'unknown'
-  return s.window.freshness
+  return s.check === 'checking' ? 'checking' : s.window.freshness
 }
 
 /** Whether version `a` is older than `b` (`major.minor.patch`; a pre-release only against its own release). False when
@@ -230,14 +233,14 @@ export function clickable(badge: Badge): boolean {
 /**
  * What a core's version offers: `update` (its command, the wizard, the package update or the release page), `check` (it needs
  * an update, and the window can carry it out only once it knows the newest release), or nothing. No update of its own
- * for a core that comes with the window's, or that is newer than the window (`update: 'window'`).
+ * for a core that comes with the window's, or that is newer than the window (`update: 'window'`). `latest`: the release known.
  */
-export function coreOffer(c: CorePart | null, badge: Badge | null, check: UpdateStatus['check'] | undefined): 'update' | 'check' | null {
+export function coreOffer(c: CorePart | null, badge: Badge | null, check: UpdateStatus['check'] | undefined, latest?: string): 'update' | 'check' | null {
   if (!c || (badge !== 'outdated' && badge !== 'mismatch' && badge !== 'behind')) return null
   if ((badge === 'mismatch' && c.update === 'window') || c.method === 'with_window') return null
   // The files of a package come from the newest release only, and the window updates a package of a core that links only
   // against that release (updates.rs, `start_local_core`, `core_part`).
-  const needsRelease = c.method === 'package_file' ? check !== 'done' : c.method === 'package' && badge === 'behind'
+  const needsRelease = c.method === 'package_file' ? check !== 'done' && !(check === 'failed' && latest) : c.method === 'package' && badge === 'behind'
   if (needsRelease) return check === 'off' ? null : 'check'
   return 'update'
 }
@@ -246,6 +249,15 @@ export function coreOffer(c: CorePart | null, badge: Badge | null, check: Update
  *  press: an update, its progress, or a restart. It stays while the window asks, and after it, for the next press. */
 export function checkOffered(s: UpdateStatus | null): boolean {
   return Boolean(s && s.check !== 'off' && !s.busy && !s.restart && windowBadge(s) !== 'outdated')
+}
+
+/** What the last check found, in a sentence; nothing before the first one, while it asks and in a development build. */
+export function checkedText(t: (key: string, words: Record<string, string>) => string, s: UpdateStatus): string {
+  const words = { version: s.window.version, latest: s.latest ?? '' }
+  if (s.check === 'failed') return t(`updates.check.${s.problem === 'not_reached' ? 'failed' : 'refused'}${s.latest ? 'Known' : ''}`, words)
+  if (s.check !== 'done') return ''
+  const found: Partial<Record<Freshness, string>> = { outdated: 'available', newer: 'newer' }
+  return t(`updates.check.${found[s.window.freshness] ?? 'current'}`, words)
 }
 
 /** What asking for the newest release acts on. */
@@ -265,7 +277,7 @@ export async function askForUpdates(deps: AskDeps): Promise<UpdateStatus | null>
   try {
     deps.set(await deps.check())
   } catch {
-    deps.set({ ...(deps.status() ?? before), check: 'failed', latest: undefined })
+    deps.set({ ...(deps.status() ?? before), check: 'failed', problem: 'no_release' })
   }
   return deps.status()
 }

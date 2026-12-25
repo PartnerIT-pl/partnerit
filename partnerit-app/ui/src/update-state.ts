@@ -14,7 +14,7 @@
 // notification, or in a dialog when another one covers the notifications (the update by a command in a terminal ends so).
 // A failure that comes while its dialog is closed is a notification with a button that opens it again, so the
 // keyboard is never taken from the terminal the person types in.
-import { reactive } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { announce, modalOpen, notify } from './notify'
 import { openCoreUpdateTab, onUpdateProgress, onUpdateStatus, updatesApi, updateWindow } from './update-actions'
@@ -138,7 +138,10 @@ export async function initUpdates(): Promise<void> {
 /** The press on "Check for updates": asks GitHub once. The bar says the result quietly; a screen reader hears it. */
 export async function checkForUpdates(): Promise<void> {
   const s = await askForUpdates({ status: () => updates.status, set: (n) => (updates.status = n), check: updatesApi.check })
-  if (s) announce(updateTexts.checked(s))
+  if (!s) return
+  // A repeat that failed beside an update that is known: the bar shows the update again, so the failure is said here.
+  if (s.check === 'failed' && windowState() === 'outdated') notify({ key: 'update-check', tone: 'info', icon: 'cloudOff', title: updateTexts.checked(s), timeout: 12000, testid: 'toast-update-check' })
+  else announce(updateTexts.checked(s))
 }
 
 /** Asks a core's status again (the core in use changed, its link changed, a check answered). */
@@ -160,7 +163,7 @@ export const restartVersion = (): string | null => updates.status?.restart?.vers
 export const running = (): boolean => Boolean(updates.restarting || updates.status?.busy || (updates.progress && !['done', 'failed'].includes(updates.progress.phase)))
 
 /** What the core's version offers: its own update, a check that its update waits for, or nothing (coreOffer in updates.ts). */
-export const offerOf = (core: string | null | undefined): 'update' | 'check' | null => coreOffer((core ? updates.cores[core] : undefined) ?? null, coreState(core), updates.status?.check)
+export const offerOf = (core: string | null | undefined): 'update' | 'check' | null => coreOffer((core ? updates.cores[core] : undefined) ?? null, coreState(core), updates.status?.check, updates.status?.latest)
 
 // ---- the window's update
 
@@ -333,10 +336,14 @@ export function retry(): void {
   }
 }
 
-/** Asks for the newest release from a dialog that needs it; the status bar, or the screen behind, offers what it finds. */
-export function checkFromDialog(): void {
+/** Asks for the newest release from a dialog that needs it; the status bar, or the screen behind, offers what it finds. It
+ *  asks once the closed dialog has given the keyboard back (ModalDialog.vue, in the next frame): the check takes the place
+ *  of the button that opened the dialog, and the keyboard goes along only when it is there (focus-heir.ts). */
+export async function checkFromDialog(): Promise<void> {
   updates.dialog = null
-  void checkForUpdates()
+  await nextTick()
+  await new Promise((r) => requestAnimationFrame(r))
+  await checkForUpdates()
 }
 
 /** Closes the dialog. A confirmation that is open counts as Cancel; a running update goes on and the status bar shows it. */

@@ -45,7 +45,7 @@ import MenuButton from './ui/MenuButton.vue'
 import UpdateCheckButton from './UpdateCheckButton.vue'
 import { focusHeir } from '../focus-heir'
 import { checkForUpdates, coreState, offerOf, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, running, updates, windowState } from '../update-state'
-import { checkOffered, type Badge } from '../updates'
+import { checkedText, checkOffered, type Badge } from '../updates'
 
 const { t, te } = useI18n()
 const state = computed(() => app.state!)
@@ -159,7 +159,8 @@ const winWords = computed(() => {
   const s = updates.status
   if (!s || !win.value) return ''
   if (s.check === 'not_asked' || s.check === 'checking') return ''
-  if (win.value === 'unknown') return t(s.check === 'off' ? 'updates.bar.off' : 'updates.bar.unknown')
+  if (s.check === 'off') return t('updates.bar.off')
+  if (s.check === 'failed') return t(s.problem === 'not_reached' ? 'updates.bar.unknown' : 'updates.bar.refused')
   return t(`updates.bar.${win.value}`, { latest: latest.value })
 })
 const winTip = computed(() => {
@@ -168,9 +169,9 @@ const winTip = computed(() => {
   if (winButton.value === 'restarting') return t('updates.bar.restartingTip')
   if (winButton.value === 'restart') return t('updates.bar.restartTip', { version: installed.value, running: winVersion.value })
   if (busy.value) return t('updates.bar.runningTip', { to: latest.value })
-  if (win.value === 'outdated') return t('updates.bar.outdatedTip', { version: winVersion.value, latest: latest.value })
+  if (win.value === 'outdated') return [t('updates.bar.outdatedTip', { version: winVersion.value, latest: latest.value }), s.check === 'failed' ? checkedText(t, s) : ''].filter(Boolean).join('\n')
   if (s.check === 'off') return t('updates.bar.offTip')
-  if (s.check === 'failed') return `${t('updates.check.failed')} ${t('updates.bar.unknownTip')}`
+  if (s.check === 'failed') return [checkedText(t, s), s.problem === 'not_reached' ? t('updates.bar.unknownTip') : ''].filter(Boolean).join(' ')
   if (win.value === 'newer') return t('updates.check.newer', { version: winVersion.value, latest: latest.value })
   return winWords.value
 })

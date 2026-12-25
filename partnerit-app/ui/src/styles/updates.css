@@ -194,6 +194,10 @@
   }
 }
 
+.update-check > .update-check-found {
+  display: none;
+}
+
 /* "Check for updates" (UpdateCheckButton.vue): in a compact window its icon, which always keeps its room, because nothing else
    leads there. Where the start holds no more than that, the version and What's new? give way. */
 .statusbar-start > .update-check {
@@ -206,6 +210,15 @@
 
 @container status-start (width < 6rem) {
   .statusbar-start:has(> .update-check) > :is(.update-indicator, .whats-new-entry) {
+    display: none;
+  }
+
+  /* With them goes what the last check found: the button's icon tells it instead. */
+  .update-check > .update-check-found {
+    display: block;
+  }
+
+  .update-check:has(> .update-check-found) > .update-check-icon {
     display: none;
   }
 }

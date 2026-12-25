@@ -139,9 +139,9 @@ async fn the_check_asks_the_api_with_a_generic_agent_only() {
 #[tokio::test]
 async fn a_failed_check_is_an_error_not_a_release() {
     let (base, _) = fake_server(|_| ("500 Internal Server Error".into(), b"x".to_vec())).await;
-    assert!(fetch_latest(&Source::test(&base)).await.is_err());
+    assert!(fetch_latest(&Source::test(&base)).await.unwrap_err().reached);
     let (base, _) = fake_server(|_| ("200 OK".into(), vec![b' '; RELEASE_MAX + 1])).await;
-    assert!(fetch_latest(&Source::test(&base)).await.unwrap_err().contains("too large"));
+    assert!(fetch_latest(&Source::test(&base)).await.unwrap_err().detail.contains("too large"));
 }
 
 // ---------------------------------------------------------------- downloads
@@ -996,4 +996,44 @@ async fn nobody_is_asked_for_a_release_until_the_person_asks() {
     u.busy.store(true, Ordering::SeqCst);
     u.check_now().await;
     assert_eq!(lock(&heads).len(), 1);
+}
+
+/// A repeat that fails takes back neither the release that is known nor the offer to update to it, and says whether GitHub answered.
+#[tokio::test]
+async fn a_failed_repeat_keeps_the_release_that_is_known() {
+    let answer = Arc::new(Mutex::new(("200 OK", String::new())));
+    let a2 = answer.clone();
+    let (base, heads) = fake_server(move |_| {
+        let (status, body) = lock(&a2).clone();
+        (status.into(), body.into_bytes())
+    })
+    .await;
+    let s = Source::test(&base);
+    lock(&answer).1 = api_body("v99.0.0", false, false, &s.download);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let kept = told.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let u = Updates::asking(Some(s), Arc::new(move |_, v| lock(&kept).push((v["check"].clone(), v["latest"].clone()))), dir.path());
+    u.check_now().await;
+    let found = u.status(false);
+    assert_eq!((found.check, found.problem, found.window.freshness), ("done", None, Freshness::Outdated));
+
+    // GitHub's limit for requests without a login: an answer, but no release.
+    *lock(&answer) = ("403 Forbidden", "{}".into());
+    lock(&told).clear();
+    u.check_now().await;
+    let after = u.status(false);
+    assert_eq!((after.check, after.problem), ("failed", Some("no_release")));
+    assert_eq!((&after.latest, &after.release_page, &after.window), (&found.latest, &found.release_page, &found.window));
+    assert_eq!(*lock(&told), [(json!("checking"), json!("99.0.0")), (json!("failed"), json!("99.0.0"))]);
+    assert_eq!(lock(&heads).len(), 2);
+}
+
+#[tokio::test]
+async fn a_check_without_a_connection_says_that_github_was_not_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = Updates::asking(Some(Source::test("http://127.0.0.1:1")), Arc::new(|_, _| {}), dir.path());
+    u.check_now().await;
+    let s = u.status(false);
+    assert_eq!((s.check, s.problem, s.latest, s.window.freshness), ("failed", Some("not_reached"), None, Freshness::Unknown));
 }
