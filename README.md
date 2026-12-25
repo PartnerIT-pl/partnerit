@@ -154,7 +154,7 @@ one from them, and a secret inside a picture is not found.
 ## Status
 
 PartnerIT is in pre-release (v0.3.0): details still change between versions. There has been no independent security audit; the
-security audit named in the release notes is the project's own, done with AI agents. Start with a test machine, not with production.
+security audit named in the release notes is the project's own, done with AI agents.
 Most of the code is written with Claude Code; the author, a system administrator, decides what is built and tests it.
 
 ## Documentation
