@@ -1,5 +1,6 @@
 // The agent CLIs of the PartnerIT core in use (the core's command `agent_clis`): whether each one is installed and
-// logged in under the core's account. Read when a view that shows them opens. The words say "on the core's computer",
+// logged in under the core's account. Read when a view that shows them opens, not at the
+// window's start: some CLIs ask their provider. The words say "on the core's computer",
 // which is this computer only for the local core: a CLI is installed and logged in where the core runs.
 import { computed, reactive, ref, watch } from 'vue'
 import { api, type AgentCli, type AgentCliState, type AgentDirectoryCheck } from './api'

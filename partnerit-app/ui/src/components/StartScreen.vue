@@ -8,7 +8,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { connectUi } from '../access'
-import { agentChoice, agentChoiceProblem, agentMemory, agentProblemParts, checkAgentChoice } from '../agent-clis'
+import { agentChoice, agentChoiceProblem, agentMemory, agentProblemParts, checkAgentDirectory } from '../agent-clis'
 import { activeCore, coreShortName } from '../cores'
 import { keysOf } from '../keyboard'
 import { side, ui, view } from '../panels'
@@ -19,10 +19,12 @@ import Icon from './ui/Icon.vue'
 const { t } = useI18n()
 const first = ref<HTMLButtonElement | null>(null)
 
-// The remembered choice is read when the core in use changes (agent-clis.ts); what became of it is asked after that.
+// The remembered choice is read when the core in use changes (agent-clis.ts); whether its directory is still there is asked after
+// that. Not the login of the CLIs: some of them ask their provider for it, and the window's start makes no connection the
+// person did not ask for. The Start agent dialog reads it, and the core refuses a start without a login.
 watch(
   () => [agentMemory.core, agentMemory.remembered],
-  () => agentMemory.core && void checkAgentChoice(),
+  () => agentMemory.core && void checkAgentDirectory(),
   { immediate: true },
 )
 

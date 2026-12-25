@@ -21,7 +21,7 @@ x-partnerit-image: &partnerit-image ghcr.io/partnerit-pl/partnerit-server:${PART
 # it is part of a URL.
 x-partnerit-postgres-password: &postgres-password ${POSTGRES_PASSWORD:?CHANGE THIS - set POSTGRES_PASSWORD (in this file or in .env), the password of the database, letters and digits only, for example openssl rand -hex 24}
 
-# Every variable the server reads.
+# The settings of the server.
 x-partnerit-environment: &partnerit-environment
   # PostgreSQL connection string. The default points at the db service of this file; change it only for an external
   # database (then the db and migrate services are not needed).
