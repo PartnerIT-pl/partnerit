@@ -78,6 +78,7 @@ docker image inspect partnerit-repos-tools:local >/dev/null 2>&1 || docker build
 mkdir -p "$W/src" "$W/pkgs" "$W/arch"
 cp "$CACHE/v0.2.11/partnerit-core_0.2.11_amd64.deb" "$W/src/old.deb"
 cp "$ROOT/partnerit-core/packaging/restart-cores.sh" "$ROOT/partnerit-core/packaging/needrestart.conf" "$ROOT/partnerit-core/packaging/debian/postinst" "$W/src/"
+cp -r "$ROOT/partnerit-core/packaging" "$W/src/pkg"
 python3 -I - "$ROOT/partnerit-core/Cargo.toml" >"$W/src/post.sh" <<'EOF' || exit 1
 import sys, tomllib
 print(tomllib.load(open(sys.argv[1], "rb"))["package"]["metadata"]["generate-rpm"]["post_install_script"])
@@ -87,6 +88,11 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$W/src:/src:ro" -v "
   cd /tmp; dpkg-deb -R /src/old.deb d
   install -m755 /src/restart-cores.sh d/usr/lib/partnerit-core/restart-cores
   install -Dm644 /src/needrestart.conf d/etc/needrestart/conf.d/partnerit-core.conf
+  # The files of the front listener as this checkout has them: the package of Arch is made from them.
+  install -Dm644 -t d/usr/lib/systemd/system /src/pkg/partnerit-core-front.service /src/pkg/partnerit-core@.service /src/pkg/partnerit-core-account@.service
+  install -Dm644 /src/pkg/pam/debian d/usr/lib/pam.d/partnerit-core
+  install -Dm644 /src/pkg/partnerit-core-front.rules d/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules
+  install -Dm644 /src/pkg/partnerit-core-front.sysusers d/usr/lib/sysusers.d/partnerit-core-front.conf
   install -m755 /src/postinst d/DEBIAN/postinst
   rm -f d/DEBIAN/md5sums
   mkdir -p l/DEBIAN
@@ -95,7 +101,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$W/src:/src:ro" -v "
   dpkg-deb --root-owner-group -b l /out/partnerit-later_1_all.deb >/dev/null
   { echo "Name: partnerit-core"; echo "Version: %{v}"; echo "Release: 1"; echo "Summary: test"; echo "License: AGPL-3.0-only"; echo "AutoReqProv: no"
     echo "%global debug_package %{nil}"; echo "%global __os_install_post %{nil}"; echo "%description"; echo "test"
-    echo "%install"; echo "cp -r /tmp/d/usr /tmp/d/etc %{buildroot}/"
+    echo "%install"; echo "cp -r /tmp/d/usr /tmp/d/etc %{buildroot}/"; echo "install -m644 /src/pkg/pam/fedora %{buildroot}/usr/lib/pam.d/partnerit-core"
     echo "%post"; cat /src/post.sh
     echo "%files"; echo "%config(noreplace) /etc/partnerit-core/core.toml"; echo "%config(noreplace) /etc/needrestart/conf.d/partnerit-core.conf"; (cd d && find usr -type f | sed "s|^|/|"); } >core.spec
   printf "Name: partnerit-later\nVersion: 1\nRelease: 1\nSummary: test\nLicense: none\nBuildArch: noarch\nRequires: partnerit-core >= 0.2.11\n%%description\ntest\n%%post\nsleep 2; touch /later-ran\n%%files\n" >later.spec
@@ -123,7 +129,7 @@ image() { # <system>: the distribution with sudo, systemd and the accounts
       arch) echo "FROM archlinux:latest"; echo "RUN pacman -Syu --noconfirm --needed sudo systemd procps-ng && $setup"
         # A hook after the transaction, as mkinitcpio's or systemd's.
         echo 'RUN mkdir -p /etc/pacman.d/hooks && printf "[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = partnerit-core\n[Action]\nWhen = PostTransaction\nExec = /bin/sh -c \"sleep 2; touch /later-ran\"\n" >/etc/pacman.d/hooks/zz-later.hook' ;;
-      fedora) echo "FROM fedora:latest"; echo "RUN dnf install -y sudo systemd procps-ng util-linux && $setup" ;;
+      fedora) echo "FROM fedora:latest"; echo "RUN dnf install -y --disablerepo=updates sudo systemd procps-ng util-linux && $setup" ;;
       debian) echo "FROM debian:stable-slim"; echo "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo systemd systemd-sysv dbus procps && $setup" ;;
     esac
   } | docker build -q -t "partnerit-upgrade-$1:test" - >/dev/null || { echo "cannot build the image for $1" >&2; exit 1; }
