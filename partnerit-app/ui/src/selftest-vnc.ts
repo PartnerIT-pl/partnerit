@@ -84,7 +84,7 @@ export async function vncCase(k: VncKit): Promise<void> {
     await waitFor('the password field to have the keyboard', () => document.activeElement === field, 3000)
     if (document.querySelectorAll('[data-testid=vnc-prompt] input').length !== 1) throw new Error('the question has more than one field')
     field.value = vncPassword
-    byId('vnc-prompt-submit')!.click()
+    await approve(byId('vnc-prompt-submit'))
     if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
     await waitFor('the question to close', () => !byId('vnc-prompt'), 10000)
     if (leaked()) throw new Error('a typed password is in the page')
@@ -221,7 +221,7 @@ export async function vncCase(k: VncKit): Promise<void> {
   await step('Disconnect, confirmed, ends the session: the desktop says why in words and the row leaves', async () => {
     pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect')?.dataset.kind === 'vnc', 5000)
-    byId('confirm-ok')!.click()
+    await approve(byId('confirm-ok'))
     await waitFor('the desktop to say the session ended', () => byId('desktop-ended'), 15000)
     await waitFor('the row to leave', () => !row(), 15000)
     const tab = desktop()!
@@ -248,7 +248,7 @@ export async function vncCase(k: VncKit): Promise<void> {
       } else if (d?.dataset.kind === 'password') {
         const field = byId('prompt-field') as HTMLInputElement
         field.value = sshPassword
-        byId('prompt-submit')!.click()
+        await approve(byId('prompt-submit'))
         answered.push('SSH password')
         await waitFor('the password window to close', () => byId('prompt-dialog') !== d || !byId('prompt-dialog'))
       }
@@ -280,7 +280,7 @@ export async function vncCase(k: VncKit): Promise<void> {
     await waitFor('the confirmation', () => byId('confirm-disconnect')?.dataset.kind === 'vnc', 5000)
     const text = document.getElementById('disconnect-text')?.textContent?.trim()
     if (text !== tr('vnc.confirm.textTunnel')) throw new Error(`the confirmation reads "${text}"`)
-    byId('confirm-ok')!.click()
+    await approve(byId('confirm-ok'))
     await waitFor('the session and its tunnel to leave', () => !document.querySelector(`[data-testid=session-row][data-name="${name}"]`), 15000)
     await waitFor('the tunnel to leave the data', () => !services.sessions.some((s) => s.name === name), 15000)
     if (leaked()) throw new Error('a typed password is in the page')

@@ -247,7 +247,7 @@ export async function webCase(k: WebKit): Promise<void> {
     if (!field || field.type !== 'password' || field.autocomplete !== 'off') throw new Error('there is no hidden password field without autocomplete')
     await waitFor('the password field to have the keyboard', () => document.activeElement === field, 3000)
     field.value = PASSWORD
-    byId('web-prompt-submit')!.click()
+    await approve(byId('web-prompt-submit'))
     if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
     await waitFor('the question to close', () => !byId('web-prompt'), 10000)
     const r = await pending
@@ -501,7 +501,7 @@ export async function webCase(k: WebKit): Promise<void> {
     await waitFor('the account field to have the keyboard', () => document.activeElement === account, 3000)
     account.value = ACCOUNT
     field.value = PASSWORD
-    byId('web-prompt-submit')!.click()
+    await approve(byId('web-prompt-submit'))
     if (field.value !== '') throw new Error('the password field was not cleared when the answer was sent')
     await waitFor('the question to close', () => !byId('web-prompt'), 10000)
     const r = await pending
@@ -757,7 +757,7 @@ export async function webCase(k: WebKit): Promise<void> {
     await waitFor('the confirmation', () => byId('confirm-disconnect'), 5000)
     const text = document.getElementById('disconnect-text')?.textContent?.trim()
     if (text !== tr('web.confirm.text')) throw new Error(`the confirmation reads "${text}"`)
-    byId('confirm-ok')!.click()
+    await approve(byId('confirm-ok'))
     await waitFor('the page to say the session ended', () => byId('desktop-ended'), 15000)
     await waitFor('the row to leave', () => !row(), 15000)
     // The view's end message may arrive after the row left: wait for the code and for the page to show it.

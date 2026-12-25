@@ -1,10 +1,25 @@
-// The self-test presses a button that approves something as a person can: once it takes the press (settle.ts).
+import { regionOf } from './reached'
+
+/** What `approve` had to do before a button approved: one entry for each press on "Show the rest", with what was cut. */
+export const restShown: string[] = []
+
+// The self-test presses a button that approves something as a person can: it first shows the rest of a question that does not
+// fit (reached.ts), and presses once the button takes the press (settle.ts).
 export async function approve(button: HTMLElement | null | undefined): Promise<void> {
   if (!button) throw new Error('no button to approve with')
-  const end = performance.now() + 5000
-  while (button.getAttribute('aria-disabled') === 'true') {
+  const start = performance.now()
+  const end = start + 8000
+  let shows = 0
+  for (;;) {
     if (!button.isConnected) throw new Error(`${button.dataset.testid} left before it took a press`)
-    if (performance.now() > end) throw new Error(`${button.dataset.testid} never took a press`)
+    if (performance.now() > end) throw new Error(`${button.dataset.testid} never took a press (${restShown.slice(-shows).join('; ')})`)
+    // A question that has just come may still find its place: only what stays cut is shown with a press.
+    if (button.dataset.step === 'show' && performance.now() - start > 600) {
+      const r = regionOf(button)
+      restShown.push(`${button.dataset.testid}: ${r?.className} ${r?.clientHeight} of ${r?.scrollHeight} px in ${window.innerWidth}x${window.innerHeight}`)
+      if (++shows > 12) throw new Error(`${button.dataset.testid} asks for the rest without an end (${restShown.slice(-3).join('; ')})`)
+      button.click()
+    } else if (button.dataset.step !== 'show' && button.getAttribute('aria-disabled') !== 'true') break
     await new Promise((r) => setTimeout(r, 50))
   }
   button.click()

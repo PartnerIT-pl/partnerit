@@ -1002,16 +1002,16 @@ launch = of("agent_launch_workspace")
 want(len(launch) == 1 and d(launch[0]).get("name") == "Client A", f"agent_launch_workspace: {[d(r) for r in launch]}")
 conv = launch[0].get("conversation") if launch else None
 asked, answered = of("workspace_connect_requested"), of("workspace_connect_answered")
-want(len(asked) == 2, f"workspace_connect_requested: {len(asked)} records, expected 2")
+want(len(asked) == 3, f"workspace_connect_requested: {len(asked)} records, expected 3 (refused, repeated within the minute, allowed)")
 for r in asked:
     want(d(r).get("stage") == "address" and d(r).get("protocol") == "ssh" and str(port) in json.dumps(d(r)) and r.get("conversation") == conv, f"the question is recorded as {r}")
-want([d(r).get("outcome") for r in answered] == ["refused", "allowed"], f"the answers are recorded as {[d(r) for r in answered]}")
+want([(d(r).get("outcome"), bool(d(r).get("repeated"))) for r in answered] == [("refused", False), ("refused", True), ("allowed", False)], f"the answers are recorded as {[d(r) for r in answered]}")
 connected = of("ssh_connected")
 want(len([r for r in connected if r.get("conversation") == conv]) == 2, f"{len([r for r in connected if r.get('conversation') == conv])} connections of the agent of Client A, expected 2")
 want(len([r for r in connected if r.get("conversation") != conv]) == 2, f"{len([r for r in connected if r.get('conversation') != conv])} connections of the agent without a workspace, expected 2")
 # The refused connect came to nothing: no connection of the agent stands between the question and the next one.
-if len(asked) == 2 and len(answered) == 2:
-    want(not [r for r in connected if asked[0]["seq"] < r["seq"] < answered[1]["seq"]], "a connection is recorded before Allow")
+if len(asked) == 3 and len(answered) == 3:
+    want(not [r for r in connected if asked[0]["seq"] < r["seq"] < answered[2]["seq"]], "a connection is recorded before Allow")
 print(f"  {len(recs)} records")
 sys.exit(0 if ok else 1)
 PY

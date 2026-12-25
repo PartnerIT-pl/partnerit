@@ -25,6 +25,7 @@ import { targets } from './targets'
 import { targetsApi, type TargetRow } from './targets-api'
 import { pressBeside, pressInRowMenu, pressTool } from './selftest-menu'
 import { closeTab, type Tab } from './workspace'
+import { approve } from './selftest-press'
 
 /** What selftest.ts lends the case. */
 export interface ClusterKit {
@@ -203,7 +204,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     const part = byId('scope-part') as HTMLInputElement
     if (!part.checked) throw new Error('"Only these" is not the chosen part')
     // An empty field is not "everything": it is asked about, at the field.
-    byId('target-link-ok')!.click()
+    await approve(byId('target-link-ok'))
     const error = await waitFor('the error at the namespace field', () => byId('scope-namespaces-error'), 5000)
     const field = byId('scope-namespaces') as HTMLInputElement
     if (field.getAttribute('aria-invalid') !== 'true') throw new Error('the empty field is not marked invalid')
@@ -212,7 +213,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     if (!byId('target-link') || byId('target-link') !== form) throw new Error('the dialog closed')
     fill('scope-namespaces', NAMESPACE)
     await waitFor('the error to go', () => !byId('scope-namespaces-error'), 3000)
-    byId('target-link-ok')!.click()
+    await approve(byId('target-link-ok'))
     await waitFor('the dialog to close', () => !byId('target-link'), 60000)
     const row = await only()
     recordId = row.record_id
@@ -351,7 +352,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     if (!el.querySelector('[data-testid=target-way-hint]')?.textContent?.trim()) throw new Error('the way says nothing about what to do')
     el.querySelector<HTMLElement>('[data-testid=target-way-decide]')!.click()
     const dialog = await waitFor('the dialog', () => byId('target-link'), 5000)
-    byId('target-link-ok')!.click()
+    await approve(byId('target-link-ok'))
     await waitFor('the question', () => (byId('target-link')?.dataset.step === 'question' ? byId('target-link') : null), 60000)
     if (dialog.dataset.reason !== 'rebuilt') throw new Error(`the question's reason is ${dialog.dataset.reason}`)
     const radios = [...document.querySelectorAll<HTMLInputElement>('input[name=target-answer]')]
@@ -359,7 +360,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     if (radios.some((r) => r.checked)) throw new Error('an answer is chosen beforehand')
     if (!byId('target-question-evidence')?.textContent?.trim()) throw new Error('the question does not say what is the same and what differs')
     const records = (await list()).records.length
-    byId('target-link-ok')!.click()
+    await approve(byId('target-link-ok'))
     const error = await waitFor('the refusal of an empty answer', () => byId('target-question-error'), 5000)
     if (!error.textContent?.trim()) throw new Error('the refusal says nothing')
     if (byId('target-link')?.dataset.step !== 'question') throw new Error('the question closed without an answer')
@@ -368,7 +369,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     if (radios.some((r) => r.checked)) throw new Error('submitting chose an answer')
     ;(byId('target-answer-same') as HTMLInputElement).click()
     await waitFor('the error to go', () => !byId('target-question-error'), 3000)
-    byId('target-link-ok')!.click()
+    await approve(byId('target-link-ok'))
     await waitFor('the dialog to close', () => !byId('target-link'), 60000)
     const after = await waitForAsync('the way to be usable again', async () => {
       const row = await only()
@@ -392,12 +393,12 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     const name = (await targetsApi.deleteInfo(recordId)).confirm_name
     await waitFor('the field of the name', () => byId('target-delete-name'), 10000)
     if (!byId('target-delete-stays')?.textContent?.trim()) throw new Error('the dialog does not say that the cluster stays')
-    byId('target-delete-ok')!.click()
+    await approve(byId('target-delete-ok'))
     await waitFor('the refusal without the name', () => byId('target-delete-name-error'), 5000)
     if ((await list()).records.length !== 1) throw new Error('the record was deleted without its name')
     fill('target-delete-name', name)
     await waitFor('the error to go', () => !byId('target-delete-name-error'), 3000)
-    byId('target-delete-ok')!.click()
+    await approve(byId('target-delete-ok'))
     await waitFor('the dialog to close', () => !dialog.isConnected, 30000)
     await waitFor('the notification', () => byId('toast-target-deleted'), 10000)
     const after = await list()

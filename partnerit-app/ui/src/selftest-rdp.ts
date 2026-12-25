@@ -83,7 +83,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
     await waitFor('the password field to have the keyboard', () => document.activeElement === field, 3000)
     if (document.querySelectorAll('[data-testid=rdp-prompt] input:not([type=password])').length) throw new Error('the account is an editable field')
     field.value = target.password
-    byId('rdp-prompt-submit')!.click()
+    await approve(byId('rdp-prompt-submit'))
     if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
     await waitFor('the question to close', () => !byId('rdp-prompt'), 10000)
     if (JSON.stringify(services).includes(target.password) || document.documentElement.outerHTML.includes(target.password)) {
@@ -207,7 +207,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
   await step('Disconnect, confirmed, ends the session: the desktop says so and the row leaves', async () => {
     pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect')?.dataset.kind === 'rdp', 5000)
-    byId('confirm-ok')!.click()
+    await approve(byId('confirm-ok'))
     await waitFor('the desktop to say the session ended', () => byId('desktop-ended'), 15000)
     await waitFor('the row to leave', () => !row(), 15000)
     const tab = desktop()!

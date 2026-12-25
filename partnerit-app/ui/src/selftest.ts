@@ -123,7 +123,7 @@
 //            (free, no agent, no container): see selftest-display.ts
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
-import { approve } from './selftest-press'
+import { approve, restShown } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import type { Terminal } from '@xterm/xterm'
 import { api, listenCore, type AgentEnded, type AgentView } from './api'
@@ -284,8 +284,11 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     if (failed) return
     progress(name)
     const t0 = performance.now()
+    const shown = restShown.length
     try {
-      const detail = await fn()
+      const said = await fn()
+      const rest = restShown.slice(shown)
+      const detail = rest.length ? `${said ? `${said}; ` : ''}the rest was shown first: ${rest.join('; ')}` : said
       // The event is queued as a task after the blocked action: let it arrive.
       await new Promise((resolve) => setTimeout(resolve, 0))
       if (violations.length) throw new Error(`the content security policy was violated: ${violations.splice(0).join('; ')}`)
@@ -630,7 +633,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     if (!field || field.type !== 'password') throw new Error('there is no hidden password field')
     await waitFor('the password field to have the keyboard', () => document.activeElement === field, 3000)
     field.value = password
-    byId('prompt-submit')!.click()
+    await approve(byId('prompt-submit'))
     if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
     await waitFor('the password window to close', () => byId('prompt-dialog') !== d || !byId('prompt-dialog'))
     if (JSON.stringify(services).includes(password)) throw new Error('the typed password is in the page state')
@@ -1025,7 +1028,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (!row()) throw new Error('Cancel disconnected the session')
       pressInRowMenu(row(), 'session-disconnect')
       await waitFor('the confirmation again', () => byId('confirm-disconnect'))
-      byId('confirm-ok')!.click()
+      await approve(byId('confirm-ok'))
       void confirm
       await waitFor('the row to go', () => !row() && byId('sessions-none'))
       if (byId('sessions-count')) throw new Error('the entry still counts a session')
@@ -2511,7 +2514,7 @@ Then report the exact output of step 2.`
       await waitFor('the change to be offered', () => byId('work-mode-change')?.getAttribute('aria-disabled') === 'false')
       byId('work-mode-change')!.click()
       await waitFor('the confirmation', () => byId('mode-confirm'))
-      byId('mode-confirm-ok')!.click()
+      await approve(byId('mode-confirm-ok'))
       const state = await waitFor('the restarting state', () => byId('restarting'))
       if (state.dataset.mode !== 'server' || !byId('mode-confirm')?.contains(state)) throw new Error('the restarting state is not the one of the confirmation')
       if (byId('mode-confirm')!.querySelector('button')) throw new Error('a button is offered while restarting')
@@ -2852,13 +2855,13 @@ Then report the exact output of step 2.`
       if (!added || added.connected !== false) throw new Error(`the registry holds ${JSON.stringify(added)}`)
       pressInRowMenu(document.querySelector<HTMLElement>('.kb-detail-head'), 'kb-host-delete')
       await waitFor('the question with what is removed', () => byId('host-delete-name') && byId('host-delete-list'), 10000)
-      byId('host-delete-ok')!.click()
+      await approve(byId('host-delete-ok'))
       await waitFor('the missing name to be said', () => byId('host-delete-name-error'), 3000)
       if (!(await listed())) throw new Error('the host was deleted without its name')
       const { confirm_name } = await invoke<{ confirm_name: string }>('registry_host_delete_info', { hostId: added.host_id })
       input('host-delete-name', confirm_name)
       await sleep(50)
-      byId('host-delete-ok')!.click()
+      await approve(byId('host-delete-ok'))
       await waitFor('the question to close', () => !byId('host-delete'), 10000)
       if (await listed()) throw new Error('the host is still in the registry')
       item('kb-host', hostId)!.click()

@@ -27,7 +27,12 @@ if (report.features && typeof report.features === 'object') {
   console.log(`# ${name}: webview features: yes ${yes.join(' ') || '-'}; no ${no.join(' ') || '-'}`)
 }
 
-for (const step of report.steps ?? []) line(step.ok, step.name, step.detail)
+for (const step of report.steps ?? []) {
+  line(step.ok, step.name, step.detail)
+  // Not an assertion: a question that did not fit, so the button first showed the rest of it (ui/src/selftest-press.ts).
+  const rest = /the rest was shown first: .*/.exec(step.ok ? step.detail ?? '' : '')
+  if (rest) console.log(`# ${name}: ${rest[0]}`)
+}
 if (report.failure) line(false, 'the run finished in time', report.failure)
 const cleanup = report.cleanup ?? {}
 line(cleanup.core_processes === 0 && cleanup.socket_present === false, 'no core process and no socket left after the run', JSON.stringify(cleanup))

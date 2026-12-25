@@ -183,7 +183,7 @@ export function scopeSteps(k: ScopeKit) {
       if (kind === 'host_key_unknown') await approve(byId('prompt-accept'))
       else if (kind === 'password') {
         ;(byId('prompt-field') as HTMLInputElement).value = password
-        byId('prompt-submit')!.click()
+        await approve(byId('prompt-submit'))
       } else throw new Error(`unexpected question ${kind}`)
       await waitFor('the question to close', () => byId('prompt-dialog') !== q, 10000)
     }

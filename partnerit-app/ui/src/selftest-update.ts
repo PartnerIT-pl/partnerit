@@ -15,6 +15,7 @@ import { api, type CoreLinkState } from './api'
 import { app } from './state'
 import { onUpdateStatus, updatesApi } from './update-actions'
 import type { UpdateStatus } from './updates'
+import { approve } from './selftest-press'
 
 /** What selftest.ts lends the cases. */
 export interface UpdateKit {
@@ -139,7 +140,7 @@ export async function updateOutsideCase(k: UpdateKit): Promise<void> {
     // As the person does it: the button of the status bar, then its question. The page calls `update_window_restart`.
     const element = (testid: string, state = '') => document.querySelector<HTMLElement>(`[data-testid=${testid}]${state}`)
     ;(await k.waitFor('the restart in the status bar', () => element('update-window', '[data-state=restart]'))).click()
-    ;(await k.waitFor('the question before the restart', () => element('update-restart-ok'))).click()
+    await approve(await k.waitFor('the question before the restart', () => element('update-restart-ok')))
     await untilTheEnd()
   })
 }

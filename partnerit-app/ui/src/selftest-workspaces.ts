@@ -130,13 +130,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     pressInRowMenu(byId('kb-detail')!.querySelector<HTMLElement>('.kb-detail-head'), 'kb-move-workspace')
     await waitFor('the form that moves it', () => byId('workspace-move'), 5000)
     choose('workspace-move-to', id.wb)
-    // In a small window the same button brings the rest of the form into view first, and then waits for a moment.
-    for (let i = 0; i < 6 && byId('workspace-move-ok')!.dataset.step === 'show'; i++) {
-      byId('workspace-move-ok')!.click()
-      await new Promise((r) => setTimeout(r, 200))
-    }
-    await waitFor('the button that moves', () => byId('workspace-move-ok')!.getAttribute('aria-disabled') !== 'true', 5000)
-    byId('workspace-move-ok')!.click()
+    await approve(byId('workspace-move-ok'))
     await waitFor('the form to close', () => !byId('workspace-move'), 10000)
     if ((await systems()).find((x) => x.id === id.b)?.workspace !== id.wb) throw new Error('the registry did not move the system')
     const place = await waitFor('the workspace on the page', () => (textOf(byId('kb-workspace')).includes('Client B') ? textOf(byId('kb-workspace')) : null), 5000)
@@ -240,6 +234,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     return `${pairs.length} pairs`
   })
 
+  let refusedAt = 0
   await step('a connect to the host of Client B opens the question before anything reaches the container; Refuse refuses', async () => {
     ok(await call('tmux_ssh_disconnect', {}), 'the disconnect of the other agent')
     await waitFor('no session', () => !services.sessions.some((x) => x.kind === 'ssh'), 15000)
@@ -255,6 +250,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     if (byId('prompt-dialog') || services.sessions.some((x) => x.kind === 'ssh')) throw new Error('ssh started before the answer')
     await moment('ws-asked')
     q.querySelector<HTMLElement>('[data-testid=connect-ask-refuse]')!.click()
+    refusedAt = performance.now()
     const r = await pending
     if (!r.is_error || !r.text.includes('outside_workspace')) throw new Error(`the refused connect answered: ${r.text.slice(0, 300)}`)
     noLeak(r.text, 'the refusal')
@@ -265,7 +261,18 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     return `"${said}" -> ${r.text.slice(0, 200)}`
   })
 
+  await step('for a minute after Refuse the same connect is refused without a question', async () => {
+    const t0 = performance.now()
+    const r = await connect('agent')
+    if (!r.is_error || !r.text.includes('outside_workspace')) throw new Error(`the repeated connect answered: ${r.text.slice(0, 300)}`)
+    if (performance.now() - t0 > 2000 || ask()) throw new Error('the person was asked again')
+    noLeak(r.text, 'the repeated refusal')
+    return 'refused at once'
+  })
+
   await step('Allow connects; a command runs on the host, and the agent still gets no name of Client B', async () => {
+    // The core asks again a minute after the first refusal (workspace_gate.rs, REFUSED_FOR).
+    await sleep(Math.max(0, refusedAt + 61000 - performance.now()))
     let done = false
     const pending = connect('agent').finally(() => (done = true))
     pending.catch(() => undefined)
@@ -461,7 +468,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
 
   await step('Delete moves the content one level up, and the filter of Systems goes to All workspaces', async () => {
     pressInRowMenu(item('workspace-row', id.wa), 'workspace-delete')
-    ;(await waitFor('the question', () => byId('workspace-delete-ok'), 10000)).click()
+    await approve(await waitFor('the question', () => byId('workspace-delete-ok'), 10000))
     await waitFor('the tree without it', () => byId('workspaces-dialog')?.dataset.step === 'tree' && !item('workspace-row', id.wa), 10000)
     byId('workspaces-close')!.click()
     await waitFor('the dialog to close', () => !byId('workspaces-dialog'), 5000)
@@ -506,7 +513,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     choose('host-move-workspace', id.wp)
     await waitFor('the preview of the move', () => byId('host-move')?.dataset.ready, 10000)
     if (!textOf(byId('host-move-notes')).includes('1')) throw new Error(`the preview says of the notes "${textOf(byId('host-move-notes'))}"`)
-    byId('host-move-ok')!.click()
+    await approve(byId('host-move-ok'))
     await waitFor('the dialog to close', () => {
       if (byId('host-move-problem')) throw new Error(textOf(byId('host-move-problem')))
       return !byId('host-move')

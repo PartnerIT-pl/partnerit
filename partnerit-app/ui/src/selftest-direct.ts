@@ -120,7 +120,7 @@ export async function directCase(k: DirectKit): Promise<void> {
         if (!field || field.type !== 'password') throw new Error('there is no hidden password field')
         await waitFor('the password field to have the keyboard', () => document.activeElement === field, 3000)
         field.value = ssh.password
-        byId('prompt-submit')!.click()
+        await approve(byId('prompt-submit'))
         if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
       } else {
         throw new Error(`unexpected question ${kind}`)
@@ -184,11 +184,6 @@ export async function directCase(k: DirectKit): Promise<void> {
   /** Connect. The dialog stays until the connection is open: RDP, VNC and web ask their questions meanwhile, so the
    *  caller answers them and then waits for the dialog to go (`dialogGone`). */
   async function connectClick(): Promise<void> {
-    // In a small window the values that are confirmed are brought into view first, by the same button.
-    for (let i = 0; i < 6 && byId('connect-ok')?.dataset.step === 'show'; i++) {
-      byId('connect-ok')!.click()
-      await new Promise((r) => setTimeout(r, 200))
-    }
     await approve(byId('connect-ok'))
   }
   async function dialogGone(): Promise<void> {
@@ -396,7 +391,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     if (byId('rdp-prompt-account')?.textContent?.trim() !== rdpAccount) throw new Error(`the account reads "${byId('rdp-prompt-account')?.textContent?.trim()}"`)
     const field = byId('rdp-prompt-field') as HTMLInputElement
     field.value = rdp.password
-    byId('rdp-prompt-submit')!.click()
+    await approve(byId('rdp-prompt-submit'))
     if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
     await waitFor('the question to close', () => !byId('rdp-prompt'), 10000)
     await dialogGone()
@@ -417,7 +412,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     if (q.dataset.kind !== 'password') throw new Error(`the question is ${q.dataset.kind}`)
     const field = byId('vnc-prompt-field') as HTMLInputElement
     field.value = vnc.password
-    byId('vnc-prompt-submit')!.click()
+    await approve(byId('vnc-prompt-submit'))
     if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
     await waitFor('the question to close', () => !byId('vnc-prompt'), 10000)
     await dialogGone()
@@ -533,7 +528,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     for (const kind of ['web', 'vnc', 'rdp', 'ssh']) {
       pressInRowMenu(sessionRow(kind), 'session-disconnect')
       await waitFor('the confirmation', () => byId('confirm-disconnect'), 5000)
-      byId('confirm-ok')!.click()
+      await approve(byId('confirm-ok'))
       await waitFor(`the ${kind} row to leave`, () => !sessionRow(kind), 20000)
     }
     if (leaked()) throw new Error('a typed password is in the page')
