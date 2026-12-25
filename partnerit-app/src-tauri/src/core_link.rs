@@ -536,6 +536,7 @@ pub(crate) const CORE_EVENTS: &[&str] = &[
     "issues_changed",
     "kb_changed",
     partnerit_link::LINK_QUALITY_EVENT,
+    "rdp-powershell",
     "registry_host_observed",
     "registry_system_added",
     "session-handover-outcome",
