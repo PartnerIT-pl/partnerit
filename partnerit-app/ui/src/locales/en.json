@@ -788,7 +788,7 @@
       "environment": "environment variable",
       "variable": "variable {name}",
       "provider": "provider {name}",
-      "custom_model": "a model with its own key",
+      "custom_model": "a model of your own",
       "account": "account",
       "gateway": "company gateway"
     },

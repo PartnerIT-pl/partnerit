@@ -163,6 +163,23 @@ pub const OPENCODE_KEY_VARS: &[&str] = &[
 /// resource names and the AWS session parts. They are not secrets and are not counted as a login; the agent's
 /// terminal gets them with [`PI_KEY_VARS`] and [`OPENCODE_KEY_VARS`] (see [`provider_env`]).
 pub const PROVIDER_SETTINGS: &[&str] = &[
+    // Claude Code against a gateway or a model of the person's own (its token variable is in [`PI_KEY_VARS`]).
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_MODEL",
+    // Copilot CLI's own-provider variables (`copilot help providers-env`, `providers-local`, 1.0.129), its key and token among them: they
+    // are no login of another CLI, so they are not in a list of keys above. `COPILOT_OFFLINE` keeps it off the network with a local model.
+    "COPILOT_OFFLINE",
+    "COPILOT_MODEL",
+    "COPILOT_PROVIDERS_CONFIG",
+    "COPILOT_PROVIDER_BASE_URL",
+    "COPILOT_PROVIDER_TYPE",
+    "COPILOT_PROVIDER_API_KEY",
+    "COPILOT_PROVIDER_BEARER_TOKEN",
+    "COPILOT_PROVIDER_WIRE_API",
+    "COPILOT_PROVIDER_MODEL_ID",
+    "COPILOT_PROVIDER_WIRE_MODEL",
+    "COPILOT_PROVIDER_MAX_PROMPT_TOKENS",
+    "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
     "AWS_PROFILE",
@@ -452,7 +469,37 @@ fn codex_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Pat
         Ok(o) => o,
         Err(e) => return unknown(format!("`codex login status` could not be run: {e}")),
     };
-    codex_status_answer(out.code, &out.stdout, &out.stderr)
+    match codex_status_answer(out.code, &out.stdout, &out.stderr) {
+        (Login::NotLoggedIn, ..) if codex_own_model(env, home) => (Login::LoggedIn, Some(OWN_MODEL.into()), None),
+        read => read,
+    }
+}
+
+/// The method of a CLI that needs no login, because its user configured a model of their own (a local one, or a gateway).
+const OWN_MODEL: &str = "custom_model";
+
+/// Whether the `model_provider` in the user's Codex `config.toml` works without an OpenAI login: a built-in local provider, or an entry of
+/// `model_providers` that does not set `requires_openai_auth` (false by default). Only these two settings are looked at; a file
+/// that cannot be read says nothing. The launch refuses an unreadable file by itself.
+fn codex_own_model(env: &BTreeMap<String, String>, home: Option<&Path>) -> bool {
+    let dir = match env.get("CODEX_HOME").filter(|h| !h.is_empty()) {
+        Some(h) => PathBuf::from(h),
+        None => match home {
+            Some(h) => h.join(".codex"),
+            None => return false,
+        },
+    };
+    std::fs::read_to_string(dir.join("config.toml")).is_ok_and(|t| codex_provider_needs_no_login(&t))
+}
+
+fn codex_provider_needs_no_login(config: &str) -> bool {
+    let Ok(v) = config.parse::<toml::Table>() else { return false };
+    let Some(id) = v.get("model_provider").and_then(|p| p.as_str()) else { return false };
+    if ["ollama", "lmstudio"].contains(&id) {
+        return true;
+    }
+    let entry = v.get("model_providers").and_then(|p| p.get(id)).and_then(|p| p.as_table());
+    entry.is_some_and(|e| e.get("base_url").is_some_and(|u| u.is_str()) && !e.get("requires_openai_auth").is_some_and(|r| r.as_bool() != Some(false)))
 }
 
 /// Reads the answer of `codex login status` (stdout and stderr, exit code). Only the first words of a line pick
@@ -637,8 +684,31 @@ pub fn pi_models_answer(out: &str) -> LoginRead {
     }
 }
 
-/// Copilot CLI: a token variable, else an account named in its `config.json`.
+/// Copilot CLI: a token variable, else an account named in its `config.json`, else a model provider of the user's own, which needs no GitHub
+/// login (`copilot help providers-env`): the provider variables, or a `providers.json` (only whether it exists: it may hold keys).
 fn copilot_login(env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    match copilot_account(env, home) {
+        (Login::NotLoggedIn, ..) if copilot_own_model(env, home) => (Login::LoggedIn, Some(OWN_MODEL.into()), None),
+        read => read,
+    }
+}
+
+fn copilot_own_model(env: &BTreeMap<String, String>, home: Option<&Path>) -> bool {
+    let set = |k: &str| env.get(k).filter(|v| !v.trim().is_empty());
+    // Offline, Copilot works only with a local provider, also one it finds by itself (Ollama on this computer), and never signs in.
+    if set("COPILOT_PROVIDER_BASE_URL").is_some() || set("COPILOT_OFFLINE").is_some_and(|v| v == "true") {
+        return true;
+    }
+    match set("COPILOT_PROVIDERS_CONFIG") {
+        Some(f) => Path::new(f).is_file(),
+        None => match set("COPILOT_HOME") {
+            Some(h) => Path::new(h).join("providers.json").is_file(),
+            None => home.is_some_and(|h| h.join(".copilot/providers.json").is_file()),
+        },
+    }
+}
+
+fn copilot_account(env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
     if let Some(var) = COPILOT_TOKEN_VARS.iter().find(|k| env.get(**k).is_some_and(|v| !v.trim().is_empty())) {
         return (Login::LoggedIn, Some((*var).to_string()), None);
     }
@@ -1106,6 +1176,20 @@ fi"#,
         let s = cli_state(CliKind::Copilot, &env);
         assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("stored_login")));
 
+        // A provider of the user's own needs no GitHub login (an air-gapped computer with a local model).
+        std::fs::write(home.join(".copilot/config.json"), "{}").unwrap();
+        assert_eq!(cli_state(CliKind::Copilot, &env).login, Some(Login::NotLoggedIn));
+        std::fs::write(home.join(".copilot/providers.json"), "{}").unwrap();
+        let s = cli_state(CliKind::Copilot, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("custom_model")));
+        std::fs::remove_file(home.join(".copilot/providers.json")).unwrap();
+        env.insert("COPILOT_PROVIDER_BASE_URL".into(), "http://127.0.0.1:11434/v1".into());
+        assert_eq!(cli_state(CliKind::Copilot, &env).method.as_deref(), Some("custom_model"));
+        env.remove("COPILOT_PROVIDER_BASE_URL");
+        env.insert("COPILOT_OFFLINE".into(), "true".into());
+        assert_eq!(cli_state(CliKind::Copilot, &env).method.as_deref(), Some("custom_model"));
+        env.remove("COPILOT_OFFLINE");
+
         // `COPILOT_HOME` moves the configuration.
         env.insert("COPILOT_HOME".into(), t.path().join("elsewhere").display().to_string());
         assert_eq!(cli_state(CliKind::Copilot, &env).login, Some(Login::NotLoggedIn));
@@ -1533,6 +1617,43 @@ esac"#,
         let s = codex_state("broken");
         assert_eq!(s.login, Some(Login::Unknown));
         assert!(!s.detail.unwrap().contains("CODEX_HOME"));
+    }
+
+    #[test]
+    fn codex_needs_no_login_with_a_provider_of_the_user_s_own() {
+        for yes in [
+            "model_provider = \"ollama\"",
+            "model_provider = \"lmstudio\"",
+            "model_provider = \"own\"\n[model_providers.own]\nbase_url = \"http://127.0.0.1:8080/v1\"",
+            "model_provider = \"own\"\n[model_providers.own]\nbase_url = \"http://127.0.0.1:8080/v1\"\nrequires_openai_auth = false",
+        ] {
+            assert!(codex_provider_needs_no_login(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "model = \"gpt-5.4\"",
+            "model_provider = \"openai\"",
+            "model_provider = \"own\"",
+            "[model_providers.own]\nbase_url = \"http://127.0.0.1:8080/v1\"",
+            "model_provider = \"own\"\n[model_providers.own]\nbase_url = \"http://127.0.0.1:8080/v1\"\nrequires_openai_auth = true",
+            "model_provider = ",
+        ] {
+            assert!(!codex_provider_needs_no_login(no), "{no}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_state_uses_the_user_s_own_provider() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        script(&bin, "codex", "echo 'Not logged in'; exit 1");
+        let env = env_of(t.path(), &bin);
+        assert_eq!(cli_state(CliKind::Codex, &env).login, Some(Login::NotLoggedIn));
+        std::fs::create_dir_all(t.path().join(".codex")).unwrap();
+        std::fs::write(t.path().join(".codex/config.toml"), "model_provider = \"ollama\"\n").unwrap();
+        let s = cli_state(CliKind::Codex, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("custom_model")));
     }
 
     #[test]
