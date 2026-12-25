@@ -1,6 +1,7 @@
 # partnerit:clean
 # Takes the person's passwords out of this PowerShell before an agent gets it (crate::powershell). A disposed SecureString
-# is unusable in every variable and PSCredential that still refers to it.
+# is unusable everywhere, but a PSCredential that was used has its own copy (GetNetworkCredential keeps it), so the
+# application trusts this only when no command ran while a password was set.
 $__aiLeft = 0
 if ($__aiKept) {
   foreach ($__aiX in $__aiKept) { try { $__aiX.Dispose() } catch { $__aiLeft++ } }

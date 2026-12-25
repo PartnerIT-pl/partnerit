@@ -72,6 +72,10 @@ try { $__aiPos = (Get-Item $__aiLedger -ErrorAction Stop).Length } catch {}
 $__aiPending = New-Object System.Collections.Queue
 $__aiTail = ''
 $__aiScanAt = 0
+# For the application's own scripts (key.ps1, password.ps1, clean.ps1): set, so that reading them is no error after a job
+# ran Set-StrictMode, which stays in this scope.
+$__aiRsa = $null
+$__aiKept = $null
 # `finally`, so that the last heartbeat says that the worker ended also when the script is stopped (Ctrl+C, and a closed
 # window as far as Windows leaves the time for it). A killed process says nothing; its heartbeat grows old.
 try {

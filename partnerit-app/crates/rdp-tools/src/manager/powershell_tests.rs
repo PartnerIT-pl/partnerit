@@ -174,7 +174,8 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     let e = f.person(&format!("test \"$(cat $PS_VARS/db)\" = \"$(echo {} | tr _ -)\" && echo same", FAKE_PASSWORD.replace('-', "_"))).await;
     assert_eq!(e.output.as_deref().map(str::trim), Some("same"));
     assert!(m.resume_by_user(NAME));
-    assert_eq!(f.agent("ls $PS_VARS | wc -l").await["output"].as_str().unwrap().trim(), "0");
+    let v = f.agent("ls $PS_VARS | wc -l").await;
+    assert!(v["output"].as_str().unwrap().trim() == "0" && v["notes"].to_string().contains("this is a new PowerShell"), "the person's command may have copied it: {v}");
     stop.store(true, Ordering::SeqCst);
     assert_eq!(looking.join().unwrap(), Vec::<String>::new(), "the clear password was in a file");
 
@@ -207,7 +208,41 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     assert!(m.pause_by_user(NAME, BY).await);
     m.user_powershell_start(NAME, BY).await.unwrap_or_else(|f| panic!("{}: {}", f.kind, f.message));
     assert_eq!(f.person("echo free").await.output.as_deref().map(str::trim), Some("free"));
-    hangs.abort();
+    // The agent's call ended with its PowerShell, so the session is free for the next start.
+    let lost = tokio::time::timeout(Duration::from_secs(5), hangs).await.expect("the call still waits").unwrap().unwrap_err();
+    assert_eq!(lost.kind, "worker_ended", "{}", lost.message);
+    m.user_powershell_start(NAME, BY).await.unwrap_or_else(|f| panic!("a second start: {}: {}", f.kind, f.message));
+
+    // The same when its window was closed during the command, and that was seen before the start.
+    assert!(m.resume_by_user(NAME));
+    let hangs = f.agent_in_background("sleep 61", 50);
+    f.is(State::Busy, 15).await;
+    assert!(m.pause_by_user(NAME, BY).await);
+    c.sh(false, "pkill -9 -f '[s]tandin-worker.sh'");
+    let gen = std::fs::read_to_string(f.s.share.path(worker::GEN_FILE)).unwrap();
+    std::fs::write(f.s.share.path(worker::ALIVE_FILE), format!("0000000000 {} 7 exit\n", gen.trim())).unwrap();
+    f.is(State::Ended, 5).await;
+    m.user_powershell_start(NAME, BY).await.unwrap_or_else(|f| panic!("after a closed window: {}: {}", f.kind, f.message));
+    assert_eq!(hangs.await.unwrap().unwrap_err().kind, "worker_ended");
+
+    // The person's own command: its text is off the drive with the new start. The replaced PowerShell finishes it later; a
+    // killed one never does.
+    let late = m.user_powershell_run(NAME, BY, "sleep 12; echo person-late").await.unwrap();
+    f.is(State::Busy, 15).await;
+    m.user_powershell_start(NAME, BY).await.unwrap_or_else(|f| panic!("{}: {}", f.kind, f.message));
+    assert_eq!((f.entry(&late).state, holding(&f.s, &audit_file, "person-late")), (EntryState::Unknown, vec![]));
+    let done = poll(Duration::from_secs(30), || Some(f.entry(&late)).filter(|e| e.state == EntryState::Done)).await.expect("the late end");
+    assert_eq!(done.output.as_deref().map(str::trim), Some("person-late"));
+    f.is(State::Idle, 15).await;
+    let killed = m.user_powershell_run(NAME, BY, "sleep 62; echo person-killed").await.unwrap();
+    f.is(State::Busy, 15).await;
+    c.sh(false, "pkill -9 -f '[s]tandin-worker.sh'");
+    f.is(State::NotAnswering, 15).await;
+    m.user_powershell_start(NAME, BY).await.unwrap_or_else(|f| panic!("{}: {}", f.kind, f.message));
+    assert_eq!((f.entry(&killed).state, holding(&f.s, &audit_file, "person-killed")), (EntryState::Unknown, vec![]));
+    let left = |id: &str| [f.s.share.dir.clone(), f.s.share.queue()].iter().flat_map(|d| std::fs::read_dir(d).unwrap()).filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(id)).count();
+    assert!(poll(Duration::from_secs(15), || (left(&late) + left(&killed) == 0).then_some(())).await.is_some(), "files of the person's commands stay");
+    assert!(std::fs::read_to_string(&audit_file).unwrap().lines().any(|l| l.contains("rdp_exec_abandoned") && l.contains(&killed)), "its follower ended");
     let records = std::fs::read_to_string(&audit_file).unwrap();
     assert!(records.lines().any(|l| l.contains("rdp_worker") && l.contains("\"by\":\"user\"") && l.contains("running")));
 
@@ -236,10 +271,10 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     assert!(h.notes[0].contains("worker is running"), "{:?}", h.notes);
     assert_eq!(m.user_powershell_run(own, BY, "echo x").await.unwrap_err().kind, "session_handed_over");
     let v = m.exec(&who, Some(own), "ls $PS_VARS | wc -l", None, None).await.unwrap_or_else(|f| panic!("{}: {}", f.kind, f.message));
-    assert!(v["output"].as_str().unwrap().trim() == "0" && v["notes"].to_string().contains("the person used this PowerShell"), "{v}");
+    assert!(v["output"].as_str().unwrap().trim() == "0" && v["notes"].to_string().contains("this is a new PowerShell"), "{v}");
     assert_eq!(c.sh(false, "ls /tmp/must-not-exist 2>/dev/null"), "");
     let s = m.session(own).unwrap();
-    assert!(s.ps.page(None, None).entries.iter().any(|e| e.job == long && e.state == EntryState::Done));
+    assert!(poll(Duration::from_secs(15), || s.ps.page(None, None).entries.iter().any(|e| e.job == long && e.state == EntryState::Done).then_some(())).await.is_some());
     PersonSessions::take_back(&*m, own, BY).unwrap();
     m.user_powershell_run(own, BY, "echo mine-again").await.unwrap();
     m.end_all("test finished").await;

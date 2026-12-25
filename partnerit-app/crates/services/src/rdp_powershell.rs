@@ -28,7 +28,8 @@
 //! - `rdp_powershell_run({name, command})` answers `{job}` at once; the command goes behind those that wait. No approval
 //!   gate and no time limit.
 //! - `rdp_powershell_password({name, variable, account?, value})`: `value` becomes the SecureString `$variable`, or with
-//!   `account` a PSCredential. Answers when the variable is set. It is removed before an agent uses this PowerShell again.
+//!   `account` a PSCredential. Answers when the variable is set. It is removed before an agent uses this PowerShell
+//!   again; when the person ran a command after it was set, the agent gets a new PowerShell in place of this one.
 //!
 //! The last three need the person's control (the pause of an agent's session, or the person's own session that is not
 //! handed over). Kinds: `no_session`, `session_ended`, `not_paused`, `session_handing_over`, `session_handed_over`,

@@ -1927,6 +1927,8 @@ impl RdpManager {
                     .with("session", json!(s.name()))
                     .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None));
             }
+            // Read before the look for the end file: a worker that ended by itself wrote that first.
+            let lost = s.ps.lost(id);
             if s.share.done_exists(id) {
                 // On Windows the file exists before its content (spike pitfall 14).
                 let seen = Instant::now();
@@ -1959,6 +1961,19 @@ impl RdpManager {
                 // The caller notes the end, with the output as the log has it.
                 std::mem::forget(watched);
                 return Ok(JobResult { exit_code, output });
+            }
+            // Waiting on would keep the action lock from everybody, also from the person who starts a new PowerShell.
+            if let Some(gone) = lost {
+                s.share.finish(id);
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_abandoned", labelled(json!({"job": id, "ran": true, "internal": internal})));
+                let what = if gone {
+                    "PowerShell ended while the command ran".to_string()
+                } else {
+                    format!("PowerShell was replaced by a new one while the command ran; the old one may still finish it and then write {id}.out (tmux_rdp_read)")
+                };
+                return Err(Fail::new(code::NOT_AVAILABLE, "worker_ended", format!("{what}. The result of the command is unknown: it may have run in part or whole. Check its effect before you repeat it."))
+                    .with("session", json!(s.name()))
+                    .with("job", json!(id)));
             }
             if start.elapsed() >= tmo {
                 record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_timeout", json!({"job": id, "after_s": tmo.as_secs(), "internal": internal}));

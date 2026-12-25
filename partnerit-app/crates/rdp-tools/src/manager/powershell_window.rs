@@ -14,6 +14,8 @@ use crate::powershell::{Page, State, Status};
 pub const MAX_PERSON_COMMAND: usize = 64 * 1024;
 /// How long the person's start waits for an agent's action to end.
 const PERSON_LOCK_WAIT: Duration = Duration::from_secs(5);
+/// How long the files of a person's command are still looked for after its PowerShell ended or stopped answering.
+const LATE_END: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 
 impl RdpManager {
     fn named(&self, name: &str) -> Result<Arc<RdpSession>, Fail> {
@@ -78,8 +80,8 @@ impl RdpManager {
         }
     }
 
-    /// Before an agent's command: no password of the person is in PowerShell. When the worker does not confirm that, it is
-    /// replaced; the note for the agent says so. `locked`: the caller has the action lock.
+    /// Before an agent's command: no password of the person is in PowerShell. When the person used one, or the worker does
+    /// not confirm the removal, it is replaced; the note for the agent says so. `locked`: the caller has the action lock.
     pub(super) async fn without_passwords(&self, s: &RdpSession, who: &ConversationId, locked: bool) -> Result<Option<String>, Fail> {
         if !s.ps.has_passwords() {
             return Ok(None);
@@ -87,7 +89,7 @@ impl RdpManager {
         let _g = if locked { None } else { Some(self.action(s).await?) };
         let turn = || self.agents_turn(s, who);
         turn()?;
-        if s.ps.forget_passwords(&turn).await? {
+        if !s.ps.passwords_used() && s.ps.forget_passwords(&turn).await? {
             return Ok(None);
         }
         turn()?;
@@ -100,7 +102,7 @@ impl RdpManager {
             return Err(Fail::new(
                 code::NOT_AVAILABLE,
                 "no_worker",
-                format!("The person had put a password into this PowerShell and its removal was not confirmed, so a new PowerShell worker was started; it is not running ({}). Nothing was sent. Take a screenshot, then start it: tmux_rdp_worker with action start.", st.describe()),
+                format!("The person had put a password into this PowerShell, so a new PowerShell worker was started; it is not running ({}). Nothing was sent. Take a screenshot, then start it: tmux_rdp_worker with action start.", st.describe()),
             )
             .with("session", json!(s.name())));
         }
@@ -122,7 +124,7 @@ impl RdpManager {
             let person = self.user_may_act(&s, "the start of PowerShell").await?;
             // An agent's `exec` keeps the lock until its command ends or its time runs out, and a command that hangs is
             // why the person starts a new PowerShell. The person has control, so that call sends nothing, and because it has the
-            // lock nobody else does.
+            // lock nobody else does. Its job is lost with the start, and that ends the call (`run_job`).
             let _g = if s.ps.agent_job_runs() {
                 None
             } else {
@@ -188,10 +190,12 @@ impl RdpManager {
         Err(Fail::new(code::NOT_AVAILABLE, "no_worker", format!("PowerShell is not running in this session ({}). Start it first. Nothing was sent.", st.describe())).with("session", json!(s.name())))
     }
 
-    /// Waits for the end of the person's command, keeps its output for the view and removes its files.
+    /// Waits for the end of the person's command, keeps its output for the view and removes its files. A PowerShell that was
+    /// replaced may still finish the command, so its files are waited for; one that is gone gets [`LATE_END`].
     async fn follow_person_job(&self, s: &RdpSession, id: &str, by: &str) {
         let _watched = Watched { s, id };
         let mut content = None;
+        let mut lost: Option<(Instant, bool)> = None;
         loop {
             if s.ended() {
                 return;
@@ -199,6 +203,10 @@ impl RdpManager {
             if s.ps.not_run(id) {
                 record_with(&self.audit, &s.ctx.user_context(), &s.name(), "rdp_exec_abandoned", json!({"job": id, "ran": false, "by": "user", "user": by}));
                 return;
+            }
+            // Before the look for the end file: a worker that ended by itself wrote that first.
+            if lost.is_none() {
+                lost = s.ps.lost(id).map(|gone| (Instant::now(), gone));
             }
             let end = match s.share.done(id) {
                 Ok(None) => None,
@@ -216,7 +224,12 @@ impl RdpManager {
                 record_with(&self.audit, &s.ctx.user_context(), &s.name(), "rdp_exec_result", json!({"job": id, "exit_code": exit_code, "output_bytes": bytes, "by": "user", "user": by}));
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            if lost.is_some_and(|(since, gone)| gone && since.elapsed() >= LATE_END) {
+                s.share.erase(id);
+                record_with(&self.audit, &s.ctx.user_context(), &s.name(), "rdp_exec_abandoned", json!({"job": id, "ran": true, "by": "user", "user": by}));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(if lost.is_some() { 1000 } else { 300 })).await;
         }
     }
 

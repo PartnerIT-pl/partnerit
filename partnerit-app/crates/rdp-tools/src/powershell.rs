@@ -38,12 +38,14 @@
 //! so it can put its own public key in the place of the worker's and read the password (the worker then fails to decrypt
 //! the value, unless the program passes it on, and the person is told), and it can read the worker's memory. An administrator of
 //! the server can do the same. A SecureString is no protection from the account that owns it either. Nor against the
-//! person's own commands: a password copied out of the SecureString (`GetNetworkCredential().Password`) stays where the
-//! command put it.
+//! person's own commands: a password that a command wrote to a file or to another program stays there.
 //!
-//! Before an agent's job runs, [`PowerShell::forget_passwords`] disposes the SecureStrings (every copy of the reference
-//! dies with the object) and removes the variables. When the worker does not confirm it, the caller starts a new worker:
-//! the jobs of the new generation cannot reach the old process.
+//! Before an agent's job runs, the passwords go. Once the person ran a command while one was set, only a new worker is
+//! without it: a used PSCredential keeps a copy of its own (`GetNetworkCredential` stores it in the object), and any
+//! variable, splatted table or default parameter may refer to such an object. The jobs of the new generation cannot reach the
+//! old process. When no command ran, nothing but the variables refers to the SecureStrings:
+//! [`PowerShell::forget_passwords`] disposes them and removes the variables, and the PowerShell stays. When the worker does
+//! not confirm that, it is replaced as well.
 
 use crate::worker::{self, Beat, Share};
 use partnerit_desktop_tools::shield::cut_redacted;
@@ -164,6 +166,8 @@ pub struct Entry {
     pub output_cut_from: Option<u64>,
     side: Side,
     listed: bool,
+    /// With [`EntryState::Unknown`]: its PowerShell had ended or stopped answering, not only been replaced.
+    gone: bool,
 }
 
 impl Entry {
@@ -275,6 +279,8 @@ struct Inner {
     changed: u64,
     /// The variables in which this generation's worker may have a password.
     passwords: BTreeSet<String>,
+    /// The person ran a command while one of them was set: what refers to it now is not known.
+    passwords_used: bool,
     /// The person ran something (or started the worker) since an agent's last command.
     person_used: bool,
 }
@@ -377,11 +383,15 @@ impl PowerShell {
     /// not matter any more.
     pub(crate) fn begin_start(&self, script_name: &str, script: &[u8]) -> std::io::Result<String> {
         let mut g = self.lock();
+        let gone = g.generation.as_deref().is_some_and(|old| matches!(self.share.beat(old), Beat::Exit | Beat::Stale));
         let gen = self.share.prepare_start(script_name, script)?;
         g.generation = Some(gen.clone());
         (g.starting, g.stopped, g.seen) = (true, false, None);
         g.passwords.clear();
-        self.orphans(&mut g);
+        g.passwords_used = false;
+        // First what the old worker took and nobody has looked at yet: it would pass for a job of the new one.
+        self.claims(&mut g);
+        self.orphans(&mut g, gone);
         Ok(gen)
     }
 
@@ -401,12 +411,24 @@ impl PowerShell {
         Ok(r)
     }
 
-    /// Running commands whose PowerShell is gone: nobody knows how they ended.
-    fn orphans(&self, g: &mut Inner) {
-        let ids: Vec<String> = g.entries.iter().filter(|e| e.state == EntryState::Running).map(|e| e.job.clone()).collect();
-        for id in ids {
-            self.change(g, &id, |e| (e.state, e.ended_ms) = (EntryState::Unknown, Some(now_ms())));
+    /// Running commands whose PowerShell ended (`gone`) or was replaced: nobody knows how they ended. The text of the
+    /// person's goes from the drive at once, because the next worker may run agents' commands; PowerShell read the script
+    /// when it took the job, so one that still runs does not need the file.
+    fn orphans(&self, g: &mut Inner, gone: bool) {
+        let ids: Vec<(String, Side)> = g.entries.iter().filter(|e| e.state == EntryState::Running).map(|e| (e.job.clone(), e.side)).collect();
+        for (id, side) in ids {
+            self.change(g, &id, |e| (e.state, e.ended_ms, e.gone) = (EntryState::Unknown, Some(now_ms()), gone));
+            if side == Side::Person {
+                self.share.finish(&id);
+            }
         }
+    }
+
+    /// Whether the PowerShell of a job that ran ended or was replaced, and then whether it is gone (`Some(true)`) or may
+    /// still finish the job. Reads the heartbeat, so it is noticed also when no window asks for the state.
+    pub(crate) fn lost(&self, id: &str) -> Option<bool> {
+        self.status();
+        self.lock().entries.iter().find(|e| e.job == id && e.state == EntryState::Unknown).map(|e| e.gone)
     }
 
     /// Jobs the worker has taken since the last look.
@@ -464,8 +486,9 @@ impl PowerShell {
                 },
             },
         };
-        if state == State::Ended && last != Some(State::Ended) {
-            self.orphans(g);
+        if state == State::Ended {
+            self.claims(g);
+            self.orphans(g, true);
         }
         g.busy = busy.map(|id| {
             let entry = g.entries.iter().find(|e| e.job == id);
@@ -504,6 +527,7 @@ impl PowerShell {
             .map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The job could not be written to the share: {e}. Nothing was sent.")))?;
         if job.listed && job.side == Side::Person {
             g.person_used = true;
+            g.passwords_used |= job.kind == Kind::Command && !g.passwords.is_empty();
         }
         g.number += u64::from(job.listed);
         let (command, command_cut) = cut_redacted(job.shown.to_string(), MAX_ENTRY_COMMAND);
@@ -526,6 +550,7 @@ impl PowerShell {
             output_cut_from: None,
             side: job.side,
             listed: job.listed,
+            gone: false,
         };
         g.entries.push_back(entry);
         self.change(g, job.id, |_| ());
@@ -783,8 +808,13 @@ impl PowerShell {
         !self.lock().passwords.is_empty()
     }
 
+    /// Whether only a new worker is without the person's passwords (see the module).
+    pub(crate) fn passwords_used(&self) -> bool {
+        self.lock().passwords_used
+    }
+
     /// Takes the person's passwords out of the worker. `Ok(true)`: none is left, and the worker said so. `Ok(false)`: not
-    /// confirmed; only a new worker is without them.
+    /// confirmed, or a command may have made copies; only a new worker is without them.
     pub(crate) async fn forget_passwords(&self, allowed: Check<'_>) -> Result<bool, Fail> {
         let (names, generation) = {
             let g = self.lock();
@@ -809,7 +839,7 @@ impl PowerShell {
             return Ok(g.passwords.is_empty());
         }
         let clean = printed.lines().any(|l| l.trim() == format!("PARTNERIT-CLEAN {nonce} 0"));
-        if clean {
+        if clean && !g.passwords_used {
             g.passwords.retain(|n| !names.contains(n));
         }
         Ok(clean && g.passwords.is_empty())

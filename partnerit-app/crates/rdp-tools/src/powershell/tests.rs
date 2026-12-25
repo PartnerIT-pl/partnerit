@@ -215,6 +215,33 @@ fn a_waiting_job_does_not_outlive_its_sides_turn() {
     assert!(!p.not_run("x1765000005"));
 }
 
+#[test]
+fn a_new_start_loses_what_the_old_worker_took_and_keeps_none_of_the_persons_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = on(dir.path());
+    let (a, b, c) = ("x1765000001", "x1765000002", "x1765000003");
+    let old = p.begin_start("agent.ps1", b"x").unwrap();
+    beat(&p, &format!("{} {old} 77 idle\n", epoch()));
+    for (id, by) in [(a, agent()), (b, person()), (c, person())] {
+        p.submit(job(id, by, "text-of-a-command"), "c", "text-of-a-command", OK).unwrap();
+    }
+    // Taken, and nobody looked before the new start.
+    for id in [a, b] {
+        std::fs::rename(p.share.waiting_file(id, &old), p.share.claimed_file(id)).unwrap();
+    }
+    let gen = p.begin_start("agent.ps1", b"x").unwrap();
+    assert_eq!((p.lost(a), p.lost(b), p.lost(c)), (Some(false), Some(false), None), "replaced, so it may still finish them");
+    assert!(p.share.claimed_file(a).exists() && !p.share.claimed_file(b).exists());
+
+    // The window is closed: noticed by the one who waits, without a window that asks for the state.
+    beat(&p, &format!("{} {gen} 78 busy:{c}\n", epoch()));
+    std::fs::rename(p.share.waiting_file(c, &gen), p.share.claimed_file(c)).unwrap();
+    assert_eq!(p.lost(c), None);
+    beat(&p, &format!("0000000000 {gen} 78 exit\n"));
+    assert_eq!(p.lost(c), Some(true));
+    assert_eq!(files_with(dir.path(), "text-of-a-command"), [format!("{a}.ps1")], "only the agent's own");
+}
+
 /// A worker played by the test: answers the application's own scripts as PowerShell does, with a real key.
 struct FakeWorker {
     stop: Arc<AtomicBool>,
@@ -311,6 +338,15 @@ async fn a_password_is_never_in_a_file_and_never_meets_an_agents_command() {
     assert!(!p.forget_passwords(OK).await.unwrap() && p.has_passwords());
     p.begin_start("agent.ps1", b"x").unwrap();
     assert!(!p.has_passwords());
+
+    // Once the person ran a command while a password was set, the worker's word is not enough either.
+    w.confirms.store(true, Ordering::SeqCst);
+    p.set_password("user-test", "db", None, &secret, OK).await.unwrap_or_else(|f| panic!("{}", f.message));
+    assert!(!p.passwords_used());
+    p.submit(job("x1765000009", person(), "$c = [pscredential]::new('u', $db)"), PERSON_OWNER, "x", OK).unwrap();
+    assert!(p.passwords_used() && !p.forget_passwords(OK).await.unwrap() && p.has_passwords());
+    p.begin_start("agent.ps1", b"x").unwrap();
+    assert!(!p.has_passwords() && !p.passwords_used());
 
     // A call that is dropped half way (the window's link is lost) leaves nothing on the drive.
     drop(w);
@@ -418,23 +454,39 @@ async fn the_real_worker_script_keeps_the_protocol_and_the_passwords() {
     assert_eq!(run(&p, agent(), "$share = 'mine'; $x = 1; 'one'").await.trim(), "one");
     assert_eq!(run(&p, agent(), "\"$share $x\"").await.trim(), "mine 1", "one scope");
 
+    // It stays in the worker's scope, where the application's own scripts run too.
+    run(&p, agent(), "Set-StrictMode -Version Latest").await;
     let secret = Secret::new(FAKE_PASSWORD.to_string());
     let looking = Looking::start(dir.path(), FAKE_PASSWORD);
+    let vars = "\"$(foreach ($n in 'db','cred','copy','made') { [bool](Get-Variable $n -ErrorAction SilentlyContinue) })\"";
+    // No command ran with them: the worker takes them out and stays.
+    p.set_password("user-test", "db", None, &secret, OK).await.unwrap_or_else(|f| panic!("{}", f.message));
+    p.set_password("user-test", "cred", Some("CORP\\svc"), &secret, OK).await.unwrap_or_else(|f| panic!("{}", f.message));
+    assert_eq!(p.submit(job("x1765000001", agent(), vars), "c", vars, OK).unwrap_err().kind, "person_password");
+    assert!(p.forget_passwords(OK).await.unwrap(), "the worker confirms the removal");
+    assert_eq!(run(&p, agent(), vars).await.trim(), "False False False False");
+    // The key pair was for one password: the same encrypted value sent again is worth nothing.
+    assert_eq!(run(&p, agent(), "\"$($__aiRsa -eq $null)\"").await.trim(), "True");
+
     p.set_password("user-test", "db", None, &secret, OK).await.unwrap_or_else(|f| panic!("{}", f.message));
     p.set_password("user-test", "cred", Some("CORP\\svc o'x"), &secret, OK).await.unwrap_or_else(|f| panic!("{}", f.message));
     assert_eq!(run(&p, person(), "\"$($db.GetType().Name) $($db.Length) $($cred.GetType().Name) $($cred.UserName)\"").await.trim(), format!("SecureString {} PSCredential CORP\\svc o'x", FAKE_PASSWORD.chars().count()));
     // The value arrived whole: compared inside, so that it is not printed.
     let codes: Vec<String> = FAKE_PASSWORD.encode_utf16().map(|c| c.to_string()).collect();
-    let check = format!("$copy = $cred; $alias = $db; $cred.GetNetworkCredential().Password -ceq (-join ([char[]]@({})))", codes.join(","));
+    let check = format!("$copy = @{{Credential = $cred}}; $made = [pscredential]::new('u', $db); [void]$made.GetNetworkCredential(); $cred.GetNetworkCredential().Password -ceq (-join ([char[]]@({})))", codes.join(","));
     assert_eq!(run(&p, person(), &check).await.trim(), "True");
     assert_eq!(looking.end(), Vec::<String>::new());
 
-    let look = "$r = foreach ($n in 'db','cred') { [bool](Get-Variable $n -ErrorAction SilentlyContinue) }; $dead = foreach ($s in $alias, $copy.Password) { try { [void]$s.Copy(); 'readable' } catch { 'disposed' } }; \"$r $dead\"";
-    assert_eq!(p.submit(job("x1765000001", agent(), look), "c", look, OK).unwrap_err().kind, "person_password");
-    assert!(p.forget_passwords(OK).await.unwrap(), "the worker confirms the removal");
-    assert_eq!(run(&p, agent(), look).await.trim(), "False False disposed disposed", "neither the variables nor what still refers to them");
-    // The key pair was for one password: the same encrypted value sent again is worth nothing.
-    assert_eq!(run(&p, agent(), "\"$($__aiRsa -eq $null)\"").await.trim(), "True");
+    // Such objects keep a copy that the removal does not reach, so it is not taken for one: a new worker is without them.
+    assert!(!p.forget_passwords(OK).await.unwrap() && p.has_passwords());
+    let kept = "\"$($copy.Credential.GetNetworkCredential().Password.Length) $($made.GetNetworkCredential().Password.Length)\"";
+    let n = FAKE_PASSWORD.chars().count();
+    assert_eq!(run(&p, person(), kept).await.trim(), format!("{n} {n}"), "why the worker's word is not enough");
+    let next = p.begin_start("agent.ps1", worker::AGENT_PS1.as_bytes()).unwrap();
+    c.worker();
+    until("the worker without passwords", 40, || state(&p).0 == State::Idle).await;
+    p.start_ended(&next);
+    assert_eq!(run(&p, agent(), &format!("$x = 1; {vars}")).await.trim(), "False False False False");
 
     // A hanging command, then a new worker: the old one gives the heartbeat up at once and never takes a new job.
     let hang = worker::new_job_id();
