@@ -146,7 +146,8 @@ fn a_core_with_a_stored_http_server_works_on_without_the_server() {
         let (_, window, _questions) = link(&socket, &key).await.unwrap();
         let status = call(&window, "auth.status", json!({})).await;
         assert_eq!((&status["state"], &status["refusal"], &status["renewal_failed"]), (&json!("valid"), &Value::Null, &json!("server_url_insecure")), "{status}");
-        call(&window, "terminal_open", json!({"request": {"argv": ["cat"], "cols": 80, "rows": 24}})).await;
+        let argv = if cfg!(windows) { json!(["cmd.exe", "/d"]) } else { json!(["cat"]) };
+        call(&window, "terminal_open", json!({"request": {"argv": argv, "cols": 80, "rows": 24}})).await;
         assert_eq!(core.program().services().server_url(), None, "no synchronisation and no registry requests");
         assert_eq!(relay_code(&window, json!({"target": "server"})).await, "relay_refused");
         for command in ["auth.begin", "auth.challenge"] {

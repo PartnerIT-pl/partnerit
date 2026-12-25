@@ -1,7 +1,7 @@
 // Unit check of the caps on unfinished device registrations (server/lib/devices.ts): one client address cannot fill the global
 // cap and so lock out every other address. Every run happens in a transaction that is rolled back. Run as
 // `npx tsx tests/pending-devices-unit.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
-import { eq, like } from 'drizzle-orm'
+import { eq, isNull, like } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { addressKey, canRegisterAnotherDevice } from '../server/lib/devices'
 import { MAX_PENDING_DEVICES, MAX_PENDING_DEVICES_PER_ADDRESS } from '../server/lib/constants'
@@ -31,6 +31,8 @@ check(!A.includes('203'), 'the key does not contain the address')
 class Rollback extends Error {}
 try {
   await db.transaction(async (tx) => {
+    // The counts below are of an empty table: what other cases of the whole run left unfinished stands aside until the rollback.
+    await tx.delete(device).where(isNull(device.userId))
     const fill = async (from: string | null, n: number, tag: string) => {
       await tx.insert(device).values(Array.from({ length: n }, (_, i) => ({ clientId: `pdu_${tag}_${i}`, name: 'fake', registeredFrom: from })))
     }
