@@ -41,7 +41,7 @@
 #   interactive (free) the same guards in grok's own screen: a tool of the application, then ssh -V
 #
 # Antigravity CLI (PARTNERIT_E2E_CLIS="antigravity"; not in the default list) runs eight cases, all free and without an account, the same way
-# (tests/antigravity, agy 1.6.3 with its checksum; a fake key, the stand-in model reached through GOOGLE_GEMINI_BASE_URL):
+# (tests/antigravity, agy 1.6.4 with its checksum; a fake key, the stand-in model reached through GOOGLE_GEMINI_BASE_URL):
 #   main         partnerit_status, ssh -V in four forms, a command held for approval that runs only after it, a fake token in the output of the
 #                shell and of the file reader, which the model must not receive, and the launch directory gone
 #   stopped      the application stops after the prompt: a harmless shell call is denied, nothing runs

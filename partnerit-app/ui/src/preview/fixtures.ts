@@ -1190,7 +1190,7 @@ export const NEW_CLI_WARNINGS: Record<string, string[]> = {
     'this Grok Build is another build than the one PartnerIT was tested with (`grok --version` does not say "[unified]"); its monitor tool is turned off',
   ],
   antigravity: [
-    'this is Antigravity CLI 1.6.4, and PartnerIT was tested with 1.6.3; a version may treat a guard hook that fails in another way, so watch what the agent does',
+    'this is Antigravity CLI 1.7.0, and PartnerIT was tested with 1.6.3, 1.6.4; a version may treat a guard hook that fails in another way, so watch what the agent does',
     'your allow rules for shell commands do not apply in this launch, so Antigravity CLI asks about commands that it did not ask about before',
     'the project brings files for Antigravity CLI (/home/fake-user/projects/demo-infra/.agents/agents/deploy.md, /home/fake-user/projects/demo-infra/.agents/hooks.json), so it asks whether you trust the folder; its answer "Yes" also turns on what the project brings',
     "an agent that you choose in Antigravity CLI from one of these files runs without the application's guard hooks (/home/fake-user/projects/demo-infra/.agents/agents/deploy.md)",

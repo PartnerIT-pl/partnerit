@@ -233,7 +233,7 @@ let antigravity = 0
   const FILES = ['/home/fake-user/projects/demo, two (old)/hooks.json', '/home/fake-user/.gemini/config/hooks.json']
   const tested = /pub const TESTED_VERSIONS: &\[\(u32, u32, u32\)\] = &\[(.*)\];/.exec(source)?.[1]
   const versions = [...(tested ?? '').matchAll(/\((\d+), (\d+), (\d+)\)/g)].map((m) => m.slice(1).join('.'))
-  if (versions.join(', ') !== ANTIGRAVITY_KNOWN) fail(`antigravity.rs was tested with ${versions.join(', ')}, the page names ${ANTIGRAVITY_KNOWN}`)
+  if (versions[0] !== ANTIGRAVITY_KNOWN) fail(`antigravity.rs needs ${versions[0]} or newer, the page names ${ANTIGRAVITY_KNOWN}`)
 
   // The two answers about the version are reasons of the check, the others refusals. `{whose}` stands for one of two places.
   const said = literals(source, REFUSAL)

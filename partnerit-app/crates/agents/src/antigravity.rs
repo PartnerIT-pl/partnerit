@@ -39,7 +39,7 @@ use std::time::Duration;
 
 /// The versions whose hooks were checked with every wrong answer (the case `antigravity-failclosed` of `tests/e2e-agents.sh`), oldest first. An
 /// older one than the first is refused; any other starts with a warning, because agy changed the meaning of its hooks in patch releases.
-pub const TESTED_VERSIONS: &[(u32, u32, u32)] = &[(1, 6, 3)];
+pub const TESTED_VERSIONS: &[(u32, u32, u32)] = &[(1, 6, 3), (1, 6, 4)];
 
 /// Name of the added directory inside a launch directory.
 pub const ADDED_DIR: &str = "agy";

@@ -287,9 +287,10 @@ each start whether it will run the guard hooks, and refuses the start when it wo
 Your login, your model settings and grok's variables for a company gateway or an identity provider (such as
 `GROK_MODELS_BASE_URL`) reach the agent; a key in a variable of your own naming (`env_key` of a model) does not. Logins to MCP
 servers stay in your own Grok home, so such a server asks for a login again and keeps it for that launch only. The older `cursor-agent` is not
-supported; where only that one is installed, "Start agent" says so with the command that replaces it, `cursor-agent update --channel grok`.
+supported; where only that one is installed, "Start agent" says so with the command that replaces it, `cursor-agent update --channel grok`; then log in once with `grok login`: grok
+keeps a login of its own.
 Antigravity CLI (`agy`, Google's) is the seventh. It works on Linux with `agy` 1.6.3 or newer: an older one is refused, a newer one
-starts with a warning that names the tested version. Before each start PartnerIT asks agy itself which hooks and rules it will use (`/hooks`,
+starts with a warning that names the tested versions. Before each start PartnerIT asks agy itself which hooks and rules it will use (`/hooks`,
 `/permissions`), and refuses the start when the guard hooks or the plugin that checks prompts would not run. The launch adds a read-only
 folder with PartnerIT's hooks, MCP server and instructions as one more place for agy to read; PartnerIT writes nothing to `~/.gemini`, and
 your own hooks, rules and settings stay in use. Each hook runs in a shell wrapper that lets only a whole answer of PartnerIT through and
@@ -1527,7 +1528,7 @@ are not in the default list of CLIs (`claude copilot`); their cases run with, fo
 `PARTNERIT_E2E_CLIS="codex opencode pi" PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (Codex with its
 default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`). `PARTNERIT_E2E_CLIS=grok` needs no
 account and no installed CLI: Grok Build runs in a container without a network, with a stand-in model that plays the tool calls;
-`PARTNERIT_E2E_CLIS=antigravity` does the same for Antigravity CLI (`agy` 1.6.3 in the image of `partnerit-app/tests/antigravity`, a fake key, eight cases:
+`PARTNERIT_E2E_CLIS=antigravity` does the same for Antigravity CLI (`agy` 1.6.4 in the image of `partnerit-app/tests/antigravity`, a fake key, eight cases:
 `main`, `stopped`, `interactive`, `escape`, `prompt`, `foreign`, `noprompt` and `failclosed`). Copilot CLI runs on its default model;
 `PARTNERIT_E2E_COPILOT_MODEL=<provider>/<model id>` runs its cases on another one, for example a BYOK model of your own.
 In `e2e-agents.sh`, `PARTNERIT_E2E_ONLY` names cases as `<cli>-<case>` (`claude-main`, `codex-stopped`, `copilot-web`,

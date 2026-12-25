@@ -214,7 +214,7 @@ export function warningParts(t: T, text: string): CodePart[] {
 /** The grok the checks of the application were made with, where the refusal does not name it (`MIN_VERSION`, grok.rs). */
 export const GROK_KNOWN = '2.0.25'
 
-/** The version of Antigravity CLI that the application was tested with, where the refusal does not name it (`TESTED_VERSIONS`, antigravity.rs). */
+/** The oldest version of Antigravity CLI that starts, where the refusal does not name it (the first of `TESTED_VERSIONS`, antigravity.rs). */
 export const ANTIGRAVITY_KNOWN = '1.6.3'
 
 /** A place the backend names is a file's path, or words of its own ("its managed settings", "another configuration"). */

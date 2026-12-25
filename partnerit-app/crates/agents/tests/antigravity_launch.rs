@@ -595,7 +595,8 @@ fn the_system_and_google_cloud_credentials_are_refused() {
 fn the_version_of_agy_is_checked() {
     assert_eq!(check_version("1.6.3\n"), Ok(None));
     assert_eq!(check_version("agy v1.6.3"), Ok(None));
-    for newer in ["1.6.4", "1.7.0", "2.0.0", "1.6.3-rc1"] {
+    assert_eq!(check_version("1.6.4\n"), Ok(None));
+    for newer in ["1.6.5", "1.7.0", "2.0.0", "1.6.3-rc1"] {
         assert_eq!(check_version(newer), Ok(Some(newer.into())));
     }
     for older in ["1.6.2", "1.5.30", "0.9.9"] {
@@ -606,8 +607,8 @@ fn the_version_of_agy_is_checked() {
     let fx = Fx::new();
     fx.put("version", "1.6.2");
     assert!(fx.refused().iter().all(|e| e.contains("this is Antigravity CLI 1.6.2, and PartnerIT needs 1.6.3 or newer")));
-    fx.put("version", "1.6.4");
-    assert!(warns(&fx.interactive().unwrap(), &["1.6.4", "tested with 1.6.3"]));
+    fx.put("version", "1.6.5");
+    assert!(warns(&fx.interactive().unwrap(), &["1.6.5", "tested with 1.6.3, 1.6.4"]));
 }
 
 /// The launch starts only when agy lists its hooks as they were written.
