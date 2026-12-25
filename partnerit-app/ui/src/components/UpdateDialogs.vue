@@ -14,7 +14,7 @@
 //     current one marked, the file with the bytes so far and the size, and a "Hide" that leaves the update running (the
 //     status bar shows it, and opens this again). A failure says what happened and what to do in words by its code,
 //     offers the terminal command the window names instead, keeps the window's English detail folded, and offers Try
-//     again where trying again can help. An update the window cannot carry out says why and leads to the release page.
+//     again where trying again can help, or "Check for updates" where the newest version is not known. An update the window cannot carry out says why and leads to the release page.
 //   - The restart into a version that is installed already (job-ks9z): an upgrade from outside the window. It says that the
 //     window runs the older version, that the window comes back without its tabs, and what the upgrade itself does to the
 //     core on this computer. The keyboard starts at Cancel; Restart the window is the primary button. Then the wait
@@ -34,7 +34,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreAddress, coreLabel, cores } from '../cores'
 import { ui } from '../panels'
-import { answerConfirm, closeDialog, dialogDismissed, openReleasePage, restartWindow, retry, updates, updateTexts, type RunDialog } from '../update-state'
+import { answerConfirm, checkFromDialog, closeDialog, dialogDismissed, openReleasePage, restartWindow, retry, updates, updateTexts, type RunDialog } from '../update-state'
 import type { Mismatch } from '../updates'
 import ApproveButton from './ui/ApproveButton.vue'
 import CopyCommand from './ui/CopyCommand.vue'
@@ -51,6 +51,12 @@ onMounted(() => {
   updateTexts.tabTitle = (core) => (core && core !== 'local' ? t('updates.tab.title', { host: hostOf(core) }) : t('updates.tab.titleLocal'))
   updateTexts.tabText = (core) => t(core === null ? 'updates.tab.textWindow' : 'updates.tab.text')
   updateTexts.restartReady = (version) => t('updates.restart.ready', { version })
+  updateTexts.checked = (s) => {
+    const words = { version: s.window.version, latest: s.latest ?? '' }
+    if (s.check !== 'done') return t('updates.check.failed')
+    const found = { outdated: 'available', newer: 'newer' } as Record<string, string>
+    return t(`updates.check.${found[s.window.freshness] ?? 'current'}`, words)
+  }
   updateTexts.restartingTitle = t('updates.toast.restartingTitle')
   updateTexts.restartingText = t('updates.toast.restartingText')
   updateTexts.failedTitle = (target) => t(target === 'window' ? 'updates.toast.failedWindow' : 'updates.toast.failedCore')
@@ -169,6 +175,8 @@ const failureText = computed(() => {
   if (run.value?.restart && te(`updates.restart.failure.${f.code}`)) return t(`updates.restart.failure.${f.code}`)
   return te(`updates.failure.${f.code}`) ? t(`updates.failure.${f.code}`) : t('updates.failure.other', { code: f.code })
 })
+/** The failure is that the newest version is not known: the check is the way on. */
+const checkHelps = computed(() => failure.value?.code === 'update_check_unknown')
 const canRetry = computed(() => Boolean(failure.value && RETRY.includes(failure.value.code)))
 /** A failure the release page answers (no file for this computer, an installation the window cannot update). */
 const releaseHelps = computed(() => ['update_no_asset', 'update_unavailable', 'appimage_not_writable', 'update_check_unknown', 'update_signature_missing'].includes(failure.value?.code ?? ''))
@@ -331,10 +339,12 @@ function openCores(): void {
         <template v-else-if="run.step === 'failed'">
           <button type="button" class="btn" data-testid="update-close" @click="cancel">{{ t('updates.run.close') }}</button>
           <button v-if="releaseHelps" type="button" class="btn" data-testid="update-release-page" @click="openReleasePage"><Icon name="globe" />{{ t('updates.releasePage') }}</button>
+          <button v-if="checkHelps" type="button" class="btn btn-primary" data-testid="update-check-first" @click="checkFromDialog"><Icon name="refresh" />{{ t('updates.check.button') }}</button>
           <button v-if="canRetry" type="button" class="btn btn-primary" data-testid="update-retry" @click="retry"><Icon name="refresh" />{{ t('updates.run.retry') }}</button>
         </template>
         <template v-else-if="run.step === 'blocked'">
           <button type="button" class="btn" autofocus data-testid="update-close" @click="cancel">{{ t('updates.run.close') }}</button>
+          <button v-if="run.blocked === 'no_release_file'" type="button" class="btn" data-testid="update-check-first" @click="checkFromDialog"><Icon name="refresh" />{{ t('updates.check.again') }}</button>
           <button type="button" class="btn btn-primary" data-testid="update-release-page" @click="openReleasePage"><Icon name="globe" />{{ t('updates.releasePage') }}</button>
         </template>
         <template v-else>

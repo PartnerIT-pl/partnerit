@@ -77,7 +77,7 @@ onMounted(async () => {
     // ssh's questions for a link over SSH come while the window starts: they are listened to first.
     await initSshLink()
     await initAppState()
-    // The window's version against the newest release (one check per start, update-state.ts); never stops the window.
+    // The window's version against the newest release (asked for only by a press, update-state.ts); never stops the window.
     void initUpdates().catch(() => {})
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})

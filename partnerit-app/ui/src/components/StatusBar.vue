@@ -18,8 +18,9 @@
 // The menu opens over the bar; the menu itself and its keyboard are MenuButton.vue's.
 //
 // Versions (job-q59c; the state is update-state.ts', the dialogs UpdateDialogs.vue's). The window's version stands at the
-// start of the bar, which is otherwise empty: quiet text while it is the newest release, the state in words while the
-// one check of this start runs, when it could not be made, or when this build is newer than the release; a button in
+// start of the bar, which is otherwise empty: quiet text, with what the last check found in words. Beside it "Check for
+// updates" (UpdateCheckButton.vue): the window asks GitHub only when the person presses it (job-3kbw), and it can be
+// pressed again. It gives way to what there is to do instead: a button in
 // the accent colour, "Update to <version>", when a newer release exists, or "Restart to use <version>" when another version
 // is installed already than the one that runs (job-ks9z; an upgrade from outside the window, first: an update needs it); and, while an update runs, a button with its
 // progress that opens it again. In a compact window the words give way first and the button keeps its arrow and the new
@@ -41,8 +42,10 @@ import { accountCore, accountName, accountRoles } from '../account-text'
 import { app } from '../state'
 import Icon, { type IconName } from './ui/Icon.vue'
 import MenuButton from './ui/MenuButton.vue'
-import { coreActionable, coreState, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, running, updates, windowState } from '../update-state'
-import type { Badge } from '../updates'
+import UpdateCheckButton from './UpdateCheckButton.vue'
+import { focusHeir } from '../focus-heir'
+import { checkForUpdates, coreState, offerOf, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, running, updates, windowState } from '../update-state'
+import { checkOffered, type Badge } from '../updates'
 
 const { t, te } = useI18n()
 const state = computed(() => app.state!)
@@ -149,11 +152,13 @@ const winShort = computed(() => {
   if (winButton.value === 'restart') return t('updates.bar.restartShort')
   return winButton.value === 'running' && percent.value !== null ? `${percent.value} %` : latest.value
 })
-const WIN_ICON: Record<Badge, IconName> = { checking: 'refresh', current: 'check', outdated: 'arrowUp', newer: 'info', unknown: 'circle', mismatch: 'alert' }
-/** The state in words; for the newest version it is read out but not shown (the quiet case). */
+const WIN_ICON: Record<Badge, IconName> = { checking: 'circle', current: 'check', outdated: 'arrowUp', newer: 'info', unknown: 'circle', mismatch: 'alert', behind: 'arrowUp' }
+const winIcon = computed<IconName>(() => (updates.status?.check === 'failed' ? 'cloudOff' : WIN_ICON[win.value ?? 'unknown']))
+/** What the last check found, in words; nothing before the first one and while the window asks (the button says that). */
 const winWords = computed(() => {
   const s = updates.status
   if (!s || !win.value) return ''
+  if (s.check === 'not_asked' || s.check === 'checking') return ''
   if (win.value === 'unknown') return t(s.check === 'off' ? 'updates.bar.off' : 'updates.bar.unknown')
   return t(`updates.bar.${win.value}`, { latest: latest.value })
 })
@@ -164,17 +169,21 @@ const winTip = computed(() => {
   if (winButton.value === 'restart') return t('updates.bar.restartTip', { version: installed.value, running: winVersion.value })
   if (busy.value) return t('updates.bar.runningTip', { to: latest.value })
   if (win.value === 'outdated') return t('updates.bar.outdatedTip', { version: winVersion.value, latest: latest.value })
-  if (win.value === 'unknown') return t(s.check === 'off' ? 'updates.bar.offTip' : 'updates.bar.unknownTip')
-  if (win.value === 'checking') return t('updates.bar.checkingTip')
-  return ''
+  if (s.check === 'off') return t('updates.bar.offTip')
+  if (s.check === 'failed') return `${t('updates.check.failed')} ${t('updates.bar.unknownTip')}`
+  if (win.value === 'newer') return t('updates.check.newer', { version: winVersion.value, latest: latest.value })
+  return winWords.value
 })
+/** "Check for updates" and "Update to …" replace each other: the keyboard goes with them. */
+const start = ref<HTMLElement | null>(null)
+focusHeir(start, () => [winButton.value, win.value], 'button.update-indicator, .update-check')
 /** The share downloaded, while the window downloads and knows the size. */
 const percent = computed(() => {
   const p = updates.progress
   return p?.phase === 'downloading' && p.total && typeof p.bytes === 'number' ? Math.min(100, Math.round((p.bytes / p.total) * 100)) : null
 })
 
-// The selected core: its status is asked when it changes, when its link changes and when the check answers.
+// The selected core: its status is asked when it changes, when its link changes and when a check answers.
 watch(
   () => [core.value?.id, state.value.core?.state, updates.status?.check, updates.status?.latest] as const,
   ([id]) => {
@@ -184,8 +193,8 @@ watch(
 )
 const corePart = computed(() => (core.value ? updates.cores[core.value.id] : undefined))
 const coreVersionState = computed(() => coreState(core.value?.id))
-const coreNeeds = computed(() => coreActionable(core.value?.id))
-/** The linked core's own version, as its welcome said it: first, and known before (and without) the update check. */
+const coreNeeds = computed(() => offerOf(core.value?.id))
+/** The linked core's own version, as its welcome said it: first, and known before (and without) a check for updates. */
 const linkVersion = computed(() => (state.value.core?.state === 'linked' ? state.value.core.version : undefined))
 const coreVersionTip = computed(() => {
   const part = corePart.value
@@ -197,17 +206,21 @@ const coreVersionTip = computed(() => {
   if (st === 'outdated' && part?.method === 'with_window') return t('updates.core.withWindow', n)
   // A core newer than the window's protocol: the window's update is the fix (job-q38c).
   if (st === 'mismatch' && part?.update === 'window') return t('updates.core.mismatchWindow', n)
+  if (st === 'behind' && coreNeeds.value !== 'update') return t(coreNeeds.value ? 'updates.core.behindCheck' : 'updates.core.unknown', n)
   return t(`updates.core.${st}`, n)
 })
 const coreUpdateLabel = computed(() => {
   const part = corePart.value
+  // The core needs an update that waits for the newest release: asked for here, by the same press as in the bar.
+  if (coreNeeds.value === 'check') return t('updates.check.button')
   if (part?.method === 'manual') return t('updates.core.releasePage')
   return t('updates.core.update', { target: part?.target ?? latest.value })
 })
 
 function updateCore(): void {
   menu.value?.close()
-  if (corePart.value) openCoreUpdate(corePart.value)
+  if (coreNeeds.value === 'check') void checkForUpdates()
+  else if (corePart.value) openCoreUpdate(corePart.value)
 }
 
 // What's new: the release notes of the window's version, from GitHub. Quiet, as the version beside it; in a compact
@@ -229,7 +242,7 @@ function openCores(): void {
 
 <template>
   <footer class="statusbar" data-region="status">
-    <div class="statusbar-start">
+    <div ref="start" class="statusbar-start">
       <!-- What is wrong with the login: a line cut to the room of the bar, or two words in a small window; the button opens
            the whole message, with what to do about it. -->
       <template v-if="status">
@@ -260,12 +273,13 @@ function openCores(): void {
         <span class="update-short" aria-hidden="true">{{ winShort }}</span>
       </button>
       <p v-else-if="win" v-tip="winTip" class="status-text update-indicator" data-testid="update-window" :data-state="win" :data-version="winVersion" :data-latest="latest || undefined">
-        <Icon :name="WIN_ICON[win]" />
+        <Icon :name="winIcon" />
         <span class="update-text">
           <span class="update-name">{{ `${t('updates.bar.name')} ` }}</span><span data-testid="update-window-version">{{ winVersion }}</span>
-          <span :class="win === 'current' ? 'visually-hidden' : 'update-words'" data-testid="update-window-words"> · {{ winWords }}</span>
+          <span v-if="winWords" class="update-words" data-testid="update-window-words"> · {{ winWords }}</span>
         </span>
       </p>
+      <UpdateCheckButton v-if="checkOffered(updates.status) && !winButton" class="status-item" />
       <!-- The notes of this version's release (WhatsNewDialog.vue). -->
       <button
         v-tip="whatsNewTip"
@@ -340,12 +354,13 @@ function openCores(): void {
           class="menu-item"
           data-menu-item
           role="menuitem"
-          :aria-haspopup="corePart?.method === 'manual' ? undefined : 'dialog'"
+          :aria-haspopup="coreNeeds === 'check' || corePart?.method === 'manual' ? undefined : 'dialog'"
           data-testid="core-menu-update"
+          :data-offer="coreNeeds"
           :data-method="corePart?.method"
           @click="updateCore"
         >
-          <Icon :name="corePart?.method === 'manual' ? 'globe' : 'arrowUp'" />
+          <Icon :name="coreNeeds === 'check' ? 'refresh' : corePart?.method === 'manual' ? 'globe' : 'arrowUp'" />
           <span>{{ coreUpdateLabel }}</span>
         </button>
         <button

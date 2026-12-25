@@ -5374,12 +5374,10 @@
   "updates": {
     "bar": {
       "name": "PartnerIT",
-      "checking": "checking for updates",
-      "checkingTip": "PartnerIT asks GitHub for the newest release once per start.",
-      "current": "the newest version",
-      "newer": "newer than the release {latest}",
-      "unknown": "update not checked",
-      "unknownTip": "GitHub did not answer at start. The window checks again at its next start.",
+      "current": "up to date",
+      "newer": "newer than {latest}",
+      "unknown": "GitHub not reached",
+      "unknownTip": "Without internet access this is normal. You can check again at any time.",
       "off": "development build",
       "offTip": "A development build does not check for updates.",
       "update": "Update to {latest}",
@@ -5392,6 +5390,17 @@
       "restarting": "Restarting",
       "restartingTip": "The window closes and starts again by itself."
     },
+    "check": {
+      "button": "Check for updates",
+      "again": "Check again",
+      "asking": "Checking…",
+      "tip": "Asks github.com whether there is a newer version. It sends nothing about you or this computer beyond what every web request shows, such as the IP address.",
+      "current": "PartnerIT {version} is the newest version.",
+      "newer": "PartnerIT {version} is newer than the release {latest}.",
+      "available": "PartnerIT {latest} is available.",
+      "failed": "GitHub could not be reached, so the newest version is not known.",
+      "failedWindow": "GitHub could not be reached. On a computer without internet access, install the newer version of PartnerIT the way you installed this one."
+    },
     "core": {
       "current": "Version {version}, the newest",
       "checking": "Checking the core’s version",
@@ -5403,7 +5412,9 @@
       "unknown": "Version {version}",
       "update": "Update the core to {target}…",
       "releasePage": "Open the release page",
-      "mismatchWindow": "Version {version}, newer than this window ({window}). Update this window to link it"
+      "mismatchWindow": "Version {version}, newer than this window ({window}). Update this window to link it",
+      "behind": "Version {version}, older than this window ({window}). Update it from this menu",
+      "behindCheck": "Version {version}, older than this window ({window}). Check for updates to update it"
     },
     "run": {
       "confirmTitle": "Update PartnerIT to {to}?",
@@ -5507,7 +5518,7 @@
       "doneText": "Its terminals and agents can be started again."
     },
     "failure": {
-      "update_check_unknown": "The newest version is not known: GitHub did not answer when the window started. Start the window again to check again.",
+      "update_check_unknown": "The newest version is not known yet. Check for updates first.",
       "update_not_needed": "This is already the newest version.",
       "update_unavailable": "The window cannot update this installation. Install the new version from the release page.",
       "update_busy": "Another update is running. Wait until it ends.",
@@ -5538,7 +5549,7 @@
     },
     "blocked": {
       "appimage_not_writable": "Your account cannot write to the folder of this AppImage, so the window cannot replace it with {to}. Download the new AppImage from the release page.",
-      "no_release_file": "The release {to} has no file for this installation yet. Install it from the release page, or try again at the next start.",
+      "no_release_file": "The release {to} has no file for this installation yet. Install it from the release page, or check again later.",
       "manual": "The window cannot update this installation: it was built from source, installed from another package source, or runs on macOS. Install {to} from the release page."
     },
     "releasePage": "Open the release page",

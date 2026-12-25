@@ -52,13 +52,15 @@ waits for at most two hours, and a line in the package manager's output names th
 meanwhile links the core again by itself, on this computer and, with a core of v0.3.0 or newer, on another
 one; a core that somebody stopped stays stopped until "Try again".
 
-**Updates from the window.** A released window asks GitHub once per start for the newest release of this repository
-(`api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`). The request carries a generic program name and nothing
-else about you or the computer beyond what every HTTPS request shows, the computer's address; there is no setting and no
-repeat until the next start, and a development build does not ask. The status bar shows the window's version: quiet text
-when it is the newest, **Update to <version>** when a newer release exists, **Restart to use <version>** when another version is
+**Updates from the window.** A released window asks GitHub for the newest release of this repository only when you press **Check for updates**
+in the status bar, never by itself (`api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`). The request carries a generic program name and nothing
+else about you or the computer beyond what every HTTPS request shows, the computer's address; a development build does
+not ask. The status bar shows the window's version and, beside it, what the last check found: that it is up to date, or that
+GitHub was not reached, which is normal on a computer without internet access; you can press again
+at any time. The button becomes **Update to <version>** when a newer release exists, **Restart to use <version>** when another version is
 installed already. The tooltip of the core button gives the
-core's version, and an arrow marks a core that needs its own update, which its menu offers. The update follows how the
+core's version, and an arrow marks a core that needs its own update, which its menu offers; a core older than the window is marked
+without a check. The update follows how the
 window is installed, and asks before it starts: it lists the linked cores that would no longer be compatible with the
 window, because the window links only a compatible core. **What's new?** beside the version opens the notes of the
 version you run, read from its GitHub release when you press it (a development build has no release, and says so).
@@ -491,7 +493,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it; after a Refuse the agent's next calls for that host are refused without a question for a minute, longer after each further Refuse | works on Linux. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | works on an Omarchy desktop |
-| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version in the status bar (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works |
+| Update check and update in place | the window asks GitHub for a newer release only when you press **Check for updates** in the status bar, shows its version there (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works |
 | Interface language | English, or Polish when the system language is Polish; the server's pages follow the browser or a per-user choice | works |
 
 ## How to use it
@@ -1376,7 +1378,7 @@ system or a host) the window shows nothing else of them.
 <summary><b>The window and its keyboard</b></summary>
 
 The terminal is the content; the rest is a thin frame: the tabs, **+** and one **Menu** at the top, the terminal of the selected tab,
-and a status bar with the window's version (with **Update to <version>** when a newer release exists, or **Restart to use <version>** when it is installed already) and **What's new?**, the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
+and a status bar with the window's version (with **Check for updates**, or **Update to <version>** when the check found a newer release, or **Restart to use <version>** when it is installed already) and **What's new?**, the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
 terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
 every one. In a window narrower than 1440 px the open incidents are an icon beside the Menu, and
 below 1120 px so are the other buttons there. Incidents is coloured only while an open one is very probably a real secret or has already reached the

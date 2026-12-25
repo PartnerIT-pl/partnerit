@@ -184,20 +184,40 @@ export const STATUS_EVENT = 'app-update-status'
 export const PROGRESS_EVENT = 'app-update-progress'
 
 /** What the status bar shows for a version: one state, no wording (the designer's). */
-export type Badge = 'checking' | 'current' | 'outdated' | 'newer' | 'unknown' | 'mismatch'
+export type Badge =
+  | 'checking'
+  | 'current'
+  | 'outdated'
+  | 'newer'
+  | 'unknown'
+  | 'mismatch'
+  /** A core: the newest release is not known, but the core is older than the window, so the window knows what to offer. */
+  | 'behind'
 
-/** The window's state for the status bar. A development build (`off`) and a failed check show `unknown`. */
+/** The window's state for the status bar. Before the first check, after a failed one and in a development build (`off`) it is
+ *  `unknown`; `check` says which. */
 export function windowBadge(s: UpdateStatus): Badge {
   if (s.check === 'checking') return 'checking'
   if (s.check !== 'done') return 'unknown'
   return s.window.freshness
 }
 
+/** Whether version `a` is older than `b` (`major.minor.patch`; a pre-release only against its own release). False when
+ *  either cannot be read. */
+export function olderThan(a: string | undefined, b: string | undefined): boolean {
+  const read = (v: string | undefined) => /^v?(\d+)\.(\d+)\.(\d+)(-)?/.exec(v ?? '')
+  const [x, y] = [read(a), read(b)]
+  if (!x || !y) return false
+  for (const i of [1, 2, 3]) if (x[i] !== y[i]) return Number(x[i]) < Number(y[i])
+  return Boolean(x[4]) && !y[4]
+}
+
 /** A core's state for the status bar: `mismatch` first (its protocol is not compatible, it does not link), then against
- *  the newest release. */
-export function coreBadge(c: CorePart | null, check: UpdateStatus['check']): Badge {
+ *  the newest release, or against the window (`windowVersion`) while the release is not known. */
+export function coreBadge(c: CorePart | null, check: UpdateStatus['check'], windowVersion?: string): Badge {
   if (!c) return check === 'checking' ? 'checking' : 'unknown'
   if (c.matches_window === false) return 'mismatch'
+  if (c.freshness === 'unknown' && olderThan(c.version, windowVersion)) return 'behind'
   if (check === 'checking' && c.freshness === 'unknown') return 'checking'
   return c.freshness
 }
@@ -205,6 +225,49 @@ export function coreBadge(c: CorePart | null, check: UpdateStatus['check']): Bad
 /** Whether a click on the item offers something (an update, a tab, a command, the wizard, or the release page). */
 export function clickable(badge: Badge): boolean {
   return badge === 'outdated' || badge === 'mismatch'
+}
+
+/**
+ * What a core's version offers: `update` (its command, the wizard, the package update or the release page), `check` (it needs
+ * an update, and the window can carry it out only once it knows the newest release), or nothing. No update of its own
+ * for a core that comes with the window's, or that is newer than the window (`update: 'window'`).
+ */
+export function coreOffer(c: CorePart | null, badge: Badge | null, check: UpdateStatus['check'] | undefined): 'update' | 'check' | null {
+  if (!c || (badge !== 'outdated' && badge !== 'mismatch' && badge !== 'behind')) return null
+  if ((badge === 'mismatch' && c.update === 'window') || c.method === 'with_window') return null
+  // The files of a package come from the newest release only, and the window updates a package of a core that links only
+  // against that release (updates.rs, `start_local_core`, `core_part`).
+  const needsRelease = c.method === 'package_file' ? check !== 'done' : c.method === 'package' && badge === 'behind'
+  if (needsRelease) return check === 'off' ? null : 'check'
+  return 'update'
+}
+
+/** Whether "Check for updates" is offered. Not in a development build, which cannot ask, and not where something else is to
+ *  press: an update, its progress, or a restart. It stays while the window asks, and after it, for the next press. */
+export function checkOffered(s: UpdateStatus | null): boolean {
+  return Boolean(s && s.check !== 'off' && !s.busy && !s.restart && windowBadge(s) !== 'outdated')
+}
+
+/** What asking for the newest release acts on. */
+export interface AskDeps {
+  status(): UpdateStatus | null
+  set(s: UpdateStatus): void
+  /** `update_check`. */
+  check(): Promise<UpdateStatus>
+}
+
+/** The press on "Check for updates": asks once, says `checking` at once, and gives the status after it. Null when nothing was asked
+ *  (it asks already, or there is nothing to ask for). A command that fails is a check that failed. */
+export async function askForUpdates(deps: AskDeps): Promise<UpdateStatus | null> {
+  const before = deps.status()
+  if (!before || before.check === 'off' || before.check === 'checking' || before.busy) return null
+  deps.set({ ...before, check: 'checking' })
+  try {
+    deps.set(await deps.check())
+  } catch {
+    deps.set({ ...(deps.status() ?? before), check: 'failed', latest: undefined })
+  }
+  return deps.status()
 }
 
 /** An error as the window gives it. */

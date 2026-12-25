@@ -1368,6 +1368,13 @@ const VIEWS = [
   // Versions and updates (job-q59c): the window's version in the status bar in each state, the core's mark and menu,
   // the dialogs of the window's update (confirmation, progress, failure, blocked), a core's command, wizard and tab, the
   // local core's own update, and the screen of a core of another version.
+  ['upd-not-asked', 'tab=1&update=not_asked'],
+  ['upd-asked', 'tab=1&update=not_asked&updpress=1&updfound=never'],
+  ['upd-core-behind', 'tab=1&update=not_asked&cores=remote&coreupd=outdated'],
+  ['upd-link-check', 'screen=core-failed&link=version_mismatch&linkupdate=window&cores=remote&coreupd=window&updfound=outdated'],
+  ['upd-link-check-failed', 'screen=core-failed&link=version_mismatch&linkupdate=window&cores=remote&coreupd=window&updfound=unknown&updpress=1'],
+  ['upd-kb-check-local', 'view=kb&kbsel=shop&corecaps=old&updfound=outdated'],
+  ['upd-kb-check-failed', 'view=kb&kbsel=shop&corecaps=old&updfound=unknown&updpress=1'],
   ['upd-current', 'tab=1&update=current'],
   ['upd-checking', 'tab=1&update=checking'],
   ['upd-unknown', 'tab=1&update=unknown'],
@@ -6997,6 +7004,53 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await sleep(300)
     ok((await active()) === 'whats-new-close' && (await count('release_notes')) === 2, 'Try again reads the notes again and the keyboard stays in the dialog', `${await active()} ${await count('release_notes')}`)
+  })
+  // Check for updates (job-3kbw): nothing is asked until the person presses; the keyboard stays on the button, moves to the
+  // update that replaces it, and a check that found nothing can be made again.
+  await group(mode, 'checking for updates by hand', async (ok) => {
+    const state = () => evaluate(`document.querySelector('[data-testid=update-check]')?.dataset.state ?? null`)
+    const words = () => evaluate(`document.querySelector('[data-testid=update-window-words]')?.textContent ?? ''`)
+    const said = (re) => evaluate(`[...document.querySelectorAll('[aria-live=polite]')].some((e) => ${re}.test(e.textContent))`)
+    await open(`tab=1&update=not_asked&updfound=current&updlate=1500${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-check]')`)
+    await sleep(300)
+    ok((await count('update_check')) === 0 && (await state()) === 'not_asked' && (await words()) === '', 'the start asks nobody', `${await count('update_check')} ${await words()}`)
+    await evaluate(`document.querySelector('[data-testid=update-check]').focus()`)
+    await key('Enter')
+    await sleep(100)
+    await key('Enter')
+    ok((await state()) === 'checking' && (await count('update_check')) === 1 && (await active()) === 'update-check', 'a press asks once, says so and keeps the keyboard; a press meanwhile asks nothing', `${await state()} ${await count('update_check')} ${await active()}`)
+    await waitFor(`document.querySelector('[data-testid=update-check][data-state=done]')`)
+    await sleep(150)
+    ok(/up to date/.test(await words()) && (await active()) === 'update-check' && (await said('/is the newest version/')), 'the newest version is said in words, also to a screen reader', await words())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-check][data-state=checking]')`)
+    ok((await count('update_check')) === 2, 'the second press asks again', String(await count('update_check')))
+    await open(`tab=1&update=not_asked&updfound=unknown${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-check]')`)
+    await evaluate(`document.querySelector('[data-testid=update-check]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-check][data-state=failed]')`)
+    ok(/GitHub not reached/.test(await words()) && (await active()) === 'update-check', 'without GitHub it says so and can be pressed again', await words())
+    await open(`tab=1&update=not_asked&updfound=outdated${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-check]')`)
+    await evaluate(`document.querySelector('[data-testid=update-check]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('button[data-testid=update-window]')`)
+    await sleep(100)
+    ok((await active()) === 'update-window' && !(await shown('update-check')) && !(await shown('update-dialog')), 'an update takes the button over, with the keyboard, and opens nothing', await active())
+    // A core older than the window: its command without a check.
+    await open(`tab=1&update=not_asked&cores=remote&coreupd=outdated&upddialog=tab${extra}`)
+    await waitFor(`document.querySelector('[data-testid=toast-update-tab]')`)
+    ok((await count('update_check')) === 0, 'a core older than the window gets its command without a check', String(await count('update_check')))
+    // A core newer than the window: the check stands where the update will be.
+    await open(`screen=core-failed&link=version_mismatch&linkupdate=window&cores=remote&coreupd=window&updfound=outdated${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-check]')`)
+    await evaluate(`document.querySelector('[data-testid=update-check]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-failed-update-window]')`)
+    await sleep(100)
+    ok((await active()) === 'core-failed-update-window', 'the screen of a failed link: the update takes the check over', await active())
   })
   await group(mode, 'versions and updates', async (ok) => {
     // The newest version is quiet text; nothing to press.

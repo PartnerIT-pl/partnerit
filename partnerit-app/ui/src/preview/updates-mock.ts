@@ -2,8 +2,11 @@
 // answered with fake data, and the scenario that opens their dialogs the way a person does.
 //
 // Query parameters (with the others of preview/main.ts):
-//   update=checking|current|outdated|newer|unknown|off|busy  the window's state (default current; busy: an update runs
-//                         and its dialog is hidden). checking answers with outdated after updlate=<ms> (default never)
+//   update=not_asked|checking|current|outdated|newer|unknown|off|busy  the window's state (default not_asked: nobody has
+//                         pressed "Check for updates"; busy: an update runs and its dialog is hidden). checking answers
+//                         with outdated after updlate=<ms> (default never)
+//   updfound=current|outdated|newer|unknown|never  what a press on "Check for updates" finds (default current), after
+//                         updlate=<ms> (default 60); updpress=1 presses it
 //   updmethod=installer|package|package_file|app_image|terminal|manual  how this window is updated (default package)
 //   updelev=uac|polkit|sudo|none  what asks for rights (default: as the method's)
 //   updblocked=appimage_not_writable|no_release_file|manual  the window's update cannot start, for that reason
@@ -98,7 +101,10 @@ async function until(f: () => unknown, ms = 4000): Promise<void> {
 const click = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`)?.click()
 
 export function updatesPreview(q: URLSearchParams, activeCore: () => string | null) {
-  const state = q.get('update') ?? 'current'
+  let state = q.get('update') ?? 'not_asked'
+  const found = q.get('updfound') ?? 'current'
+  /** The version does not change with what a check finds. */
+  const settled = state === 'not_asked' ? found : state
   const method = (q.get('updmethod') ?? 'package') as UpdateStatus['window']['method']
   const blocked = q.get('updblocked') as UpdateStatus['window']['blocked'] | null
   const ELEVATION: Record<string, 'uac' | 'polkit' | 'sudo' | undefined> = { installer: 'uac', package: 'polkit', package_file: 'polkit', terminal: 'sudo' }
@@ -121,9 +127,9 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
     writable: blocked !== 'appimage_not_writable',
   }
 
-  function status(check: UpdateStatus['check'] = state === 'checking' ? 'checking' : state === 'unknown' ? 'failed' : state === 'off' ? 'off' : 'done'): UpdateStatus {
+  function status(check: UpdateStatus['check'] = state === 'not_asked' ? 'not_asked' : state === 'checking' ? 'checking' : state === 'unknown' ? 'failed' : state === 'off' ? 'off' : 'done'): UpdateStatus {
     const freshness = check !== 'done' ? 'unknown' : state === 'current' ? 'current' : state === 'newer' ? 'newer' : 'outdated'
-    const version = state === 'newer' ? '0.3.1-dev' : state === 'current' ? LATEST : VERSION
+    const version = settled === 'newer' ? '0.3.1-dev' : settled === 'current' ? LATEST : VERSION
     return {
       check,
       latest: check === 'done' ? LATEST : undefined,
@@ -155,7 +161,16 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
     return all.slice(0, n).map((m, i) => (known === '0' || (known === 'mixed' && i > 0) ? { ...m, version: i ? '0.2.7' : m.version, known: false } : m))
   }
 
+  /** As updates.rs answers while no release is known: no freshness, the window's version as the target, and an update of
+   *  its own only for a core that does not link. */
   function corePart(core: string): CorePart {
+    const p = releasePart(core)
+    if (status().check === 'done' || state === 'busy') return p
+    const target = p.target && windowVersion()
+    return { ...p, version: p.freshness === 'outdated' && p.method !== 'with_window' ? '0.2.8' : p.version, freshness: 'unknown', target, command: p.command?.replaceAll(LATEST, windowVersion()), can_update: p.can_update && p.matches_window === false }
+  }
+
+  function releasePart(core: string): CorePart {
     const local = core === 'local'
     const kind = q.get('coreupd') ?? (local ? 'with_window' : state === 'current' ? 'current' : state === 'outdated' || state === 'busy' ? 'outdated' : 'unknown')
     const window = windowVersion()
@@ -206,6 +221,18 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
           if (s.check === 'checking' && late) setTimeout(() => void emitRaw('app-update-status', { ...status('done'), window: { ...status('done').window, freshness: 'outdated', can_update: true } }), late)
           return { value: s }
         }
+        case 'update_check': {
+          state = 'checking'
+          void emitRaw('app-update-status', status())
+          if (found === 'never') return { value: new Promise(() => {}) }
+          return {
+            value: sleep(Number(q.get('updlate') ?? 60)).then(() => {
+              state = found
+              void emitRaw('app-update-status', status())
+              return status()
+            }),
+          }
+        }
         case 'update_core_status':
           return { value: corePart(String(args.onCore)) }
         case 'update_window_plan':
@@ -247,6 +274,12 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
         if (q.get('notescommits') === '1') document.querySelector<HTMLDetailsElement>('[data-testid=whats-new-commits]')?.setAttribute('open', '')
         await sleep(100)
         return
+      }
+      if (q.get('updpress') === '1') {
+        await until(() => document.querySelector('[data-testid=update-check]'))
+        click('update-check')
+        await until(() => found === 'never' || status().check !== 'checking')
+        await sleep(150)
       }
       if (!dialog) return
       await until(() => document.querySelector('[data-testid=update-window]') || document.querySelector('[data-testid=core-link-failed]'))

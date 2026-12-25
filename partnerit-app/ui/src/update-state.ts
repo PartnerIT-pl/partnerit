@@ -1,8 +1,10 @@
 // What the interface knows about updates and which update dialog is open (job-q59c). The decisions are in updates.ts,
 // the window's commands in update-actions.ts; this file keeps the state the status bar, the menu of cores, the screen of
 // a failed link and the dialogs (UpdateDialogs.vue) share, and turns the outcomes into what the person sees:
-//   - the window's status, read once at start and replaced when the one check of this start answers;
-//   - the status of the core in use, read again when it changes, when its link changes and when the check answers;
+//   - the window's status, read once at start and replaced when a check answers. The window asks GitHub only when the person
+//     presses "Check for updates" (`checkForUpdates`; owner's decision, 2026-12-25, job-3kbw), here or in the places
+//     that need the newest version: a core too old for a feature, a failed link, a failed update;
+//   - the status of the core in use, read again when it changes, when its link changes and when a check answers;
 //   - the progress of a running update, from `app-update-progress`;
 //   - one dialog at a time: the run of an update (its confirmation, progress, failure or why it cannot start), a
 //     command to copy, or the core wizard's offer;
@@ -16,7 +18,7 @@ import { reactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { announce, modalOpen, notify } from './notify'
 import { openCoreUpdateTab, onUpdateProgress, onUpdateStatus, updatesApi, updateWindow } from './update-actions'
-import { coreBadge, windowBadge, type Badge, type CorePart, type Elevation, type Mismatch, type UpdateBlocked, type UpdateMethod, type UpdatePlan, type UpdateProgress, type UpdateStatus } from './updates'
+import { askForUpdates, coreBadge, coreOffer, windowBadge, type Badge, type CorePart, type Elevation, type Mismatch, type UpdateBlocked, type UpdateMethod, type UpdatePlan, type UpdateProgress, type UpdateStatus } from './updates'
 
 /** Whose update a run dialog is about: the window (and with it the local core, when the plan says so), or the local
  *  core alone (a packaged core beside a window whose update does not cover it). */
@@ -112,7 +114,7 @@ function show(d: UpdateDialog): void {
   updates.dialog = d
 }
 
-/** Reads the status and listens for the check's answer and the progress. Once per page; a failure leaves `unknown`. */
+/** Reads the status and listens for a check's answer and the progress. Once per page; a failure leaves `unknown`. */
 export async function initUpdates(): Promise<void> {
   if (started) return
   started = true
@@ -125,15 +127,21 @@ export async function initUpdates(): Promise<void> {
   })
   await onUpdateProgress(onProgress)
   try {
-    // The event may have come while the command was on its way: a status that is already done is not replaced by it.
+    // An event may have come while the command was on its way: it is the newer one.
     const s = await updatesApi.status()
-    if (!updates.status || updates.status.check === 'checking') updates.status = s
+    if (!updates.status) updates.status = s
   } catch {
     // An older window without the command, or none at all: the status bar says nothing about versions.
   }
 }
 
-/** Asks a core's status again (the core in use changed, its link changed, the check answered). */
+/** The press on "Check for updates": asks GitHub once. The bar says the result quietly; a screen reader hears it. */
+export async function checkForUpdates(): Promise<void> {
+  const s = await askForUpdates({ status: () => updates.status, set: (n) => (updates.status = n), check: updatesApi.check })
+  if (s) announce(updateTexts.checked(s))
+}
+
+/** Asks a core's status again (the core in use changed, its link changed, a check answered). */
 export async function refreshCore(core: string): Promise<void> {
   try {
     updates.cores[core] = await updatesApi.coreStatus(core)
@@ -143,7 +151,7 @@ export async function refreshCore(core: string): Promise<void> {
 }
 
 export const windowState = (): Badge | null => (updates.status ? windowBadge(updates.status) : null)
-export const coreState = (core: string | null | undefined): Badge | null => (updates.status && core ? coreBadge(updates.cores[core] ?? null, updates.status.check) : null)
+export const coreState = (core: string | null | undefined): Badge | null => (updates.status && core ? coreBadge(updates.cores[core] ?? null, updates.status.check, updates.status.window.version) : null)
 
 /** The version a restart of the window brings, when it is installed already; null otherwise. */
 export const restartVersion = (): string | null => updates.status?.restart?.version ?? null
@@ -151,15 +159,8 @@ export const restartVersion = (): string | null => updates.status?.restart?.vers
 /** Whether an update of the window or the local core runs now, or the window restarts. */
 export const running = (): boolean => Boolean(updates.restarting || updates.status?.busy || (updates.progress && !['done', 'failed'].includes(updates.progress.phase)))
 
-/** Whether the core's version offers something to do: an update of its own (not one that comes with the window's, and
- *  not for a core that is newer than the window, where the window's update is the fix: `update: 'window'`). */
-export function coreActionable(core: string | null | undefined): boolean {
-  const part = core ? updates.cores[core] : undefined
-  const state = coreState(core)
-  if (!part || (state !== 'outdated' && state !== 'mismatch')) return false
-  if (state === 'mismatch' && part.update === 'window') return false
-  return part.method !== 'with_window'
-}
+/** What the core's version offers: its own update, a check that its update waits for, or nothing (coreOffer in updates.ts). */
+export const offerOf = (core: string | null | undefined): 'update' | 'check' | null => coreOffer((core ? updates.cores[core] : undefined) ?? null, coreState(core), updates.status?.check)
 
 // ---- the window's update
 
@@ -332,6 +333,12 @@ export function retry(): void {
   }
 }
 
+/** Asks for the newest release from a dialog that needs it; the status bar, or the screen behind, offers what it finds. */
+export function checkFromDialog(): void {
+  updates.dialog = null
+  void checkForUpdates()
+}
+
 /** Closes the dialog. A confirmation that is open counts as Cancel; a running update goes on and the status bar shows it. */
 export function closeDialog(): void {
   const d = updates.dialog
@@ -416,6 +423,8 @@ export const updateTexts = {
   failedTitle: (_target: RunTarget) => '',
   doneTitle: '',
   restartReady: (_version: string) => '',
+  /** What a check found. */
+  checked: (_status: UpdateStatus) => '',
   restartingTitle: '',
   restartingText: '',
   show: '',

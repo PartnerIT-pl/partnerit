@@ -22,7 +22,7 @@ import {
 import { openTabOn } from './workspace'
 
 export const updatesApi = {
-  /** The window's status (`check: 'checking'` until the one check of this start is done). */
+  /** The window's status (`check: 'not_asked'` until the person asks). */
   status: () => invoke<UpdateStatus>('update_status'),
   /** Asks GitHub for the newest release; only for a press of the person. */
   check: () => invoke<UpdateStatus>('update_check'),
@@ -36,7 +36,8 @@ export const updatesApi = {
   startCore: (core: string) => invoke<Started>('update_core_start', { onCore: core }),
 }
 
-/** The status once the check has answered (the page reads `status()` first, then this). */
+/** The status when a check starts and when it has answered, and when a restart is offered (the page reads `status()` first,
+ *  then this). */
 export const onUpdateStatus = (f: (s: UpdateStatus) => void): Promise<UnlistenFn> => listen<UpdateStatus>(STATUS_EVENT, (e) => f(e.payload))
 
 /** The progress of a running update; `phase: 'failed'` ends it with a code, `restarting` just before the window closes. */

@@ -5374,12 +5374,10 @@
   "updates": {
     "bar": {
       "name": "PartnerIT",
-      "checking": "sprawdzanie aktualizacji",
-      "checkingTip": "PartnerIT pyta GitHub o najnowsze wydanie raz przy każdym uruchomieniu.",
-      "current": "najnowsza wersja",
-      "newer": "nowsza niż wydanie {latest}",
-      "unknown": "aktualizacji nie sprawdzono",
-      "unknownTip": "GitHub nie odpowiedział przy uruchomieniu. Okno sprawdzi ponownie przy następnym uruchomieniu.",
+      "current": "wersja aktualna",
+      "newer": "nowsza niż {latest}",
+      "unknown": "GitHub niedostępny",
+      "unknownTip": "Bez dostępu do internetu to normalne. Możesz sprawdzić ponownie w każdej chwili.",
       "off": "wersja deweloperska",
       "offTip": "Wersja deweloperska nie sprawdza aktualizacji.",
       "update": "Zaktualizuj do {latest}",
@@ -5392,6 +5390,17 @@
       "restarting": "Ponowne uruchamianie",
       "restartingTip": "Okno zamknie się i samo uruchomi ponownie."
     },
+    "check": {
+      "button": "Sprawdź aktualizacje",
+      "again": "Sprawdź ponownie",
+      "asking": "Sprawdzanie…",
+      "tip": "Pyta github.com, czy jest nowsza wersja. Nie wysyła żadnych danych o Tobie ani o tym komputerze poza tymi, które niesie każde zapytanie w sieci, np. adresem IP.",
+      "current": "PartnerIT {version} to najnowsza wersja.",
+      "newer": "PartnerIT {version} jest nowszy niż wydanie {latest}.",
+      "available": "Dostępny jest PartnerIT {latest}.",
+      "failed": "Nie udało się połączyć z GitHubem, więc najnowsza wersja nie jest znana.",
+      "failedWindow": "Nie udało się połączyć z GitHubem. Na komputerze bez dostępu do internetu zainstaluj nowszą wersję PartnerIT tak samo, jak zainstalowano tę."
+    },
     "core": {
       "current": "Wersja {version}, najnowsza",
       "checking": "Sprawdzanie wersji rdzenia",
@@ -5403,7 +5412,9 @@
       "unknown": "Wersja {version}",
       "update": "Zaktualizuj rdzeń do {target}…",
       "releasePage": "Otwórz stronę wydania",
-      "mismatchWindow": "Wersja {version}, nowsza niż to okno ({window}). Zaktualizuj okno, aby się z nim połączyć"
+      "mismatchWindow": "Wersja {version}, nowsza niż to okno ({window}). Zaktualizuj okno, aby się z nim połączyć",
+      "behind": "Wersja {version}, starsza niż to okno ({window}). Zaktualizuj go z tego menu",
+      "behindCheck": "Wersja {version}, starsza niż to okno ({window}). Aby go zaktualizować, sprawdź aktualizacje"
     },
     "run": {
       "confirmTitle": "Zaktualizować PartnerIT do {to}?",
@@ -5507,7 +5518,7 @@
       "doneText": "Można znów uruchamiać jego terminale i agentów."
     },
     "failure": {
-      "update_check_unknown": "Najnowsza wersja nie jest znana: GitHub nie odpowiedział przy uruchomieniu okna. Uruchom okno ponownie, aby sprawdzić jeszcze raz.",
+      "update_check_unknown": "Najnowsza wersja nie jest jeszcze znana. Najpierw sprawdź aktualizacje.",
       "update_not_needed": "To jest już najnowsza wersja.",
       "update_unavailable": "Okno nie może zaktualizować tej instalacji. Zainstaluj nową wersję ze strony wydania.",
       "update_busy": "Trwa inna aktualizacja. Poczekaj, aż się skończy.",
@@ -5538,7 +5549,7 @@
     },
     "blocked": {
       "appimage_not_writable": "Twoje konto nie może zapisywać w folderze tego pliku AppImage, więc okno nie zastąpi go wersją {to}. Pobierz nowy plik AppImage ze strony wydania.",
-      "no_release_file": "Wydanie {to} nie ma jeszcze pliku dla tej instalacji. Zainstaluj je ze strony wydania albo spróbuj przy następnym uruchomieniu.",
+      "no_release_file": "Wydanie {to} nie ma jeszcze pliku dla tej instalacji. Zainstaluj je ze strony wydania albo sprawdź ponownie później.",
       "manual": "Okno nie może zaktualizować tej instalacji: zbudowano ją ze źródeł, zainstalowano z innego źródła pakietów albo działa na macOS. Zainstaluj wersję {to} ze strony wydania."
     },
     "releasePage": "Otwórz stronę wydania",
