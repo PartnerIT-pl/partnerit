@@ -265,6 +265,7 @@ pub(crate) fn start(opts: &LaunchOptions, extra: &[String], headless: bool, pref
     // switches exist for the headless picture.
     let mut args: Vec<String> = SWITCHES.iter().filter(|s| headless || !(**s == "--headless=new" || s.starts_with("--window-size="))).map(|s| s.to_string()).collect();
     args.extend(extra.iter().cloned());
+    join_features(&mut args);
     args.push(format!("--user-data-dir={}", profile.display()));
     if headless {
         args.push(format!("--force-device-scale-factor={}", opts.device_scale));
@@ -277,6 +278,15 @@ pub(crate) fn start(opts: &LaunchOptions, extra: &[String], headless: bool, pref
             Err(e)
         }
     }
+}
+
+/// Chromium reads only the last `--disable-features`: the lists of all of them become one, in the place of the first.
+fn join_features(args: &mut Vec<String>) {
+    const SWITCH: &str = "--disable-features=";
+    let all: Vec<String> = args.iter().filter_map(|a| a.strip_prefix(SWITCH)).map(str::to_owned).collect();
+    let Some(first) = args.iter().position(|a| a.starts_with(SWITCH)) else { return };
+    args.retain(|a| !a.starts_with(SWITCH));
+    args.insert(first, format!("{SWITCH}{}", all.join(",")));
 }
 
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -727,6 +737,16 @@ mod tests {
     fn the_feature_switches_are_single() {
         assert_eq!(SWITCHES.iter().filter(|s| s.starts_with("--disable-features=")).count(), 1);
         assert_eq!(SWITCHES.iter().filter(|s| s.starts_with("--enable-features=")).count(), 1);
+    }
+
+    #[test]
+    fn the_disabled_features_of_a_start_are_one_switch() {
+        let mut a: Vec<String> = ["--x", "--disable-features=A,B", "--y", "--disable-features=C"].map(String::from).into();
+        join_features(&mut a);
+        assert_eq!(a, ["--x", "--disable-features=A,B,C", "--y"]);
+        let mut none = vec!["--x".to_string()];
+        join_features(&mut none);
+        assert_eq!(none, ["--x"]);
     }
 
     #[test]

@@ -70,6 +70,9 @@ pub fn local_switches(port: u16) -> Vec<String> {
         "--proxy-bypass-list=<-loopback>".into(),
         "--disable-quic".into(),
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
+        // Chromium hides the computer's addresses from a page behind mDNS names, and for that it joins the mDNS group of the operator's
+        // network as soon as a page makes an `RTCPeerConnection`. Under the policy above no address is gathered, so there is nothing to hide.
+        "--disable-features=WebRtcHideLocalIpsWithMdns".into(),
     ]
 }
 
@@ -674,6 +677,7 @@ mod tests {
         let s = local_switches(4242);
         assert!(s.contains(&"--proxy-server=http://127.0.0.1:4242".to_string()));
         assert!(s.contains(&"--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string()));
+        assert!(s.contains(&"--disable-features=WebRtcHideLocalIpsWithMdns".to_string()), "no mDNS on the operator's network");
         assert!(!s.iter().any(|x| x.contains("force-webrtc") || x.contains("remote-debugging-port")));
         let p: Value = serde_json::from_str(&local_preferences()).unwrap();
         assert_eq!(p["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp");
