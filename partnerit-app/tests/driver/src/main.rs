@@ -189,6 +189,8 @@ struct Opts {
     test_note: Option<String>,
     bridge_program: Option<PathBuf>,
     remove_prompt_plugin: bool,
+    /// `--user-config`: the launch takes the user's own configuration, as the window's does. Only for a home made for the test.
+    user_config: bool,
 }
 
 fn usage() -> ! {
@@ -236,6 +238,7 @@ fn parse() -> Opts {
         test_note: None,
         bridge_program: None,
         remove_prompt_plugin: false,
+        user_config: false,
     };
     while let Some(k) = a.next() {
         let mut v = || a.next().unwrap_or_else(|| usage());
@@ -277,6 +280,7 @@ fn parse() -> Opts {
             "--test-note" => o.test_note = Some(v()),
             "--bridge-program" => o.bridge_program = Some(PathBuf::from(v())),
             "--remove-prompt-plugin" => o.remove_prompt_plugin = true,
+            "--user-config" => o.user_config = true,
             "--kb-data" => o.kb_data = Some(PathBuf::from(v())),
             "--hold-limit-s" => o.hold_limit = Some(Duration::from_secs(v().parse().unwrap_or_else(|_| usage()))),
             _ => usage(),
@@ -422,7 +426,7 @@ fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path,
         copilot_config: Some(partnerit_agents::default_copilot_config(&home)),
         // The tests must not depend on the user's own plugins and hooks (job-k55).
         claude_user_settings: None,
-        user_config: false,
+        user_config: o.user_config,
         home,
         extra_args: extra,
         core_instructions: None,

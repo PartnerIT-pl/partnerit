@@ -693,7 +693,8 @@ fn copilot_login(env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRe
     }
 }
 
-fn copilot_own_model(env: &BTreeMap<String, String>, home: Option<&Path>) -> bool {
+/// Whether Copilot CLI is set up with a model provider of the user's own.
+pub(crate) fn copilot_own_model(env: &BTreeMap<String, String>, home: Option<&Path>) -> bool {
     let set = |k: &str| env.get(k).filter(|v| !v.trim().is_empty());
     // Offline, Copilot works only with a local provider, also one it finds by itself (Ollama on this computer), and never signs in.
     if set("COPILOT_PROVIDER_BASE_URL").is_some() || set("COPILOT_OFFLINE").is_some_and(|v| v == "true") {

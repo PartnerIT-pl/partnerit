@@ -1541,6 +1541,7 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 | `e2e-window.sh`, `e2e-mode.sh` | the window's self-test, one process per case, and the restart after a change of the work mode; `PARTNERIT_E2E_NESTED=1` runs them on a private Xvnc display |
 | `e2e-update.sh` | the window through an upgrade of its packages: a replaced core, the update by a command in a terminal, an upgrade from outside; the package manager is a stand-in |
 | `e2e-agents.sh` | Claude Code and Copilot CLI (Codex CLI, OpenCode, Pi, Grok Build and Antigravity CLI when named in `PARTNERIT_E2E_CLIS`) through the headless test driver |
+| `e2e-airgap.sh` | OpenCode, Copilot CLI and Codex CLI on a local stand-in model, started through PartnerIT in containers without a network and without any login |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |

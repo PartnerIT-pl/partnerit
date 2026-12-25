@@ -841,6 +841,11 @@ fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
     json!({"mcpServers": {MCP_SERVER_NAME: server}})
 }
 
+/// This process's variables that are text.
+fn own_env() -> BTreeMap<String, String> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
+}
+
 fn stripped_env() -> Vec<String> {
     let mut v: Vec<String> = std::env::vars_os()
         .filter_map(|(k, _)| k.into_string().ok())
@@ -1475,6 +1480,8 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
                     };
                     write_private(&home.join("config.json"), &bytes)?
                 }
+                // A user with a model of their own never signed in, and need not.
+                Err(e) if e.kind() == io::ErrorKind::NotFound && cli_state::copilot_own_model(&own_env(), Some(&req.home)) => {}
                 Err(e) => launch
                     .warnings
                     .push(format!("no Copilot config.json to copy from {} ({}); Copilot will not be logged in", src.display(), e.kind())),
