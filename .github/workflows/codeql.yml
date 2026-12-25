@@ -14,7 +14,8 @@ permissions:
 
 concurrency:
   group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  # A push while one runs waits: an analysis of Rust takes long, and cancelling it at every push would leave none finished.
+  cancel-in-progress: false
 
 jobs:
   analyse:
