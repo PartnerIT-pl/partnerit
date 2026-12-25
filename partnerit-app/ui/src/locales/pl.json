@@ -5377,7 +5377,7 @@
       "current": "wersja aktualna",
       "newer": "nowsza niż {latest}",
       "unknown": "GitHub niedostępny",
-      "refused": "najnowsza wersja nieznana",
+      "refused": "GitHub zwrócił błąd",
       "unknownTip": "Bez dostępu do internetu to normalne. Możesz sprawdzić ponownie w każdej chwili.",
       "off": "wersja deweloperska",
       "offTip": "Wersja deweloperska nie sprawdza aktualizacji.",
