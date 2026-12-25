@@ -5717,7 +5717,7 @@
       "not_started": "Commands need PowerShell, and it is not running in this session.",
       "starting": "PowerShell is starting.",
       "ended": "This session's PowerShell has ended. A new one starts empty, without the old variables.",
-      "not_answering": "PowerShell does not answer. A new one can take its place."
+      "not_answering": "PowerShell does not answer: its window may have been closed. A new one can take its place."
     },
     "watching": "You see the commands but cannot run any yet. To run your own, use “{button}” in the bar above or {keys}.",
     "passwordSet": "The password is in {variable}. It is removed before an agent uses PowerShell again.",

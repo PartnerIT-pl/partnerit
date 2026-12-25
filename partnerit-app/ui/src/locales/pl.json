@@ -5717,7 +5717,7 @@
       "not_started": "Polecenia wymagają PowerShella, a w tej sesji nie jest uruchomiony.",
       "starting": "PowerShell się uruchamia.",
       "ended": "PowerShell tej sesji się zakończył. Nowy zaczyna od zera, bez dawnych zmiennych.",
-      "not_answering": "PowerShell nie odpowiada. Możesz uruchomić nowy w jego miejsce."
+      "not_answering": "PowerShell nie odpowiada: jego okno mogło zostać zamknięte. Możesz uruchomić nowy w jego miejsce."
     },
     "watching": "Widzisz polecenia, ale nie możesz ich jeszcze uruchamiać. Aby uruchomić własne, użyj przycisku „{button}” na pasku powyżej albo {keys}.",
     "passwordSet": "Hasło jest w zmiennej {variable}. Zniknie, zanim agent znów użyje PowerShella.",
