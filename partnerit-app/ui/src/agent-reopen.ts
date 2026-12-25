@@ -1,5 +1,5 @@
 // What the page does with an agent that runs in its core with no tab in the window (job-48yx). Closing the window ends
-// nothing: the core keeps its agents (README, "While you work"), and the page restores no tabs. After the window is opened
+// nothing: the core keeps its agents (Wiki, page Tips-and-tricks), and the page restores no tabs. After the window is opened
 // again the Sessions panel lists such an agent; the owner decided (2026-12-21) that it offers two things:
 //   - Show: a tab again on the agent's terminal. The terminal is the core's and goes on with the same conversation, the
 //     same guard, approvals and audit; the new tab attaches to it as a page reload does: the core paints the screen as it

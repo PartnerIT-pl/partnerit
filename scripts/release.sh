@@ -51,7 +51,7 @@
 # built here the same way (the key in its environment) before they are uploaded. Once the release is complete the workflow
 # repos.yml (the job "repositories" of the release run; with --local, started by this script) adds the version to the DNF repository (GitHub Pages) and the APT repository (the rolling release "apt"). When
 # files were built here without the key, the script reports "repositories" as a known blocker (exit code 4) and leaves the rpm
-# files unsigned: sign them and run the workflow later (see README, "Installing from the package repositories").
+# files unsigned: sign them and run the workflow later.
 # Pre-releases do not enter the repositories.
 #
 # Signed checksum files (job-s3lf): every checksum file of a release has a detached signature <file>.asc by the same project

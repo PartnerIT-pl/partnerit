@@ -8,7 +8,7 @@
 #   .deb ends the script. It then writes <dir>/partnerit-bin/ and <dir>/partnerit-core-bin/ with a PKGBUILD (pkgver and the
 #   checksums filled in from packaging/aur) and a .SRCINFO (makepkg --printsrcinfo, run in the archlinux image of
 #   scripts/arch/Dockerfile). Each directory is then a ready AUR repository: the owner commits both files to the AUR
-#   (README, "Installing on Arch Linux"). Nothing is uploaded here.
+#   (Wiki, page Installation). Nothing is uploaded here.
 #   --arches   architectures to offer (default both; a release without an arm64 .deb needs --arches x86_64)
 #   --cache    keep the downloaded files there and reuse them
 # Exit codes: 0 done, 1 failed, 2 bad usage.

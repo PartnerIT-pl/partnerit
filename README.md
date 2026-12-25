@@ -298,8 +298,8 @@ folder with PartnerIT's hooks, MCP server and instructions as one more place for
 your own hooks, rules and settings stay in use. Each hook runs in a shell wrapper that lets only a whole answer of PartnerIT through and
 turns every other answer or a crash into a refusal; the check of prompts also has a time limit of 20 seconds, before agy's own limit of 30. The login is agy's own: your Google account, a Gemini API key (`GEMINI_API_KEY`) or a
 company gateway (the `AGY_LLM_GATEWAY_…` variables, which reach the agent); a launch of an agent that is not logged in is refused with `agy login`.
-agy connects tool servers in the background and gives its model none of their tools before your second message of a session. When your first message
-needs PartnerIT's tools, the agent asks you to send another one, for example "go on".
+agy connects tool servers in the background and gives its model none of their tools during the first message of a session, also when that message is
+the issue you started the agent with. When it needs PartnerIT's tools, the agent asks you to send another one, for example "go on".
 Google Cloud default credentials (`AGY_ADC_AUTH`) are refused. In an interactive launch, agy's own question about a command stays: a command
 that PartnerIT lets through still asks you in agy's screen. A project's own MCP servers do not start in the launch, and a warning names them; in an interactive launch, when the project brings hooks,
 a plugin or agents, agy asks you whether to trust the folder before anything of the project runs. When such files come into a project that had none
