@@ -255,7 +255,7 @@ function write() {
 // ---------------------------------------------------------------- check
 
 /** Where the list of a bundle's notices names a package: a line "  <name>  <version>  <licence>". */
-const listsPackage = (text, row) => new RegExp(`^ +${row.name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} +${row.version.replace(/\./g, '\\.')} `, 'm').test(text)
+const listsPackage = (text, row) => new RegExp(`^ +${row.name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} +${row.version.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} `, 'm').test(text)
 
 /** What the quick check can see without a build: versions in the lock files, new direct dependencies, the notices' lists. */
 function check() {
