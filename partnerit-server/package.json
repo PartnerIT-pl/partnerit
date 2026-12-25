@@ -39,5 +39,12 @@
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "vue-tsc": "^3.4.1"
+  },
+  "overrides": {
+    "tar": "^8.0.2",
+    "@esbuild-kit/core-utils": {
+      "esbuild": "^0.25.12"
+    },
+    "minimatch": "^11.0.10"
   }
 }
