@@ -1828,7 +1828,7 @@ fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     let script = match r {
         Relaunch::Installer { script } => script.clone(),
-        Relaunch::Program(p) => format!("Start-Process -FilePath {}", ps_quote(&p.display().to_string()).map_err(std::io::Error::other)?),
+        Relaunch::Program(p) => program_script(p).map_err(std::io::Error::other)?,
     };
     // Not DETACHED_PROCESS (the original flags were CREATE_NO_WINDOW | DETACHED_PROCESS): Windows PowerShell 5.1 started
     // without a console ran nothing at all, so the window exited and no installer ever started (seen on the win11 VM,
@@ -1836,7 +1836,7 @@ fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
     // Ctrl+C away from it. The process outlives the window (no job object holds it).
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    std::process::Command::new("powershell.exe")
+    std::process::Command::new(system_powershell(std::env::var_os("SystemRoot").as_deref()))
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .stdin(std::process::Stdio::null())
@@ -1950,6 +1950,27 @@ pub fn installer_script(setup: &Path, sha256: &str, dir: &Path, window: &Path, e
         from = ps_quote(&handover.from)?,
         to = ps_quote(&handover.to)?,
         window = ps_quote(&window_text)?,
+    ))
+}
+
+/// The PowerShell of Windows by its full path (`system_root`: the variable `SystemRoot`): a name is searched for in the window's own
+/// folder and in `PATH` first, and what is started here may have administrator rights (job-hg7x).
+#[cfg(any(windows, test))]
+fn system_powershell(system_root: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut path = system_root.filter(|root| !root.is_empty()).unwrap_or("C:\\Windows".as_ref()).to_os_string();
+    path.push("\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    path
+}
+
+/// The script that starts `program` again. As in [`installer_script`], `Start-Process` comes from the system's modules, also when the
+/// account has one of that name, and the program gets the window's own `PSModulePath`.
+#[cfg(any(windows, test))]
+fn program_script(program: &Path) -> Result<String, String> {
+    Ok(format!(
+        "$had = $env:PSModulePath; {modules}; Import-Module Microsoft.PowerShell.Management; $env:PSModulePath = {had}; Start-Process -FilePath {program}",
+        modules = WINDOWS_ELEVATED_ENV[0],
+        had = module_path_word(std::env::var_os("PSModulePath").as_deref()),
+        program = ps_quote(&program.display().to_string())?,
     ))
 }
 

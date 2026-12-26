@@ -242,7 +242,7 @@ impl Ctx<'_> {
                     .iter()
                     .filter_map(|t| match t {
                         PsToken::Word(w) => Some(w.clone()),
-                        PsToken::Comma => Some(PsWord { w: ",".into(), q: Quote::None }),
+                        PsToken::Comma => Some(PsWord { w: ",".into(), q: Quote::None, unclear: false }),
                         PsToken::Sep(_) => None,
                     })
                     .collect();
@@ -311,7 +311,7 @@ impl Ctx<'_> {
         let uncast;
         let first = match first.w.find("]$") {
             Some(p) if first.q == Quote::None && first.w.starts_with('[') => {
-                uncast = PsWord { w: first.w[p + 1..].to_string(), q: first.q };
+                uncast = PsWord { w: first.w[p + 1..].to_string(), q: first.q, unclear: first.unclear };
                 &uncast
             }
             _ => first,
@@ -321,7 +321,7 @@ impl Ctx<'_> {
             match glued {
                 // `$x='ssh'`: the scanner gives one word whose quote is the value's.
                 Some(v) if !v.is_empty() => {
-                    rhs.push(PsWord { w: v, q: first.q });
+                    rhs.push(PsWord { w: v, q: first.q, unclear: first.unclear });
                     rhs.extend(words[i + 1..].iter().cloned());
                 }
                 Some(_) => rhs.extend(words[i + 1..].iter().cloned()),
@@ -357,7 +357,7 @@ impl Ctx<'_> {
             if cmd.q != Quote::Single {
                 if let Some(var) = ps_variable(&cmd.w) {
                     match vars.get(&var) {
-                        Some(value) => cmd = PsWord { w: value.clone(), q: Quote::Single },
+                        Some(value) => cmd = PsWord { w: value.clone(), q: Quote::Single, unclear: false },
                         None => {
                             self.unseen.push(Unseen::UnknownVariable(var));
                             return;
@@ -373,7 +373,7 @@ impl Ctx<'_> {
                         let named = words[i + 1..=end].iter().filter(|w| w.w != "," && !w.w.starts_with(is_dash));
                         let names: Vec<String> = named.map(|w| w.w.split(')').next().unwrap_or_default().to_string()).filter(|name| !name.is_empty()).take(4).collect();
                         for program in names {
-                            let all = std::iter::once(PsWord { w: program, q: Quote::Single }).chain(words[end + 1..].iter().cloned());
+                            let all = std::iter::once(PsWord { w: program, q: Quote::Single, unclear: false }).chain(words[end + 1..].iter().cloned());
                             self.command(all.map(|w| posix_word(&w)).collect(), vars, None, depth);
                         }
                     }
@@ -456,7 +456,7 @@ impl Ctx<'_> {
             let known = if a.q == Quote::Single { None } else { substituted(&text, vars, true, self.work).filter(|text| self.work(text.len())) };
             // What was a variable is known text now.
             let q = if known.as_ref().is_some_and(|text| !text.contains('$')) { Quote::Single } else { a.q };
-            values.push(PsWord { w: known.unwrap_or(text), q });
+            values.push(PsWord { w: known.unwrap_or(text), q, unclear: false });
         }
         if values.is_empty() {
             // `'ssh -V' | iex`

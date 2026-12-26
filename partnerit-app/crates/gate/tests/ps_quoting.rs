@@ -125,11 +125,11 @@ fn nothing_of_the_command_becomes_code_in_a_measurement() {
 fn doubtful_values_are_not_measured() {
     for c in ['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}', '\u{201C}', '\u{201D}', '\u{201E}', '\n', '\r', '\0', '\u{85}', '\u{2028}', '\u{2029}', '\u{1B}'] {
         for q in [Quote::Single, Quote::Double, Quote::None] {
-            assert_eq!(ps_value(&PsWord { w: format!("a{c}b"), q }), None, "{c:?} {q:?}");
+            assert_eq!(ps_value(&PsWord { w: format!("a{c}b"), q, unclear: false }), None, "{c:?} {q:?}");
         }
     }
     // An ordinary path with an apostrophe is.
-    assert_eq!(ps_value(&PsWord { w: "C:\\it's".into(), q: Quote::Single }).as_deref(), Some("'C:\\it''s'"));
+    assert_eq!(ps_value(&PsWord { w: "C:\\it's".into(), q: Quote::Single, unclear: false }).as_deref(), Some("'C:\\it''s'"));
     let plan = ps_measure_script(&ps_classify("Remove-Item 'C:\\fake\u{2019}; Get-Date; \u{2018}' -Recurse"), &Limits::default());
     assert!(!plan.script.unwrap_or_default().contains("Get-Date"));
 }
@@ -156,4 +156,27 @@ fn a_posix_measurement_passes_its_arguments_as_data() {
         std::process::Command::new("bash").args(["-c", &partnerit_gate::remote::remote_script(v, &["true".into()])]).current_dir(dir.path()).output().unwrap();
     }
     assert!(!made.exists(), "an argument ran");
+}
+
+/// job-srxt: a string ends at a typographic quote too, so what follows is no part of the path.
+#[test]
+fn a_string_with_more_behind_it_is_not_measured() {
+    let value = |arg: &str| {
+        let risks = ps_classify(&format!("Remove-Item -Recurse {arg}"));
+        let plan = ps_measure_script(&risks, &Limits::default());
+        assert_eq!(plan.parts.len(), 1, "{arg}: still held");
+        plan.script
+    };
+    for q in ['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+        for arg in [format!("'C:\\x\\it{q}s'"), format!("'C:\\x\\it{q}s"), format!("{q}C:\\x\\it's{q}"), format!("-LiteralPath 'C:\\it{q}s'")] {
+            assert_eq!(value(&arg), None, "{arg}");
+        }
+        // The whole string, a doubled quote in it, and a path that goes on behind a quoted part.
+        assert!(value(&format!("{q}C:\\x{q}")).unwrap().contains("'C:\\x'"));
+        assert!(value(&format!("'C:\\it{q}{q}s'")).is_none(), "a value with a typographic quote is not measured");
+    }
+    assert!(value("C:\\'a b'\\c").unwrap().contains("'C:\\a b\\c'"));
+    for arg in ["'C:\\x'y", "'C:\\x'\"y\"", "C:\\$x'y'", "\"C:\\it\u{201D}s\"", "-Path:'C:\\x'"] {
+        assert_eq!(value(arg), None, "{arg}");
+    }
 }

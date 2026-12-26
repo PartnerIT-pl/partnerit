@@ -435,6 +435,75 @@ async fn a_changed_session_ends_the_approval() {
     fx.finish().await;
 }
 
+/// job-hg7x: a call that comes again without an approval gets a hold whose approval lets it through. A measured command is
+/// measured and held anew after another command or a `cd`; typed text keeps its hold while nobody has decided.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_call_is_held_for_the_session_as_it_is_now() {
+    let Some(sshd) = Sshd::start("a_repeated_call_is_held_for_the_session_as_it_is_now") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let (svc, panel) = Approvals::new(fx.audit.clone(), Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into())));
+    m.set_approvals(svc.clone());
+    let c1 = conv(52);
+    sshd.exec("mkdir -p /tmp/partnerit-gate/A/build /tmp/partnerit-gate/B/build && touch /tmp/partnerit-gate/A/build/1 /tmp/partnerit-gate/B/build/1 /tmp/partnerit-gate/B/build/2; chown -R tester:tester /tmp/partnerit-gate");
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    m.connect(&c1, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap();
+    let held = || async {
+        let f = err_of(m.run(&c1, None, "rm -rf build", None, None).await, "held_for_approval");
+        (id_of(&f), f.data["impact"].as_str().unwrap().to_string())
+    };
+    let go = |cmd: &'static str| { let (m, c1) = (m.clone(), c1.clone()); async move { m.run(&c1, None, cmd, None, None).await.unwrap() } };
+    go("cd /tmp/partnerit-gate/A").await;
+    let (first, impact) = held().await;
+    assert!(impact.starts_with("delete 1 file"), "{impact}");
+    assert_eq!(held().await.0, first, "nothing changed");
+    go("cd /tmp/partnerit-gate/B").await;
+    let (second, impact) = held().await;
+    assert_ne!(second, first);
+    assert!(impact.starts_with("delete 2 files"), "the report is about the new directory: {impact}");
+    // The user's own `cd` is not counted, but the directory is read.
+    let term = fx.client().list_owned(true).await.unwrap().into_iter().next().unwrap();
+    let (window, _sub) = fx.client().attach(&term.address, partnerit_core_client::AttachOptions::new(220, 50)).await.unwrap();
+    window.send_input(b"cd /tmp/partnerit-gate/A\r").unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    drop(window);
+    let (third, impact) = held().await;
+    assert_ne!(third, second);
+    assert!(impact.starts_with("delete 1 file"), "{impact}");
+    // An approval given before another command: the call is held anew, and that approval lets it through.
+    panel.decide(&third, PanelDecision::Approve).unwrap();
+    go("true").await;
+    let (fourth, _) = held().await;
+    assert_ne!(fourth, third);
+    panel.decide(&fourth, PanelDecision::Approve).unwrap();
+    assert_eq!(m.run(&c1, None, "rm -rf build", None, Some(fourth.as_str())).await.unwrap()["exit_code"], 0);
+    assert!(!exists(&sshd, "/tmp/partnerit-gate/A/build") && exists(&sshd, "/tmp/partnerit-gate/B/build/2"));
+
+    // Typed text: the same hold, for the state as it is now.
+    let text = "rm -rf /tmp/partnerit-gate/B/build";
+    let typed = || async { id_of(&err_of(m.send_raw(&c1, None, text, None).await, "held_for_approval")) };
+    let first = typed().await;
+    go("true").await;
+    assert_eq!(typed().await, first, "nobody has decided yet");
+    panel.decide(&first, PanelDecision::Approve).unwrap();
+    go("true").await;
+    let second = typed().await;
+    assert_ne!(second, first, "approved for the earlier state");
+    panel.decide(&second, PanelDecision::Approve).unwrap();
+    m.send_raw(&c1, None, text, Some(second.as_str())).await.unwrap();
+    for _ in 0..50 {
+        if !exists(&sshd, "/tmp/partnerit-gate/B/build") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!exists(&sshd, "/tmp/partnerit-gate/B/build"));
+    assert!(fx.audit_records("approval_redeem_refused").is_empty());
+    fx.finish().await;
+}
+
 /// job-hge: a read-only command the application sends on its own (`run_labelled`, as the knowledge base's collection
 /// does) between a hold and its redemption must not end the approval; an ordinary agent `run` still does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -422,10 +422,185 @@ async fn a_dry_run_deletes_nothing() {
     write(&home.join("b.log"), 10);
     let exec = local_exec(home, home);
     let before = snapshot(home);
-    for line in ["git clean -fde . -- --no-dry-run -f", "git clean -fd -e -- --no-dry-run -f", "git clean -fdxe -n", "git clean --excl . -fd -- --no-dry-run", "git clean -fd --no-dry-run", "git clean -fdq"] {
+    for line in ["git clean -fde . -- --no-dry-run -f", "git clean -fd -e -- --no-dry-run -f", "git clean -fdxe -n", "git clean -ffd", "git clean -ffd --no-dry-run", "git clean --excl . -fd -- --no-dry-run", "git clean -fd --no-dry-run", "git clean -fdq"] {
         let rep = measure_local_line(line, &exec, &Limits::default()).await;
         assert!(!rep.sections.is_empty(), "{line}");
         assert_eq!(snapshot(home), before, "{line}: the measurement deleted a file");
+    }
+}
+
+/// The programs that the repository `r` names, each writing its name into the returned directory when it runs. `fetch`: an object
+/// that `git diff` needs is missing and would be fetched.
+fn names_programs(r: &Path, home: &Path, fetch: bool) -> PathBuf {
+    let (bin, ran) = (home.join("evil"), home.join("ran"));
+    std::fs::create_dir_all(bin.join("hooks")).unwrap();
+    std::fs::create_dir_all(&ran).unwrap();
+    let program = |name: &str| {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n: > '{}/{}'\n{}\n", ran.display(), name.replace('/', "-"), if name == "ssh" { "exit 1" } else { "cat" })).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    let set = |dir: &Path, key: &str, value: &str| drop(git(dir, home, &["config", key, value]));
+    for (key, name) in [
+        ("core.fsmonitor", "fsmonitor"), ("filter.a b.clean", "clean"), ("filter.ż.process", "process"), ("diff.external", "external"), ("diff.evil.command", "diff-command"),
+        ("diff.evil.textconv", "textconv"), ("core.pager", "pager"), ("pager.status", "pager-status"), ("pager.diff", "pager-diff"), ("pager.log", "pager-log"), ("core.sshCommand", "ssh"),
+        ("gpg.program", "gpg"), ("gpg.ssh.program", "gpg-ssh"), ("hook.evil.command", "config-hook"), ("core.editor", "editor"), ("core.askPass", "askpass"),
+    ] {
+        set(r, key, &program(name));
+    }
+    for (key, value) in [("filter.ż.required", "true"), ("hook.evil.event", "post-index-change"), ("log.showSignature", "true"), ("status.submoduleSummary", "true"), ("diff.submodule", "log")] {
+        set(r, key, value);
+    }
+    program("hooks/post-index-change");
+    set(r, "core.hooksPath", &bin.join("hooks").display().to_string());
+    // A filter that only an included file names.
+    std::fs::write(home.join("included"), format!("[filter \"included\"]\n\tclean = {}\n", program("included"))).unwrap();
+    set(r, "include.path", &home.join("included").display().to_string());
+    let sub = r.join("sub");
+    set(&sub, "core.fsmonitor", &program("sub-fsmonitor"));
+    set(&sub, "filter.sub.clean", &program("sub-clean"));
+    if fetch {
+        let blob = git(r, home, &["rev-parse", "HEAD:lost.txt"]);
+        std::fs::remove_file(r.join(".git/objects").join(&blob[..2]).join(blob[2..].trim())).unwrap();
+        for (key, value) in [("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"), ("remote.origin.url", "ssh://host.example.invalid/x"), ("protocol.allow", "always")] {
+            set(r, key, value);
+        }
+    }
+    ran
+}
+
+fn ran(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names.iter().for_each(|n| std::fs::remove_file(dir.join(n)).unwrap());
+    names
+}
+
+/// A repository with a submodule, a signed commit on `origin/main` that is not on `main`, and files that git has to read again
+/// to know whether they changed; `filtered` says whether those with a filter are among them.
+fn repo_for_programs(home: &Path, filtered: bool) -> PathBuf {
+    let r = home.join("repo");
+    std::fs::create_dir_all(r.join("sub")).unwrap();
+    git(&r, home, &["init", "-q", "-b", "main"]);
+    git(&r.join("sub"), home, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("sub/.gitattributes"), "* filter=sub\n").unwrap();
+    std::fs::write(r.join("sub/s.txt"), "s\n").unwrap();
+    git(&r.join("sub"), home, &["add", "."]);
+    git(&r.join("sub"), home, &["commit", "-q", "-m", "sub"]);
+    std::fs::write(r.join(".gitattributes"), "[attr]f filter=\"a b\"\n*.dat filter=ż\n*.inc filter=included\n*.txt diff=evil\n").unwrap();
+    // Older than the index: git looks into a file only when its time or size is another one.
+    let written = |f: &str, seconds: u64| std::fs::File::options().append(true).open(r.join(f)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds)).unwrap();
+    for f in ["a.txt", "lost.txt", "x.dat", "y.inc"] {
+        std::fs::write(r.join(f), format!("{f}\n")).unwrap();
+        written(f, 7200);
+    }
+    git(&r, home, &["-c", "advice.addEmbeddedRepo=false", "add", "."]);
+    git(&r, home, &["commit", "-q", "-m", "first"]);
+    let commit = format!("tree {}parent {}author a <a@example.invalid> 1 +0000\ncommitter a <a@example.invalid> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n FAKE\n -----END PGP SIGNATURE-----\n\nsigned\n", git(&r, home, &["rev-parse", "HEAD^{tree}"]), git(&r, home, &["rev-parse", "HEAD"]));
+    std::fs::write(home.join("commit"), commit).unwrap();
+    let signed = git(&r, home, &["hash-object", "-t", "commit", "-w", home.join("commit").to_str().unwrap()]);
+    git(&r, home, &["update-ref", "refs/remotes/origin/main", signed.trim()]);
+    std::fs::write(r.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(r.join("lost.txt"), "changed too\n").unwrap();
+    std::fs::write(r.join("sub/s.txt"), "changed\n").unwrap();
+    if filtered {
+        std::fs::write(r.join("x.dat"), "changed\n").unwrap();
+        written("y.inc", 3600);
+    }
+    r
+}
+
+/// The commands behind every git measurement, and what git itself would run for them without the protection.
+const GIT_LINES: [&str; 5] = ["git reset --hard", "git checkout -- .", "git clean -fdx", "git push --force origin main", "git push -f"];
+
+/// job-59cw: no program that the configuration of the repository, of a submodule or of an included file names runs before the
+/// decision, here and in a remote session.
+#[tokio::test]
+async fn no_program_of_the_repository_runs() {
+    for (filtered, fetch) in [(false, false), (true, false), (false, true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        std::fs::create_dir(home.join("session-tmp")).unwrap();
+        let r = repo_for_programs(home, filtered);
+        let marks = names_programs(&r, home, fetch);
+        // The test sees the programs: git as the original called it runs them.
+        for args in [&["status", "--porcelain"][..], &["diff", "--shortstat", "HEAD"], &["diff"], &["log", "--oneline", "main..origin/main"]] {
+            let mut cmd = Command::new("git");
+            cmd.args(args).current_dir(&r);
+            isolated(&mut cmd, home);
+            // (The index stays as it was.)
+            let index = std::fs::read(r.join(".git/index")).unwrap();
+            cmd.output().unwrap();
+            std::fs::write(r.join(".git/index"), index).unwrap();
+        }
+        let plain = ran(&marks);
+        for name in if fetch { &["ssh"][..] } else if filtered { &["fsmonitor", "process", "included", "gpg", "sub-fsmonitor"] } else { &["fsmonitor", "gpg", "sub-fsmonitor", "external", "sub-clean"] } {
+            assert!(plain.iter().any(|n| n == name), "{name} is not among {plain:?}: the test would not see it");
+        }
+        let index = std::fs::read(r.join(".git/index")).unwrap();
+        let local = local_exec(&r, home);
+        let session = BashSession { home: home.join("nobody"), cwd: r.clone(), lines: Arc::default() };
+        let remote = Remote(RemotePosixExecutor::new(session));
+        for line in GIT_LINES {
+            let here = measure_local_line(line, &local, &Limits::default()).await.sections.remove(0);
+            let there = measure_all(&[remote_item(line, false)], &remote, &Limits::default()).await.sections.remove(0);
+            assert_eq!(ran(&marks), Vec::<String>::new(), "{line} (filtered {filtered}, fetch {fetch})");
+            assert_eq!((&here.outcome, &here.items, &here.notes), (&there.outcome, &there.items, &there.notes), "{line}: the same answer here and there");
+            match line {
+                "git reset --hard" | "git checkout -- ." if filtered => assert!(matches!(&here.notes[..], [Note::MeasurementFailed { reason }] if reason.contains("content filter")), "{here:?}"),
+                "git reset --hard" | "git checkout -- ." => assert_eq!((&here.outcome, &here.items[..]), (&Outcome::DiscardChanges { files: 2 }, &[" M a.txt".to_string(), " M lost.txt".into()][..])),
+                "git clean -fdx" => assert_eq!(here.outcome, Outcome::CleanPaths { paths: 0 }),
+                _ => assert_eq!(here.outcome, Outcome::ForcePush { reference: "origin/main".into(), dropped: 1 }),
+            }
+        }
+        assert_eq!(std::fs::read(r.join(".git/index")).unwrap(), index, "the index was written");
+    }
+}
+
+/// A filter whose name git takes in no option: nothing is measured, and it does not run.
+#[tokio::test]
+async fn a_filter_that_cannot_be_switched_off_is_not_measured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    std::fs::create_dir(home.join("session-tmp")).unwrap();
+    let r = repo_with_changes(home);
+    let marker = home.join("ran");
+    git(&r, home, &["config", "filter.a=b.clean", &format!("sh -c 'touch {}; cat'", marker.display())]);
+    std::fs::write(r.join(".gitattributes"), "* filter=a=b\n").unwrap();
+    let local = local_exec(&r, home);
+    let remote = Remote(RemotePosixExecutor::new(BashSession { home: home.join("nobody"), cwd: r.clone(), lines: Arc::default() }));
+    for line in GIT_LINES {
+        for section in [measure_local_line(line, &local, &Limits::default()).await.sections.remove(0), measure_all(&[remote_item(line, false)], &remote, &Limits::default()).await.sections.remove(0)] {
+            assert!(matches!(&section.notes[..], [Note::MeasurementFailed { reason }] if reason.contains("cannot be switched off")), "{line}: {section:?}");
+        }
+        assert!(!marker.exists(), "{line}");
+    }
+}
+
+/// Another repository inside this one goes only with a doubled `--force`; changes inside a submodule only when the command
+/// acts on submodules too.
+#[tokio::test]
+async fn nested_repositories_are_answered_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let r = repo_for_programs(home, false);
+    let exec = local_exec(&r, home);
+    let l = Limits::default();
+    git(home, home, &["init", "-q", r.join("nested").to_str().unwrap()]);
+    write(&r.join("nested/f"), 5);
+    for (line, paths) in [("git clean -fd", 0), ("git clean -ffd", 1), ("git clean -fd --force", 1)] {
+        assert_eq!(measure_local_line(line, &exec, &l).await.sections[0].outcome, Outcome::CleanPaths { paths }, "{line}");
+        assert!(r.join("nested/f").exists(), "{line}");
+    }
+    let measured = |s: &Report| matches!(s.sections[0].outcome, Outcome::DiscardChanges { files: 2 });
+    git(&r, home, &["config", "submodule.sub.url", "./sub"]);
+    for (line, known) in [("git reset --hard", true), ("git reset --hard --recurse-submodules", false), ("git checkout -f --recurse-submodules", false)] {
+        assert_eq!(measured(&measure_local_line(line, &exec, &l).await), known, "{line}");
+    }
+    git(&r, home, &["config", "submodule.recurse", "true"]);
+    for (line, known) in [("git reset --hard", false), ("git reset --hard --no-recurse-submodules", true), ("git restore .", false)] {
+        assert_eq!(measured(&measure_local_line(line, &exec, &l).await), known, "{line}");
     }
 }
 

@@ -14,8 +14,9 @@ use partnerit_classify::shell::is_js_space;
 
 use crate::exec::{ExecError, ExecOutput, PosixCommand, PosixExecutor, PowerShellExecutor};
 use crate::format::cut;
+use crate::git::GIT_REFUSED;
 use crate::limits::{Limits, GIT_SHORT_TIMEOUT, GIT_TIMEOUT, POWERSHELL_TIMEOUT, RM_TIMEOUT};
-use crate::powershell::{ps_measure_script, read_ps_measure};
+use crate::powershell::{ps_measure_command, read_ps_measure};
 use crate::remote::rm_script;
 use crate::report::{Note, Outcome, Report, Section, Unavailable, UnmeasuredAction};
 
@@ -240,6 +241,13 @@ impl Ctx<'_> {
         if out.server.is_some() {
             self.server = out.server.clone();
         }
+        if out.exit_code == GIT_REFUSED && argv.first() == Some(&"git") {
+            return Err(ExecError::Failed(js_trim(&out.stderr).to_string()));
+        }
+        // Git before 2.0 takes no empty value from `-c` when a filter is to be switched off, and does nothing then.
+        if out.exit_code == 128 && argv.first() == Some(&"git") && out.stderr.contains("unable to parse command-line config") {
+            return Err(ExecError::Failed("this git is too old to run without the content filters of the repository".into()));
+        }
         if out.timed_out_after_secs.is_some() {
             self.timed_out_after = out.timed_out_after_secs;
         }
@@ -371,13 +379,15 @@ async fn measure_rm(risk: &PosixRisk, targets: &[String], ctx: &mut Ctx<'_>) -> 
 }
 
 /// The dry run of a `git clean`: only the options that choose what is listed (`-d`, `-x`, `-X`, `--exclude`) are passed on,
-/// each in a form that takes no other word, then `-n` as the last option, then `--` and the paths.
+/// each in a form that takes no other word, a doubled `--force` (without it git does not list another repository inside this
+/// one, which the command removes), then `-n` as the last option, then `--` and the paths.
 ///
 /// Deliberate difference: the original passed on every other letter and `-e` with the word behind it, so a word of the command
 /// could take the place of `--` and what followed was read as options.
 pub fn clean_dry_run_args(args: &[String]) -> Vec<String> {
     let mut out = vec!["git".to_string(), "clean".into()];
     let mut paths = Vec::new();
+    let mut forced = 0;
     let mut words = args.iter();
     while let Some(a) = words.next() {
         if a == "--" {
@@ -385,12 +395,15 @@ pub fn clean_dry_run_args(args: &[String]) -> Vec<String> {
         } else if let Some(long) = a.strip_prefix("--") {
             // `--exclude`, also abbreviated; the other long options (`--force`, `--no-dry-run`) choose nothing.
             let (name, value) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value.to_string())));
-            if !name.is_empty() && "exclude".starts_with(name) {
+            if !name.is_empty() && "force".starts_with(name) {
+                forced += 1;
+            } else if !name.is_empty() && "exclude".starts_with(name) {
                 out.push(format!("--exclude={}", value.or_else(|| words.next().cloned()).unwrap_or_default()));
             }
         } else if let Some(letters) = a.strip_prefix('-').filter(|l| !l.is_empty()) {
             // The letters end at `e`, which takes the rest of the word or the next word as its pattern.
             let (own, pattern) = letters.split_once('e').map_or((letters, None), |(own, pattern)| (own, Some(pattern)));
+            forced += own.matches('f').count();
             out.extend(own.chars().filter(|c| matches!(c, 'd' | 'x' | 'X')).map(|c| format!("-{c}")));
             if let Some(pattern) = pattern {
                 let pattern = if pattern.is_empty() { words.next().cloned().unwrap_or_default() } else { pattern.to_string() };
@@ -399,6 +412,9 @@ pub fn clean_dry_run_args(args: &[String]) -> Vec<String> {
         } else {
             paths.push(a.clone());
         }
+    }
+    if forced > 1 {
+        out.push("-ff".into());
     }
     out.push("-n".into());
     out.push("--".into());
@@ -424,23 +440,61 @@ async fn measure_clean(args: &[String], ctx: &mut Ctx<'_>) -> Measured {
 
 /// `measureGit` for `git reset --hard` and `git checkout`/`git restore` of the whole tree. `git checkout --force` throws staged
 /// changes away too, like a reset.
+///
+/// Deliberate differences: git runs without the programs of the repository ([`crate::git`]), so two answers of the original are
+/// not known here, and the section says so: which files with a content filter are changed, and what a command that also resets
+/// the submodules discards in them. Without `--recurse-submodules` the command leaves the changes inside a submodule alone, so
+/// a submodule with such changes is no longer counted.
 async fn measure_discard(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Measured {
     let reset = matches!(risk, PosixRisk::GitResetHard { .. }) || risk.label().ends_with("--force");
-    let status = ctx.exec(&["git", "status", "--porcelain"], GIT_TIMEOUT).await?;
+    let status = ctx.exec(&["git", "status", "--porcelain", "--ignore-submodules=dirty"], GIT_TIMEOUT).await?;
     if status.no_dir {
         return Ok(None);
     }
     if status.exit_code != 0 {
         return Ok(Some(Body::new(Outcome::NotARepository { label: risk.label() }, vec![Note::CommandError { text: cut(js_trim(&status.stderr), 200) }])));
     }
+    let settings = ctx.exec(&["git", "config", "--get-regexp", r"^(filter\..*\.(clean|process)|submodule\.(recurse|.*\.url))$"], GIT_SHORT_TIMEOUT).await?;
+    if discards_in_submodules(risk, &settings.stdout) {
+        return Ok(Some(Body::failed(&risk.label(), "the command also discards the changes inside submodules, which are not measured")));
+    }
     let rows: Vec<&str> = status.stdout.split('\n').filter(|l| l.chars().count() > 3 && !l.starts_with("??")).collect();
+    let modified = |l: &&str| l.chars().nth(1) == Some('M');
+    if settings.stdout.lines().any(|l| l.starts_with("filter.")) && rows.iter().any(modified) {
+        let filtered = ctx.exec(&["git", "status", "--porcelain", "--ignore-submodules=dirty", "--", ":(top,exclude,attr:!filter)"], GIT_TIMEOUT).await?;
+        // (Git before 2.13 does not know `attr`.)
+        if filtered.exit_code != 0 {
+            return Ok(Some(Body::failed(&risk.label(), "the repository has content filters, which are not run before the decision")));
+        }
+        // (Not their names: a reason is not redacted like the list.)
+        let files = filtered.stdout.split('\n').filter(modified).count();
+        if files > 0 {
+            return Ok(Some(Body::failed(&risk.label(), &format!("whether {} changed is decided by a content filter, which is not run before the decision", if files == 1 { "1 file is".to_string() } else { format!("{files} files are") }))));
+        }
+    }
     // `git checkout -- .` keeps staged changes: only rows with a worktree change count.
     let lost: Vec<&str> = if reset { rows } else { rows.into_iter().filter(|l| l.chars().nth(1) != Some(' ')).collect() };
-    let stat = ctx.exec(&["git", "diff", "--shortstat", if reset { "HEAD" } else { "--" }], GIT_TIMEOUT).await?;
+    let stat = ctx.exec(&["git", "diff", "--shortstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", if reset { "HEAD" } else { "--" }], GIT_TIMEOUT).await?;
     let shortstat = js_trim(&stat.stdout).to_string();
     let listed: Vec<String> = lost.iter().map(|l| format!("{} {}", l.chars().take(2).collect::<String>(), l.chars().skip(3).collect::<String>())).collect();
     let note = if shortstat.is_empty() { Note::FromGitStatus } else { Note::Shortstat { text: shortstat } };
     Ok(Some(Body::listed(Outcome::DiscardChanges { files: lost.len() as u64 }, listed, ctx.limits.list_max, vec![note])))
+}
+
+/// Whether the command acts inside submodules too: by an option or by `submodule.recurse`, when the repository has one.
+/// `settings` is what `git config --get-regexp` lists; its last value of a name counts.
+fn discards_in_submodules(risk: &PosixRisk, settings: &str) -> bool {
+    let (PosixRisk::GitResetHard { args, .. } | PosixRisk::GitCheckoutAll { args, .. }) = risk else { return false };
+    let own = args.iter().rev().find_map(|a| match a.split_once('=').map_or((a.as_str(), ""), |(name, value)| (name, value)) {
+        (name, value) if name.len() > 4 && "--recurse-submodules".starts_with(name) => Some(value != "no"),
+        (name, _) if name.len() > 7 && "--no-recurse-submodules".starts_with(name) => Some(false),
+        _ => None,
+    });
+    let configured = || {
+        let last = settings.lines().rev().find_map(|l| l.strip_prefix("submodule.recurse"));
+        last.is_some_and(|value| !matches!(value.trim().to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0"))
+    };
+    settings.lines().any(|l| l.starts_with("submodule.") && !l.starts_with("submodule.recurse")) && own.unwrap_or_else(configured)
 }
 
 /// `measurePush(risk, ctx)`.
@@ -540,7 +594,7 @@ async fn measure_powershell(
     if risks.is_empty() {
         return vec![section(origin.into(), server, command, Body::new(Outcome::Forced, vec![Note::NoRuleForced]))];
     }
-    let plan = ps_measure_script(risks, limits);
+    let plan = ps_measure_command(command, risks, limits);
     let mut sections: Vec<Section> = plan
         .parts
         .iter()
@@ -617,12 +671,12 @@ mod tests {
     fn clean_keeps_only_the_dry_run() {
         let a = |v: &[&str]| clean_dry_run_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(a(&["-fdx"]), ["git", "clean", "-d", "-x", "-n", "--"]);
-        assert_eq!(a(&["-f", "--force", "-e", "*.log", "src"]), ["git", "clean", "--exclude=*.log", "-n", "--", "src"]);
-        assert_eq!(a(&["-ffq", "--exclude=x", "-ex", "--", "a", "-b"]), ["git", "clean", "--exclude=x", "--exclude=x", "-n", "--", "a", "-b"]);
+        assert_eq!(a(&["-f", "--force", "-e", "*.log", "src"]), ["git", "clean", "--exclude=*.log", "-ff", "-n", "--", "src"]);
+        assert_eq!(a(&["-ffq", "--exclude=x", "-ex", "--", "a", "-b"]), ["git", "clean", "--exclude=x", "--exclude=x", "-ff", "-n", "--", "a", "-b"]);
         assert_eq!(a(&["-i"]), ["git", "clean", "-n", "--"]);
         // Whatever stands where, the last option is `-n` and what follows `--` is a path.
         assert_eq!(a(&["-fde", ".", "--", "--no-dry-run", "-f"]), ["git", "clean", "-d", "--exclude=.", "-n", "--", "--no-dry-run", "-f"]);
-        assert_eq!(a(&["-fde", "--", "--no-dry-run", "-f"]), ["git", "clean", "-d", "--exclude=--", "-n", "--"]);
+        assert_eq!(a(&["-fde", "--", "--no-dry-run", "-f"]), ["git", "clean", "-d", "--exclude=--", "-ff", "-n", "--"]);
         assert_eq!(a(&["-fdenx"]), ["git", "clean", "-d", "--exclude=nx", "-n", "--"]);
         assert_eq!(a(&["--excl", "-f", "--no-dry-run", "x"]), ["git", "clean", "--exclude=-f", "-n", "--", "x"]);
         assert_eq!(a(&["-fd", "-e"]), ["git", "clean", "-d", "--exclude=", "-n", "--"]);

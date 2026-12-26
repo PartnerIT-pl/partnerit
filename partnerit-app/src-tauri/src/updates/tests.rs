@@ -756,6 +756,17 @@ fn the_windows_hand_over_loads_only_the_system_s_modules() {
     assert_eq!([word("a\nb"), word(&"C:\\m;".repeat(4000))], ["$had", "$had"]);
 }
 
+/// job-hg7x: the same for the start of the program without an installer, and the PowerShell itself is not searched for.
+#[test]
+fn the_windows_restart_loads_only_the_system_s_modules() {
+    let s = program_script(Path::new("C:\\D'Arcy\\w.exe")).unwrap();
+    assert!(s.starts_with("$had = $env:PSModulePath; $env:PSModulePath = \"$PSHOME\\Modules\"; Import-Module Microsoft.PowerShell.Management; $env:PSModulePath = "), "{s}");
+    assert!(s.ends_with("; Start-Process -FilePath 'C:\\D''Arcy\\w.exe'"), "{s}");
+    let shell = |root: Option<&str>| system_powershell(root.map(std::ffi::OsStr::new)).into_string().unwrap();
+    assert_eq!(shell(Some("D:\\Windows")), "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert_eq!([shell(None), shell(Some(""))], ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+}
+
 /// Reads a single-quoted PowerShell word back as PowerShell does (its tokenizer: any of the five characters is a quote,
 /// and two of them in a row are the first one): the value and what follows the word.
 fn read_ps_word(s: &str) -> (String, &str) {

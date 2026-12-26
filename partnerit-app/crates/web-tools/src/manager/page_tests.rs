@@ -3,7 +3,7 @@
 //! `tests/web_tools.rs`.
 
 use super::*;
-use partnerit_approvals::{Config, Panel};
+use partnerit_approvals::{Config, Panel, PanelDecision};
 use partnerit_audit::{SystemClock, WriterConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -223,6 +223,40 @@ async fn a_key_is_judged_by_the_focused_element_in_every_frame() {
         fx.focus(&r).await;
         assert!(fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await).contains(&format!("Delete {name}")));
     }
+    fx.m.end_all("test finished").await;
+}
+
+const MOVING: Pages = &[
+    ("/", "<!doctype html><title>Portal</title><button onfocus=\"document.getElementById('f').src='/moved'\">Move</button><iframe id=f title=Inner width=400 height=120></iframe>\
+        <script>document.getElementById('f').src='http://localhost:{port}/inner'</script>"),
+    ("/inner", "<!doctype html><title>Inner</title><button>Delete all</button><textarea aria-label=Command></textarea>"),
+    ("/moved", "<!doctype html><title>Inner</title><button>Delete all</button><textarea aria-label=Command></textarea><h1>Moved</h1>"),
+];
+
+/// job-kr4r: text typed into a frame is approved for the frame's own origin, and no approval holds for the same key or the same
+/// place when the frame shows another origin. The page moves the frame by itself: nothing is counted as
+/// input, so only the origin differs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_is_for_the_origin_in_the_frame() {
+    let Some(fx) = fx(MOVING, "/").await else { return };
+    let inside = format!("http://localhost:{}", fx.port);
+    let field = fx.reference("textbox \"Command\"").await;
+    let shown = fx.held(fx.m.type_text(&fx.who, None, &field, "rm -rf /srv/data", false, None).await);
+    assert!(shown.contains(&inside), "{shown}");
+    let button = fx.reference("button \"Delete all\"").await;
+    fx.focus(&button).await;
+    let shown = fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await);
+    assert!(shown.contains(&inside), "{shown}");
+    let id = |command: &str| fx.panel.pending().into_iter().find(|p| p.command == command).unwrap().id;
+    let approved = id(&shown);
+    fx.panel.decide(&approved, PanelDecision::Approve).unwrap();
+    fx.focus(&fx.reference("button \"Move\"").await).await;
+    fx.reference("heading \"Moved\"").await;
+    let button = fx.reference("button \"Delete all\"").await;
+    fx.focus(&button).await;
+    refused(fx.m.key(&fx.who, None, "Enter", None, Some(approved.as_str())).await, "approval_not_valid");
+    let shown = fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await);
+    assert!(!shown.contains(&inside), "{shown}");
     fx.m.end_all("test finished").await;
 }
 

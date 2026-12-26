@@ -12,6 +12,7 @@
 //! [`REMOTE_RUNNER`]. Nothing from the measured command is interpreted by the login shell: the
 //! arguments arrive as data through `set --`, and the visible line contains only base64.
 
+use crate::git::{FILTER_QUERY, GIT_ENV, GIT_OPTIONS, GIT_REFUSED, UNREADABLE_CONFIG, UNSAFE_FILTER};
 use crate::limits::{Limits, REMOTE_INNER_LIMIT_SECS};
 
 /// `shq(s)`: a single-quoted shell word.
@@ -49,11 +50,39 @@ pub fn base64(text: &str) -> String {
 /// Without `GIT_OPTIONAL_LOCKS=0`, `git status` refreshes the index file when it can take the lock,
 /// which is a write; with it the git measurements leave `.git` untouched. Without `LC_ALL=C`, git
 /// translates its messages on a server with a non-English locale, and the `Would remove` lines of
-/// `git clean -n` are not found (a defect of the original, seen on a Polish workstation). The
-/// differential test checks that this insertion is the only change.
+/// `git clean -n` are not found (a defect of the original, seen on a Polish workstation). The other variables and the part for
+/// `git` ([`GIT_PART`]) are those of [`crate::git`]. The differential test checks that these insertions are the only change.
 pub fn remote_runner() -> String {
-    REMOTE_RUNNER_TEMPLATE.replace("{LIMIT}", &REMOTE_INNER_LIMIT_SECS.to_string())
+    let env: Vec<String> = GIT_ENV.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    REMOTE_RUNNER_TEMPLATE.replace("{LIMIT}", &REMOTE_INNER_LIMIT_SECS.to_string()).replace("{GIT_ENV}", &env.join(" ")).replace("{GIT_PART}\n", &git_part())
 }
+
+/// [`crate::git::without_filters`] on the server, so that the names of the filters do not go through the terminal, which may
+/// change them. `=0` or `=1` behind the list is the exit code of `git config`; no name begins with `=`.
+pub fn git_part() -> String {
+    let words = |list: &[&str]| list.iter().map(|w| shq(w)).collect::<Vec<_>>().join(" ");
+    GIT_PART
+        .replace("{QUERY}", &words(&FILTER_QUERY))
+        .replace("{OPTIONS}", &words(&GIT_OPTIONS))
+        .replace("{UNREADABLE}", &shq(UNREADABLE_CONFIG))
+        .replace("{UNSAFE}", &shq(UNSAFE_FILTER))
+        .replace("{REFUSED}", &GIT_REFUSED.to_string())
+}
+
+const GIT_PART: &str = r#"if [ "$1" = git ]; then
+  shift; o=(); bad=; no={UNREADABLE}
+  while IFS= read -r -d '' k; do
+    k=${k%%$'\n'*}
+    case "$k" in
+      =0|=1) no=$bad;;
+      =*) ;;
+      *=*) bad={UNSAFE};;
+      filter.*.*) n=${k%.*}; o+=(-c "$n.clean=" -c "$n.smudge=" -c "$n.process=" -c "$n.required=false");;
+    esac
+  done < <($t git {QUERY} 2>/dev/null </dev/null; printf '=%s\0' "$?")
+  if [ -n "$no" ]; then set -- bash -c 'printf "%s\n" "$1" >&2; exit {REFUSED}' _ "$no"; else set -- git {OPTIONS} "${o[@]}" "$@"; fi
+fi
+"#;
 
 const REMOTE_RUNNER_TEMPLATE: &str = r#"d=$1; shift
 printf '__BRHOST__ %s:%s\n' "$(hostname 2>/dev/null || uname -n)" "$PWD"
@@ -63,8 +92,9 @@ if [ -n "$d" ]; then
   printf '__BRCWD__ %s\n' "$PWD"
 fi
 e=$(mktemp 2>/dev/null) || e=/dev/null
-export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER= GIT_OPTIONAL_LOCKS=0 LC_ALL=C
+export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER= {GIT_ENV} LC_ALL=C
 if command -v timeout >/dev/null 2>&1; then t="timeout {LIMIT}"; else t=; fi
+{GIT_PART}
 $t "$@" 2>"$e" </dev/null | cat; rc=${PIPESTATUS[0]}
 printf '\n__BRRC__ %s\n' "$rc"
 if [ "$e" != /dev/null ]; then sed 's/^/__BRERR__ /' "$e"; rm -f "$e"; fi

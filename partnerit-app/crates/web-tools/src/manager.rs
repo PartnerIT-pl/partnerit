@@ -2146,6 +2146,28 @@ impl WebManager {
         f
     }
 
+    /// Whether an approval of the open hold `st` lets the same call through: [`Self::gate`] withdraws one when something was done in
+    /// the session after the hold (job-hg7x, as `partnerit_desktop_tools::gate::Gate::existing`). While nobody has decided, the
+    /// decision will be about the session as it is now, and nothing was measured, so the hold takes the session's count. An
+    /// approval given already was for the earlier state: the call is held anew.
+    fn covers(&self, a: &Approvals, s: &Session, who: &ConversationId, st: &ApprovalStatus) -> bool {
+        let (id, now) = (st.id.as_str(), s.ctx.sends());
+        let mut markers = self.markers.lock().unwrap_or_else(|p| p.into_inner());
+        if markers.get(id) == Some(&now) {
+            return true;
+        }
+        if st.state != ApprovalState::Pending {
+            return false;
+        }
+        markers.insert(id.to_string(), now);
+        // Decided in the meantime: that was about the earlier state, and no count is its own.
+        let pending = a.status(who.as_str(), id).is_some_and(|s| s.state == ApprovalState::Pending);
+        if !pending {
+            markers.remove(id);
+        }
+        pending
+    }
+
     /// The guard and the approval gate for one call, after the lease and before anything is done (as the RDP tools'
     /// gate). A secret where none may go is refused whatever the approval says. With `approval`, it is redeemed for exactly this call
     /// (tool, origin, element, what is done), conversation and session, and only while nothing else was done in the
@@ -2183,7 +2205,7 @@ impl WebManager {
                 rule.clone().unwrap_or_else(|| risks.join(", "))
             )).with("session", json!(s.name())));
         };
-        if let Some(st) = a.existing(&call.exact, who.as_str(), Some(&key)) {
+        if let Some(st) = a.existing(&call.exact, who.as_str(), Some(&key)).filter(|st| self.covers(a, s, who, st)) {
             if let Some(w) = call.secret {
                 w.held(true);
             }

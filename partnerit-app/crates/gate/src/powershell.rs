@@ -9,7 +9,7 @@
 //! Active Directory and disk lines are English. The differential test translates the original's
 //! script with a fixed table and then requires equality.
 
-use partnerit_classify::powershell::{ps_args, ps_cmd, ps_cmd_index, ps_param, stage_text, PsArgs, PsRisk, PsToken, PsWord, Quote};
+use partnerit_classify::powershell::{ps_other_computers, ps_args, ps_cmd, ps_cmd_index, ps_param, stage_text, PsArgs, PsRisk, PsToken, PsWord, Quote};
 use partnerit_classify::shell::is_js_space;
 use partnerit_patterns::powershell::DestructiveKind;
 use partnerit_patterns::ps_lex::{is_dash, is_plain_value, quoted};
@@ -44,8 +44,12 @@ fn is_ident(s: &str) -> bool {
 /// [`partnerit_patterns::ps_lex::quoted`], and only as data.
 ///
 /// Deliberate difference: the original doubles the ASCII quote and looks at no other character. Here a value with a
-/// typographic quote (PowerShell takes it for a quote), a line end or another control character is not measured.
+/// typographic quote (PowerShell takes it for a quote), a line end or another control character is not measured. Neither is a
+/// word that PowerShell does not read as one value ([`PsWord::unclear`]).
 pub fn ps_value(tok: &PsWord) -> Option<String> {
+    if tok.unclear {
+        return None;
+    }
     if tok.q == Quote::Single {
         return quoted(&tok.w);
     }
@@ -85,6 +89,10 @@ pub fn ps_list(tokens: Option<&[PsWord]>) -> Option<String> {
 
 /// `PS_PRELUDE`: the counting function shared by the removal measurements, limited by
 /// `Select-Object -First`.
+///
+/// Deliberate difference (job-59cw): the original ignores every error, so a path that the account cannot read was reported as one
+/// that does not exist. Here the errors are kept (`$errs`), and one of another category than `ObjectNotFound` (`__brDenied`) makes
+/// the answer `error <type>` when nothing was found, and a sixth number 1 (part of it was not seen) otherwise.
 pub fn ps_prelude(limits: &Limits) -> String {
     PS_PRELUDE_TEMPLATE
         .replace("{COUNT_MAX_PLUS_ONE}", &(limits.count_max + 1).to_string())
@@ -92,22 +100,37 @@ pub fn ps_prelude(limits: &Limits) -> String {
         .replace("{LIST_MAX}", &limits.list_max.to_string())
 }
 
-const PS_PRELUDE_TEMPLATE: &str = r#"function __brItems($i, $items, $deep) {
+const PS_PRELUDE_TEMPLATE: &str = r#"function __brDenied($errs) { foreach ($x in @($errs)) { if ($x -is [System.Management.Automation.ErrorRecord] -and $x.CategoryInfo.Category -ne 'ObjectNotFound') { return $x.Exception.GetType().Name } } }
+function __brItems($i, $items, $deep, $errs) {
   $found = 0; $files = 0; $other = 0; $bytes = [long]0; $list = @(); $cut = 0
   foreach ($it in @($items)) {
     if ($null -eq $it) { continue }
     $found++
     $all = @($it)
-    if ($deep -and $it.PSIsContainer) { $all += @(Get-ChildItem -LiteralPath $it.PSPath -Recurse -Force -ErrorAction Ignore | Select-Object -First {COUNT_MAX_PLUS_ONE}) }
+    if ($deep -and $it.PSIsContainer) { $all += @(Get-ChildItem -LiteralPath $it.PSPath -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable +errs | Select-Object -First {COUNT_MAX_PLUS_ONE}) }
     foreach ($x in $all) {
       if ($x.PSIsContainer) { $other++ } else { $files++; if ($x.Length -is [long] -or $x.Length -is [int]) { $bytes += $x.Length } }
       if ($list.Count -lt {LIST_MAX} -and -not $x.PSIsContainer) { if ($x.FullName) { $list += $x.FullName } else { $list += [string]$x.PSPath } }
     }
     if ($all.Count -gt {COUNT_MAX}) { $cut = 1; break }
   }
-  '__BR' + $i + '__ ' + $found + ' ' + $files + ' ' + $bytes + ' ' + $other + ' ' + $cut
+  $no = __brDenied $errs; if ($found -eq 0 -and $no) { '__BR' + $i + '__ error ' + $no; return }
+  '__BR' + $i + '__ ' + $found + ' ' + $files + ' ' + $bytes + ' ' + $other + ' ' + $cut + ' ' + [int][bool]$no
   foreach ($l in $list) { '__BR' + $i + 'L__ ' + $l }
 }"#;
+
+/// The parameters that keep the errors of a reading cmdlet, for [`counted`] and [`unless_denied`].
+const KEPT: &str = "-ErrorAction SilentlyContinue -ErrorVariable +__brE";
+
+/// `__brItems` for what `items` gives, which reads with [`KEPT`].
+fn counted(i: usize, items: &str, deep: bool) -> String {
+    format!("$__brE = @(); __brItems {i} @({items}) ${deep} $__brE")
+}
+
+/// `read`, which reads with [`KEPT`], then `code`; when `nothing` holds because the account may not read it, `error <type>`.
+fn unless_denied(i: usize, read: &str, nothing: &str, code: &str) -> String {
+    format!("$__brE = @(); {read}\n$no = __brDenied $__brE; if ({nothing} -and $no) {{ '__BR{i}__ error ' + $no }} else {{\n{code}\n}}")
+}
 
 /// `REG_ROOTS`.
 fn reg_root(short: &str) -> Option<&'static str> {
@@ -197,9 +220,9 @@ pub fn ps_measure_for(i: usize, risk: &PsRisk, limits: &Limits) -> PsPart {
             };
             part(
                 risk,
-                format!(
-                    "$s = @(Get-Service {by} {list} -ErrorAction Ignore)\nforeach ($x in $s) {{ $dep = @($x.DependentServices | Where-Object {{ $_.Status -eq 'Running' }} | ForEach-Object {{ $_.Name }}) -join ','; '__BR{i}S__ ' + $x.Name + '|' + $x.DisplayName + '|' + $x.Status + '|' + $x.StartType + '|' + $dep }}\n'__BR{i}__ ' + $s.Count"
-                ),
+                unless_denied(i, &format!("$s = @(Get-Service {by} {list} {KEPT})"), "$s.Count -eq 0", &format!(
+                    "foreach ($x in $s) {{ $dep = @($x.DependentServices | Where-Object {{ $_.Status -eq 'Running' }} | ForEach-Object {{ $_.Name }}) -join ','; '__BR{i}S__ ' + $x.Name + '|' + $x.DisplayName + '|' + $x.Status + '|' + $x.StartType + '|' + $dep }}\n'__BR{i}__ ' + $s.Count"
+                )),
             )
         }
         Some(DestructiveKind::Computer) => {
@@ -314,7 +337,7 @@ fn measure_remove(i: usize, risk: &PsRisk, args: &PsArgs, limits: &Limits) -> Ps
             }
         }
         let lister = if left_cmd == "get-item" || left_cmd == "gi" { "Get-Item" } else { "Get-ChildItem" };
-        return part(risk, format!("__brItems {i} @({lister} {} -ErrorAction Ignore | Select-Object -First {first}) ${deep}", parts.join(" ")));
+        return part(risk, counted(i, &format!("{lister} {} {KEPT} | Select-Object -First {first}", parts.join(" ")), deep));
     }
     let literal_param = ps_param(args, &["literalpath", "lp", "pspath"]);
     let paths = literal_param.or(ps_param(args, &["path"])).or(positional(args, 0));
@@ -324,10 +347,11 @@ fn measure_remove(i: usize, risk: &PsRisk, args: &PsArgs, limits: &Limits) -> Ps
     let filters: Vec<String> = ["include", "exclude", "filter"].iter().filter(|n| ps_param(args, &[n]).is_some()).map(|n| n.to_string()).collect();
     PsPart {
         risk: risk.clone(),
-        code: Some(format!(
-            "__brItems {i} @(foreach ($p in {list}) {{ Get-Item {} $p -Force -ErrorAction Ignore }}) ${deep}",
-            if literal_param.is_some() { "-LiteralPath" } else { "-Path" }
-        )),
+        // A pattern in a directory that cannot be read matches nothing, without an error: the directory is asked too.
+        code: Some(counted(i, &match literal_param {
+            Some(_) => format!("foreach ($p in {list}) {{ Get-Item -LiteralPath $p -Force {KEPT} }}"),
+            None => format!("foreach ($p in {list}) {{ Get-Item -Path $p -Force {KEPT}; if ($p -match '[*?\\[]' -and (Split-Path -Path $p)) {{ $null = Get-ChildItem -LiteralPath (Split-Path -Path $p) -Force {KEPT} | Select-Object -First 1 }} }}"),
+        }, deep)),
         skip: None,
         note: (!filters.is_empty()).then_some(Note::PsFilterIgnored { filters }),
     }
@@ -366,9 +390,9 @@ fn measure_registry(i: usize, risk: &PsRisk, args: &PsArgs, cmd: &str) -> PsPart
             let Some(nv) = name.and_then(|n| ps_value(n)) else {
                 return skip(risk, PsSkip::RegistryValueNameUnknown);
             };
-            return part(risk, format!("$k = Get-Item -LiteralPath {key} -ErrorAction Ignore\n'__BR{i}V__ ' + [int]($null -ne $k -and $k.GetValueNames() -contains {nv})\n'__BR{i}__ 1'"));
+            return part(risk, unless_denied(i, &format!("$k = Get-Item -LiteralPath {key} {KEPT}"), "$null -eq $k", &format!("'__BR{i}V__ ' + [int]($null -ne $k -and $k.GetValueNames() -contains {nv})\n'__BR{i}__ 1'")));
         }
-        return part(risk, format!("__brItems {i} @(Get-Item -LiteralPath {key} -ErrorAction Ignore) $true"));
+        return part(risk, counted(i, &format!("Get-Item -LiteralPath {key} {KEPT}"), true));
     }
     if cmd == "remove-itemproperty" || cmd == "rp" {
         let path = ps_list(ps_param(args, &["path", "literalpath"]).or(positional(args, 0)));
@@ -378,7 +402,7 @@ fn measure_registry(i: usize, risk: &PsRisk, args: &PsArgs, cmd: &str) -> PsPart
         };
         return part(
             risk,
-            format!("$n = 0; foreach ($p in {path}) {{ $k = Get-Item -Path $p -ErrorAction Ignore; if ($k) {{ foreach ($v in {name}) {{ if ($k.GetValueNames() -contains $v) {{ $n++ }} }} }} }}\n'__BR{i}V__ ' + $n\n'__BR{i}__ 1'"),
+            unless_denied(i, &format!("$n = 0; foreach ($p in {path}) {{ $k = Get-Item -Path $p {KEPT}; if ($k) {{ foreach ($v in {name}) {{ if ($k.GetValueNames() -contains $v) {{ $n++ }} }} }} }}"), "$true", &format!("'__BR{i}V__ ' + $n\n'__BR{i}__ 1'")),
         );
     }
     skip(risk, PsSkip::NoRule)
@@ -392,10 +416,25 @@ pub struct PsMeasurePlan {
     pub script: Option<String>,
 }
 
+/// [`ps_measure_script`] for the risks of `command`: one in the block of an `Invoke-Command` for another computer is not measured.
+///
+/// Deliberate difference (job-59cw): the original described this computer, whose files, services and sessions the command does
+/// not touch.
+pub fn ps_measure_command(command: &str, risks: &[PsRisk], limits: &Limits) -> PsMeasurePlan {
+    let part = |(i, (risk, other)): (usize, (&PsRisk, Option<Vec<String>>))| match other {
+        Some(computers) if !matches!(risk, PsRisk::Cloud(_)) => skip(risk, PsSkip::OtherComputer { computers }),
+        _ => ps_measure_for(i, risk, limits),
+    };
+    script_of(risks.iter().zip(ps_other_computers(command, risks)).enumerate().map(part).collect(), limits)
+}
+
 /// `psMeasureScript(risks)`. Every fragment is in its own `try`/`catch`, so a terminating error of
 /// one (which `-ErrorAction` does not catch) does not stop the others.
 pub fn ps_measure_script(risks: &[PsRisk], limits: &Limits) -> PsMeasurePlan {
-    let parts: Vec<PsPart> = risks.iter().enumerate().map(|(i, r)| ps_measure_for(i, r, limits)).collect();
+    script_of(risks.iter().enumerate().map(|(i, r)| ps_measure_for(i, r, limits)).collect(), limits)
+}
+
+fn script_of(parts: Vec<PsPart>, limits: &Limits) -> PsMeasurePlan {
     let code: Vec<String> = parts
         .iter()
         .enumerate()
@@ -480,6 +519,10 @@ pub fn read_ps_measure(i: usize, risk: &PsRisk, stdout: &str, note: Option<Note>
         let capped = cut != 0;
         let more = if capped { 0 } else { files.saturating_sub(items.len() as u64) };
         let (items, more) = bounded(items, more);
+        let mut notes = notes;
+        if num(f.get(5).copied()) != 0 {
+            notes.push(Note::CountIncomplete);
+        }
         return PsReading { outcome: Outcome::PsRemove { files, bytes, directories: other, capped_at: capped.then_some(limits.count_max) }, items, more, notes };
     }
     if kind == "ps-reg" {
@@ -524,7 +567,7 @@ mod tests {
     use partnerit_classify::powershell::ps_classify;
 
     fn w(w: &str, q: Quote) -> PsWord {
-        PsWord { w: w.into(), q }
+        PsWord { w: w.into(), q, unclear: false }
     }
 
     // Ported from blast-radius.test.ts, "rdp: skrypt pomiaru — tylko odczyt, argumenty jako dane,
@@ -581,5 +624,38 @@ mod tests {
         let r = read_ps_measure(0, pc, &format!("__BR0H__ DC01|2026-12-01\n{many}__BR0__ 1"), None, &l);
         assert_eq!(r.outcome, Outcome::PsComputer { label: pc.label(), name: "DC01".into(), boot: Some("2026-12-01".into()), sessions: 15 });
         assert_eq!((r.items.len(), r.more), (10, 5));
+    }
+
+    /// job-59cw: a command in the block of an `Invoke-Command` for another computer.
+    #[test]
+    fn a_block_for_another_computer_is_not_measured_here() {
+        let skips = |command: &str| -> Vec<Option<PsSkip>> { ps_measure_command(command, &ps_classify(command), &Limits::default()).parts.into_iter().map(|p| p.skip).collect() };
+        let on = |c: &str| Some(PsSkip::OtherComputer { computers: vec![c.into()] });
+        for line in [
+            "Invoke-Command -ComputerName web01 { Restart-Computer }",
+            "Invoke-Command -ComputerName web01 -ScriptBlock { Restart-Computer -Force }",
+            "icm web01 { Stop-Service W3SVC -Force }",
+            "Invoke-Command -ScriptBlock { Remove-Item C:\\x -Recurse } -ComputerName web01",
+            "Invoke-Command { Remove-Item C:\\x -Recurse } -HostName web01",
+            "$r = Invoke-Command -Session web01 { if ($true) { Remove-Item C:\\x -Recurse } }",
+            "$b = { Restart-Computer }; icm web01 $b",
+        ] {
+            assert_eq!(skips(line), [on("web01")], "{line}");
+        }
+        for line in ["Invoke-Command { Remove-Item C:\\x -Recurse }", "Invoke-Command -ScriptBlock { Restart-Computer }", "if ($true) { Remove-Item C:\\x -Recurse }", "Restart-Computer"] {
+            assert_eq!(skips(line), [None], "{line}");
+        }
+        assert_eq!(skips("Remove-Item C:\\x -Recurse; icm web01 { Restart-Computer }"), [None, on("web01")]);
+        assert_eq!(skips("Restart-Computer; icm web01 { Restart-Computer }"), [on("web01"), on("web01")]);
+    }
+
+    /// job-59cw: what may not be read is not "nothing", and a part of it is said to be missing.
+    #[test]
+    fn an_unreadable_path_is_an_error() {
+        let rm = &ps_classify("Remove-Item C:\\x -Recurse")[0];
+        let read = |text: &str| read_ps_measure(0, rm, text, None, &Limits::default());
+        assert!(matches!(&read("__BR0__ error UnauthorizedAccessException").notes[..], [Note::PsError { .. }]));
+        assert!(read("__BR0__ 1 2 30 0 0 1").notes.contains(&Note::CountIncomplete));
+        assert!(!read("__BR0__ 1 2 30 0 0 0").notes.contains(&Note::CountIncomplete));
     }
 }

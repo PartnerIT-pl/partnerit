@@ -7,6 +7,7 @@
 //! [`partnerit_classify::Assessment::Hold`] risks.
 //!
 //! - [`limits`]: the original's constants;
+//! - [`git`]: git without the programs that a repository names;
 //! - [`remote`]: the visible one-line form of a POSIX measurement for a remote session and its parser;
 //! - [`powershell`]: the PowerShell measurement script and the reader of its output;
 //! - [`exec`]: the executor interface and the local executor;
@@ -19,13 +20,12 @@
 //!
 //! - Only fixed programs run, built from the arguments of the measured command as data, never from
 //!   its code: `bash -c RM_SCRIPT` (`find`, `du`, `compgen -G`), `git status --porcelain`,
-//!   `git diff --shortstat`, `git clean -n` (of the agent's flags only those that choose the
+//!   `git diff --shortstat`, `git config --get-regexp`, `git clean -n` (of the agent's flags only those that choose the
 //!   paths are passed on, before `-n`), `git rev-parse` and `git log`.
 //! - The status command of a migration tool is not run: it loads code of the project.
-//! - What a POSIX measurement cannot find out is reported as not known, never as "nothing". (The PowerShell one still counts a
-//!   path that the account cannot read as missing.)
-//! - Git runs with `GIT_OPTIONAL_LOCKS=0`, so `git status` does not refresh the index file, with
-//!   `LC_ALL=C`, so its messages are not translated, and with pagers set to `cat` and `stdin` from
+//! - What a measurement cannot find out is reported as not known, never as "nothing".
+//! - Git starts no program that the configuration of the repository names ([`git`]), does not refresh the index file, does not
+//!   fetch, and runs with `LC_ALL=C`, so its messages are not translated, and with pagers set to `cat` and `stdin` from
 //!   `/dev/null`.
 //! - A path with a variable or a substitution is not measured; globs are expanded by
 //!   `compgen -G`, which runs no command. `find` and `du` do not follow symbolic links.
@@ -48,6 +48,7 @@
 pub mod agent_text;
 pub mod exec;
 pub mod format;
+pub mod git;
 pub mod hold;
 pub mod limits;
 pub mod measure;

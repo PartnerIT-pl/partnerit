@@ -50,7 +50,7 @@ pub(crate) fn carried_risks(line: &str, direct: &[PsRisk]) -> (Vec<PsRisk>, bool
     let released: Vec<Vec<String>> = ps_units(line).iter().filter(|unit| unit.exempt).map(|unit| compared(&unit.stage)).collect();
     let carried = RefCell::new(Vec::new());
     let unread = detect_risks(&for_both_readings(line), Dialect::Windows, &|words| {
-        let stage: Stage = words.iter().map(|w| if *w == "," { PsToken::Comma } else { PsToken::Word(PsWord { w: w.to_string(), q: Quote::None }) }).collect();
+        let stage: Stage = words.iter().map(|w| if *w == "," { PsToken::Comma } else { PsToken::Word(PsWord { w: w.to_string(), q: Quote::None, unclear: false }) }).collect();
         if stage_is_exempt(&stage) {
             return None;
         }

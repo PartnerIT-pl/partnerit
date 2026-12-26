@@ -2051,7 +2051,7 @@ impl SshManager {
     ///   `approval_not_valid` and nothing is sent. Redeemed even for a command that needs no approval, so a stray id
     ///   is reported, not ignored.
     /// - Without it, for a command the guard would refuse as destructive or risky: if a hold for exactly this call
-    ///   already exists, its id is returned again; otherwise the command is measured read-only in this session (as
+    ///   already exists and covers the session as it is now ([`Self::covers`]), its id is returned again; otherwise the command is measured read-only in this session (as
     ///   internal commands, visible in the terminal and the audit log) and held. The result is the error
     ///   `held_for_approval` with the approval id. Nothing of the command is sent.
     /// - Everything else (no risk, the login-shell exit) goes on to the guard, which refuses what it must.
@@ -2118,10 +2118,12 @@ impl SshManager {
         let Some(Block::NeedsApproval { rule, risks }) = block else { return Ok(()) };
         let Some(a) = self.approvals.get() else { return Ok(()) };
         if let Some(st) = a.existing(&exact, who.as_str(), Some(&key)) {
-            if let Some(w) = watch {
-                w.held(true);
+            if self.covers(a, s, who, kind, &st).await? {
+                if let Some(w) = watch {
+                    w.held(true);
+                }
+                return Err(held(s, &st));
             }
-            return Err(held(s, &st));
         }
         let display = crate::guard::written(text);
         let origin = format!("ssh {}", kind_name(kind));
@@ -2187,6 +2189,41 @@ impl SshManager {
             }
             Err(e) => Err(e.fields().into_iter().fold(Fail::new(code::BLOCKED, e.code(), e.agent_text()), |f, (k, v)| f.with(k, v))),
         }
+    }
+
+    /// Whether an approval of the open hold `st` lets the same call through, that is, whether [`Self::approval_gate`] will find the
+    /// state that it asks for. After another command or a `cd` it would withdraw the approval at its first use, so the call that
+    /// comes again asks for the session as it is now (job-hg7x, as `partnerit_desktop_tools::gate::Gate::existing`):
+    /// - nobody has decided about the hold yet and it is typed text, which is not measured: the hold takes the session's count.
+    ///   Not when the directory changed, because the report names it;
+    /// - a command was measured in the earlier state, and an approval given already was for it: the call is held anew.
+    async fn covers(&self, a: &Approvals, s: &Arc<SshSession>, who: &ConversationId, kind: SendKind, st: &ApprovalStatus) -> Result<bool, Fail> {
+        let id = st.id.as_str();
+        let known = self.markers.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned();
+        let Some(marker) = known else { return Ok(false) };
+        let sends = s.ctx.sends();
+        let typed = matches!(kind, SendKind::Keys | SendKind::Raw);
+        if marker.sends != sends && !(typed && st.state == ApprovalState::Pending) {
+            return Ok(false);
+        }
+        let dir = {
+            let _t = self.lease(s, who, MEASURE_RESERVATION)?;
+            session_dir(s).await
+        };
+        if dir != marker.dir {
+            return Ok(false);
+        }
+        if marker.sends == sends {
+            return Ok(true);
+        }
+        let mut markers = self.markers.lock().unwrap_or_else(|p| p.into_inner());
+        markers.insert(id.to_string(), Marker { sends, dir });
+        // Decided in the meantime: that was about the earlier state, and no count is its own.
+        let pending = a.status(who.as_str(), id).is_some_and(|s| s.state == ApprovalState::Pending);
+        if !pending {
+            markers.remove(id);
+        }
+        Ok(pending)
     }
 
     /// Port of `cmd_status`: never takes the lease; refuses (code 10) when another conversation holds it.

@@ -1304,6 +1304,7 @@ impl Ctx<'_> {
     /// A shell: `-c` text is scanned, a script file named in the set is a run, any other script
     /// file or a piped standard input cannot be seen through.
     fn shell(&mut self, words: &[Word], scope: &BTreeMap<String, String>, prev: Option<Sep>, herestrings: &[String], stdin_file: bool, depth: usize) {
+        let mut words = words.to_vec();
         let mut command_mode = false;
         let mut from_input = false;
         let mut told = false;
@@ -1335,6 +1336,12 @@ impl Ctx<'_> {
                 command_mode |= cluster.contains('c');
                 from_input |= cluster.contains('s');
                 i += if cluster.contains('o') || cluster.contains('O') { 2 } else { 1 };
+                continue;
+            }
+            // `O=-x; bash $O -c '…'`
+            let mut rest = words[i..].to_vec();
+            if self.expand_options(&mut rest, scope) {
+                words.splice(i.., rest);
                 continue;
             }
             break;

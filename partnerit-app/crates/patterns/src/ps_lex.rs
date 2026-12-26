@@ -60,6 +60,8 @@ pub struct Literal {
     pub plain: String,
     /// The index after it.
     pub end: usize,
+    /// The text has its last quote.
+    pub closed: bool,
 }
 
 /// The string that starts at `t[i]`, a here-string (`@'`, line end, …, line end, `'@`) included.
@@ -80,8 +82,7 @@ pub fn literal_at(t: &[char], i: usize) -> Option<Literal> {
         return None;
     }
     let (is, quote): (fn(char) -> bool, char) = if double { (is_double_quote, '"') } else { (is_single_quote, '\'') };
-    let mut lit = Literal { double, content: String::new(), plain: quote.into(), end: i + 1 };
-    let mut closed = false;
+    let mut lit = Literal { double, content: String::new(), plain: quote.into(), end: i + 1, closed: false };
     while let Some(&c) = t.get(lit.end) {
         let next = t.get(lit.end + 1).copied();
         lit.end += 1;
@@ -102,11 +103,11 @@ pub fn literal_at(t: &[char], i: usize) -> Option<Literal> {
             lit.end += 1;
         } else {
             lit.plain.push(quote);
-            closed = true;
+            lit.closed = true;
             break;
         }
     }
-    (closed || !is_typographic_quote(open)).then_some(lit)
+    (lit.closed || !is_typographic_quote(open)).then_some(lit)
 }
 
 /// How many parentheses and strings inside each other [`subexpression_end`] follows. It bounds the work for a text in which each
@@ -203,7 +204,7 @@ fn here_string_at(t: &[char], i: usize) -> Option<Literal> {
     let stop = if last > start && t[last] == '\n' && t[last - 1] == '\r' { last - 1 } else { last };
     let content: String = t.get(start..stop).unwrap_or_default().iter().collect();
     let plain = format!("{quote}{}{quote}", content.replace(quote, &format!("{quote}{quote}")));
-    Some(Literal { double, content, plain, end: last + 3 })
+    Some(Literal { double, content, plain, end: last + 3, closed: true })
 }
 
 /// The index after the comment that starts at `t[i]`: `# …` up to the line end (not included), or `<# … #>`. A `#` inside a

@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::limits::{REMOTE_INNER_LIMIT_SECS, REMOTE_LINE_TIMEOUT, RESOLVE_DIR_TIMEOUT};
+use crate::git::{without_filters, FILTER_QUERY, GIT_ENV, GIT_OPTIONS, GIT_REFUSED, UNREADABLE_CONFIG};
+use crate::limits::{GIT_SHORT_TIMEOUT, REMOTE_INNER_LIMIT_SECS, REMOTE_LINE_TIMEOUT, RESOLVE_DIR_TIMEOUT};
 use crate::remote::{parse_remote_output, remote_line, CD_SCRIPT};
 use crate::report::Unavailable;
 
@@ -131,8 +132,9 @@ pub const OUTPUT_CAP: usize = 1024 * 1024;
 
 /// Runs measurement commands on this machine, relative to a base directory (the agent's working
 /// directory). Each command runs without a shell around it, with `stdin` from `/dev/null`, pagers
-/// set to `cat`, `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`, in its own process group that is killed when the command
-/// ends or its time limit passes, and with each output stream capped at [`OUTPUT_CAP`].
+/// set to `cat`, `LC_ALL=C` and the variables of [`crate::git`], in its own process group that is killed when the command
+/// ends or its time limit passes, and with each output stream capped at [`OUTPUT_CAP`]. `git` starts no program that the
+/// repository names ([`crate::git`]).
 #[derive(Debug, Clone)]
 pub struct LocalExecutor {
     base: PathBuf,
@@ -184,7 +186,7 @@ impl LocalExecutor {
             .env("PAGER", "cat")
             .env("GIT_PAGER", "cat")
             .env("SYSTEMD_PAGER", "")
-            .env("GIT_OPTIONAL_LOCKS", "0")
+            .envs(GIT_ENV)
             // Untranslated messages: `git clean -n` is read by its `Would remove` lines.
             .env("LC_ALL", "C")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
@@ -241,7 +243,23 @@ impl PosixExecutor for LocalExecutor {
                     None => return Ok(ExecOutput { exit_code: 97, no_dir: true, stderr: format!("no such directory: {d}"), ..ExecOutput::default() }),
                 },
             };
-            self.spawn(&cmd.argv, &dir, cmd.timeout, self.output_cap).await
+            if cmd.argv.first().is_none_or(|program| program != "git") {
+                return self.spawn(&cmd.argv, &dir, cmd.timeout, self.output_cap).await;
+            }
+            let git = |args: Vec<String>| std::iter::once("git".to_string()).chain(args).collect::<Vec<_>>();
+            let listed = self.spawn(&git(FILTER_QUERY.map(String::from).to_vec()), &dir, GIT_SHORT_TIMEOUT, OUTPUT_CAP).await?;
+            let off = match without_filters(listed.exit_code, &listed.stdout) {
+                // A list that was cut off may lack a name.
+                Ok(_) if listed.stdout.len() >= OUTPUT_CAP => Err(UNREADABLE_CONFIG),
+                off => off,
+            };
+            match off {
+                Ok(off) => {
+                    let args = GIT_OPTIONS.map(String::from).into_iter().chain(off).chain(cmd.argv[1..].iter().cloned()).collect();
+                    self.spawn(&git(args), &dir, cmd.timeout, self.output_cap).await
+                }
+                Err(why) => Ok(ExecOutput { exit_code: GIT_REFUSED, stderr: why.into(), ..ExecOutput::default() }),
+            }
         })
     }
 }

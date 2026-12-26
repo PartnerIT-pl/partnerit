@@ -33,6 +33,10 @@ impl Quote {
 pub struct PsWord {
     pub w: String,
     pub q: Quote,
+    /// PowerShell does not read the word as the one value `w`: more stands behind its string (`'a'b` is two arguments), the string
+    /// has no end, or what stands beside it is no plain text. Deliberate difference (job-srxt): the original measures `w`, for
+    /// example `C:\x\its` for `'C:\x\it’s'`, whose string ends at the typographic quote. Only the measurement asks for this.
+    pub unclear: bool,
 }
 
 /// A statement separator: newline (also for `\r`), `;` (also for `&&` and `||`), `{`, `}`, `|`.
@@ -78,14 +82,17 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
     let mut out = Vec::new();
     let mut cur: Option<String> = None;
     let mut q = Quote::None;
-    let push = |out: &mut Vec<PsToken>, cur: &mut Option<String>, q: &mut Quote| {
+    let mut unclear = false;
+    let push = |out: &mut Vec<PsToken>, cur: &mut Option<String>, q: &mut Quote, unclear: &mut bool| {
         if let Some(w) = cur.take() {
-            out.push(PsToken::Word(PsWord { w, q: *q }));
+            out.push(PsToken::Word(PsWord { w, q: *q, unclear: std::mem::take(unclear) }));
             *q = Quote::None;
         }
     };
     // The word has characters outside quotes: a string that starts a word is a whole one for PowerShell, so a comment may follow.
     let mut bare = false;
+    // It starts with one, and is a single argument whatever follows.
+    let mut bare_start = false;
     let mut i = 0;
     while i < n {
         let c = t[i];
@@ -93,32 +100,37 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
         let in_word = cur.is_some() && bare && !matches!(t[i - 1], '(' | ')');
         if let Some(string) = literal_at(&t, i) {
             bare &= cur.is_some();
-            cur.get_or_insert_with(String::new).push_str(&string.content);
+            let known = if string.double { Quote::Double } else { Quote::Single };
+            // More behind another string, strings of two kinds, no last quote, or no plain text in front.
+            unclear |= !string.closed || if q == Quote::None { cur.as_deref().is_some_and(|w| w.contains(['$', '`', '(', '@']) || w.starts_with(is_dash)) } else { !bare_start || q != known };
             if q == Quote::None {
-                q = if string.double { Quote::Double } else { Quote::Single };
+                (q, bare_start) = (known, cur.is_some());
             }
+            cur.get_or_insert_with(String::new).push_str(&string.content);
             i = string.end;
             continue;
         } else if let Some(end) = braced_variable_at(&t, i) {
+            unclear |= q != Quote::None;
             cur.get_or_insert_with(String::new).extend(&t[i..end]);
             bare = true;
             i = end;
             continue;
         } else if let Some(end) = continuation_at(&t, i) {
-            push(&mut out, &mut cur, &mut q);
+            push(&mut out, &mut cur, &mut q, &mut unclear);
             i = end;
             continue;
         } else if let Some(end) = comment_at(&t, i, in_word) {
-            push(&mut out, &mut cur, &mut q);
+            push(&mut out, &mut cur, &mut q, &mut unclear);
             i = end;
             continue;
         } else if c == '`' && i + 1 < n {
             // An escaped character separates and opens nothing. The word keeps the escape: `ps_value` measures no such word.
             cur.get_or_insert_with(String::new).extend([c, t[i + 1]]);
+            unclear |= q != Quote::None;
             bare = true;
             i += 1;
         } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
-            push(&mut out, &mut cur, &mut q);
+            push(&mut out, &mut cur, &mut q, &mut unclear);
             out.push(PsToken::Sep(match c {
                 '\n' | '\r' => PsSep::Newline,
                 ';' => PsSep::Semicolon,
@@ -126,24 +138,25 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
                 _ => PsSep::Close,
             }));
         } else if (c == '&' && t.get(i + 1) == Some(&'&')) || (c == '|' && t.get(i + 1) == Some(&'|')) {
-            push(&mut out, &mut cur, &mut q);
+            push(&mut out, &mut cur, &mut q, &mut unclear);
             out.push(PsToken::Sep(PsSep::Semicolon));
             i += 1;
         } else if c == '|' {
-            push(&mut out, &mut cur, &mut q);
+            push(&mut out, &mut cur, &mut q, &mut unclear);
             out.push(PsToken::Sep(PsSep::Pipe));
         } else if c == ',' {
-            push(&mut out, &mut cur, &mut q);
+            push(&mut out, &mut cur, &mut q, &mut unclear);
             out.push(PsToken::Comma);
         } else if is_space(c) {
-            push(&mut out, &mut cur, &mut q);
+            push(&mut out, &mut cur, &mut q, &mut unclear);
         } else {
             cur.get_or_insert_with(String::new).push(c);
+            unclear |= q != Quote::None && (!bare_start || matches!(c, '$' | '(' | ')' | '@'));
             bare = true;
         }
         i += 1;
     }
-    push(&mut out, &mut cur, &mut q);
+    push(&mut out, &mut cur, &mut q, &mut unclear);
     out
 }
 
@@ -311,7 +324,7 @@ pub fn ps_args(stage: &[PsToken]) -> PsArgs {
         if let Some((name, inline)) = m {
             let name = name.to_lowercase();
             if let Some(v) = inline {
-                set(&mut args, name, vec![PsWord { w: v, q: Quote::None }]);
+                set(&mut args, name, vec![PsWord { w: v, q: Quote::None, unclear: false }]);
             } else if PS_SWITCHES.contains(&name.as_str()) || RECURSE_FORCE_PREFIXES.contains(&name.as_str()) {
                 set(&mut args, name, Vec::new());
             } else if i + 1 < toks.len() && !is_comma(i + 1) {
@@ -550,11 +563,11 @@ fn command_stage(stage: Stage) -> Stage {
             if k + usize::from(rest.is_empty()) >= stage.len() {
                 return stage;
             }
-            (at, glued) = if rest.is_empty() { (k + 1, None) } else { (k, Some(PsWord { w: rest, q: Quote::None })) };
+            (at, glued) = if rest.is_empty() { (k + 1, None) } else { (k, Some(PsWord { w: rest, q: Quote::None, unclear: false })) };
             continue;
         }
         if let Some(name) = first.w.strip_prefix('@').filter(|name| name.starts_with(|c: char| c.is_ascii_alphabetic())) {
-            glued = Some(PsWord { w: name.to_string(), q: Quote::None });
+            glued = Some(PsWord { w: name.to_string(), q: Quote::None, unclear: false });
             break;
         }
         // Commas count as words here, so that the numbers agree.
@@ -567,7 +580,7 @@ fn command_stage(stage: Stage) -> Stage {
         // `if exist x (rd /s x)`
         if let Some(PsToken::Word(w)) = stage.get(at) {
             if let Some(rest) = w.w.strip_prefix('(').filter(|rest| w.q == Quote::None && !rest.is_empty()) {
-                glued = Some(PsWord { w: rest.to_string(), q: Quote::None });
+                glued = Some(PsWord { w: rest.to_string(), q: Quote::None, unclear: false });
             }
         }
     }
@@ -613,6 +626,35 @@ pub fn ps_classify(text: &str) -> Vec<PsRisk> {
         }
     }
     risks
+}
+
+/// For each of `risks`, which [`ps_classify`] found in `text`: the other computers on which it runs, when it stands in the block
+/// of an `Invoke-Command` with a target.
+///
+/// A block kept in a variable (`$b = {…}; icm web01 $b`) counts too, so of a text with such a command only what stands outside
+/// every block is certain to run here. Of two equal commands, one outside and one inside, neither is certain.
+pub fn ps_other_computers(text: &str, risks: &[PsRisk]) -> Vec<Option<Vec<String>>> {
+    const TARGETS: [&str; 9] = ["computername", "cn", "session", "hostname", "vmname", "vmid", "containerid", "connectionuri", "sshconnection"];
+    // The parameters behind a block belong to the command in front of it.
+    let outside = without_blocks(text).unwrap_or_else(|| text.to_string());
+    let computers: Vec<String> = std::iter::once(outside.clone())
+        .chain(groups(&outside).unwrap_or_default())
+        .flat_map(|text| ps_units(&text))
+        .filter(|unit| matches!(ps_cmd(&unit.stage).rsplit('\\').next(), Some("invoke-command" | "icm")))
+        .flat_map(|unit| {
+            let args = ps_args(&unit.stage);
+            // (`without_blocks` leaves an empty string where a block was.)
+            let first = args.positional.iter().map(Vec::as_slice).find(|words| words.iter().any(|w| !w.w.is_empty()));
+            let words = ps_param(&args, &TARGETS).or(first).unwrap_or_default();
+            words.iter().map(|w| w.w.clone()).collect::<Vec<_>>()
+        })
+        .collect();
+    if computers.is_empty() {
+        return vec![None; risks.len()];
+    }
+    let here = ps_classify(&outside);
+    let equal = |all: &[PsRisk], risk: &PsRisk| all.iter().filter(|r| stage_text(r.stage()) == stage_text(risk.stage())).count();
+    risks.iter().map(|risk| (equal(&here, risk) < equal(risks, risk)).then(|| computers.clone())).collect()
 }
 
 fn classify_nested(text: &str) -> Vec<PsRisk> {

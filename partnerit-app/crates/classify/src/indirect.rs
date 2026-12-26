@@ -35,6 +35,8 @@ struct State {
     /// an absolute path is another one too.
     elsewhere: bool,
     rooted: bool,
+    /// The words of each program that runs a shell as another account: in the text of that shell `~` is another home directory.
+    other_account: Vec<Vec<String>>,
     /// The words of the last `xargs` and its replacement text (`-I %`).
     xargs: Option<(Vec<String>, Option<String>)>,
     /// The words of the last `find` or `fd`.
@@ -60,7 +62,9 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
                 state.elsewhere |= elsewhere;
                 state.rooted |= rooted;
                 state.moved |= elsewhere || rooted;
+                other_account(&mut state, name, words);
             }
+            "pkexec" => other_account(&mut state, name, words),
             "find" | "fd" | "fdfind" => {
                 state.moved |= words.contains(&"-execdir");
                 state.find = Some(words.iter().map(|w| w.to_string()).collect());
@@ -86,15 +90,26 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
                 }
             }
         }
+        // `sudo rm -rf ~/x` is the home directory of the account that runs `sudo`: its shell expands the word.
+        let own = |carrier: &Vec<String>| carrier.len() > words.len() && carrier[carrier.len() - words.len()..].iter().eq(words.iter());
+        if !state.other_account.is_empty() && in_home(&risk) && !state.other_account.iter().any(own) {
+            risk = in_dir(risk, Some("-".into()));
+        }
         state.found.push(risk);
         Some(label)
     });
     let unread = read.unread;
-    let State { moved, elsewhere, rooted, found, .. } = state.into_inner();
+    let State { moved, elsewhere, rooted, found, other_account, .. } = state.into_inner();
     let mut known: Vec<PosixRisk> = direct.iter().cloned().map(|r| in_dir(r, None)).collect();
     let absolute = |risk: &PosixRisk| !rooted && matches!(risk, PosixRisk::Remove { targets, .. } if targets.iter().all(|t| t.starts_with('/')));
     if elsewhere || rooted {
         for risk in direct.iter_mut().filter(|risk| !absolute(risk)) {
+            *risk = in_dir(risk.clone(), Some("-".into()));
+        }
+    }
+    // `sudo bash <<EOF`: the ported classifier finds what stands in the heredoc, without the shell that reads it.
+    if other_account.iter().any(|words| !words.iter().any(|w| w.starts_with('-') && !w.starts_with("--") && w.ends_with('c'))) {
+        for risk in direct.iter_mut().filter(|risk| in_home(risk)) {
             *risk = in_dir(risk.clone(), Some("-".into()));
         }
     }
@@ -129,6 +144,19 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
         out.push(PosixRisk::Unread);
     }
     out
+}
+
+fn other_account(state: &mut State, name: &str, words: &[&str]) {
+    let shell = |w: &&str| crate::shell::SHELLS.contains(&w.rsplit('/').next().unwrap_or(w));
+    if matches!(name, "sudo" | "doas" | "run0" | "pkexec") && words[1..].iter().any(shell) {
+        state.other_account.push(words.iter().map(|w| w.to_string()).collect());
+    }
+}
+
+/// Whether a path of the risk, or its directory, is in the home directory of the account that runs it.
+fn in_home(risk: &PosixRisk) -> bool {
+    let home = |path: &str| path == "~" || path.starts_with("~/");
+    risk.dir().is_some_and(home) || matches!(risk, PosixRisk::Remove { targets, .. } if targets.iter().any(|t| home(t)))
 }
 
 /// Whether the options of a program before its command change the directory, and the root directory.
@@ -288,7 +316,18 @@ mod tests {
             ("cd /srv && sh -c 'rm -rf /data'", "rm -rf /data@"),
             ("env -C /srv rm -rf x", "rm -rf x@-"),
             ("D='-D /srv'; sudo $D rm -rf x", "rm -rf x@-"),
-            // Options of a wrapper that the line keeps in a variable.
+            // Another account has another home directory (job-59cw).
+            ("sudo sh -c 'rm -rf ~/x'", "rm -rf ~/x@-"),
+            ("sudo -u www bash -c 'ls && rm -rf /data ~/x'", "rm -rf /data ~/x@-"),
+            ("sudo sh -c 'git -C ~/x clean -fd'", "git clean @-"),
+            ("sudo bash <<EOF\nrm -rf ~/x\nEOF", "rm -rf ~/x@-"),
+            ("sh -c 'rm -rf ~/x'", "rm -rf ~/x@"),
+            ("sudo rm -rf ~/x", "rm -rf ~/x@"),
+            ("sudo sh -c 'ls'; rm -rf ~/x", "rm -rf ~/x@"),
+            // Options of a shell or a wrapper that the line keeps in a variable.
+            ("O=-x; bash $O -c 'rm -rf build'", "rm -rf build@"),
+            ("O='-x -c'; bash $O 'rm -rf build'", "rm -rf build@"),
+            ("O=; bash $O -c 'rm -rf build'", "rm -rf build@"),
             ("O=-n; sudo $O rm -rf build", "rm -rf build@"),
             ("O='-k 5'; timeout $O 60 rm -rf build", "rm -rf build@"),
             // Wrappers and options in every spelling (job-6o14).

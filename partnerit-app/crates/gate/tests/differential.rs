@@ -19,7 +19,7 @@ use std::process::Command;
 use partnerit_classify::powershell::{ps_classify, PsWord, Quote};
 use partnerit_gate::format::size;
 use partnerit_gate::powershell::{ps_measure_script, ps_value, read_ps_measure, PsReading};
-use partnerit_gate::remote::{base64, remote_runner, remote_script, rm_script, shq};
+use partnerit_gate::remote::{base64, git_part, remote_runner, remote_script, rm_script, shq};
 use partnerit_gate::report::{Note, Outcome, PsSkip};
 use partnerit_gate::Limits;
 use serde_json::Value;
@@ -69,11 +69,37 @@ fn to_pl(s: &str) -> String {
     PL_EN[3..].iter().fold(s, |acc, (pl, en)| acc.replace(en, pl))
 }
 
-/// The one deliberate change of `REMOTE_RUNNER`.
-fn runner_with_lock_insertion(original: &str) -> String {
+/// A script of the port without its deliberate change: the errors of what reads are kept and reported (job-59cw).
+fn without_kept_errors(script: &str) -> String {
+    let denied = "  function __brDenied(";
+    let mut out: Vec<String> = Vec::new();
+    let mut wrapped = false;
+    for line in script.split('\n') {
+        match line.trim() {
+            _ if line.starts_with(denied) => {}
+            l if l.starts_with("$no = __brDenied $__brE; if (") => wrapped = true,
+            "}" if wrapped => wrapped = false,
+            l if l.starts_with("$no = __brDenied $errs;") => {}
+            _ => out.push(line.to_string()),
+        }
+    }
+    let glob = "; if ($p -match '[*?\\[]' -and (Split-Path -Path $p)) { $null = Get-ChildItem -LiteralPath (Split-Path -Path $p) -Force -ErrorAction SilentlyContinue -ErrorVariable +__brE | Select-Object -First 1 }";
+    let changes = [
+        (glob, ""), ("-ErrorAction SilentlyContinue -ErrorVariable +__brE", "-ErrorAction Ignore"), ("-ErrorAction SilentlyContinue -ErrorVariable +errs", "-ErrorAction Ignore"),
+        ("$deep, $errs)", "$deep)"), (" + ' ' + [int][bool]$no", ""), ("$__brE = @(); ", ""), ("$true $__brE", "$true"), ("$false $__brE", "$false"),
+    ];
+    changes.iter().fold(out.join("\n"), |script, (ours, theirs)| script.replace(ours, theirs))
+}
+
+/// The deliberate changes of `REMOTE_RUNNER`: the variables and the part for `git`.
+fn runner_with_git_insertions(original: &str) -> String {
     let from = "export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=\n";
     assert_eq!(original.matches(from).count(), 1, "the original runner changed its export line");
-    original.replace(from, "export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER= GIT_OPTIONAL_LOCKS=0 LC_ALL=C\n")
+    let run = "$t \"$@\" 2>";
+    assert_eq!(original.matches(run).count(), 1, "the original runner changed the line that runs the command");
+    original
+        .replace(from, "export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER= GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none LC_ALL=C\n")
+        .replace(run, &format!("{}{run}", git_part()))
 }
 
 fn quote(q: &str) -> Quote {
@@ -225,27 +251,27 @@ fn compare(original: &Value) -> usize {
         check("base64", i, "out", base64(s), opt_str(&original["base64"][i]).unwrap());
     }
     let runner = opt_str(&original["remote_runner"]).unwrap();
-    check("remote_runner", 0, "text", remote_runner(), runner_with_lock_insertion(&runner));
+    check("remote_runner", 0, "text", remote_runner(), runner_with_git_insertions(&runner));
     check("rm_script", 0, "text", rm_script(&limits), opt_str(&original["rm_script"]).unwrap());
     for (i, case) in corpus["remote"].as_array().unwrap().iter().enumerate() {
         let parts: Vec<String> = case.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
-        let theirs = runner_with_lock_insertion(original["remote_scripts"][i].as_str().unwrap());
+        let theirs = runner_with_git_insertions(original["remote_scripts"][i].as_str().unwrap());
         check("remote_scripts", i, "text", remote_script(&parts[0], &parts[1..]), theirs);
     }
     for (i, case) in corpus["ps_values"].as_array().unwrap().iter().enumerate() {
-        let tok = PsWord { w: case[0].as_str().unwrap().into(), q: quote(case[1].as_str().unwrap()) };
+        let tok = PsWord { w: case[0].as_str().unwrap().into(), q: quote(case[1].as_str().unwrap()), unclear: false };
         check("ps_value", i, "out", format!("{:?}", ps_value(&tok)), format!("{:?}", opt_str(&original["ps_value"][i])));
     }
     for (i, text) in corpus["ps_measure"].as_array().unwrap().iter().enumerate() {
         let theirs = &original["ps_measure"][i];
         let plan = ps_measure_script(&ps_classify(text.as_str().unwrap()), &limits);
-        check("ps_measure", i, "script", format!("{:?}", plan.script), format!("{:?}", opt_str(&theirs["script"]).map(|s| to_en(&s))));
+        check("ps_measure", i, "script", format!("{:?}", plan.script.as_deref().map(without_kept_errors)), format!("{:?}", opt_str(&theirs["script"]).map(|s| to_en(&s))));
         let tparts = theirs["parts"].as_array().unwrap();
         check("ps_measure", i, "parts", plan.parts.len().to_string(), tparts.len().to_string());
         for (p, t) in plan.parts.iter().zip(tparts) {
             check("ps_measure", i, "kind", p.risk.kind(), opt_str(&t["kind"]).unwrap());
             check("ps_measure", i, "label", p.risk.label(), opt_str(&t["label"]).unwrap());
-            check("ps_measure", i, "code", format!("{:?}", p.code), format!("{:?}", opt_str(&t["code"]).map(|s| to_en(&s))));
+            check("ps_measure", i, "code", format!("{:?}", p.code.as_deref().map(without_kept_errors)), format!("{:?}", opt_str(&t["code"]).map(|s| to_en(&s))));
             check("ps_measure", i, "skip", format!("{:?}", p.skip.as_ref().map(skip_pl)), format!("{:?}", opt_str(&t["skip"])));
             check("ps_measure", i, "note", format!("{:?}", p.note.as_ref().map(note_pl)), format!("{:?}", opt_str(&t["note"])));
         }

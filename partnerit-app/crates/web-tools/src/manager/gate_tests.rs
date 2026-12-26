@@ -122,6 +122,34 @@ impl Fx {
     }
 }
 
+/// job-hg7x: a repeated call gets a hold whose approval lets it through, also after other actions in the session. While nobody has
+/// decided it is the same hold; an approval given before those actions is not good for the call, so that is held anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_call_is_held_for_the_session_as_it_is_now() {
+    let Some(fx) = fx().await else { return };
+    let del = fx.button("Delete").await;
+    let held = || async {
+        let f = fx.m.click(&fx.who, None, &del, None).await.expect_err("held");
+        assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+        ApprovalId::from(f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap())
+    };
+    let note = || async { drop(fx.m.click(&fx.who, None, &fx.button("Note").await, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message))) };
+    let first = held().await;
+    assert_eq!(held().await, first, "nothing changed");
+    note().await;
+    assert_eq!(held().await, first, "nobody has decided yet");
+    fx.panel.decide(&first, PanelDecision::Approve).unwrap();
+    assert_eq!(held().await, first, "approved for this state");
+    note().await;
+    let second = held().await;
+    assert_ne!(second, first, "the approval was for the earlier state");
+    assert_eq!(fx.m.click(&fx.who, None, &del, Some(first.as_str())).await.expect_err("refused").kind, "session_changed");
+    fx.panel.decide(&second, PanelDecision::Approve).unwrap();
+    fx.m.click(&fx.who, None, &del, Some(second.as_str())).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    assert_eq!(fx.clicked().await, "note note delete");
+    fx.m.end_all("test finished").await;
+}
+
 /// Lets the spawned call run up to where it waits (for the lock, the stand-in of a long action).
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(500)).await;
