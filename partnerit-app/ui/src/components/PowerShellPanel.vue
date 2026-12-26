@@ -57,7 +57,7 @@ const place = computed<'none' | 'starting' | 'stopped' | 'watching' | 'line'>(()
 const waiting = computed(() => waitingCount(state))
 const problem = computed(() => (state.problem ? powershellError(t, te, state.problem) : ''))
 /** What only the desktop can put right. */
-const lookAtDesktop = computed(() => ['worker_not_started', 'worker_disabled'].includes(String((state.problem?.data as { kind?: string } | undefined)?.kind)))
+const lookAtDesktop = computed(() => ['worker_not_started', 'worker_not_entered', 'worker_disabled'].includes(String((state.problem?.data as { kind?: string } | undefined)?.kind)))
 
 // ---- the list stays at its end while the person is there, and still when they are not
 

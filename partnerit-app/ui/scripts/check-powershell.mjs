@@ -181,9 +181,10 @@ expect('a short output is whole, without its last empty line', firstLines('a\r\n
   const crates = '../../crates/'
   const contract = read(`${crates}services/src/rdp_powershell.rs`)
   // The kinds of refusal as the core's contract lists them.
-  const listed = contract.match(/Kinds: ([\s\S]*?)\n\/\/!\n/)?.[1] ?? ''
+  // What stands in parentheses explains a kind and can name a state, which is no kind.
+  const listed = (contract.match(/Kinds: ([\s\S]*?)\n\/\/!\n/)?.[1] ?? '').replace(/\([^)]*\)/g, '')
   const kinds = [...listed.matchAll(/`([a-z_]+)`/g)].map((m) => m[1])
-  if (kinds.length < 19 || !kinds.includes('password_not_set')) wrong.push('the list of the kinds of refusal in crates/services/src/rdp_powershell.rs is not found')
+  if (kinds.length < 19 || !kinds.includes('password_not_set') || !kinds.includes('worker_not_entered')) wrong.push('the list of the kinds of refusal in crates/services/src/rdp_powershell.rs is not found')
   const rust = read(`${crates}rdp-tools/src/powershell.rs`)
   for (const [start] of NOT_SET) if (!rust.includes(`"${start}`)) wrong.push(`crates/rdp-tools says "${start}…" differently, so the page shows it in English`)
   if (!rust.includes('"The password was not set: {why}"')) wrong.push('crates/rdp-tools begins password_not_set differently')
@@ -195,7 +196,7 @@ expect('a short output is whole, without its last empty line', firstLines('a\r\n
     const { powershell } = JSON.parse(read(`../src/locales/${lang}.json`))
     for (const kind of kinds) if (!powershell.error[kind]) wrong.push(`${lang}: no sentence for "${kind}"`)
     for (const [, key] of [...NOT_SET, ['', 'other']]) if (!powershell.error.password_not_set[key]) wrong.push(`${lang}: no sentence for password_not_set "${key}"`)
-    for (const s of ['disabled', 'not_started', 'no_drive', 'no_heartbeat', 'starting', 'idle', 'closed', 'stopped', 'busy', 'not_answering']) if (!powershell.state[s]) wrong.push(`${lang}: no words for the state "${s}"`)
+    for (const s of ['disabled', 'not_started', 'no_drive', 'not_entered', 'no_heartbeat', 'starting', 'idle', 'closed', 'stopped', 'busy', 'not_answering']) if (!powershell.state[s]) wrong.push(`${lang}: no words for the state "${s}"`)
   }
 }
 

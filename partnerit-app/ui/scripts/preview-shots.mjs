@@ -691,6 +691,7 @@ const VIEWS = [
   ['ps-no-drive', 'desktop=user&ps=no_drive'],
   ['ps-not-answering', 'desktop=user&ps=not_answering'],
   ['ps-starting', 'desktop=user&ps=starting'],
+  ['ps-not-entered', 'desktop=user&ps=not_entered'],
   ['ps-start', 'desktop=agent&ps=not_started&psdo=open'],
   ['ps-start-new', 'desktop=user&ps=busy&psdo=start'],
   ['ps-password', 'desktop=user&ps=idle&psdo=password'],

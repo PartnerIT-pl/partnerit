@@ -57,6 +57,7 @@ export function powershellPreview(q: URLSearchParams, sessions: () => SessionRow
     busyWith(add(entry({ at: 95, command: 'Get-ChildItem C:\\DemoShop\\logs -Recurse | Select-String -Pattern "timeout" | Group-Object Path', state: 'running', ended_ms: null, exit_code: null, output: null })))
     if (state) add(entry({ at: 20, by: PERSON, command: 'Get-Date', state: 'waiting', ran: false, started_ms: null, ended_ms: null, exit_code: null, output: null }))
   } else if (state === 'no_drive') Object.assign(ps, { state: 'not_started', reason: 'no_drive' })
+  else if (state === 'not_entered') Object.assign(ps, { state: 'not_started', reason: 'not_entered' })
   else if (state === 'ended') Object.assign(ps, { state: 'ended', reason: 'closed' })
   else if (state === 'starting' || state === 'not_answering' || state === 'not_started') ps.state = state
   else ps.state = 'idle'
