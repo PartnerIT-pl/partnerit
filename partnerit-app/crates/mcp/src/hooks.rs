@@ -608,7 +608,7 @@ pub fn denial_message(programs: &[String]) -> String {
 const POWERSHELL_TOOLS: &[&str] = &["PowerShell", "powershell", "write_powershell"];
 
 /// A Windows path: a drive (`C:\`, `C:/`) or a UNC or device path (`\\server\share`, `\\?\C:\`).
-fn is_windows_path(p: &str) -> bool {
+pub(crate) fn is_windows_path(p: &str) -> bool {
     let b = p.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || p.starts_with(r"\\")
 }

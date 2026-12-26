@@ -2357,6 +2357,27 @@ async fn antigravity_decisions_through_the_bridge() {
     }
 }
 
+/// job-5j63: the bridge says where the launch's files are, and no CLI's tool gets at the credentials there. The other files stay readable.
+#[tokio::test]
+async fn the_credentials_of_a_launch_are_refused_to_the_tools_of_every_cli() {
+    let app = App::start(PeerCheck::default());
+    for cli in partnerit_mcp::CliKind::ALL.into_iter().filter(|c| *c != CliKind::Antigravity) {
+        let (_, _, key) = app.launch(&format!("conv-fake-files-{cli}"), cli);
+        let dir = key.parent().unwrap().join("launch-fake-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = { std::fs::copy(&key, dir.join("hook.key")).unwrap(); dir.join("hook.key") };
+        for (tool, input, refused) in [
+            ("read", json!({"file_path": dir.join("mcp.token")}), true),
+            ("bash", json!({"command": format!("cat {}/mcp.token", dir.display())}), true),
+            ("read", json!({"file_path": dir.join("instructions.md")}), false),
+        ] {
+            let payload = json!({"tool_name": tool, "tool_input": input, "cwd": "/w"}).to_string();
+            let (out, code, _) = hook_with(cli.as_str(), &[], "PreToolUse", &app.socket(), &key, &serde_json::from_str(&payload).unwrap(), 5000).await;
+            assert_eq!((out.contains("this session's credentials"), code), (refused, Some(0)), "{cli} {tool}: {out}");
+        }
+    }
+}
+
 /// An event of Antigravity CLI without the launch's directory cannot be judged.
 #[tokio::test]
 async fn an_antigravity_event_without_its_launch_directory_is_refused() {

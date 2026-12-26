@@ -1275,8 +1275,8 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
         keep: false,
     };
     // From here on, an error drops `launch`, which removes the directory.
-    let token_file = dir.join("mcp.token");
-    let key_file = dir.join("hook.key");
+    let token_file = dir.join(partnerit_mcp::launch_files::MCP_TOKEN_FILE);
+    let key_file = dir.join(partnerit_mcp::launch_files::HOOK_KEY_FILE);
     write_private(&token_file, secrets.mcp_token().as_bytes())?;
     write_private(&key_file, secrets.hook_key().as_bytes())?;
     let mcp = serde_json::to_vec_pretty(&mcp_config(req.cli, &req.bridges, &token_file))?;

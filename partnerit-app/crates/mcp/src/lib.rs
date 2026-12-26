@@ -30,6 +30,7 @@ pub mod host;
 pub mod images;
 pub mod jsonc;
 pub mod launch;
+pub mod launch_files;
 pub mod pending;
 pub mod placeholder;
 pub mod project_trust;

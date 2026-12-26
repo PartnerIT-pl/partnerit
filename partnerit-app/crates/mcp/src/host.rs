@@ -611,13 +611,13 @@ impl Host {
         n
     }
 
-    /// [`Host::handle_hook_in`] for a CLI whose launch directory the application does not need to know.
+    /// [`Host::handle_hook_in`] without the launch directory, so nothing guards the files in it.
     pub fn handle_hook(&self, key: &str, cli: CliKind, event_name: &str, payload: &[u8]) -> Decision {
         self.handle_hook_in(key, cli, event_name, payload, None)
     }
 
     /// Decides one hook event. `key` is the hook key the bridge presented; `payload` is the event as the CLI sent it; `launch_dir` the directory with the
-    /// launch's files (Antigravity CLI: its tools must not name it).
+    /// launch's files (the tools must not name its credentials: [`crate::launch_files`]; those of Antigravity CLI must not name it at all).
     pub fn handle_hook_in(&self, key: &str, cli: CliKind, event_name: &str, payload: &[u8], launch_dir: Option<&Path>) -> Decision {
         let mut kind = HookEventKind::from_name(event_name);
         let mut data = Map::new();
@@ -723,7 +723,9 @@ impl Host {
                 // What only this CLI's tools can do, whatever the command says.
                 let rule = match (&memory, &denied, &pd.decision) {
                     (Some(m), None, Decision::Allow) => antigravity::tool_rule(p, launch_dir, m),
-                    (None, None, Decision::Allow) => crate::secret_hooks::unchecked_output(&tool, dialect),
+                    (None, None, Decision::Allow) => {
+                        crate::launch_files::credentials_rule(&tool, &crate::hooks::tool_input(p), launch_dir).or_else(|| crate::secret_hooks::unchecked_output(&tool, dialect))
+                    }
                     _ => None,
                 };
                 // A secret on the line decides nothing; what becomes of the command is known below.

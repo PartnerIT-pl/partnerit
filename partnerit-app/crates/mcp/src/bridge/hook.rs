@@ -440,12 +440,10 @@ fn exchange(args: &Args, started: Instant, payload: &[u8], oversized: bool) -> R
     let remaining = args.deadline.saturating_sub(started.elapsed()).max(Duration::from_millis(1));
     let mut stream = connect(&args.socket, remaining).map_err(|_| "the application is not reachable")?;
     let mut preamble = json!({"v": 1, "role": "hook", "key": key, "cli": cli_name(args.cli), "event": args.event, "len": payload.len()});
-    if matches!(args.cli, Cli::Antigravity | Cli::Grok) {
-        // The key file is in it. Without a readable path the application refuses the event of Antigravity CLI; for Grok Build it only finds the note of the
-        // launch there ([`crate::project_trust`]).
-        let dir = std::path::absolute(&args.key_file).ok().and_then(|k| k.parent()?.to_str().map(str::to_string));
-        preamble["launch_dir"] = json!(dir);
-    }
+    // The key file is in it. The application refuses calls that name the credentials there ([`crate::launch_files`]) and finds the note of a Grok Build
+    // launch ([`crate::project_trust`]). Without a readable path it refuses the event of Antigravity CLI.
+    let dir = std::path::absolute(&args.key_file).ok().and_then(|k| k.parent()?.to_str().map(str::to_string));
+    preamble["launch_dir"] = json!(dir);
     if oversized {
         preamble["oversized"] = json!(true);
     }

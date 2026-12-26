@@ -9,7 +9,7 @@
 //! - `partnerit-core hook-bridge`: `{"v":1,"role":"hook","key":"<hex>","cli":"claude","event":"PreToolUse","len":N}` followed by
 //!   exactly `N` bytes of the event JSON. The server answers one line `{"v":1,"decision":"allow|deny|block|replace|stop",
 //!   "reason":"...","output":...}` and closes; `output` only with `replace` (a post-tool event whose output is
-//!   replaced, work package 6.2). `stop` (hook protocol 6) ends the turn before a request to the model. An event of Antigravity CLI also has
+//!   replaced, work package 6.2). `stop` (hook protocol 6) ends the turn before a request to the model. The preamble also has
 //!   `"launch_dir":"<path>"`, the directory with the files of its launch. With `"oversized":true` in the preamble (hook protocol 3, job-5d5.6) the `N` bytes
 //!   are the bridge's notice about a post-tool event over [`MAX_HOOK_EVENT`] that it withheld itself, never the event;
 //!   the server answers `allow` after recording it ([`Host::handle_oversized`]).
@@ -209,7 +209,7 @@ struct Preamble {
     /// forward, not the event.
     #[serde(default)]
     oversized: bool,
-    /// Hook role, Antigravity CLI only (hook protocol 6): the directory with the files of the launch.
+    /// Hook role (hook protocol 6): the directory with the files of the launch. Without it the event of Antigravity CLI is refused.
     #[serde(default)]
     launch_dir: Option<String>,
 }
