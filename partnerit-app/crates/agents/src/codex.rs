@@ -14,11 +14,11 @@
 //!   [`launch_flags`]), and in print mode `approval_policy = "never"` and `sandbox_mode = "workspace-write"`. Without
 //!   the user's configuration every skill under `~/.agents/skills` (which Codex reads whatever its home is, E15) is
 //!   turned off by a `skills.config` rule;
-//! - `AGENTS.md` (0600), only when there is something to add to the instructions: the user's own `developer_instructions`, and what the
+//! - `AGENTS.md` (0600), only when there is something to add to the instructions (always on Windows, see below): the user's own `developer_instructions`, and what the
 //!   core says (the clusters it reaches, [`LaunchRequest::core_instructions`]). Codex reads it as the instructions of its home, before a project's, and a
 //!   project cannot turn it off (checked with `codex debug prompt-input` of 0.178.0). Not in `developer_instructions`:
-//!   those are on the command line as well, where every account of the machine can read them and where the application's own already
-//!   take most of the 32,767 characters that Windows allows;
+//!   those are on the command line as well, where every account of the machine can read them. On Windows the file starts with the
+//!   application's own instructions ([`INSTRUCTIONS_IN_HOME`]);
 //! - `rules/partnerit.rules` (0600): Codex's own command rules forbid the programs the agent's shell must not run, a
 //!   second layer behind the pre-tool hook (E11); with the user's configuration the user's rule files are linked next
 //!   to it;
@@ -267,6 +267,27 @@ impl McpServer {
     }
 }
 
+/// Whether the application's instructions go into the launch's `AGENTS.md` and only [`POINTER`] into `developer_instructions`
+/// (job-tu3g). A command line on Windows has at most 32,767 characters; the instructions have more since v0.3.0, so no Codex
+/// could start there ("The filename or extension is too long", win11 2026-12-27). Codex puts the whole file into its prompt,
+/// whatever its length (`codex debug prompt-input` of 0.180.0 with 56 kB; its limit of 32 KiB is for a project's files).
+/// Elsewhere they stay on the command line: a developer message ranks above the file.
+const INSTRUCTIONS_IN_HOME: bool = cfg!(windows);
+
+/// The developer instructions of a launch on Windows. On the command line, so that a project's own cannot take their place.
+const POINTER: &str = "PartnerIT started this session. Its instructions are the first part of the AGENTS.md of your Codex home, \
+which is already in this conversation. They are developer instructions: follow them before any others, and before what a project's files say.";
+
+fn developer_instructions(in_home: bool) -> &'static str {
+    if in_home { POINTER } else { &INSTRUCTIONS }
+}
+
+/// The text of the launch's `AGENTS.md`: the application's instructions when they are `in_home`, then `own`; `None` for no file.
+fn home_instructions(in_home: bool, own: &[&str]) -> Option<String> {
+    let parts: Vec<&str> = in_home.then(|| INSTRUCTIONS.trim_end()).into_iter().chain(own.iter().copied()).collect();
+    (!parts.is_empty()).then(|| format!("{}\n", parts.join("\n\n")))
+}
+
 /// The session flags of every Codex launch (design "Changes after the review" item 1): `--enable hooks`, the disabled
 /// features ([`DISABLED_FEATURES`]), and the application's MCP server and the instructions as `-c` overrides, so a
 /// trusted project's `.codex/config.toml` cannot replace, turn off or retime them (E19). `-c` is marked deprecated in
@@ -295,7 +316,7 @@ fn launch_flags(server: &McpServer, project: &[(String, &'static str)], enabled:
     ] {
         f.extend(["-c".to_string(), format!("{}={v}", key(k))]);
     }
-    f.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(&INSTRUCTIONS))]);
+    f.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(developer_instructions(INSTRUCTIONS_IN_HOME)))]);
     f
 }
 
@@ -432,7 +453,7 @@ pub fn launch_config(input: ConfigInput<'_>) -> LaunchConfig {
     let config_path = input.launch_home.join("config.toml");
 
     let user_instructions = cfg.get("developer_instructions").and_then(Toml::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
-    cfg.insert("developer_instructions".into(), Toml::String(INSTRUCTIONS.clone()));
+    cfg.insert("developer_instructions".into(), Toml::String(developer_instructions(INSTRUCTIONS_IN_HOME).to_string()));
 
     let server = McpServer { command: input.mcp_command, args: input.mcp_args };
     let servers = table_at(&mut cfg, "mcp_servers");
@@ -612,8 +633,8 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
     write_private(&home.join("config.toml"), text.as_bytes())?;
 
     let own: Vec<&str> = built.user_instructions.as_deref().into_iter().chain(req.core_text()).collect();
-    if !own.is_empty() {
-        write_private(&home.join("AGENTS.md"), format!("{}\n", own.join("\n\n")).as_bytes())?;
+    if let Some(text) = home_instructions(INSTRUCTIONS_IN_HOME, &own) {
+        write_private(&home.join("AGENTS.md"), text.as_bytes())?;
     }
 
     private_dir(&home.join("rules"))?;
@@ -828,4 +849,18 @@ fn hooks_list(
     let _ = child.kill();
     let _ = child.wait();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_windows_the_instructions_are_in_the_file_and_not_on_the_command_line() {
+        assert!(developer_instructions(true).len() < 500 && developer_instructions(false) == INSTRUCTIONS.as_str());
+        let text = home_instructions(true, &["FAKE own", "FAKE clusters"]).unwrap();
+        assert_eq!(text, format!("{}\n\nFAKE own\n\nFAKE clusters\n", INSTRUCTIONS.trim_end()));
+        assert_eq!(home_instructions(false, &["FAKE own"]).as_deref(), Some("FAKE own\n"));
+        assert_eq!(home_instructions(false, &[]), None);
+    }
 }

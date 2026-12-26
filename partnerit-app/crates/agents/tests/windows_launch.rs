@@ -230,7 +230,10 @@ async fn the_windows_launch_is_private_links_without_symbolic_links_and_its_hook
                 // npm's launcher was replaced by Node.js and the script.
                 assert!(launch.program().file_name().is_some_and(|n| n.eq_ignore_ascii_case("node.exe")), "{}", launch.program().display());
                 assert!(launch.args()[0].ends_with(r"node_modules\fake-codex\bin\codex.js"), "{:?}", launch.args());
+                // A command line has at most 32,767 characters: the instructions are in the home's file (job-tu3g).
+                assert!(launch.args().iter().map(|a| a.len() + 3).sum::<usize>() < 8_000, "{:?}", launch.args());
                 let h = dir.join("codex-home");
+                assert!(std::fs::read_to_string(h.join("AGENTS.md")).unwrap().starts_with(partnerit_agents::INSTRUCTIONS.trim_end()));
                 assert!(same_file_text(&home.join(".codex").join("auth.json"), &h.join("auth.json")), "the login file is linked");
                 assert!(h.join("skills").join("fake-skill").join("SKILL.md").is_file(), "the user's skill is linked");
                 let c: toml::Table = std::fs::read_to_string(h.join("config.toml")).unwrap().parse().unwrap();
