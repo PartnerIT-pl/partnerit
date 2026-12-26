@@ -1510,14 +1510,14 @@ pub(crate) mod tests {
         assert!(!share.alive(), "not a heartbeat of the worker");
         let id = share.submit("'x'").unwrap();
         // Sparse files: their size is what counts.
-        let sized = |name: String, size: u64| std::fs::OpenOptions::new().create(true).append(true).open(dir.join(name)).unwrap().set_len(size).unwrap();
+        let sized = |name: String, size: u64| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(name)).unwrap().set_len(size).unwrap();
         std::fs::write(dir.join(format!("{id}.done")), "0\r\n").unwrap();
         sized(format!("{id}.out"), share::OUTPUT_MAX + 1);
         assert_eq!(share.take_result(&id).unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
         assert!(!dir.join(format!("{id}.out")).exists(), "the file is removed");
         let id = share.submit("'y'").unwrap();
         std::fs::write(dir.join(format!("{id}.done")), "0").unwrap();
-        sized(format!("{id}.done"), 1 << 33);
+        sized(format!("{id}.done"), if cfg!(windows) { 1 << 28 } else { 1 << 33 }); // Windows takes the whole size from the disk
         assert_eq!(share.take_result(&id).unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
         std::fs::remove_dir_all(dir).unwrap();
     }
