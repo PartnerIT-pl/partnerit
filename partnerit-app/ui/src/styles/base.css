@@ -114,6 +114,13 @@ textarea {
   outline: none;
 }
 
+/* The same for the line that says what is running (a core being checked, linked or installed): it takes the keyboard
+   while the button that started the work is disabled, so that it is read out and Tab and Escape go on from it. It is
+   not operated, and a frame around it reads as an error or a field; the controls beside it keep their ring. */
+:is(.core-register-busy, .install-progress)[tabindex='-1']:focus {
+  outline: none;
+}
+
 /* A line that says what an action did gets the keyboard from script, so that it is read out and Tab goes on from it.
    For a keyboard user it shows the ring; after a click it does not, whatever the engine thinks of focus moved by
    script (input-modality.ts keeps `data-input`). The specificity is above the rules that draw such a line's ring. */

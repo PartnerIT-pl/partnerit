@@ -644,7 +644,14 @@
 }
 
 .core-register-busy > .loading {
+  flex: none;
   padding: 0;
+}
+
+/* The words take the wrapping; the ring and the counter (.wait-time) keep their size. */
+.core-register-busy > [role='status'] {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
 
 /* What ssh says while a core is linked over SSH (SshLinkNotice.vue): an inline message under the line that says the
@@ -667,7 +674,6 @@
   overflow-wrap: anywhere;
 }
 
-.core-register-busy:focus-visible,
 .core-register > .message:focus {
   outline: var(--focus-width) solid var(--focus);
   outline-offset: var(--focus-offset);
@@ -817,11 +823,6 @@
 
 .install-progress > .btn {
   margin-inline-start: auto;
-}
-
-.install-progress:focus-visible {
-  outline: var(--focus-width) solid var(--focus);
-  outline-offset: var(--focus-offset);
 }
 
 /* The password sudo or su asks for: inline in the run's view, set apart by a line on its start edge. Its heading lines

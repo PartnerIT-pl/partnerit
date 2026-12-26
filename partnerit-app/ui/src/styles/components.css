@@ -1869,6 +1869,15 @@ input[type='checkbox'] {
   color: var(--text-muted);
 }
 
+/* How long something has been waited for (ui/WaitTime.vue), at the end of the line that says what runs. The number and its
+   unit stay together, and the room of four digits is kept from the start: the words beside it never move. */
+.wait-time {
+  flex: none;
+  min-inline-size: 6ch;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---- data table (ui-atoms/responsive-table): sticky header, rows reachable by keyboard, stacked when narrow */
 .table-region {
   min-block-size: 0;

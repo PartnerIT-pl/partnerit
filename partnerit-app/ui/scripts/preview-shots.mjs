@@ -4973,6 +4973,72 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(inView('core-install-cancel'))) === 'ok', 'a small window: Cancel of a run is in view', await evaluate(inView('core-install-cancel')))
   })
 
+  // The line that says what is running takes the keyboard from script and is not operated: no frame around it, even
+  // for a keyboard user (the controls beside it keep theirs). Its counter stays in one piece whatever the text's length,
+  // and a longer number moves nothing.
+  await group(mode, 'the line of a running check', async (ok) => {
+    const outline = (testid) => evaluate(`getComputedStyle(document.querySelector('[data-testid=${testid}]')).outlineStyle`)
+    const counted = (row, seconds) =>
+      evaluate(`(() => {
+        const row = document.querySelector('[data-testid=${row}]'), n = row.querySelector('[data-testid=${seconds}]'), text = row.querySelector('[role=status]')
+        const lines = () => { const r = document.createRange(); r.selectNodeContents(n); return new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size }
+        const box = (e) => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round).join(' ') }
+        const fits = () => row.scrollWidth <= row.clientWidth && n.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1 && n.getBoundingClientRect().left >= text.getBoundingClientRect().right - 1
+        const was = n.textContent, before = box(text)
+        const out = []
+        for (const value of [was, '9 s', '10 s', '754 s', '3725 s']) {
+          n.textContent = value
+          if (lines() !== 1) out.push(value + ' takes ' + lines() + ' lines')
+          if (!fits()) out.push(value + ' does not fit beside the text')
+          if (box(text) !== before) out.push(value + ' moves the text: ' + before + ' to ' + box(text))
+        }
+        n.textContent = was
+        return out.join('; ')
+      })()`)
+    for (const lang of ['en', 'pl'])
+      for (const [size, s] of [['1280 px', {}], ['800 px', { width: 800, height: 600 }], ['200 % text', { scale: 2 }], ['800 px at 200 % text', { width: 800, height: 600, scale: 2 }]]) {
+        await setup(s)
+        const at = `${lang}, ${size}`
+        await open(`dialog=core-add&cores=many&setup=install-rdp-waiting&lang=${lang}${extra}`)
+        // Started again with the keyboard, as after a sign-in that failed: the button is disabled, the line takes the focus.
+        await evaluate(`document.querySelector('[data-testid=core-install-close]').click()`)
+        await sleep(500)
+        await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+        await key('Enter')
+        await waitFor(`document.querySelector('[data-testid=core-install-busy][data-busy=rdp]')`, 2000)
+        const textBox = () => evaluate(`JSON.stringify(document.querySelector('[data-testid=core-install-busy] [role=status]').getBoundingClientRect())`)
+        const early = await textBox()
+        ok((await active()) === 'core-install-busy' && (await outline('core-install-busy')) === 'none', `${at}: the line of the sign-in has the keyboard and no frame`, `${await active()}, ${await outline('core-install-busy')}`)
+        await waitFor(`document.querySelector('[data-testid=core-install-seconds]')`, 5000)
+        ok((await textBox()) === early, `${at}: the counter appears without moving the text`, `${early} to ${await textBox()}`)
+        const bad = await counted('core-install-busy', 'core-install-seconds')
+        ok(bad === '', `${at}: the counter stays on one line and moves nothing`, bad)
+        await shot(`running-line-${lang}-${s.width ?? 1280}-${s.scale ?? 1}${mode === 'enhanced' ? '' : '-plain'}`)
+        await key('Tab')
+        ok((await active()) !== 'core-install-busy' && (await evaluate(`getComputedStyle(document.activeElement).outlineStyle`)) !== 'none', `${at}: Tab goes on to a control, which shows its ring`, await active())
+      }
+    await setup({ width: 800, height: 600, scale: 2 })
+    await open(`screen=core-setup&setup=install-probing&lang=pl${extra}`)
+    await evaluate(`document.querySelector('[data-testid=core-register-cancel]').click()`)
+    await sleep(500)
+    await evaluate(`document.querySelector('[data-testid=core-register-submit]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-register-seconds]')`, 6000)
+    ok((await active()) === 'core-register-busy' && (await outline('core-register-busy')) === 'none', 'the line of the check over SSH has the keyboard and no frame', `${await active()}, ${await outline('core-register-busy')}`)
+    ok((await counted('core-register-busy', 'core-register-seconds')) === '', 'its counter stays on one line too', await counted('core-register-busy', 'core-register-seconds'))
+    // The Connect dialog's attempt has the same counter.
+    await open(`connectaddr=demo@192.0.2.60:3389&connectwait=slow&lang=pl${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-port]')`)
+    await evaluate(`document.querySelector('[data-testid=connect-port]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=connect-seconds]')`, 6000)
+    ok((await counted('connect-running', 'connect-seconds')) === '', "the counter of the Connect dialog's attempt stays on one line too", await counted('connect-running', 'connect-seconds'))
+    await open(`screen=core-setup&setup=install-running&lang=pl${extra}`)
+    await key('Tab')
+    await evaluate(`document.querySelector('[data-testid=core-install-progress]').focus()`)
+    ok((await active()) === 'core-install-progress' && (await outline('core-install-progress')) === 'none', "the installation's progress has the keyboard and no frame", `${await active()}, ${await outline('core-install-progress')}`)
+  })
+
   // One RDP sign-in per wizard (job-ds8r): the window keeps the check's RDP connection. Back, the settings' dialog closed
   // and "Add without installing" each close what the check kept (`core_install_close`) once, the last before the core
   // is added. After an installation for the account, "Add the core" is offered at once and registers with the check's
