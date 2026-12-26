@@ -272,14 +272,14 @@ async fn drain(mut s: TcpStream) {
 
 #[tokio::test]
 async fn a_desktop_beyond_the_bound_ends_the_connect_with_its_reason() {
-    for (w, h) in [(u16::MAX, u16::MAX), (0, 600)] {
+    for (w, h) in [(u16::MAX, u16::MAX), (8193, 100), (0, 600)] {
         let target = server(move |mut s| async move {
             announce(&mut s, w, h).await;
             drain(s).await;
         })
         .await;
         let e = connect(&target, &opts(), &Script::new(None)).await.unwrap_err();
-        assert!(matches!(&e, ConnectError::Protocol(m) if m.contains("desktop size") && m.contains("3840x2160")), "{e}");
+        assert!(matches!(&e, ConnectError::Protocol(m) if m.contains("desktop size") && m.contains("8192x8192")), "{e}");
     }
 }
 
@@ -300,4 +300,76 @@ async fn a_resize_beyond_the_bound_ends_the_session() {
     let end = tokio::time::timeout(Duration::from_secs(5), session.wait_ended()).await.expect("the session went on");
     assert!(matches!(end, EndReason::Failed(_) | EndReason::Protocol(_)), "{end}");
     assert_eq!(session.size(), (64, 48));
+}
+
+/// The header of an update with one rectangle.
+fn update(x: u16, y: u16, w: u16, h: u16, encoding: i32) -> Vec<u8> {
+    let mut m = vec![0u8, 0, 0, 1];
+    for v in [x, y, w, h] {
+        m.extend_from_slice(&v.to_be_bytes());
+    }
+    m.extend_from_slice(&encoding.to_be_bytes());
+    m
+}
+
+async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{what} did not come");
+}
+
+/// A 5K screen, two 4K screens side by side and the largest desktop open; an update of the whole desktop, a small one in its
+/// last corner and a move of nearly all of it are painted at their places. (Colours go over the wire as the client asked:
+/// red, green, blue, unused; Tight's one colour is red, green, blue.)
+#[tokio::test]
+async fn desktops_above_4k_open_and_are_painted_to_their_last_pixel() {
+    for (w, h) in [(5120u16, 2880u16), (7680, 2160), (8192, 8192)] {
+        let target = server(move |mut s| async move {
+            announce(&mut s, w, h).await;
+            let mut m = update(0, 0, w, h, 7); // Tight, one colour
+            m.extend_from_slice(&[0x80, 10, 20, 30]);
+            m.extend(update(w - 1, h - 1, 1, 1, 0)); // Raw
+            m.extend_from_slice(&[1, 2, 3, 0]);
+            m.extend(update(0, 0, w - 1, h - 1, 1)); // CopyRect, from 1,1
+            m.extend_from_slice(&[0, 1, 0, 1]);
+            s.write_all(&m).await.unwrap();
+            // A raw rectangle of several bands: three rows more than one band holds.
+            let rows = (1024 * 1024 / usize::from(w)) as u16 + 3;
+            let mut m = update(0, 0, w, rows, 0);
+            for y in 0..rows {
+                m.extend([(y % 251) as u8, 7, 7, 0].repeat(usize::from(w)));
+            }
+            s.write_all(&m).await.unwrap();
+            drain(s).await;
+        })
+        .await;
+        let session = connect(&target, &opts(), &Script::new(None)).await.unwrap();
+        assert_eq!(session.size(), (w, h));
+        let rows = 1024 * 1024 / usize::from(w) + 3;
+        let last = [((rows - 1) % 251) as u8, 7, 7, 255];
+        let stream = &mut session.damage();
+        // The damage names every change; read a whole frame only when the last band may be there.
+        let mut done = false;
+        while !done {
+            let u = tokio::time::timeout(Duration::from_secs(60), stream.next()).await.expect("no more updates").expect("the session ended");
+            done = u.regions.iter().any(|r| {
+                let (x, y) = (usize::from(r.x), usize::from(r.y));
+                x == 0 && y < rows && y + usize::from(r.height) >= rows && r.rgba[(rows - 1 - y) * usize::from(r.width) * 4..][..4] == last
+            });
+        }
+        let f = session.frame();
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&f.rgba[(y * usize::from(w) + x) * 4..][..4]).unwrap();
+        let (r, b) = (usize::from(w) - 1, usize::from(h) - 1);
+        assert_eq!(at(r, 0), [0, 7, 7, 255], "{w}x{h}: the first raw row");
+        assert_eq!(at(r, rows - 1), last, "the last raw row, in the second band");
+        assert_eq!(at(3, rows), [10, 20, 30, 255], "the one colour below it");
+        assert_eq!(at(r - 1, b - 1), [1, 2, 3, 255], "the corner moved up and left");
+        assert_eq!(at(r, b), [1, 2, 3, 255], "and stayed where it was");
+        session.disconnect().await;
+    }
+    wait_for("the end of every session", || partnerit_vnc::live_session_tasks() == 0).await;
 }

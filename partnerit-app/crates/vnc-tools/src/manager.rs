@@ -267,6 +267,23 @@ pub struct VncManager {
     watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
+/// The longest side of a picture given to an agent: the providers refuse a longer one, and with it every later message of the
+/// conversation that holds it.
+const LONGEST_PICTURE_SIDE: u32 = 8000;
+
+/// What an agent is told about the picture of `r`: nothing up to the size of a 4K screen, a hint above it (a model shrinks a
+/// large picture before it looks at it, so small text is lost although the picture itself is not scaled), and a refusal of a
+/// picture that no provider takes.
+fn large_picture(r: Region) -> Result<Option<String>, String> {
+    if r.width.max(r.height) > LONGEST_PICTURE_SIDE {
+        return Err(format!(
+            "The picture would be {}x{} pixels, and agents can be given at most {LONGEST_PICTURE_SIDE} on a side. No screenshot was taken. Give `region` (\"x,y,width,height\") for a part of the desktop, for example one monitor; the grid keeps the desktop's coordinates.",
+            r.width, r.height
+        ));
+    }
+    Ok((u64::from(r.width) * u64::from(r.height) > 3840 * 2160).then(|| "The picture is larger than a 4K screen and may be shrunk before you see it: small text and the grid's labels can be unreadable. Take `region` for the part you work with; its grid keeps the desktop's coordinates, so a click on what the labels say lands there.".to_string()))
+}
+
 impl VncManager {
     pub fn new(audit: Arc<Writer>, responder: Arc<dyn VncResponder>, settings: VncSettings) -> Arc<VncManager> {
         let observer = Arc::new(Observer { audit: audit.clone(), bound: Mutex::new(HashMap::new()) });
@@ -1154,6 +1171,7 @@ impl VncManager {
             self.still(&s, who)?;
             let f = s.vnc.frame();
             let (w, h) = (u32::from(f.width), u32::from(f.height));
+            let large = large_picture(region.map_or(Ok(Region { x: 0, y: 0, width: w, height: h }), |r| r.within(w, h)).map_err(Fail::usage)?).map_err(Fail::usage)?;
             let (bytes, r) = grid::screenshot(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
             let fmt = bytes.format.clone();
             image = Some(partnerit_mcp::ToolImage { data: bytes.data, mime_type: bytes.mime_type.into() });
@@ -1165,6 +1183,9 @@ impl VncManager {
                 "control": if s.paused() { "user (paused)" } else { "agent" },
                 "how_to_read": if grid { "Red lines every 100 px, labelled with their desktop coordinate (x at the top, y at the left; in a cut region they keep the desktop's coordinates). Click coordinates are desktop pixels. The mouse pointer is not drawn." } else { "No grid. The mouse pointer is not drawn." },
             });
+            if let Some(l) = large {
+                v["large_picture"] = json!(l);
+            }
             if !t.notes.is_empty() {
                 v["notes"] = json!(t.notes);
             }
@@ -1657,5 +1678,28 @@ mod tests {
         assert_eq!(default_name("srv.example.com", 5900), "ai-srv-vnc-5900");
         assert_eq!(default_name("::1", 5902), "ai---1-vnc-5902");
         assert!(valid_session_name(&default_name("127.0.0.1", 5901)));
+    }
+}
+
+#[cfg(test)]
+mod large_picture_tests {
+    use super::{grid, large_picture, Region};
+
+    #[test]
+    fn a_large_desktop_is_shown_with_a_hint_and_its_regions_keep_the_desktop_s_coordinates() {
+        let r = |width, height| Region { x: 0, y: 0, width, height };
+        assert_eq!(large_picture(r(3840, 2160)), Ok(None));
+        for (w, h) in [(5120, 2880), (7680, 2160), (8000, 8000)] {
+            assert!(large_picture(r(w, h)).unwrap().unwrap().contains("region"), "{w}x{h}");
+        }
+        assert!(large_picture(r(8192, 4320)).unwrap_err().contains("8192x4320"));
+        assert_eq!(large_picture(Region { x: 8000, y: 100, width: 192, height: 200 }), Ok(None));
+        // A 5K desktop as a whole and its last corner: not scaled, and within the limit of a tool's result.
+        let rgba = vec![200u8; 5120 * 2880 * 4];
+        let (_, all) = grid::screenshot(5120, 2880, rgba.clone(), None, true).unwrap();
+        assert_eq!((all.width, all.height), (5120, 2880));
+        let corner = Region { x: 4900, y: 2700, width: 400, height: 400 };
+        let (_, cut) = grid::screenshot(5120, 2880, rgba, Some(corner), true).unwrap();
+        assert_eq!((cut.x, cut.y, cut.width, cut.height), (4900, 2700, 220, 180));
     }
 }

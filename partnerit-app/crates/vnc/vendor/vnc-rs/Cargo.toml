@@ -1,0 +1,60 @@
+# vnc-rs 0.6.1 as published on crates.io, changed for PartnerIT: see PARTNERIT.md, also for what differs in this file. It has the
+# version of the workspace, whose crates all carry the released one (scripts/versions.sh); 0.6.1 is the version it was taken from.
+[package]
+name = "partnerit-vnc-rs"
+version.workspace = true
+edition = "2021"
+authors = [
+    "Jovi Hsu <jv.hsu@outlook.com>",
+    "Petr Beneš <petr.benes@gendigital.com>",
+    "Djamel TORCHE <djamel.torche@gmail.com>",
+    "Peter Rekdal Khan-Sunde <peter.sunde@gmail.com>",
+    "Ding <michael19950415@outlook.com>",
+]
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/HsuJv/vnc-rs"
+documentation = "https://docs.rs/vnc-rs"
+publish.workspace = true
+description = "An async implementation of VNC client side protocol (vnc-rs 0.6.1, changed for PartnerIT)"
+keywords = ["vnc"]
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "vnc"
+path = "src/lib.rs"
+doctest = false # its example needs the dependencies left out
+
+[dependencies]
+#error
+thiserror = "^1"
+flate2 = "^1"
+
+#log
+tracing = { version = "^0.1", features = ["log"] }
+
+# async
+futures = "0.3"
+tokio-util = { version = "0.7", features = ["compat"] }
+tokio-stream = "0.1"
+
+# Apple ARD authentication (RFB security type 30)
+num-bigint = "0.4"
+md-5 = "0.10"
+aes = "0.8"
+getrandom = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "^1", features = ["full"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+wasm-bindgen-futures = "0.4"
+tokio = { version = "^1", features = [
+    "sync",
+    "macros",
+    "io-util",
+    "rt",
+    "time"
+    ]}

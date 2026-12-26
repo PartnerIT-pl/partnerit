@@ -7,7 +7,8 @@ publish.workspace = true
 description = "The VNC client compiled into the application (vnc-rs): connection, image, input, clipboard"
 
 [dependencies]
-vnc-rs = "=0.6.1"
+# The published vnc-rs refuses desktops above 3840x2160 pixels: a changed copy, see its PARTNERIT.md. Its library is `vnc`.
+partnerit-vnc-rs = { path = "vendor/vnc-rs" }
 partnerit-credentials = { path = "../credentials" }
 partnerit-local-owner = { path = "../local-owner" }
 tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "net", "macros", "io-util"] }

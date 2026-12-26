@@ -227,8 +227,8 @@ impl DamageStream {
 /// side (20480 x 2880 = 58,982,400) and eight 4K ones (66,355,200) are below it. The RDP client has the same bound
 /// (`partnerit-rdp`, `session::MAX_DESKTOP_PIXELS`).
 ///
-/// `vnc-rs` 0.6.1 stops earlier, at 8,294,400 pixels (3840 x 2160): this bound is what holds when that one is raised or
-/// goes away with a new version.
+/// The library has the same bound and one more, a side of at most 8192 (`vendor/vnc-rs/src/limits.rs`; the published version
+/// stops at 3840 x 2160): this one is what holds when that copy is replaced.
 const MAX_DESKTOP_PIXELS: u64 = 8192 * 8192;
 
 /// Whether a desktop of this size gets a picture: not empty and at most [`MAX_DESKTOP_PIXELS`]. Asked before anything is
@@ -301,14 +301,13 @@ impl Fb {
         }
         let row = usize::from(src.width) * 4;
         let stride = usize::from(self.width) * 4;
-        let mut tmp = Vec::with_capacity(row * usize::from(src.height));
-        for i in 0..usize::from(src.height) {
-            let at = (usize::from(src.y) + i) * stride + usize::from(src.x) * 4;
-            tmp.extend_from_slice(&self.rgba[at..at + row]);
-        }
-        for (i, chunk) in tmp.chunks_exact(row).enumerate() {
-            let at = (usize::from(dst.y) + i) * stride + usize::from(dst.x) * 4;
-            self.rgba[at..at + row].copy_from_slice(chunk);
+        // Row by row in place: a whole large desktop may move, and a copy of it would double its memory. Moving down starts at the
+        // bottom, so that no row is written before it is read.
+        let rows = usize::from(src.height);
+        for i in 0..rows {
+            let i = if dst.y > src.y { rows - 1 - i } else { i };
+            let from = (usize::from(src.y) + i) * stride + usize::from(src.x) * 4;
+            self.rgba.copy_within(from..from + row, (usize::from(dst.y) + i) * stride + usize::from(dst.x) * 4);
         }
         Ok(())
     }
@@ -1092,6 +1091,7 @@ impl Runner {
             if (fb.width, fb.height) == (width, height) {
                 return Ok(());
             }
+            fb.rgba = Vec::new(); // the old picture goes before the new one comes
             *fb = Fb::new(width, height);
         }
         self.shared.reset_damage(Rect { left: 0, top: 0, right: width - 1, bottom: height - 1 });
@@ -1201,6 +1201,14 @@ mod tests {
         assert!(fb.blit(&rect(0, 0, 2, 2), &data[..8]).is_err(), "short data is an error, not a panic");
         fb.copy(&rect(0, 0, 2, 2), &rect(1, 1, 2, 2)).unwrap();
         assert_eq!(&fb.rgba[0..4], &[1, 2, 3, 255]);
+        // Overlapping moves in every direction equal a copy through a second picture.
+        for (dst, src) in [((0, 0), (1, 1)), ((1, 1), (0, 0)), ((1, 0), (0, 0)), ((0, 0), (1, 0)), ((0, 1), (1, 0)), ((1, 0), (0, 1))] {
+            let mut fb = Fb::new(4, 3);
+            fb.blit(&rect(0, 0, 4, 3), &(1..=48).collect::<Vec<u8>>()).unwrap();
+            let old = fb.region(Rect { left: src.0, top: src.1, right: src.0 + 2, bottom: src.1 + 1 }).unwrap().rgba;
+            fb.copy(&rect(dst.0, dst.1, 3, 2), &rect(src.0, src.1, 3, 2)).unwrap();
+            assert_eq!(fb.region(Rect { left: dst.0, top: dst.1, right: dst.0 + 2, bottom: dst.1 + 1 }).unwrap().rgba, old, "{src:?} to {dst:?}");
+        }
         let reg = fb.region(Rect { left: 0, top: 0, right: 9, bottom: 9 }).unwrap();
         assert_eq!((reg.width, reg.height), (4, 3));
     }

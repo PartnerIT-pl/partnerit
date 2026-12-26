@@ -398,10 +398,10 @@ fn classify(e: &VncError, t: &SecurityTranscript, auth_sent: bool) -> ConnectErr
                 ConnectError::Protocol("the server closed the connection during the handshake".into())
             }
         }
-        // During the handshake the library checks one image size, the desktop's (its `limits.rs`: 8,294,400 pixels, a side
-        // of at most 8192), and says only "Image data cannot be decoded correctly".
+        // During the handshake the library checks one image size, the desktop's (its `limits.rs`: a side of at
+        // most 8192), and says only "Image data cannot be decoded correctly".
         VncError::InvalidImageData => ConnectError::Protocol(
-            "the server announced a desktop size this VNC client does not open: it opens up to 8,294,400 pixels (3840x2160), each side up to 8192".into(),
+            "the server announced a desktop size this VNC client does not open: it opens up to 8192x8192 pixels".into(),
         ),
         e => ConnectError::Protocol(e.to_string()),
     }
