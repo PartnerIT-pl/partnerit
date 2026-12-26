@@ -305,7 +305,12 @@ fn a_revoked_device_registers_again_at_the_next_login() {
     assert!(manager.renew_now().is_err());
     assert_eq!(manager.device_id(), None);
     assert!(!rig.dir.path().join("data/device.json").exists());
-    rig.fake.state.lock().unwrap().token_override = None;
+    assert!(!rig.dir.path().join("data/device-key.json").exists(), "the key goes with the device");
+    {
+        let mut state = rig.fake.state.lock().unwrap();
+        state.token_override = None;
+        state.device_id = "partnerit_dev_again".into(); // the server never gives a revoked identifier out again
+    }
     rig.login(&manager);
     assert_eq!(rig.fake.state.lock().unwrap().registrations, 2);
 }

@@ -31,6 +31,13 @@ export const device = pgTable(
     /** Keyed hash of the client address that registered the device (see server/lib/devices.ts); only for the per-address cap of unfinished registrations. */
     registeredFrom: text('registered_from'),
     userId: text('user_id'),
+    /**
+     * The public half of the key the installation made for itself (Ed25519, raw, base64url), registered once, with the first token
+     * request that proved it (server/lib/device-keys.ts). From then on a login on this device needs its proof. It is never changed:
+     * an installation that lost its key is registered again as a new device.
+     */
+    publicKey: text('public_key'),
+    keyRegisteredAt: timestamp('key_registered_at'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     firstSeenAt: timestamp('first_seen_at'),
     lastSeenAt: timestamp('last_seen_at'),

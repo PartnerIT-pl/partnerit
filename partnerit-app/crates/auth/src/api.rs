@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::device_key::Proof;
 use crate::error::AuthError;
 use crate::jwt::KeySet;
 use crate::server_address::server_address_allowed;
@@ -150,7 +151,13 @@ impl Api {
         Ok((text, keys))
     }
 
-    fn token(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
+    /// A token request, with the proof that it comes from the device it names when there is one.
+    fn token(&self, form: &[(&str, &str)], proof: Option<&Proof>) -> Result<TokenResponse, AuthError> {
+        let mut form = form.to_vec();
+        if let Some(proof) = proof {
+            form.extend([("device_key", proof.key.as_str()), ("device_signature", proof.signature.as_str())]);
+        }
+        let form = &form;
         let response = self.send(self.client.post(self.url("/api/auth/oauth2/token")).form(form))?;
         if !response.status().is_success() {
             return Err(error_from(response));
@@ -162,7 +169,7 @@ impl Api {
         Ok(TokenResponse { access_token: Secret::new(raw.access_token), refresh_token: raw.refresh_token.filter(|t| !t.is_empty()).map(Secret::new) })
     }
 
-    pub fn exchange_code(&self, device_id: &str, code: &str, redirect_uri: &str, verifier: &str) -> Result<TokenResponse, AuthError> {
+    pub fn exchange_code(&self, device_id: &str, code: &str, redirect_uri: &str, verifier: &str, proof: &Proof) -> Result<TokenResponse, AuthError> {
         self.token(&[
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -170,13 +177,13 @@ impl Api {
             ("code_verifier", verifier),
             ("client_id", device_id),
             ("resource", RESOURCE),
-        ])
+        ], Some(proof))
     }
 
     /// Redeems a code another core obtained by delegation: no `redirect_uri` (the code was issued without one, and the
     /// server then refuses a request that names one), the target's own verifier and client id.
-    pub fn exchange_delegated(&self, device_id: &str, code: &str, verifier: &str) -> Result<TokenResponse, AuthError> {
-        self.token(&[("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier), ("client_id", device_id), ("resource", RESOURCE)])
+    pub fn exchange_delegated(&self, device_id: &str, code: &str, verifier: &str, proof: &Proof) -> Result<TokenResponse, AuthError> {
+        self.token(&[("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier), ("client_id", device_id), ("resource", RESOURCE)], Some(proof))
     }
 
     /// Asks the server for a one-time code for another core of the same user (`POST /api/auth/device/delegate`), with
@@ -214,8 +221,10 @@ impl Api {
         body.get("kept").and_then(Value::as_bool).ok_or(AuthError::Protocol("the answer about the retired tokens has an unexpected shape"))
     }
 
-    pub fn refresh(&self, device_id: &str, refresh_token: &str) -> Result<TokenResponse, AuthError> {
-        self.token(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", device_id), ("resource", RESOURCE)])
+    /// `proof` is only there to register the key of a device that was signed in before devices had keys; the server
+    /// renews without it.
+    pub fn refresh(&self, device_id: &str, refresh_token: &str, proof: Option<&Proof>) -> Result<TokenResponse, AuthError> {
+        self.token(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", device_id), ("resource", RESOURCE)], proof)
     }
 
     /// The revocation endpoint of the server's metadata (RFC 8414), when it has one on its own origin.

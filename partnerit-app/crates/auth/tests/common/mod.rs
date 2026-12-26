@@ -110,6 +110,8 @@ pub struct FakeState {
     pub codes: HashMap<String, Code>,
     pub code_counter: u32,
     pub refresh_counter: u32,
+    /// The keys registered for devices (`partnerit-server/server/lib/device-keys.ts`), per client.
+    pub device_keys: HashMap<String, String>,
     /// The refresh families, per client.
     pub families: HashMap<String, Family>,
     pub reuse_window_open: bool,
@@ -160,6 +162,7 @@ impl Fake {
             codes: HashMap::new(),
             code_counter: 0,
             refresh_counter: 0,
+            device_keys: HashMap::new(),
             families: HashMap::new(),
             reuse_window_open: true,
             window_keys: vec![],
@@ -268,6 +271,21 @@ fn issue(state: &mut FakeState, issuer: &str, now: i64, client: &str) -> String 
     family.previous = family.current.replace(refresh);
     family.last_answer = Some(answer.clone());
     answer
+}
+
+/// The device key a token request proves, as the server checks it.
+fn proved_key(form: &HashMap<String, String>, s: &FakeState, issuer: &str, client: &str) -> Option<String> {
+    let (key, signature) = (form.get("device_key")?, form.get("device_signature")?);
+    let (purpose, spent) = match form.get("code") {
+        Some(code) if s.codes.get(code).is_some_and(|c| c.redirect.is_none()) => ("delegation", code),
+        Some(code) => ("login", code),
+        None => ("renewal", form.get("refresh_token")?),
+    };
+    let hash = code_challenge(spent); // SHA-256 in base64url, like the hash in the proof
+    let message = format!("partnerit-device-proof-v1\n{purpose}\n{issuer}\n{client}\n{hash}");
+    let public = ed25519_dalek::VerifyingKey::from_bytes(&URL_SAFE_NO_PAD.decode(key).ok()?.try_into().ok()?).ok()?;
+    let signature = ed25519_dalek::Signature::from_bytes(&URL_SAFE_NO_PAD.decode(signature).ok()?.try_into().ok()?);
+    public.verify_strict(message.as_bytes(), &signature).ok().map(|()| key.clone())
 }
 
 /// `POST /api/auth/device/delegate` as the server answers it (`partnerit-server/server/lib/delegation.ts`): a fresh
@@ -417,6 +435,19 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
             let Some(client) = form.get("client_id").filter(|c| **c == s.device_id || s.known.contains(c)).cloned() else {
                 return (401, json!({"error": "invalid_client"}).to_string());
             };
+            let proved = proved_key(&form, &s, issuer, &client);
+            if let Some(registered) = s.device_keys.get(&client).filter(|_| form.contains_key("code")) {
+                if proved.as_ref() != Some(registered) {
+                    let error = if proved.is_some() { "device_proof_refused" } else if form.contains_key("device_key") { "device_proof_invalid" } else { "device_proof_required" };
+                    return (401, json!({ "error": error }).to_string());
+                }
+            }
+            let key_of = |s: &mut FakeState, answer: (u16, String)| {
+                if let (200, Some(key)) = (answer.0, proved.clone()) {
+                    s.device_keys.entry(client.clone()).or_insert(key);
+                }
+                answer
+            };
             match form.get("grant_type").map(String::as_str) {
                 Some("authorization_code") => {
                     let code = form.get("code").and_then(|c| s.codes.remove(c));
@@ -430,7 +461,8 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
                                 s.window_keys.push(key);
                             }
                         }
-                        (200, issue(&mut s, issuer, now, &client))
+                        let answer = (200, issue(&mut s, issuer, now, &client));
+                        key_of(&mut s, answer)
                     } else {
                         (400, json!({"error": "invalid_grant"}).to_string())
                     }
@@ -439,7 +471,8 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
                     let presented = form.get("refresh_token").cloned();
                     let family = s.families.get(&client).cloned().unwrap_or_default();
                     if presented.is_some() && presented == family.current {
-                        (200, issue(&mut s, issuer, now, &client))
+                        let answer = (200, issue(&mut s, issuer, now, &client));
+                        key_of(&mut s, answer)
                     } else if presented.is_some() && presented == family.previous && s.reuse_window_open {
                         (200, family.last_answer.clone().unwrap_or_default())
                     } else {

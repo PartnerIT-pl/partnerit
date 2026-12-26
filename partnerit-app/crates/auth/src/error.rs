@@ -50,7 +50,8 @@ impl AuthError {
             AuthError::InsecureServer => "server_url_insecure",
             AuthError::ServerStatus(_) => "server_status",
             // The server no longer knows the device (revoked or deleted): the window tells it apart from other refusals.
-            AuthError::Rejected { error, .. } if error == "invalid_client" => "device_refused",
+            // A device whose key is not this installation's is refused alike, and the next login registers a new one.
+            error if error.is_device_refusal() => "device_refused",
             AuthError::Rejected { .. } => "rejected",
             AuthError::Protocol(_) => "protocol",
             AuthError::Ticket(_) => "ticket_invalid",
@@ -60,6 +61,12 @@ impl AuthError {
             AuthError::Storage(_) => "storage",
             AuthError::NotLoggedIn => "not_logged_in",
         }
+    }
+
+    /// True when the server will not take this installation as its device any more: it does not know the device (revoked
+    /// or deleted), or another key than this installation's is registered for it.
+    pub fn is_device_refusal(&self) -> bool {
+        matches!(self, AuthError::Rejected { error, .. } if error == "invalid_client" || error == "device_proof_refused")
     }
 
     /// True when the server refused the refresh token or the device for good: the user, the device or the token was

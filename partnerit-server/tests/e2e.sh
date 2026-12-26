@@ -174,6 +174,9 @@ fg_run "${LIM[@]}" npx tsx tests/window-key-revoke-unit.ts
 # A core retires the copies of its refresh token: a copy is refused and ends nothing, the core's own login goes on.
 fg_run "${LIM[@]}" npx tsx tests/retire-tokens-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# A device's key is registered once, and a login on the device needs its proof from then on.
+fg_run "${LIM[@]}" npx tsx tests/device-key-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # A batch is stored only while its device and user are still allowed, checked inside the write.
 fg_run "${LIM[@]}" npx tsx tests/batch-revocation-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

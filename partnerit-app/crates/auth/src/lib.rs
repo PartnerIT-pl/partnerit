@@ -19,6 +19,7 @@
 //! The HTTP calls are blocking: call the manager from a worker thread, not from an async task.
 
 mod api;
+mod device_key;
 mod clock;
 mod error;
 mod files;

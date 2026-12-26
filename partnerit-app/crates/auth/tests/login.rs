@@ -57,7 +57,7 @@ fn cached_files_are_private() {
     rig.login(&manager);
     let data = rig.dir.path().join("data");
     assert_eq!(std::fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
-    for name in ["device.json", "ticket.json", "jwks.json"] {
+    for name in ["device.json", "device-key.json", "ticket.json", "jwks.json"] {
         assert_eq!(std::fs::metadata(data.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
     }
 }

@@ -1,4 +1,4 @@
-//! The application's data directory: the device identity, the cached ticket and the cached public keys.
+//! The application's data directory: the device identity and its key, the cached ticket and the cached public keys.
 //! Files are created with mode 0600 (the directory with 0700) at creation time, never loosened and tightened later.
 //! On Windows the permissions of the user's profile directory apply.
 
@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use crate::error::AuthError;
 
 pub(crate) const DEVICE_FILE: &str = "device.json";
+/// The secret half of the device's key (`device_key.rs`).
+pub(crate) const DEVICE_KEY_FILE: &str = "device-key.json";
 pub(crate) const TICKET_FILE: &str = "ticket.json";
 pub(crate) const KEYS_FILE: &str = "jwks.json";
 

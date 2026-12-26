@@ -29,6 +29,7 @@ import {
 import { ACCOUNT_MAX, checkLabel, HOST_MAX, LabelError } from './device-labels'
 import { addressKey, canRegisterAnotherDevice, revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
 import { delegateEndpoint } from './delegation'
+import { deviceKeyOf, deviceProofMessage, provedKey, registerDeviceKey, type ProofPurpose } from './device-keys'
 import { retireTokensEndpoint } from './retire-tokens'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { endLogins, issuedBeforeFloor, revokeRefreshTokens } from './revocation'
@@ -189,6 +190,73 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
       await registerWindowKey(db, pending.userId, pending.key, pending.deviceId)
     }),
   }
+  // The proof that the caller of a token request holds the device it names (server/lib/device-keys.ts). It is checked before the library
+  // consumes the code, and the key of a device that has none is registered once the request has succeeded: before that somebody who
+  // only saw the code, such as the core that asked for a delegated one, could register a key of its own.
+  const pendingDeviceKeys = new WeakMap<object, { deviceId: string; userId: string; key: string; login: boolean }>()
+  const deviceRefused = (error: 'device_proof_required' | 'device_proof_invalid' | 'device_proof_refused') =>
+    new APIError('UNAUTHORIZED', { error, error_description: 'this device is known to the server, and the request does not prove that it comes from it' })
+  /** What a token request spends, and for whom: undefined for one the library refuses by itself. */
+  const spent = async (ctx: Parameters<typeof getOAuthProviderApi>[0], body: Record<string, unknown>): Promise<{ secret: string; userId: string; purpose: ProofPurpose } | undefined> => {
+    const { hashToken } = getOAuthProviderApi(ctx, provider)
+    if (body.grant_type === 'authorization_code' && typeof body.code === 'string') {
+      const row = await ctx.context.internalAdapter.findVerificationValue(await hashToken(body.code, 'authorization_code'))
+      if (!row) return undefined
+      try {
+        const value = JSON.parse(row.value) as { userId?: unknown; delegatedFrom?: unknown; query?: { client_id?: unknown } }
+        if (typeof value.userId !== 'string' || value.query?.client_id !== body.client_id) return undefined
+        return { secret: body.code, userId: value.userId, purpose: value.delegatedFrom === undefined ? 'login' : 'delegation' }
+      } catch {
+        return undefined // not a record of ours
+      }
+    }
+    if (body.grant_type === 'refresh_token' && typeof body.refresh_token === 'string' && typeof body.client_id === 'string') {
+      const [row] = await db
+        .select({ userId: schema.oauthRefreshToken.userId })
+        .from(schema.oauthRefreshToken)
+        .where(and(eq(schema.oauthRefreshToken.token, await hashToken(body.refresh_token, 'refresh_token')), eq(schema.oauthRefreshToken.clientId, body.client_id)))
+      return row?.userId ? { secret: body.refresh_token, userId: row.userId, purpose: 'renewal' } : undefined
+    }
+    return undefined
+  }
+  const requireDeviceProof = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/token',
+    handler: createAuthMiddleware(async (ctx) => {
+      const body = (ctx.body ?? {}) as Record<string, unknown>
+      if (typeof body.client_id !== 'string') return
+      const spends = await spent(ctx, body)
+      const known = spends && (await deviceKeyOf(db, body.client_id))
+      if (!spends || !known) return
+      const key = provedKey(body, deviceProofMessage({ purpose: spends.purpose, server: env.baseUrl, device: body.client_id, secret: spends.secret }))
+      const login = spends.purpose !== 'renewal'
+      if (login) {
+        const sent = body.device_key !== undefined || body.device_signature !== undefined
+        // A valid proof of another key is told apart: only then does the core give its device up and register as a new one.
+        if (known.publicKey ? key !== known.publicKey : sent && !key) throw deviceRefused(key ? 'device_proof_refused' : sent ? 'device_proof_invalid' : 'device_proof_required')
+      }
+      if (known.publicKey === null && key) pendingDeviceKeys.set(ctx.context, { deviceId: body.client_id, userId: spends.userId, key, login })
+    }),
+  }
+  const registerDeviceKeyOfRequest = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/token',
+    handler: createAuthMiddleware(async (ctx) => {
+      const pending = pendingDeviceKeys.get(ctx.context)
+      if (!pending) return
+      pendingDeviceKeys.delete(ctx.context)
+      const returned = (ctx.context as { returned?: unknown }).returned
+      if (returned instanceof Error) return
+      const registered = await registerDeviceKey(db, pending.deviceId, pending.userId, pending.key)
+      // No key: the device belongs to another user, whose tokens these can never be used as (server/lib/devices.ts `markDeviceSeen`).
+      if (!pending.login || registered === null || registered === pending.key) return
+      // Another installation registered its key between the check and now: what this one was issued ends here.
+      const issued = (returned as { refresh_token?: unknown } | undefined)?.refresh_token
+      if (typeof issued === 'string') {
+        const { hashToken } = getOAuthProviderApi(ctx, provider)
+        await db.delete(schema.oauthRefreshToken).where(eq(schema.oauthRefreshToken.token, await hashToken(issued, 'refresh_token')))
+      }
+      throw deviceRefused('device_proof_refused')
+    }),
+  }
   // The library's user-info route also accepts a signed access token (by its signature and expiry alone). A ticket issued before
   // an administrator ended the user's sessions or reset the account is refused here as it is by the application's API
   // (server/lib/resource-auth.ts); the claims are read without verifying them, which can only add a refusal: the library
@@ -215,7 +283,7 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
   }
   return {
     id: 'partnerit-device',
-    hooks: { before: [requireResource, checkWindowKey, freshLoginOnly, noTrustedDevices, requireSameFlow, readWindowKeyOfCode, voidedTickets], after: [bindChallengeToFlow, registerWindowKeyOfLogin] },
+    hooks: { before: [requireResource, checkWindowKey, freshLoginOnly, noTrustedDevices, requireSameFlow, requireDeviceProof, readWindowKeyOfCode, voidedTickets], after: [bindChallengeToFlow, registerDeviceKeyOfRequest, registerWindowKeyOfLogin] },
     rateLimit: [
       { pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 },
       // Per address; the endpoint adds a counter per delegating core (server/lib/delegation.ts).

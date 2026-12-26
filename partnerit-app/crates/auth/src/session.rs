@@ -39,7 +39,8 @@ use serde::{Deserialize, Serialize};
 use crate::api::{Api, TokenResponse, RESOURCE};
 use crate::clock::Clock;
 use crate::error::{AuthError, FlowError};
-use crate::files::{DataDir, DEVICE_FILE, KEYS_FILE, TICKET_FILE};
+use crate::device_key::{DeviceKey, Proof, Purpose};
+use crate::files::{DataDir, DEVICE_FILE, DEVICE_KEY_FILE, KEYS_FILE, TICKET_FILE};
 use crate::jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 use crate::login::{code_challenge, random_refresh_token, random_urlsafe};
 use partnerit_credentials::Secret;
@@ -438,9 +439,22 @@ impl AuthManager {
     /// The server no longer knows the device: the next login registers a new one, whose first user becomes its owner.
     fn forget_device(&self) {
         let _ = self.dir.remove(DEVICE_FILE);
+        let _ = self.dir.remove(DEVICE_KEY_FILE);
         let mut inner = relock(&self.inner);
         inner.device_id = None;
         inner.owner = None;
+    }
+
+    /// The proof that this installation holds the device, for one token request (`device_key.rs`).
+    fn prove(&self, device_id: &str, purpose: Purpose, spent: &Secret) -> Result<Proof, AuthError> {
+        Ok(DeviceKey::load_or_create(&self.dir, device_id)?.prove(purpose, &self.config.server_url, spent))
+    }
+
+    /// One renewal request. The proof registers the key of a device from before devices had keys; a key that cannot be
+    /// read or stored does not stop a renewal.
+    fn refresh_with(&self, device_id: &str, token: &Secret) -> Result<TokenResponse, AuthError> {
+        let proof = self.prove(device_id, Purpose::Renewal, token).ok();
+        self.api.refresh(device_id, token.expose(), proof.as_ref())
     }
 
     /// The server refused the device while a login was being finished. The device is forgotten, and an earlier login of it
@@ -598,10 +612,11 @@ impl AuthManager {
 
         let _renew = relock(&self.renew_lock);
         let device_id = pending.device_id;
-        let tokens = match self.api.exchange_code(&device_id, &code, &pending.redirect_uri, pending.verifier.expose()) {
+        let proof = self.prove(&device_id, Purpose::Login, &Secret::new(code.clone()))?;
+        let tokens = match self.api.exchange_code(&device_id, &code, &pending.redirect_uri, pending.verifier.expose(), &proof) {
             Ok(tokens) => tokens,
             Err(error) => {
-                if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") {
+                if error.is_device_refusal() {
                     self.device_refused(); // revoked or deleted on the server: the next login registers again
                 }
                 return Err(error.into());
@@ -691,10 +706,11 @@ impl AuthManager {
             pending
         };
         let _renew = relock(&self.renew_lock);
-        let tokens = match self.api.exchange_delegated(&pending.device_id, code.expose(), pending.verifier.expose()) {
+        let proof = self.prove(&pending.device_id, Purpose::Delegation, code)?;
+        let tokens = match self.api.exchange_delegated(&pending.device_id, code.expose(), pending.verifier.expose(), &proof) {
             Ok(tokens) => tokens,
             Err(error) => {
-                if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") {
+                if error.is_device_refusal() {
                     self.device_refused();
                 }
                 return Err(error.into());
@@ -714,7 +730,7 @@ impl AuthManager {
             return Err(FlowError::RefreshTokenHeld);
         }
         let Some(device_id) = self.device_id() else { return Err(AuthError::NotLoggedIn.into()) };
-        match self.api.refresh(&device_id, token.expose()) {
+        match self.refresh_with(&device_id, &token) {
             Ok(tokens) => {
                 let ticket = self.accept(tokens, &device_id)?;
                 self.emit(vec![AuthEvent::Renewed { ticket: ticket.clone() }]);
@@ -832,13 +848,13 @@ impl AuthManager {
         };
         let replacement = relock(&self.inner).replacing.as_ref().filter(|(held, _)| held.expose() == refresh.expose()).map(|(_, new)| new.clone());
         let mut answer = match &replacement {
-            Some(new) => self.api.refresh(&device_id, new.expose()),
-            None => self.api.refresh(&device_id, refresh.expose()),
+            Some(new) => self.refresh_with(&device_id, new),
+            None => self.refresh_with(&device_id, &refresh),
         };
         // The replacement never took its place: an unknown token is refused and changes nothing on the server.
         if replacement.is_some() && matches!(&answer, Err(AuthError::Rejected { error, .. }) if error == "invalid_grant") {
             relock(&self.inner).replacing = None;
-            answer = self.api.refresh(&device_id, refresh.expose());
+            answer = self.refresh_with(&device_id, &refresh);
         }
         let outcome = answer.and_then(|tokens| self.accept(tokens, &device_id));
         match outcome {
