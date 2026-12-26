@@ -393,6 +393,8 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
             let mut s = state.lock().unwrap();
             s.registrations += 1;
             let id = s.device_id.clone();
+            // The server never gives an identifier out twice; a test that does means a new device, which has no key.
+            s.device_keys.remove(&id);
             if !s.known.contains(&id) {
                 s.known.push(id.clone());
             }

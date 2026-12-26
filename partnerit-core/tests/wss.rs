@@ -108,6 +108,20 @@ fn a_core_whose_wss_switch_is_off_refuses_a_handed_connection() {
     core.stop();
 }
 
+/// [`handed_to`] as the front does it: the core gets the connection once its ClientHello has arrived.
+async fn handed_with_hello(core: &Core) -> TcpStream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let window = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let links = core.program().wss();
+    tokio::spawn(async move {
+        // One write on the loopback: the first bytes are the whole hello.
+        stream.peek(&mut [0u8; 1]).await.unwrap();
+        links.hand(stream.into_std().unwrap());
+    });
+    window
+}
+
 /// Connections of strangers at the window's own address that open TLS and the WebSocket and then say nothing hold every
 /// handshake the address may have open; a paired window links all the same, and one that does not prove its key does not.
 #[test]
@@ -117,19 +131,19 @@ fn a_paired_window_links_beside_silent_handshakes_from_its_own_address() {
     rt::block_on(async {
         let key = WindowKeyPair::generate().unwrap();
         let code = CodeFile::in_dir(&core.dir.path().join("s")).issue().unwrap();
-        let (_, end, _q) = wss::pair_over(handed_to(&core).await, &target(), &code, &hello(&key), LIMIT, Options::default()).await.expect("paired over WSS");
+        let (_, end, _q) = wss::pair_over(handed_with_hello(&core).await, &target(), &code, &hello(&key), LIMIT, Options::default()).await.expect("paired over WSS");
         end.close();
         let mut silent = Vec::new();
         for _ in 0..8 {
-            silent.push(wss::open(handed_to(&core).await, &target(), wss::Trust::Pinned(&authority)).await.unwrap());
+            silent.push(wss::open(handed_with_hello(&core).await, &target(), wss::Trust::Pinned(&authority)).await.unwrap());
         }
         // The paired window without its early proof (as one before it): the address has no handshake left.
-        let opened = wss::open(handed_to(&core).await, &target(), wss::Trust::Pinned(&authority)).await.unwrap();
+        let opened = wss::open(handed_with_hello(&core).await, &target(), wss::Trust::Pinned(&authority)).await.unwrap();
         let e = connect_stream(opened.stream, &hello(&key), Meant::Over(Transport::Wss), &opened.binding, LIMIT, Options::default()).await.unwrap_err();
         assert_eq!(e.code(), "too_many_attempts", "{e}");
-        let e = wss::connect_over(handed_to(&core).await, &target(), &authority, &hello(&WindowKeyPair::generate().unwrap()), LIMIT, Options::default()).await.unwrap_err();
+        let e = wss::connect_over(handed_with_hello(&core).await, &target(), &authority, &hello(&WindowKeyPair::generate().unwrap()), LIMIT, Options::default()).await.unwrap_err();
         assert_eq!(e.code(), "too_many_attempts", "a key the core does not accept: {e}");
-        let (_, end, _q) = wss::connect_over(handed_to(&core).await, &target(), &authority, &hello(&key), LIMIT, Options::default()).await.expect("linked beside them");
+        let (_, end, _q) = wss::connect_over(handed_with_hello(&core).await, &target(), &authority, &hello(&key), LIMIT, Options::default()).await.expect("linked beside them");
         end.close();
         drop(silent);
     });
@@ -189,9 +203,13 @@ fn a_paired_window_links_through_a_front_flooded_from_its_own_address() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         });
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        let e = wss::open(TcpStream::connect(addr).await.unwrap(), &target(), wss::Trust::Pinned(&authority)).await;
-        assert!(e.is_err(), "the address has no place left for a window without a proof");
+        // A window without a proof gets in only when it comes upon a place the flood has just let go of.
+        let refused = async {
+            while wss::open(TcpStream::connect(addr).await.unwrap(), &target(), wss::Trust::Pinned(&authority)).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), refused).await.expect("the flood takes every place of the address");
         for _ in 0..3 {
             let (_, end, _q) = wss::connect_over(TcpStream::connect(addr).await.unwrap(), &target(), &authority, &hello(&key), LIMIT, Options::default()).await.expect("linked through the flood");
             end.close();

@@ -260,7 +260,7 @@ async fn connections_are_limited_per_source_and_per_account() {
     let mut third = TcpStream::connect(bed.addr).await.unwrap();
     third.write_all(&hello).await.unwrap();
     assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::AccountLimit("operator".into()) });
-    // The fourth connection of the source in the period is over the source's limit, before any byte is read.
+    // The fourth connection of the source in the period is over the source's limit, whatever it says or does not say.
     let _fourth = TcpStream::connect(bed.addr).await.unwrap();
     assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::Limit(Exceeded::Source) });
 }
@@ -277,7 +277,9 @@ async fn a_source_may_hold_only_so_many_connections_open() {
     let _a = TcpStream::connect(bed.addr).await.unwrap();
     let _b = TcpStream::connect(bed.addr).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let _c = TcpStream::connect(bed.addr).await.unwrap();
+    // The third is heard, for a window key it might prove, and refused as soon as its hello proves none.
+    let mut c = TcpStream::connect(bed.addr).await.unwrap();
+    c.write_all(&client_hello(Some("operator.jump.example"))).await.unwrap();
     assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::Limit(Exceeded::OpenPerSource) });
 }
 
@@ -532,8 +534,8 @@ async fn a_window_key_has_a_share_that_strangers_at_its_address_cannot_use_up() 
         let _ = tx.send(s);
     }));
     tokio::time::sleep(Duration::from_millis(200)).await;
+    let addr = bed.addr;
     let send = |bytes: Vec<u8>| {
-        let addr = bed.addr;
         async move {
             let mut s = TcpStream::connect(addr).await.unwrap();
             s.write_all(&bytes).await.unwrap();
