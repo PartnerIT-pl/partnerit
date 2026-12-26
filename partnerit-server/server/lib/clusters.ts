@@ -37,7 +37,7 @@ import { FINGERPRINT_RECORD_KIND, RECORD_LEVEL, isWholeRecord, scopeOf, type Rec
 import { groupAccess, isBindingProtocol, isConnectionCollector, type AccessEntry, type AccessFactInput } from './models/access'
 import { statedBy } from './stated-by'
 import { isRecord } from './models/util'
-import { hostRecordsVisible, namesOf, NotFound, own, registryVisible, type Scope } from './manager/common'
+import { hostRecordsVisible, namesakesOf, namesOf, NotFound, own, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, oneOf, pageOf, text, type Query } from './manager/params'
 
 export type Mark = 'suggested' | 'confirmed'
@@ -560,6 +560,7 @@ async function present(scope: Scope, rows: Array<typeof registryHost.$inferSelec
     : [[], []]
   const named = new Map(systems.map((s) => [s.systemId, s]))
   const mayRead = new Set(visible.map((v) => v.id))
+  const namesakes = await namesakesOf(scope, mayRead)
   const [who, about] = await Promise.all([namesOf(db, rows.map((r) => r.lastSeenUserId), rows.map((r) => r.lastSeenDeviceId)), aboutOf(scope, ids)])
   return rows.map((r) => {
     const kind = r.kind as RecordKind
@@ -581,7 +582,7 @@ async function present(scope: Scope, rows: Array<typeof registryHost.$inferSelec
       authorities: authorities.filter((a) => a.hostId === r.hostId).slice(0, 20).map((a) => a.authority),
       production: { record, confirmed: isProduction(record, undefined) },
       placements: mine.filter((p) => mayRead.has(p.systemId)).map((p) => ({
-        system_id: p.systemId, name: named.get(p.systemId)?.name ?? null, prefix: named.get(p.systemId)?.prefix ?? null, scope: p.scope, mark: p.mark,
+        system_id: p.systemId, name: named.get(p.systemId)?.name ?? null, ...namesakes(p.systemId), prefix: named.get(p.systemId)?.prefix ?? null, scope: p.scope, mark: p.mark,
         production: isProduction(record, p.mark),
       })),
       hidden_placements: mine.filter((p) => !mayRead.has(p.systemId)).length,

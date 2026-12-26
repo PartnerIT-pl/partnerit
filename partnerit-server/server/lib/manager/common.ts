@@ -1,8 +1,9 @@
 // What the manager endpoints share: whose data the caller may see, and the names behind identifiers.
-import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
-import type { PgColumn } from 'drizzle-orm/pg-core'
+import { and, eq, exists, inArray, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import { alias, type PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
 import { device, recordOwner, registryHost, registryPlacement, registrySystem, user } from '../../db/schema'
+import { effectiveOf } from '../workspaces'
 
 /** Managers and administrators see everything; an operator sees what they uploaded themselves. */
 export interface Scope {
@@ -84,6 +85,32 @@ export const hostRecordsVisible = (scope: Scope): SQL | undefined =>
       ),
     )
 
+/**
+ * What tells a named system from another of the same name: `namesake`, whether another system the caller may read has the same
+ * name (without regard to case; names repeat between workspaces), and `workspace`, the one it is shown in. Computed here, over
+ * all systems, because the pages' own list holds only the most recently seen ones. A system the caller may not read, or one
+ * without a name, has neither; a namesake the caller may not read is not told of.
+ */
+export async function namesakesOf(scope: Scope, systemIds: Iterable<string>) {
+  const ids = [...new Set(systemIds)]
+  const other = alias(registrySystem, 'namesake')
+  const rows = ids.length
+    ? await scope.db
+      .select({
+        id: registrySystem.systemId,
+        workspace: registrySystem.workspaceId,
+        namesake: exists(scope.db.select({ one: sql`1` }).from(other).where(and(
+          ne(other.systemId, registrySystem.systemId), sql`lower(${other.name}) = lower(${registrySystem.name})`, scope.all ? undefined : inArray(other.systemId, readableSystemIds(scope.userId)),
+        ))).mapWith(Boolean),
+      })
+      .from(registrySystem)
+      .where(and(inArray(registrySystem.systemId, ids), isNotNull(registrySystem.name), registryVisible(scope)))
+    : []
+  const effective = await effectiveOf(scope.db, rows.map((r) => r.workspace))
+  const byId = new Map(rows.map((r) => [r.id, { namesake: r.namesake, workspace: effective(r.workspace) }]))
+  return (id: string): { namesake: boolean; workspace: string | null } => byId.get(id) ?? { namesake: false, workspace: null }
+}
+
 const NO_SYSTEM = '00000000-0000-0000-0000-000000000000'
 
 /** A reference as the application wrote it, with and without its `system:` or `host:` prefix. */
@@ -108,10 +135,16 @@ export async function refNamesOf(scope: Scope, systemRefs: Iterable<string | nul
     systemIds.length ? scope.db.select({ id: registrySystem.systemId, name: registrySystem.name }).from(registrySystem).where(and(inArray(registrySystem.systemId, systemIds), registryVisible(scope))) : [],
     hostIds.length ? scope.db.select({ id: registryHost.hostId, name: sql<string | null>`coalesce(${registryHost.givenName}, ${registryHost.machineName})` }).from(registryHost).where(and(inArray(registryHost.hostId, hostIds), hostRecordsVisible(scope))) : [],
   ])
+  const marks = await namesakesOf(scope, systemRows.map((r) => r.id))
   const systemName = new Map(systemRows.map((r) => [r.id, r.name]))
   const hostName = new Map(hostRows.map((r) => [r.id, r.name]))
   return {
     system: (ref: string | null): string | null => (ref ? (systemName.get(ref) ?? systemName.get(bare(ref, 'system:')) ?? null) : null),
+    /** What a row says beside `system_name` (see `namesakesOf`). */
+    systemMark: (ref: string | null): { system_namesake: boolean; system_workspace: string | null } => {
+      const { namesake, workspace } = marks(ref === null ? '' : systemName.has(ref) ? ref : bare(ref, 'system:'))
+      return { system_namesake: namesake, system_workspace: workspace }
+    },
     // The nil identifier is "no system": it has no name to hide.
     systemHidden: (ref: string | null): boolean => !!ref && bare(ref, 'system:') !== NO_SYSTEM && !readable.has(ref) && !readable.has(bare(ref, 'system:')),
     host: (ref: string | null): string | null => (ref ? (hostName.get(ref) ?? hostName.get(bare(ref, 'host:')) ?? null) : null),

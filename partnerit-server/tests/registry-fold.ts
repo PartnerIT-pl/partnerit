@@ -1021,6 +1021,21 @@ await inRollback(async (tx) => {
     ])
     check((await found({ workspace: WA })) === 'inc-1,inc-2,inc-3,inc-5', 'an incident by the address of its place, whatever the port', await found({ workspace: WA }))
 
+    // Two systems of one name are told apart by the server, over all systems, and only those the reader may read.
+    await tx.update(registrySystem).set({ name: 'Shop' }).where(eq(registrySystem.systemId, SW1))
+    await tx.update(registrySystem).set({ name: 'shop' }).where(eq(registrySystem.systemId, SW2))
+    const marked = async (who: { db: Db; userId: string; all: boolean }) => {
+      const row = ((await listAudit(who, { limit: '200', system: SW1 })) as { items: Array<{ system_name: string | null; system_namesake: boolean; system_workspace: string | null }> }).items[0]
+      return JSON.stringify([row?.system_name, row?.system_namesake, row?.system_workspace])
+    }
+    check((await marked(scopeOf(tx))) === JSON.stringify(['Shop', true, WB]), 'a row of a system whose name another has says so, with its workspace', await marked(scopeOf(tx)))
+    const listed = ((await listRegistry(scopeOf(tx), { limit: '200' })) as { items: Array<{ system_id: string; namesake: boolean }> }).items
+    check(listed.find((i) => i.system_id === SW2)?.namesake === true && listed.find((i) => i.system_id === SW3)?.namesake === false, 'and so does an entry of the registry')
+    await tx.insert(kbSystemUser).values({ systemId: SW1, userId: 'user-of-dev-ws-audit' }).onConflictDoNothing()
+    await tx.update(registrySystem).set({ createdUserId: 'user-of-another' }).where(eq(registrySystem.systemId, SW2))
+    await tx.delete(kbSystemUser).where(eq(kbSystemUser.systemId, SW2))
+    check((await marked(uploader)) === JSON.stringify(['Shop', false, WB]), 'a namesake the reader may not read is not told of', await marked(uploader))
+
     // The tree for the pages, and what a device downloads.
     const tree = (await listWorkspaces(db)) as { items: Array<{ workspace_id: string; name: string; parent_id: string | null; path: string[] }> }
     const mineTree = tree.items.filter((i) => wsIds.includes(i.workspace_id))

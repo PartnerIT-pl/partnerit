@@ -18,6 +18,7 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
     database_id: row.databaseId,
     system_id: row.systemId,
     system_name: refs.system(row.systemId),
+    ...refs.systemMark(row.systemId),
     system_name_hidden: refs.systemHidden(row.systemId),
     prefix: row.prefix,
     issue_id: row.issueId,

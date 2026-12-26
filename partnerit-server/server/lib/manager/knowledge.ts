@@ -18,7 +18,7 @@ import { statedBy } from '../stated-by'
 import { systemIn, workspaceParam } from '../workspaces'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, placesOf, registryOf } from '../registry'
 import { isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope } from '../clusters'
-import { namesOf, NotFound, own, readableSystemIds, refNamesOf, type Scope } from './common'
+import { namesakesOf, namesOf, NotFound, own, readableSystemIds, refNamesOf, type Scope } from './common'
 import { contains, flag, iso, known, listParams, pageOf, text, type Query } from './params'
 
 /** The system id the application uses for hosts that belong to no system and for areas. */
@@ -121,10 +121,12 @@ export async function listSystems(scope: Scope, query: Query) {
   ])
   const counts = await systemCounts(scope, rows.map((r) => r.systemId))
   const registry = await registryOf(scope.db, rows.map((r) => r.systemId))
+  const marks = await namesakesOf(scope, rows.map((r) => r.systemId))
   return pageOf(
     rows.map((r) => ({
       system_id: r.systemId,
       ...registry(r.systemId),
+      namesake: marks(r.systemId).namesake,
       unassigned: r.systemId === UNASSIGNED_SYSTEM_ID,
       first_seen_at: iso(r.firstSeenAt),
       last_seen_at: iso(r.lastSeenAt),
@@ -429,6 +431,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
     .groupBy(kbNote.documentId)
   const noteCount = new Map(notes.map((r) => [r.id, r.n]))
   const registry = (await registryOf(scope.db, [systemId]))(systemId)
+  const { namesake } = (await namesakesOf(scope, [systemId]))(systemId)
   const hostIds = hostRows.map((h) => h.hostId)
   const [hostInfo, clones, placed, marks] = await Promise.all([hostsOf(scope.db, hostIds), duplicateOf(scope, hostIds), placementsOf(scope.db, hostIds, [systemId]), recordMarks(scope.db, hostIds)])
   // Every system of each host and the other records of the same machine in other systems, as far as the caller may read them:
@@ -446,7 +449,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
   }
   return {
     v: 1,
-    system: { system_id: system.systemId, ...registry, unassigned: system.systemId === UNASSIGNED_SYSTEM_ID, first_seen_at: iso(system.firstSeenAt), last_seen_at: iso(system.lastSeenAt), ...counts },
+    system: { system_id: system.systemId, ...registry, namesake, unassigned: system.systemId === UNASSIGNED_SYSTEM_ID, first_seen_at: iso(system.firstSeenAt), last_seen_at: iso(system.lastSeenAt), ...counts },
     hosts: hostRows.map((h) => ({
       host_id: h.hostId,
       machine_name: hostInfo(h.hostId).machine_name,
@@ -494,6 +497,7 @@ export async function documentDetail(scope: Scope, documentId: string, query: Qu
     document_id: documentId,
     system_id: systemId,
     system_name: refs.system(systemId),
+    ...refs.systemMark(systemId),
     system_name_hidden: refs.systemHidden(systemId),
     versions: versions.map((v) => presentVersion(v, who)),
     notes: notes.map(presentNote),

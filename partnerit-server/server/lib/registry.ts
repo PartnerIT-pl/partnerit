@@ -29,7 +29,7 @@ import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, rout
 import { isRecord } from './models/util'
 import { statedBy } from './stated-by'
 import { effectiveOf, systemIn, workspaceParam } from './workspaces'
-import { namesOf, NotFound, readableAmong, readableSystemIds, refNamesOf, registryVisible, type Scope } from './manager/common'
+import { namesakesOf, namesOf, NotFound, readableAmong, readableSystemIds, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 
@@ -617,6 +617,7 @@ export async function listRegistry(scope: Scope, query: Query) {
   const places = await placesOf(scope, hostIds, found.flatMap((c) => c.shared), found.flatMap((c) => c.prefix))
   const who = await namesOf(scope.db, rows.map((r) => r.createdUserId), rows.map((r) => r.createdDeviceId))
   const workspaceOf = await effectiveOf(scope.db, rows.map((r) => r.workspaceId))
+  const namesakes = await namesakesOf(scope, ids)
   // Whether the caller can open the knowledge page of the system: it has a record in the knowledge base that they may read
   // (the same rule as GET /api/manager/knowledge/systems/<id>: an operator reads the systems they uploaded knowledge about).
   const withKnowledge = ids.length
@@ -633,6 +634,8 @@ export async function listRegistry(scope: Scope, query: Query) {
         areas: r.areas,
         // The workspace the system is shown in (an identifier of GET /api/manager/knowledge/workspaces), or null.
         workspace: workspaceOf(r.workspaceId),
+        // Whether another system the caller may read has this name (see `namesakesOf`).
+        namesake: namesakes(r.systemId).namesake,
         adopted: r.adopted,
         knowledge: withKnowledge.has(r.systemId),
         created: { by: r.createdBy, user: who.user(r.createdUserId), device: who.device(r.createdDeviceId), at: r.createdRank < 9 ? iso(r.createdAt) : null },
@@ -679,8 +682,9 @@ export async function listDownloads(scope: Scope, query: Query) {
   ])
   const who = await namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId))
   const names = await registryOf(scope.db, [...new Set(rows.map((r) => r.systemId))])
+  const marks = await namesakesOf(scope, rows.map((r) => r.systemId))
   return pageOf(
-    rows.map((r) => ({ at: iso(r.at), user: who.user(r.userId), device: who.device(r.deviceId), system_id: r.systemId, system_name: names(r.systemId).name })),
+    rows.map((r) => ({ at: iso(r.at), user: who.user(r.userId), device: who.device(r.deviceId), system_id: r.systemId, system_name: names(r.systemId).name, system_namesake: marks(r.systemId).namesake, system_workspace: marks(r.systemId).workspace })),
     total,
     p,
   )
