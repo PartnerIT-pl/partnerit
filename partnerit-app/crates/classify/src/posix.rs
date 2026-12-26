@@ -59,6 +59,10 @@ pub enum PosixRisk {
     GitClean { args: Vec<String>, dir: Option<String> },
     /// `git push` with `--force`, `-f`, `--force-with-lease…` or a `+refspec`.
     GitPushForce { args: Vec<String>, dir: Option<String> },
+    /// `git push` that deletes refs on the remote: `--delete`, `-d`, `:branch`, `--prune`, `--mirror` ([`PushWords::deletes`]).
+    /// Not in the original, which holds only a force push (owner's decision, 2026-12-26: a deleted branch or tag is lost for
+    /// everyone who uses the remote, so it needs an approval like an overwritten one).
+    GitPushDelete { args: Vec<String>, dir: Option<String> },
     /// `git checkout .` / `git restore .` (not `restore --staged` alone), and `git checkout -f`, `git switch -f`.
     GitCheckoutAll { command: CheckoutCommand, args: Vec<String>, dir: Option<String> },
     /// A database migration.
@@ -85,6 +89,7 @@ impl PosixRisk {
             PosixRisk::GitResetHard { .. } => "git-reset",
             PosixRisk::GitClean { .. } => "git-clean",
             PosixRisk::GitPushForce { .. } => "git-push-force",
+            PosixRisk::GitPushDelete { .. } => "git-push-delete",
             PosixRisk::GitCheckoutAll { .. } => "git-checkout",
             PosixRisk::Migrate { .. } => "migrate",
             PosixRisk::Cloud(risk) => risk.effect.kind(),
@@ -101,6 +106,11 @@ impl PosixRisk {
             PosixRisk::GitResetHard { .. } => "git reset --hard".into(),
             PosixRisk::GitClean { .. } => "git clean".into(),
             PosixRisk::GitPushForce { .. } => "git push --force".into(),
+            PosixRisk::GitPushDelete { args, .. } => match push_words(args) {
+                w if w.mirror => "git push --mirror".into(),
+                w if w.prune && w.deleted().is_empty() => "git push --prune".into(),
+                _ => "git push --delete".into(),
+            },
             PosixRisk::GitCheckoutAll { args, .. } if !args.iter().any(|a| whole_tree(a)) => "git checkout --force".into(),
             PosixRisk::GitCheckoutAll { command, .. } => match command {
                 CheckoutCommand::Checkout => "git checkout -- .".into(),
@@ -120,6 +130,7 @@ impl PosixRisk {
             | PosixRisk::GitResetHard { dir, .. }
             | PosixRisk::GitClean { dir, .. }
             | PosixRisk::GitPushForce { dir, .. }
+            | PosixRisk::GitPushDelete { dir, .. }
             | PosixRisk::GitCheckoutAll { dir, .. }
             | PosixRisk::Migrate { dir, .. }
             | PosixRisk::FindDelete { dir, .. } => dir.as_deref(),
@@ -150,6 +161,8 @@ fn join_dir(dir: &Option<String>, arg: Option<&str>) -> String {
 enum Step {
     Cd(Option<String>),
     Risk(PosixRisk),
+    /// A push that overwrites and deletes (`git push origin +main :old`).
+    Both(PosixRisk, PosixRisk),
 }
 
 /// An `if`, a loop or a `case` that is open.
@@ -230,6 +243,7 @@ pub fn classify_segments(segs: &[Segment]) -> Vec<PosixRisk> {
         let patterns = matches!(case, Some(Construct { case: Some(true), .. }));
         match classify_words(&seg.words, &dir, &mut pushed) {
             Some(Step::Risk(r)) => risks.push(r),
+            Some(Step::Both(a, b)) => risks.extend([a, b]),
             // (`case $1 in a) …;; cd) …`)
             Some(Step::Cd(_)) if patterns => {}
             Some(Step::Cd(_)) if prev == Some(Sep::Pipe) || seg.sep == Some(Sep::Pipe) => {}
@@ -342,16 +356,101 @@ pub(crate) fn git_subcommand(args: &[&str]) -> usize {
     i.min(args.len())
 }
 
-/// The options of `git push`, without the values that stand in a word of their own: one of those may be `--`.
-fn push_options(rest: &[String]) -> impl Iterator<Item = &str> {
-    let mut words = rest.iter().map(String::as_str);
-    std::iter::from_fn(move || {
-        let a = words.next().filter(|a| *a != "--")?;
-        if matches!(a, "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec") {
-            words.next();
+/// The arguments of `git push` as git reads them ([`push_words`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushWords {
+    /// `--force`, `-f` or `--force-with-lease`.
+    pub force: bool,
+    /// It forces every branch and tag, and deletes the ones that are not here.
+    pub mirror: bool,
+    /// Every refspec names a ref to delete.
+    pub delete: bool,
+    /// Deletes what has no counterpart here.
+    pub prune: bool,
+    /// `--all` or `--branches`.
+    pub all: bool,
+    /// `--repo`: the remote when no word names it.
+    pub repo: Option<String>,
+    /// The words that are no option: the remote, then the refspecs.
+    pub positional: Vec<String>,
+}
+
+/// Reads the arguments behind `git push`. The value of an option in a word of its own (`-o -d`, `--push-option --`) is no
+/// option and no refspec.
+pub fn push_words(args: &[String]) -> PushWords {
+    let mut out = PushWords::default();
+    let mut words = args.iter();
+    while let Some(a) = words.next().map(String::as_str) {
+        if a == "--" {
+            out.positional.extend(words.cloned());
+            break;
         }
-        Some(a)
-    })
+        if a.starts_with("--") {
+            let (name, value) = a.split_once('=').map_or((a, None), |(name, value)| (name, Some(value)));
+            let repo = long(name, "--repo", "--rep");
+            if value.is_none() && (repo || long(name, "--push-option", "--pu") || long(name, "--receive-pack", "--rece") || long(name, "--exec", "--e") || long(name, "--recurse-submodules", "--recu")) {
+                let next = words.next();
+                if repo {
+                    out.repo = next.cloned();
+                }
+            } else if repo {
+                out.repo = value.map(String::from);
+            }
+            out.force |= long(a, "--force", "--fo") || a.starts_with("--force-w");
+            out.mirror |= long(a, "--mirror", "--m");
+            out.delete |= long(a, "--delete", "--de");
+            out.prune |= long(a, "--prune", "--pru");
+            out.all |= long(a, "--all", "--al") || long(a, "--branches", "--b");
+        } else if a.len() > 1 && a.starts_with('-') {
+            out.force |= short(a, 'f', "o");
+            out.delete |= short(a, 'd', "o");
+            // `-o VALUE`, also at the end of a cluster (`-uo VALUE`).
+            if a.find('o') == Some(a.len() - 1) {
+                words.next();
+            }
+        } else {
+            out.positional.push(a.into());
+        }
+    }
+    out
+}
+
+/// The ref that a refspec with an empty source deletes (`:branch`, `+:refs/tags/x`). `:` alone pushes the matching branches.
+fn deleted_by(refspec: &str) -> Option<&str> {
+    refspec.strip_prefix('+').unwrap_or(refspec).strip_prefix(':').filter(|to| !to.is_empty())
+}
+
+impl PushWords {
+    /// The refs the words delete by name, as they are written; `tag v1` is `refs/tags/v1`.
+    pub fn deleted(&self) -> Vec<String> {
+        if !self.delete {
+            return self.positional.iter().filter_map(|p| deleted_by(p)).map(String::from).collect();
+        }
+        let mut out = Vec::new();
+        let mut words = self.positional.get(1..).unwrap_or_default().iter();
+        while let Some(w) = words.next() {
+            match (w.as_str(), words.as_slice().first()) {
+                ("tag", Some(name)) => {
+                    out.push(format!("refs/tags/{name}"));
+                    words.next();
+                }
+                _ => out.push(deleted_by(w).unwrap_or(w).into()),
+            }
+        }
+        out
+    }
+
+    /// Whether the push deletes refs on the remote.
+    pub fn deletes(&self) -> bool {
+        self.delete || self.prune || self.mirror || !self.deleted().is_empty()
+    }
+
+    /// Whether the push overwrites refs: forced, unless it only deletes.
+    pub fn overwrites(&self) -> bool {
+        let refspecs = self.positional.get(1..).unwrap_or_default();
+        let only_deletes = self.delete || (!refspecs.is_empty() && refspecs.iter().all(|r| deleted_by(r).is_some()));
+        self.mirror || (self.force && !only_deletes) || self.positional.iter().any(|p| p.starts_with('+') && deleted_by(p).is_none())
+    }
 }
 
 /// Whether `git clean` with the options `rest` only lists: the last of `-n`, `--dry-run` and `--no-dry-run` decides, and the
@@ -467,10 +566,14 @@ fn classify_words(input: &[Word], dir: &Option<String>, pushed: &mut Vec<Option<
         if sub == Some("clean") && !clean_is_dry(&rest) {
             return Some(Step::Risk(PosixRisk::GitClean { args: rest, dir: git_dir }));
         }
-        // `--mirror` forces every branch and tag, and deletes the ones that are not here.
-        let force = |a: &str| long(a, "--force", "--fo") || a.starts_with("--force-w") || long(a, "--mirror", "--m") || short(a, 'f', "o");
-        if sub == Some("push") && (push_options(&rest).any(force) || rest.iter().any(|a| a.starts_with('+'))) {
-            return Some(Step::Risk(PosixRisk::GitPushForce { args: rest, dir: git_dir }));
+        if sub == Some("push") {
+            let words = push_words(&rest);
+            let force = words.overwrites().then(|| PosixRisk::GitPushForce { args: rest.clone(), dir: git_dir.clone() });
+            let delete = words.deletes().then(|| PosixRisk::GitPushDelete { args: rest, dir: git_dir });
+            return match (force, delete) {
+                (Some(force), Some(delete)) => Some(Step::Both(force, delete)),
+                (force, delete) => force.or(delete).map(Step::Risk),
+            };
         }
         let staged = options().any(|a| long(a, "--staged", "--st") || short(a, 'S', "sU"));
         let worktree = options().any(|a| long(a, "--worktree", "--w") || short(a, 'W', "sU"));
@@ -639,6 +742,8 @@ mod tests {
             "git push --follow-tags",
             "git push --force-if-includes",
             "git push -o f origin main",
+            "git push -uo -f origin main",
+            "git push -o +x origin main",
             "git push -u origin feature",
             "git reset HEAD~1",
             "git clean --dry -d",
@@ -664,6 +769,63 @@ mod tests {
         assert_eq!(classify("git restore --staged --worktree .").map(|r| r.label()), Some("git restore -- .".into()));
         assert_eq!(classify("git checkout .").map(|r| r.label()), Some("git checkout -- .".into()));
         assert_eq!(classify("git clean -xdn"), None);
+    }
+
+    /// job-r6n0: what deletes refs on the remote, in every spelling git takes; what each one names is compared with git itself
+    /// in `crates/gate/tests/live.rs`.
+    #[test]
+    fn a_push_that_deletes_on_the_remote() {
+        let risks = |line: &str| classify_line(line).iter().map(|r| (r.kind(), r.label())).collect::<Vec<_>>();
+        let delete = |label: &str| ("git-push-delete", label.to_string());
+        for line in [
+            "git push --delete origin old",
+            "git push origin --delete old",
+            "git push -d origin old",
+            "git push -vd origin old",
+            "git push --del origin old",
+            "git push origin :old",
+            "git push origin +:refs/tags/v1",
+            "git push -f origin :old",
+            "git push --force --delete origin old",
+            "git push -- origin :old",
+            "git push -o ci.skip origin :old",
+            "/usr/bin/git -C repo push origin main :old",
+            "sudo git push --delete origin tag v1",
+        ] {
+            assert_eq!(risks(line), [delete("git push --delete")], "{line}");
+        }
+        assert_eq!(risks("git push --prune origin"), [delete("git push --prune")]);
+        assert_eq!(risks("git push --pru origin"), [delete("git push --prune")]);
+        let force = ("git-push-force", "git push --force".to_string());
+        assert_eq!(risks("git push --mirror origin"), [force.clone(), delete("git push --mirror")]);
+        assert_eq!(risks("git push origin +main :old"), [force.clone(), delete("git push --delete")]);
+        assert_eq!(risks("git push -f origin main :old"), [force, delete("git push --delete")]);
+        for line in [
+            "git branch -d old",
+            "git branch -D old",
+            "git push origin main",
+            "git push origin main:other",
+            "git push origin :",
+            "git push -o -d origin main",
+            "git push -uo -d origin main",
+            "git push --push-option --delete origin main",
+            "git push --push-opt :x origin main",
+            "git push --receive-pack --delete origin main",
+            "git push --repo --delete origin main",
+            "git push --dry-run origin main",
+            "git push --no-prune origin main",
+            "git push --progress --porcelain origin main",
+            "git fetch --prune origin",
+            "git remote prune origin",
+            "git commit -m 'git push --delete origin old'",
+        ] {
+            assert_eq!(risks(line), [], "{line}");
+        }
+        let deleted = |line: &str| push_words(&line.split(' ').map(String::from).collect::<Vec<_>>()).deleted();
+        assert_eq!(deleted("--delete origin a tag v1 refs/heads/b"), ["a", "refs/tags/v1", "refs/heads/b"]);
+        assert_eq!(deleted("origin main :a +:b c:d"), ["a", "b"]);
+        assert_eq!(deleted("--delete origin"), Vec::<String>::new());
+        assert_eq!(push_words(&["--rep=up".into(), "--prune".into()]).repo.as_deref(), Some("up"));
     }
 
     #[test]

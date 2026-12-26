@@ -463,6 +463,11 @@ async fn a_repeated_call_is_held_for_the_session_as_it_is_now() {
     let (second, impact) = held().await;
     assert_ne!(second, first);
     assert!(impact.starts_with("delete 2 files"), "the report is about the new directory: {impact}");
+    // job-quyf: the older question is gone, and a decision that still comes for it does nothing.
+    let pending = || panel.pending().into_iter().map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(pending(), [second.clone()]);
+    panel.decide(&first, PanelDecision::Approve).unwrap_err();
+    assert_eq!(panel.ended_of(&first).unwrap().reason, "replaced");
     // The user's own `cd` is not counted, but the directory is read.
     let term = fx.client().list_owned(true).await.unwrap().into_iter().next().unwrap();
     let (window, _sub) = fx.client().attach(&term.address, partnerit_core_client::AttachOptions::new(220, 50)).await.unwrap();
@@ -472,6 +477,7 @@ async fn a_repeated_call_is_held_for_the_session_as_it_is_now() {
     let (third, impact) = held().await;
     assert_ne!(third, second);
     assert!(impact.starts_with("delete 1 file"), "{impact}");
+    assert_eq!(pending(), [third.clone()]);
     // An approval given before another command: the call is held anew, and that approval lets it through.
     panel.decide(&third, PanelDecision::Approve).unwrap();
     go("true").await;
@@ -500,7 +506,9 @@ async fn a_repeated_call_is_held_for_the_session_as_it_is_now() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(!exists(&sshd, "/tmp/partnerit-gate/B/build"));
-    assert!(fx.audit_records("approval_redeem_refused").is_empty());
+    // The two approvals given for an earlier state (`third`, and the first of the typed text) ended when the call was held anew.
+    let reasons: Vec<String> = fx.audit_records("approval_redeem_refused").iter().map(|r| r["data"]["reason"].to_string()).collect();
+    assert_eq!(reasons, ["\"session_changed\"", "\"session_changed\""]);
     fx.finish().await;
 }
 

@@ -2196,7 +2196,8 @@ impl SshManager {
     /// comes again asks for the session as it is now (job-hg7x, as `partnerit_desktop_tools::gate::Gate::existing`):
     /// - nobody has decided about the hold yet and it is typed text, which is not measured: the hold takes the session's count.
     ///   Not when the directory changed, because the report names it;
-    /// - a command was measured in the earlier state, and an approval given already was for it: the call is held anew.
+    /// - a command was measured in the earlier state, and an approval given already was for it: the call is held anew,
+    ///   which ends the earlier hold ([`Approvals::hold`]), so the person has one question.
     async fn covers(&self, a: &Approvals, s: &Arc<SshSession>, who: &ConversationId, kind: SendKind, st: &ApprovalStatus) -> Result<bool, Fail> {
         let id = st.id.as_str();
         let known = self.markers.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned();
@@ -2898,6 +2899,16 @@ impl SshManager {
         }
 
         let asked = prompt_place(&s);
+        // Ends `su` while it still asks. A person who paused the session to use the keyboard may have ended it already and run
+        // something of their own, which the C-c would interrupt: then nothing is sent, and what the terminal shows is theirs.
+        let interrupt = || async {
+            if s.term.refuse_after_turn().is_err() && prompt_place(&s) != asked {
+                return "su was not asking any more and the user had taken the terminal, so nothing was sent to it";
+            }
+            let _ = send(b"\x03");
+            back_at_prompt("C-c").await;
+            "su was interrupted with C-c"
+        };
 
         // 2) The window. A cancel (or no window) interrupts su.
         let text = format!(
@@ -2921,34 +2932,31 @@ impl SshManager {
         let pw = match answer {
             PromptAnswer::Text(pw) if !pw.expose().is_empty() => pw,
             _ if no_operator => {
-                let _ = send(b"\x03");
-                back_at_prompt("C-c").await;
+                let how = interrupt().await;
                 su_record(NO_OPERATOR_REASON);
                 return Err(Fail::new(
                     code::NOT_READY,
                     NO_OPERATOR_REASON,
-                    partnerit_approvals::operator::refusal_text("su needs the account's password, which only the person types, so su was interrupted with C-c; nothing was typed."),
+                    partnerit_approvals::operator::refusal_text(&format!("su needs the account's password, which only the person types; {how}. No password was typed.")),
                 )
                 .with(partnerit_approvals::operator::FIELD, json!("none")));
             }
             _ => {
-                let _ = send(b"\x03");
-                back_at_prompt("C-c").await;
+                let how = interrupt().await;
                 su_record("cancelled");
-                return Err(Fail::new(code::NOT_READY, "su_cancelled", "The password window was closed without a password: su was interrupted with C-c; nothing was typed."));
+                return Err(Fail::new(code::NOT_READY, "su_cancelled", format!("The password window was closed without a password: {how}. No password was typed.")));
             }
         };
         // The same prompt, not only a prompt: anything written since the question was asked means that another program
         // may be the one that reads now (job-hhrb; the original looked at the last line only).
         if !s.term.with_model(|m| su_prompt(&m.last_nonblank_line())) || prompt_place(&s) != asked {
             drop(pw);
-            let _ = send(b"\x03");
-            back_at_prompt("C-c").await;
+            let how = interrupt().await;
             su_record("prompt_gone");
             return Err(Fail::new(
                 code::NOT_READY,
                 "su_failed",
-                format!("The password prompt disappeared or something else was written to the terminal before the password was typed (su timed out?); NOTHING was typed, and C-c was sent. Last line: {}", s.shown_last_line(&self.incidents, "message")),
+                format!("The password prompt disappeared or something else was written to the terminal before the password was typed (su timed out?); NOTHING was typed: {how}. Last line: {}", s.shown_last_line(&self.incidents, "message")),
             ));
         }
         // 3) Typed straight into the terminal: not through the agent, the observer, the audit log or a tool result;

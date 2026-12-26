@@ -2149,7 +2149,7 @@ impl WebManager {
     /// Whether an approval of the open hold `st` lets the same call through: [`Self::gate`] withdraws one when something was done in
     /// the session after the hold (job-hg7x, as `partnerit_desktop_tools::gate::Gate::existing`). While nobody has decided, the
     /// decision will be about the session as it is now, and nothing was measured, so the hold takes the session's count. An
-    /// approval given already was for the earlier state: the call is held anew.
+    /// approval given already was for the earlier state: the call is held anew, which ends the earlier one ([`Approvals::hold`]).
     fn covers(&self, a: &Approvals, s: &Session, who: &ConversationId, st: &ApprovalStatus) -> bool {
         let (id, now) = (st.id.as_str(), s.ctx.sends());
         let mut markers = self.markers.lock().unwrap_or_else(|p| p.into_inner());

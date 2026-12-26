@@ -499,8 +499,14 @@ impl ScreenModel {
         self.parser.screen().cursor_position()
     }
 
+    /// The part of the screen's first line that has left the screen. A full-screen program's first row continues nothing: what
+    /// left was a row of the main screen.
+    fn pending(&self) -> &str {
+        if self.alternate_screen() { "" } else { &self.parser.callbacks().pending }
+    }
+
     fn visible(&self) -> Visible {
-        self.visible_with(&self.parser.callbacks().pending)
+        self.visible_with(self.pending())
     }
 
     /// `pending`: the part of the first line that has left the screen.
@@ -562,7 +568,7 @@ impl ScreenModel {
         if ccol == 0 || ccol >= self.cols || screen.row_wrapped(crow) {
             return None;
         }
-        let continues = if crow == 0 { !self.parser.callbacks().pending.is_empty() } else { screen.row_wrapped(crow - 1) };
+        let continues = if crow == 0 { !self.pending().is_empty() } else { screen.row_wrapped(crow - 1) };
         if continues {
             return None;
         }
@@ -597,7 +603,7 @@ impl ScreenModel {
         while top > 0 && screen.row_wrapped(top as u16 - 1) {
             top -= 1;
         }
-        let mut before = if top == 0 { self.parser.callbacks().pending.clone() } else { String::new() };
+        let mut before = if top == 0 { self.pending().to_string() } else { String::new() };
         before.push_str(&rows[top..row].concat());
         before.push_str(&decode_tabs(&screen.rows(0, ccol).nth(row).unwrap_or_default()));
         if ccol > 0 && !before.ends_with(char::is_whitespace) && screen.cell(crow, ccol - 1).is_some_and(|c| !c.is_wide_continuation() && c.contents().trim().is_empty()) {
@@ -642,7 +648,7 @@ impl ScreenModel {
     /// its start: of a line whose start has left the screen only the first [`LINE_START`] bytes are copied, because an
     /// unfinished line may be megabytes long.
     pub fn line_starts_from(&self, from: u64) -> (Vec<String>, u64) {
-        let pending = &self.parser.callbacks().pending;
+        let pending = self.pending();
         let cut = (0..=LINE_START.min(pending.len())).rev().find(|i| pending.is_char_boundary(*i)).unwrap_or(0);
         self.lines_with(from, self.visible_with(&pending[..cut]))
     }
@@ -732,6 +738,24 @@ mod tests {
         // Wrapped over two rows, the cursor in either.
         assert_eq!(split(10, b"$ echo 123456"), ("$ echo 123456".into(), "".into()));
         assert_eq!(split(10, b"$ echo 123456\x1b[1A"), ("$ e".into(), "cho 123456".into()));
+    }
+
+    /// A wrapped line of the main screen whose start has left the screen is not joined with the first row of a full-screen
+    /// program, and is whole again when the program ends.
+    #[test]
+    fn a_full_screen_program_does_not_continue_a_wrapped_line() {
+        let mut m = model(10, 3, b"old\r\n0123456789abcdefghijABCDEFGHIJklmno");
+        assert_eq!(m.visible_lines()[0], "0123456789abcdefghijABCDEFGHIJklmno");
+        let (now, total) = (m.line_now(), m.log_total());
+        m.feed(b"\x1b[?1049h\x1b[Htop\r\nq to quit");
+        assert_eq!(m.visible_lines(), ["top", "q to quit", ""]);
+        assert_eq!(m.lines_from(total).0, ["top", "q to quit", ""]);
+        assert_eq!(m.line_starts_from(total).0, ["top", "q to quit", ""]);
+        m.feed(b"\x1b[H");
+        assert_eq!(m.cursor_line(), ("".into(), "top".into()));
+        m.feed(b"\x1b[?1049l");
+        assert_eq!(m.visible_lines()[0], "0123456789abcdefghijABCDEFGHIJklmno");
+        assert_eq!(m.line_now(), now);
     }
 
     #[test]

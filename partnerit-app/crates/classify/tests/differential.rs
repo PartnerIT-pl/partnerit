@@ -78,6 +78,8 @@ fn risk_json(r: &PosixRisk) -> Value {
         PosixRisk::Migrate { tool, .. } => json!({"kind": "migrate", "tool": tool.name(), "label": r.label(), "dir": dir}),
         // Added by `guard`, never by the ported classifier this test compares.
         PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) | PosixRisk::Unread | PosixRisk::FindDelete { .. } => unreachable!("the ported classifier knows no such command"),
+        // Deliberate difference (job-r6n0): the original passes a push that deletes. No line of the corpus has one.
+        PosixRisk::GitPushDelete { .. } => json!({"kind": r.kind()}),
     }
 }
 

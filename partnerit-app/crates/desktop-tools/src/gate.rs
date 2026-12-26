@@ -171,7 +171,7 @@ impl Gate {
     }
 
     /// An earlier hold of exactly this call that is still open and covers the session as it is now, as the held result. `None`:
-    /// the call needs a hold of its own.
+    /// the call needs a hold of its own, which ends the earlier one ([`Approvals::hold`]).
     pub fn existing(&self, call: &GateCall<'_>) -> Option<Fail> {
         let a = self.approvals.get()?;
         let st = a.existing(&call.exact(), call.who.as_str(), Some(&call.ctx.session_key()))?;

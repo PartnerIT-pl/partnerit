@@ -6,13 +6,15 @@
 //! A measurement never fails the hold: whatever goes wrong is reported in its section, and the
 //! person decides anyway.
 
+use std::collections::HashSet;
+
 use partnerit_classify::cloud::CloudRisk;
 use partnerit_classify::indirect::PLACEHOLDER;
-use partnerit_classify::posix::{MigrationTool, PosixRisk};
+use partnerit_classify::posix::{push_words, MigrationTool, PosixRisk};
 use partnerit_classify::powershell::PsRisk;
 use partnerit_classify::shell::is_js_space;
 
-use crate::exec::{ExecError, ExecOutput, PosixCommand, PosixExecutor, PowerShellExecutor};
+use crate::exec::{ExecError, ExecOutput, PosixCommand, PosixExecutor, PowerShellExecutor, OUTPUT_CAP};
 use crate::format::cut;
 use crate::git::GIT_REFUSED;
 use crate::limits::{Limits, GIT_SHORT_TIMEOUT, GIT_TIMEOUT, POWERSHELL_TIMEOUT, RM_TIMEOUT};
@@ -310,6 +312,7 @@ async fn measure(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Body {
         PosixRisk::Remove { targets, .. } => measure_rm(risk, targets, ctx).await,
         PosixRisk::Migrate { tool, .. } => measure_migrations(risk, *tool, ctx).await,
         PosixRisk::GitPushForce { args, .. } => measure_push(risk, args, ctx).await,
+        PosixRisk::GitPushDelete { args, .. } => measure_push_delete(risk, args, ctx).await,
         PosixRisk::GitClean { args, .. } => measure_clean(args, ctx).await,
         PosixRisk::GitResetHard { .. } | PosixRisk::GitCheckoutAll { .. } => measure_discard(risk, ctx).await,
         PosixRisk::Cloud(c) => Ok(Some(cloud_body(c))),
@@ -499,9 +502,11 @@ fn discards_in_submodules(risk: &PosixRisk, settings: &str) -> bool {
 
 /// `measurePush(risk, ctx)`.
 async fn measure_push(risk: &PosixRisk, args: &[String], ctx: &mut Ctx<'_>) -> Measured {
-    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    // (Deliberate difference: the original takes the value of an option, `-o ci.skip`, for the remote.)
+    let words = push_words(args);
+    let positional = &words.positional;
     // Deliberate difference: only one branch is measured, so a push of several does not get the answer for the first of them.
-    if positional.len() > 2 || positional.iter().skip(1).any(|spec| spec.contains('*')) || args.iter().any(|a| matches!(a.as_str(), "--all" | "--branches" | "--mirror")) {
+    if positional.len() > 2 || positional.iter().skip(1).any(|spec| spec.contains('*')) || words.all || words.mirror {
         return Ok(Some(Body::failed(&risk.label(), "the push names several branches")));
     }
     let remote = positional.first().map(|s| s.as_str()).unwrap_or("origin").to_string();
@@ -546,6 +551,112 @@ async fn measure_push(risk: &PosixRisk, args: &[String], ctx: &mut Ctx<'_>) -> M
     let n = dropped.len() as u64;
     let note = Note::PushBasis { reference: reference.clone(), source };
     Ok(Some(Body::listed(Outcome::ForcePush { reference, dropped: n }, dropped, ctx.limits.list_max, vec![note])))
+}
+
+/// How many of the deleted refs are counted one by one: each is a command, in a remote session a visible line.
+const COUNTED_REFS: usize = 5;
+
+/// `git push --delete`, `:branch`, `--prune`, `--mirror` (job-r6n0; the original holds no deletion). Only what is here is read,
+/// as for a force push: the remote-tracking branches of the last fetch tell which commits go with a branch. The state of a tag
+/// on the remote is kept nowhere here.
+async fn measure_push_delete(risk: &PosixRisk, args: &[String], ctx: &mut Ctx<'_>) -> Measured {
+    let words = push_words(args);
+    // Which remote is meant without a name is in the settings of the branch. An address may hold a password, and the branches of
+    // one are not kept here.
+    let remote = words.positional.first().or(words.repo.as_ref()).map_or("", String::as_str);
+    let unnamed = remote.is_empty() || remote.contains([':', '@']) || remote.starts_with(['/', '.', '~', '+']);
+    let shown = if unnamed { "the remote" } else { remote }.to_string();
+    let mut names = words.deleted();
+    let told = |name: &String| !name.contains(['$', '`', '{', '*', '?', '[']);
+    // `--prune` and `--mirror` delete what has no counterpart here; that is known for branches pushed under their own names.
+    let specs = words.positional.get(1..).unwrap_or_default();
+    let own_names = |s: &String| matches!(s.trim_start_matches('+'), "refs/heads/*" | "refs/heads/*:refs/heads/*");
+    let sweeps = words.mirror || words.prune;
+    let known_sweep = words.mirror || words.all || (!specs.is_empty() && specs.iter().all(own_names));
+    if unnamed || !told(&shown) || !names.iter().all(told) || if sweeps { !known_sweep } else { names.is_empty() } {
+        return Ok(Some(Body::new(Outcome::PushDeleteUnknown { remote: shown }, vec![Note::DeleteRefsUnknown])));
+    }
+    let tracking = format!("refs/remotes/{remote}/");
+    let mut list = vec!["git", "for-each-ref", "--format=%(refname)", tracking.as_str()];
+    if sweeps {
+        list.push("refs/heads/");
+    }
+    let listed = ctx.exec(&list, GIT_TIMEOUT).await?;
+    if listed.no_dir {
+        return Ok(None);
+    }
+    if listed.exit_code != 0 {
+        return Ok(Some(Body::new(Outcome::NotARepository { label: risk.label() }, vec![Note::CommandError { text: cut(js_trim(&listed.stderr), 200) }])));
+    }
+    // (A list that was cut would make branches out of nothing disappear.)
+    if listed.stdout.len() >= OUTPUT_CAP || listed.timed_out_after_secs.is_some() {
+        return Ok(Some(Body::failed(&risk.label(), "the repository has too many branches to list")));
+    }
+    let refs: HashSet<&str> = listed.stdout.lines().collect();
+    if sweeps {
+        let mut gone: Vec<&str> = refs.iter().filter_map(|r| r.strip_prefix(tracking.as_str())).filter(|b| *b != "HEAD").collect();
+        if gone.is_empty() {
+            return Ok(Some(Body::new(Outcome::PushDeleteUnknown { remote: shown }, vec![Note::DeleteRefsUnknown])));
+        }
+        gone.retain(|b| !refs.contains(format!("refs/heads/{b}").as_str()));
+        gone.sort_unstable();
+        names.extend(gone.into_iter().map(String::from));
+    }
+    let mut seen = HashSet::new();
+    names.retain_mut(|n| {
+        if let Some(short) = n.strip_prefix("refs/heads/") {
+            *n = short.into();
+        }
+        seen.insert(n.clone())
+    });
+    let here = |name: &str| refs.contains(format!("{tracking}{name}").as_str());
+    let branches: Vec<&str> = names.iter().map(String::as_str).filter(|n| here(n)).collect();
+    // The commits of `of` that no remote-tracking branch has once all the deleted ones are gone. (`HEAD` of the remote is
+    // another name of one of them.)
+    let mut without = vec!["--not".to_string(), format!("--exclude={remote}/HEAD")];
+    without.extend(branches.iter().map(|b| format!("--exclude={remote}/{b}")));
+    without.push("--remotes".into());
+    let mut items = Vec::new();
+    let mut lost = None;
+    for name in &names {
+        items.push(if !here(name) {
+            let why = if name.starts_with("refs/tags/") { "the state of a tag on the remote is not kept here" } else { "no local copy of such a branch" };
+            format!("{name}: commits not known ({why})")
+        } else if branches.len() > COUNTED_REFS {
+            name.clone()
+        } else {
+            let n = commits_only_in(&[name], &tracking, &without, ctx).await?;
+            if branches.len() == 1 {
+                lost = n;
+            }
+            match n {
+                None => format!("{name}: commits not known"),
+                Some(0) => format!("{name}: every commit is on another known remote branch"),
+                Some(1) => format!("{name}: 1 commit on no other known remote branch"),
+                Some(n) => format!("{name}: {n} commits on no other known remote branch"),
+            }
+        });
+    }
+    if branches.len() > 1 {
+        lost = commits_only_in(&branches, &tracking, &without, ctx).await?;
+    }
+    if branches.len() < names.len() {
+        lost = None;
+    }
+    let name = if let [only] = names.as_slice() { Some(only.clone()) } else { None };
+    let mut notes = vec![Note::DeleteBasis { remote: shown.clone() }];
+    if words.mirror {
+        notes.push(Note::MirrorDeletes);
+    }
+    Ok(Some(Body::listed(Outcome::PushDelete { remote: shown, name, refs: names.len() as u64, lost }, items, ctx.limits.list_max, notes)))
+}
+
+/// How many commits the branches have that are in none of `without`; `None` when git does not say.
+async fn commits_only_in(branches: &[&str], tracking: &str, without: &[String], ctx: &mut Ctx<'_>) -> Result<Option<u64>, ExecError> {
+    let refs: Vec<String> = branches.iter().map(|b| format!("{tracking}{b}")).collect();
+    let argv: Vec<&str> = ["git", "rev-list", "--count"].into_iter().chain(refs.iter().map(String::as_str)).chain(without.iter().map(String::as_str)).collect();
+    let out = ctx.exec(&argv, GIT_TIMEOUT).await?;
+    Ok(if out.exit_code == 0 { js_trim(&out.stdout).parse().ok() } else { None })
 }
 
 /// The command that lists the pending migrations of a tool.

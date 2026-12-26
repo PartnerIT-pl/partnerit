@@ -79,6 +79,8 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
             Some(&"") => judged_by_arguments(&words[1..])?,
             _ => classified(words).or_else(|| removal_of_found(words, &state, input.borrow().shown))?,
         };
+        // A push may overwrite and delete.
+        let mut more = if matches!(risk, PosixRisk::GitPushForce { .. }) { classified_all(words).into_iter().nth(1) } else { None };
         let label = risk.label();
         if let PosixRisk::Remove { targets, .. } = &mut risk {
             if let Some((carrier, replace)) = &state.xargs {
@@ -90,12 +92,20 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
                 }
             }
         }
+        // `git branch --merged | xargs git push origin --delete`
+        if let (Some((carrier, None)), Some(PosixRisk::GitPushDelete { args, .. })) = (&state.xargs, if more.is_some() { more.as_mut() } else { Some(&mut risk) }) {
+            if carrier.len() > words.len() && carrier.ends_with(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()) {
+                args.push(PLACEHOLDER.into());
+            }
+        }
         // `sudo rm -rf ~/x` is the home directory of the account that runs `sudo`: its shell expands the word.
         let own = |carrier: &Vec<String>| carrier.len() > words.len() && carrier[carrier.len() - words.len()..].iter().eq(words.iter());
         if !state.other_account.is_empty() && in_home(&risk) && !state.other_account.iter().any(own) {
             risk = in_dir(risk, Some("-".into()));
+            more = more.map(|r| in_dir(r, Some("-".into())));
         }
         state.found.push(risk);
+        state.found.extend(more);
         Some(label)
     });
     let unread = read.unread;
@@ -183,8 +193,12 @@ fn changes_directory(program: &str, args: &[&str]) -> (bool, bool) {
 
 /// (A redirection is no longer among the words here, so none of them is one: `rm '>' -rf x`.)
 fn classified(words: &[&str]) -> Option<PosixRisk> {
+    classified_all(words).into_iter().next()
+}
+
+fn classified_all(words: &[&str]) -> Vec<PosixRisk> {
     let segment = Segment { words: words.iter().map(|w| Word { w: w.to_string(), q: true, quote_start: Some(0) }).collect(), sep: None };
-    classify_segments(&[segment]).into_iter().next()
+    classify_segments(&[segment])
 }
 
 /// `find … -exec rm {} +`, `find … | xargs rm`, `fd … -x rm`: an `rm` that asks nothing and gets its files from a search.
@@ -236,7 +250,7 @@ fn judged_by_arguments(args: &[&str]) -> Option<PosixRisk> {
 fn has_substitution(risk: &PosixRisk) -> bool {
     let words = match risk {
         PosixRisk::Remove { targets, .. } => targets,
-        PosixRisk::GitPushForce { args, .. } | PosixRisk::GitClean { args, .. } | PosixRisk::GitResetHard { args, .. } | PosixRisk::GitCheckoutAll { args, .. } => args,
+        PosixRisk::GitPushForce { args, .. } | PosixRisk::GitPushDelete { args, .. } | PosixRisk::GitClean { args, .. } | PosixRisk::GitResetHard { args, .. } | PosixRisk::GitCheckoutAll { args, .. } => args,
         _ => return false,
     };
     words.iter().any(|w| ["$(", "`", "<(", ">("].iter().any(|s| w.contains(s)))
@@ -266,6 +280,7 @@ fn in_dir(mut risk: PosixRisk, to: Option<String>) -> PosixRisk {
         PosixRisk::Remove { dir, .. }
         | PosixRisk::Migrate { dir, .. }
         | PosixRisk::GitPushForce { dir, .. }
+        | PosixRisk::GitPushDelete { dir, .. }
         | PosixRisk::GitClean { dir, .. }
         | PosixRisk::GitResetHard { dir, .. }
         | PosixRisk::GitCheckoutAll { dir, .. }

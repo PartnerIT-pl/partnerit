@@ -420,8 +420,8 @@ impl KnowledgeLayer {
                     entry.unchanged = outcome.unchanged;
                     entry.gone = outcome.gone;
                     entry.secrets = outcome.secrets.len();
-                    for s in &outcome.secrets {
-                        self.incidents.record_detected(self.collect_incident(Some(&caller.conversation), &caller.call_id, session_key.clone(), &host, s, &c.collector));
+                    if !outcome.secrets.is_empty() {
+                        self.incidents.record_all(outcome.secrets.iter().map(|s| self.collect_incident(Some(&caller.conversation), &caller.call_id, session_key.clone(), &host, s, &c.collector)).collect());
                     }
                     if entry.status == Status::Run && !outcome.complete {
                         let why: Vec<String> = outcome.unparsed.iter().filter(|u| u.part == "(output)").map(|u| u.reason.clone()).collect();

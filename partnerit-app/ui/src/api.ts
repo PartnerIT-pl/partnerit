@@ -763,9 +763,9 @@ export interface EndedHoldView {
   /**
    * Why, in the words of the audit records: `panel` (decided in a window), `no_answer` (nobody answered in time),
    * `agent_ended`, `end_all` (the person ended everything on the core), `end_of_login`, `no_operator_window` (the window
-   * detached), `session_changed` (with `withdrawn`), `test_script` (test builds).
+   * detached), `replaced` (the same call was held again), `session_changed` (with `withdrawn`), `test_script` (test builds).
    */
-  reason: 'panel' | 'no_answer' | 'agent_ended' | 'end_all' | 'end_of_login' | 'no_operator_window' | 'session_changed' | 'test_script'
+  reason: 'panel' | 'no_answer' | 'agent_ended' | 'end_all' | 'end_of_login' | 'no_operator_window' | 'replaced' | 'session_changed' | 'test_script'
   /** Milliseconds since the epoch. */
   ended_ms: number
 }

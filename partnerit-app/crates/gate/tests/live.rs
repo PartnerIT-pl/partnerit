@@ -305,6 +305,130 @@ async fn force_push_lists_the_commits_it_would_drop() {
     assert_eq!(snapshot(home), before);
 }
 
+/// job-r6n0: which refs a push deletes on the remote and what is lost with them, from the last fetch only.
+#[tokio::test]
+async fn a_deleting_push_tells_what_goes_with_the_refs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    std::fs::create_dir(home.join("session-tmp")).unwrap();
+    let r = home.join("repo");
+    std::fs::create_dir(&r).unwrap();
+    git(&r, home, &["init", "-q", "-b", "main"]);
+    let commit = |name: &str| {
+        write(&r.join(name), 1);
+        git(&r, home, &["add", name]);
+        git(&r, home, &["commit", "-q", "-m", name]);
+    };
+    // main <- merged <- one (1 commit) <- two (2 more), side (1)
+    commit("first");
+    git(&r, home, &["update-ref", "refs/remotes/origin/merged", "HEAD"]);
+    commit("second");
+    for (branch, from, commits) in [("one", "main", 1), ("two", "one", 2), ("side", "main", 1)] {
+        git(&r, home, &["checkout", "-q", "-b", branch, from]);
+        for n in 0..commits {
+            commit(&format!("{branch}-{n}"));
+        }
+        git(&r, home, &["update-ref", &format!("refs/remotes/origin/{branch}"), "HEAD"]);
+    }
+    git(&r, home, &["update-ref", "refs/remotes/origin/main", "main"]);
+    // The remote's HEAD names the branch that goes, and does not keep its commits.
+    git(&r, home, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/side"]);
+    git(&r, home, &["branch", "-q", "-D", "one", "two"]);
+    let before = snapshot(&r);
+    let local = local_exec(&r, home);
+    let l = Limits::default();
+    let deleted = |name: Option<&str>, refs: u64, lost: Option<u64>| Outcome::PushDelete { remote: "origin".into(), name: name.map(String::from), refs, lost };
+    let unknown = |remote: &str| Outcome::PushDeleteUnknown { remote: remote.into() };
+    for (line, outcome, items) in [
+        ("git push origin --delete side", deleted(Some("side"), 1, Some(1)), &["side: 1 commit on no other known remote branch"][..]),
+        ("git push origin :refs/heads/two", deleted(Some("two"), 1, Some(2)), &["two: 2 commits on no other known remote branch"]),
+        ("git push -d origin merged", deleted(Some("merged"), 1, Some(0)), &["merged: every commit is on another known remote branch"]),
+        // The commit of `one` is in `two`, which goes as well.
+        ("git push origin --delete one two", deleted(None, 2, Some(3)), &["one: 1 commit on no other known remote branch", "two: 3 commits on no other known remote branch"]),
+        ("git push origin --delete tag v1 side", deleted(None, 2, None), &["refs/tags/v1: commits not known (the state of a tag on the remote is not kept here)", "side: 1 commit on no other known remote branch"]),
+        ("git push origin --delete gone", deleted(Some("gone"), 1, None), &["gone: commits not known (no local copy of such a branch)"]),
+        ("git push --prune origin 'refs/heads/*'", deleted(None, 3, Some(3)), &["merged: every commit is on another known remote branch", "one: 1 commit on no other known remote branch", "two: 3 commits on no other known remote branch"]),
+        ("git push --prune --all --repo origin", deleted(None, 3, Some(3)), &["merged: every commit is on another known remote branch", "one: 1 commit on no other known remote branch", "two: 3 commits on no other known remote branch"]),
+        ("git push --prune origin", unknown("origin"), &[]),
+        ("git push --prune", unknown("the remote"), &[]),
+        ("git push origin --delete $OLD", unknown("origin"), &[]),
+        ("git branch -r --merged | xargs git push origin --delete", unknown("origin"), &[]),
+        ("git push https://user:fake@example.test/x.git --delete side", unknown("the remote"), &[]),
+        ("git push --mirror elsewhere", unknown("elsewhere"), &[]),
+    ] {
+        let here = measure_local_line(line, &local, &l).await.sections.pop().unwrap();
+        assert_eq!((&here.outcome, &here.items[..]), (&outcome, &items.iter().map(|i| i.to_string()).collect::<Vec<_>>()[..]), "{line}: {here:?}");
+        let remote = Remote(RemotePosixExecutor::new(BashSession { home: home.join("nobody"), cwd: r.clone(), lines: Arc::default() }));
+        let there = measure_all(&[remote_item(line, false)], &remote, &l).await.sections.pop().unwrap();
+        assert_eq!((&here.outcome, &here.items, &here.notes), (&there.outcome, &there.items, &there.notes), "{line}: the same answer here and there");
+    }
+    let mirror = measure_local_line("git push --mirror origin", &local, &l).await;
+    assert_eq!(mirror.sections.len(), 2, "it overwrites and deletes");
+    assert_eq!(mirror.sections[1].outcome, deleted(None, 3, Some(3)));
+    assert!(mirror.sections[1].notes.contains(&Note::MirrorDeletes));
+    assert_eq!(measure_local_line("git push origin :side", &local, &l).await.summary_en(), "delete side on origin: 1 commit is on no other known remote branch");
+    assert_eq!(snapshot(&r), before, "the measurement changed the repository");
+}
+
+/// The classifier says "deletes" for exactly the pushes after which git has deleted a ref on the remote (a directory here).
+#[test]
+fn git_deletes_what_the_classifier_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let r = home.join("repo");
+    let bare = home.join("remote.git");
+    std::fs::create_dir(&r).unwrap();
+    git(home, home, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(&bare, home, &["config", "receive.advertisePushOptions", "true"]);
+    git(&r, home, &["init", "-q", "-b", "main"]);
+    git(&r, home, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    write(&r.join("f"), 1);
+    git(&r, home, &["add", "f"]);
+    git(&r, home, &["commit", "-q", "-m", "first"]);
+    let refs = || {
+        let out = Command::new("git").args(["for-each-ref", "--format=%(refname)"]).current_dir(&bare).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for args in [
+        "--delete origin old",
+        "origin --delete old",
+        "--de origin old",
+        "-d origin old",
+        "-vd origin old",
+        "origin :old",
+        "origin +:refs/tags/v1",
+        "--delete origin tag v1",
+        "-f origin :old",
+        "-- origin :old",
+        "--prune origin refs/heads/*",
+        "--pru origin refs/heads/*",
+        "--mirror origin",
+        "--m origin",
+        "-o -d origin main",
+        "-vo -d origin main",
+        "--push-o --delete origin main",
+        "--push-option :old origin main",
+        "--rece git-receive-pack origin main",
+        "--repo --delete origin main",
+        "--recurse-submodules check origin main",
+        "origin main:other",
+        "origin :",
+        "--all origin",
+    ] {
+        git(&r, home, &["push", "-q", "-f", "origin", "main", "main:refs/heads/old", "main:refs/tags/v1"]);
+        let before = refs();
+        let mut push = Command::new("git");
+        push.arg("push").args(args.split(' ')).current_dir(&r);
+        isolated(&mut push, home);
+        let out = push.output().unwrap();
+        let after = refs();
+        let deleted = before.lines().any(|b| !after.lines().any(|a| a == b));
+        let line = format!("git push {}", args.replace('*', "'*'"));
+        let held = assess_local(&line).iter().any(|r| r.kind() == "git-push-delete");
+        assert_eq!(held, deleted, "{line}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 #[tokio::test]
 async fn migrations_run_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -512,7 +636,7 @@ fn repo_for_programs(home: &Path, filtered: bool) -> PathBuf {
 }
 
 /// The commands behind every git measurement, and what git itself would run for them without the protection.
-const GIT_LINES: [&str; 5] = ["git reset --hard", "git checkout -- .", "git clean -fdx", "git push --force origin main", "git push -f"];
+const GIT_LINES: [&str; 6] = ["git reset --hard", "git checkout -- .", "git clean -fdx", "git push --force origin main", "git push -f", "git push origin --delete main"];
 
 /// job-59cw: no program that the configuration of the repository, of a submodule or of an included file names runs before the
 /// decision, here and in a remote session.
@@ -551,6 +675,7 @@ async fn no_program_of_the_repository_runs() {
                 "git reset --hard" | "git checkout -- ." if filtered => assert!(matches!(&here.notes[..], [Note::MeasurementFailed { reason }] if reason.contains("content filter")), "{here:?}"),
                 "git reset --hard" | "git checkout -- ." => assert_eq!((&here.outcome, &here.items[..]), (&Outcome::DiscardChanges { files: 2 }, &[" M a.txt".to_string(), " M lost.txt".into()][..])),
                 "git clean -fdx" => assert_eq!(here.outcome, Outcome::CleanPaths { paths: 0 }),
+                "git push origin --delete main" => assert!(matches!(here.outcome, Outcome::PushDelete { refs: 1, lost: Some(_), .. }), "{here:?}"),
                 _ => assert_eq!(here.outcome, Outcome::ForcePush { reference: "origin/main".into(), dropped: 1 }),
             }
         }
@@ -888,6 +1013,8 @@ async fn guard_passes_every_generated_measurement() {
         "git push --force origin main",
         "git push -f",
         "git push origin +feature:main",
+        "git push origin --delete old",
+        "git push --prune origin 'refs/heads/*'",
         "python3 manage.py migrate",
         "alembic upgrade head",
         "bin/rails db:migrate",

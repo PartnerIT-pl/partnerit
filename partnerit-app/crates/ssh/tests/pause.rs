@@ -267,3 +267,49 @@ async fn su_that_the_person_paused_and_answered_is_not_reported_as_unsent() {
     assert_eq!(s(&m.run(&c, None, "id -un", None, None).await.unwrap(), "output").trim(), "root");
     fx.finish().await;
 }
+
+/// job-quyf: the person pauses the session while `su` asks, ends `su` in the terminal and starts something of their own. The
+/// question they close then sends no C-c into it. While `su` still asks, closing the question ends it, also in a pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_su_question_closed_in_a_pause_does_not_interrupt_the_person() {
+    let Some(sshd) = Sshd::start("a_su_question_closed_in_a_pause") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let c = conv(56);
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let name = s(&m.connect(&c, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap(), "session");
+    let term = fx.client().list_owned(true).await.unwrap().into_iter().next().unwrap();
+    let (window, _sub) = fx.client().attach(&term.address, partnerit_core_client::AttachOptions::new(220, 50)).await.unwrap();
+    for moves_on in [true, false] {
+        // An empty answer is the closed window.
+        script.push(PromptKind::SuPassword, Answer::Late(Duration::from_secs(4), ""));
+        let asked = script.kinds().len();
+        let su = tokio::spawn({
+            let (m, c) = (m.clone(), c.clone());
+            async move { m.su(&c, None, "root", Some("test"), None).await }
+        });
+        while script.kinds().len() == asked {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        m.pause(&name, "partnerit-test-user").unwrap();
+        if moves_on {
+            window.send_input(b"\x03").unwrap();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            window.send_input(b"sleep 5 && touch /tmp/partnerit-kept\r").unwrap();
+        }
+        let f = su.await.unwrap().expect_err("no password was typed");
+        assert!(moves_on || f.message.contains("interrupted with C-c"), "{}", f.message);
+        assert!(fx.audit_records("ssh_su").last().unwrap().to_string().contains("cancelled"));
+        if moves_on {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(sshd.exec("ls /tmp").contains("partnerit-kept"), "the person's command was interrupted: {}", f.message);
+        }
+        m.resume(&name, "partnerit-test-user").unwrap();
+        window.send_input(b"\r").unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(s(&m.run(&c, None, "id -un", None, None).await.unwrap(), "output").trim(), "tester");
+    }
+    fx.finish().await;
+}

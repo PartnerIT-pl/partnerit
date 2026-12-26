@@ -629,6 +629,7 @@
         "end_of_login": "Logowanie się skończyło",
         "no_operator_window": "Żadne okno nie było połączone z rdzeniem",
         "session_changed": "Sesja zmieniła się po zatwierdzeniu",
+        "replaced": "Sesja się zmieniła, więc polecenie wstrzymano ponownie z nowym pytaniem",
         "refusedElsewhere": "Odmowa w innym oknie",
         "approvedElsewhere": "Zatwierdzono w innym oknie",
         "other": "Nie czeka już na decyzję"
@@ -662,6 +663,7 @@
       "git-reset": "odrzuca zmiany (git)",
       "git-clean": "usuwa nieśledzone pliki (git)",
       "git-push-force": "nadpisuje zdalną gałąź (git)",
+      "git-push-delete": "usuwa zdalną gałąź lub tag (git)",
       "git-checkout": "odrzuca zmiany (git)",
       "migrate": "zmienia schemat bazy danych",
       "unread": "nie da się odczytać jako polecenia",

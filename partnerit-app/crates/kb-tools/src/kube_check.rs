@@ -947,8 +947,8 @@ impl KnowledgeLayer {
                 (entry.complete, entry.added, entry.superseded, entry.unchanged, entry.gone, entry.secrets) = (Some(complete), added, superseded, unchanged, gone, secrets.len());
                 entry.to_confirm = parsed.facts.iter().filter(|f| f.confidence == partnerit_kb::Confidence::ToConfirm).count();
                 entry.reason = unparsed.first().map(|u| u.reason.clone());
-                for s in &secrets {
-                    self.incidents.record_detected(self.collect_incident(conversation.as_ref(), call.unwrap_or(""), None, cluster, s, &parsed.collector));
+                if !secrets.is_empty() {
+                    self.incidents.record_all(secrets.iter().map(|s| self.collect_incident(conversation.as_ref(), call.unwrap_or(""), None, cluster, s, &parsed.collector)).collect());
                 }
             }
             Err(e) => {

@@ -440,3 +440,81 @@ async fn an_expired_hold_is_never_approved_and_an_expired_approval_is_not_found_
     assert!(svc.text_for(&w).contains("the approval has expired"), "{}", svc.text_for(&w));
     fx.verify();
 }
+
+/// job-quyf: a call that is held again leaves one question. The older one is withdrawn with its reason, a decision that comes
+/// for it is refused as ended, and an approval given to it does not carry over to the new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_hold_of_the_same_call_replaces_the_older_one() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let s = spec("rm -rf build", "conv-a", Some("ssh-1"));
+    // Neither another command, nor another session or conversation.
+    let others = [spec("rm -rf other", "conv-a", Some("ssh-1")), spec("rm -rf build", "conv-a", Some("ssh-2")), spec("rm -rf build", "conv-b", Some("ssh-1"))].map(|o| svc.hold(&o, report(1)).unwrap().id);
+    let first = svc.hold(&s, report(1)).unwrap().id;
+    let waiting = {
+        let (svc, id) = (svc.clone(), first.clone());
+        tokio::spawn(async move { svc.wait("conv-a", id.as_str(), Duration::from_secs(20)).await.unwrap() })
+    };
+    let second = svc.hold(&s, report(2)).unwrap().id;
+    let pending: Vec<_> = panel.pending().into_iter().map(|p| p.id).filter(|id| !others.contains(id)).collect();
+    assert_eq!(pending, [second.clone()], "one question for the call");
+    assert_eq!(panel.pending().len(), 4);
+
+    // The person's click on the older question: refused, with how it ended.
+    assert_eq!(panel.decide(&first, PanelDecision::Approve), Err(partnerit_gate::hold::DecideError::AlreadyDecided(State::Cancelled)));
+    let e = panel.ended_of(&first).unwrap();
+    assert_eq!((e.status.state, e.reason), (State::Cancelled, "replaced"));
+    assert_eq!(svc.status("conv-a", second.as_str()).unwrap().state, State::Pending, "the decision is not one on the new question");
+    // The agent that waited for it is told which one to wait for.
+    let text = svc.text_for(&waiting.await.unwrap());
+    assert!(text.contains(second.as_str()) && text.contains("did NOT run") && !text.contains("Cancel"), "{text}");
+    let text = svc.redeem(first.as_str(), &s.exact, "conv-a", Some("ssh-1")).unwrap_err();
+    assert!(text.contains(second.as_str()), "{text}");
+    let text = svc.redeem(first.as_str(), &s.exact, "conv-b", Some("ssh-1")).unwrap_err();
+    assert!(!text.contains(second.as_str()), "another conversation learns nothing: {text}");
+
+    // Approved just before the call is held again.
+    panel.decide(&second, PanelDecision::Approve).unwrap();
+    let third = svc.hold(&s, report(3)).unwrap().id;
+    let e = panel.ended_of(&second).unwrap();
+    assert_eq!((e.status.state, e.reason), (State::Withdrawn, "session_changed"));
+    for id in [&first, &second, &third] {
+        assert!(svc.redeem(id.as_str(), &s.exact, "conv-a", Some("ssh-1")).is_err(), "nobody has approved the new question");
+    }
+    assert!(svc.redeem_matching(&s.exact, "conv-a", Some("ssh-1")).is_none());
+    panel.decide(&third, PanelDecision::Approve).unwrap();
+    svc.redeem(third.as_str(), &s.exact, "conv-a", Some("ssh-1")).unwrap();
+    // A used approval is no older question.
+    svc.hold(&s, report(3)).unwrap();
+    assert!(svc.status("conv-a", third.as_str()).unwrap().used);
+
+    let records = fx.records();
+    let decision = records.iter().find(|r| r["kind"] == "approval_decision" && r["data"]["approval_id"] == first.as_str()).unwrap();
+    assert_eq!(decision["data"], serde_json::json!({"approval_id": first.as_str(), "decision": "cancel", "decided_by": "application", "via": "replaced", "replaced_by": second.as_str()}));
+    assert_eq!(records.iter().filter(|r| r["kind"] == "approval_approved").count(), 2);
+    fx.verify();
+}
+
+/// The person decides while the call is held again: either decision order leaves one question and nothing approved unseen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_in_the_same_moment_counts_for_the_older_question_only() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let panel = Arc::new(panel);
+    for i in 0..40 {
+        let s = spec(&format!("rm -rf b{i}"), "conv-a", Some("ssh-1"));
+        let old = svc.hold(&s, report(1)).unwrap().id;
+        let (p, id) = (panel.clone(), old.clone());
+        let decided = tokio::task::spawn_blocking(move || p.decide(&id, PanelDecision::Approve));
+        let new = svc.hold(&s, report(2)).unwrap().id;
+        let decided = decided.await.unwrap();
+        let end = panel.ended_of(&old).unwrap();
+        match decided {
+            Ok(_) => assert_eq!((end.status.state, end.reason), (State::Withdrawn, "session_changed")),
+            Err(_) => assert_eq!((end.status.state, end.reason), (State::Cancelled, "replaced")),
+        }
+        assert_eq!(svc.status("conv-a", new.as_str()).unwrap().state, State::Pending);
+        assert!(svc.redeem(old.as_str(), &s.exact, "conv-a", Some("ssh-1")).is_err());
+    }
+    fx.verify();
+}

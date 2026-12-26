@@ -629,6 +629,7 @@
         "end_of_login": "The login ended",
         "no_operator_window": "No window was linked to the core",
         "session_changed": "The session changed after the approval",
+        "replaced": "The session changed, so the command was held again with a new question",
         "refusedElsewhere": "Refused in another window",
         "approvedElsewhere": "Approved in another window",
         "other": "It no longer waits for a decision"
@@ -662,6 +663,7 @@
       "git-reset": "discards changes (git)",
       "git-clean": "deletes untracked files (git)",
       "git-push-force": "overwrites a remote branch (git)",
+      "git-push-delete": "deletes a remote branch or tag (git)",
       "git-checkout": "discards changes (git)",
       "migrate": "changes a database schema",
       "unread": "could not be read as a command",

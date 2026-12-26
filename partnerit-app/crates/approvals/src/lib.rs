@@ -44,7 +44,7 @@
 //! |---|---|---|
 //! | `approval_requested` + `approval_hold` | a hold is registered | id, command (redacted), impact; origin, rule, risks, forced |
 //! | `approval_measured` | a background measurement finished | id, impact |
-//! | `approval_approved` / `approval_cancelled` + `approval_decision` | the user decided | id, impact; decided by `user`, via `panel`, `end_all` or `test_script`, or by `application`, via `end_of_login`, `no_operator_window` or `agent_ended` |
+//! | `approval_approved` / `approval_cancelled` + `approval_decision` | the user decided | id, impact; decided by `user`, via `panel`, `end_all` or `test_script`, or by `application`, via `end_of_login`, `no_operator_window`, `agent_ended` or `replaced` (the same call was held again: `replaced_by`) |
 //! | `approval_timed_out` | nobody decided within the limit | id, impact |
 //! | `approval_used` | an approved command was redeemed for running | id, command |
 //! | `approval_redeem_refused` | a call named an approval that is not valid for it | id, reason |
@@ -163,6 +163,9 @@ pub enum DecisionSource {
     /// The agent whose call is held has ended, so nobody can use a decision any more: cancelled at once (`decided_by:
     /// application`) instead of waiting for its time limit.
     AgentEnded,
+    /// The same call was held again, because the session is no longer the one this question was about: its approval would let
+    /// nothing through, so the older question is withdrawn (`decided_by: application`) and only the new one waits (job-quyf).
+    Replaced,
     /// The person chose "end all" on this core: every session ends, so its pending holds are cancelled (`decided_by:
     /// user`, the person's choice).
     EndAll,
@@ -178,6 +181,7 @@ impl DecisionSource {
             DecisionSource::EndOfLogin => "end_of_login",
             DecisionSource::NoOperatorWindow => "no_operator_window",
             DecisionSource::AgentEnded => "agent_ended",
+            DecisionSource::Replaced => "replaced",
             DecisionSource::EndAll => "end_all",
             #[cfg(feature = "test-driver")]
             DecisionSource::TestScript => "test_script",
@@ -274,6 +278,8 @@ struct Meta {
     /// The agent's working directory of a local hold (shown in the panel).
     cwd: Option<PathBuf>,
     incident: Option<String>,
+    /// The hold that took this one's place ([`DecisionSource::Replaced`]).
+    replaced_by: Option<ApprovalId>,
     /// When the hold stopped waiting (or its approval was withdrawn), in milliseconds since the epoch.
     ended_ms: Option<u64>,
 }
@@ -509,7 +515,7 @@ impl Approvals {
         match e.kind {
             GateEventKind::Requested => {
                 self.append(&ctx, Event::ApprovalRequested { approval_id: id.clone(), command: e.command.clone(), impact_summary: e.summary.clone() })?;
-                let m = meta.unwrap_or(Meta { origin: String::new(), forced: false, rule: None, risks: Vec::new(), via: None, cwd: None, incident: None, ended_ms: None });
+                let m = meta.unwrap_or(Meta { origin: String::new(), forced: false, rule: None, risks: Vec::new(), via: None, cwd: None, incident: None, replaced_by: None, ended_ms: None });
                 self.custom(&ctx, "approval_hold", json!({"approval_id": id, "origin": m.origin, "forced": m.forced, "rule": m.rule, "risks": m.risks}))
             }
             GateEventKind::Measured => self.custom(&ctx, "approval_measured", json!({"approval_id": id, "impact_summary": e.summary})),
@@ -521,12 +527,15 @@ impl Approvals {
                 };
                 self.append(&ctx, event)?;
                 let decided_ms = meta.as_ref().and_then(|m| m.ended_ms).filter(|_| late);
-                let via = meta.and_then(|m| m.via);
-                let by = if matches!(via, Some(DecisionSource::EndOfLogin | DecisionSource::NoOperatorWindow | DecisionSource::AgentEnded)) { "application" } else { "user" };
+                let (via, replaced_by) = meta.map_or((None, None), |m| (m.via, m.replaced_by));
+                let by = if matches!(via, Some(DecisionSource::EndOfLogin | DecisionSource::NoOperatorWindow | DecisionSource::AgentEnded | DecisionSource::Replaced)) { "application" } else { "user" };
                 let via = via.map(DecisionSource::as_str).unwrap_or("unknown");
                 let mut data = json!({"approval_id": id, "decision": decision, "decided_by": by, "via": via});
                 if let Some(ms) = decided_ms {
                     data["decided_ms"] = json!(ms);
+                }
+                if let Some(new) = replaced_by {
+                    data["replaced_by"] = json!(new.as_str());
                 }
                 self.custom(&ctx, "approval_decision", data)
             }
@@ -547,7 +556,7 @@ impl Approvals {
     }
 
     fn remember(&self, id: &ApprovalId, spec: &HoldSpec, cwd: Option<PathBuf>) {
-        let m = Meta { origin: spec.origin.clone(), forced: spec.forced, rule: spec.rule.clone(), risks: spec.risks.clone(), via: None, cwd, incident: spec.incident.clone(), ended_ms: None };
+        let m = Meta { origin: spec.origin.clone(), forced: spec.forced, rule: spec.rule.clone(), risks: spec.risks.clone(), via: None, cwd, incident: spec.incident.clone(), replaced_by: None, ended_ms: None };
         self.meta.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), m);
     }
 
@@ -555,6 +564,9 @@ impl Approvals {
     /// approval); its sections show `spec.display`, the redacted text, as everything the panel and the audit log get
     /// does. The hold exists (and the panel is notified) even when the audit record could not be written; the error is
     /// returned so the caller can say so.
+    ///
+    /// An earlier hold of exactly this call is ended: a caller asks [`Approvals::existing`] first and comes here only when that
+    /// one does not cover the session as it is now, so its approval would let nothing through ([`Approvals::replace_by`]).
     ///
     /// Without an attached window nothing is registered: the call is refused with the impact summary
     /// ([`HoldError::NoOperatorWindow`]) and recorded as a refused step.
@@ -564,10 +576,44 @@ impl Approvals {
             return Err(self.refuse_without_window(spec, report.summary_en()));
         }
         // The gate only queues its event; the metadata is stored before the flush writes the record that needs it.
-        let id = self.gate.hold(self.request(spec, report), &spec.exact);
-        self.remember(&id, spec, None);
+        let id = {
+            // A decision of the person on the older hold is before this (that approval is withdrawn) or after it (refused as
+            // already ended).
+            let _one = self.deciding.lock().unwrap_or_else(|p| p.into_inner());
+            let older = self.gate.matching(&spec.exact, &spec.conversation, spec.session.as_deref());
+            let id = self.gate.hold(self.request(spec, report), &spec.exact);
+            self.remember(&id, spec, None);
+            self.replace_by(&id, older);
+            id
+        };
         self.flush_of(&id)?;
         Ok(self.gate.status(&id).expect("just registered"))
+    }
+
+    /// Ends the `older` holds of the same call for the new one, `id`: a pending one is cancelled by the application
+    /// ([`DecisionSource::Replaced`]), and an approval not used yet is withdrawn, as its redemption would be. The caller holds
+    /// `deciding`.
+    fn replace_by(&self, id: &ApprovalId, older: Vec<Status>) {
+        for s in older {
+            match s.state {
+                State::Pending => {
+                    if let Some(m) = self.meta.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&s.id) {
+                        m.via = Some(DecisionSource::Replaced);
+                        m.replaced_by = Some(id.clone());
+                    }
+                    let _ = self.gate.decide(&s.id, Decision::Cancel);
+                }
+                State::Approved if !s.used && !s.expired => {
+                    self.gate.withdraw(&s.id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The hold that took the place of `id`, when that is how it ended.
+    fn replacement(&self, id: &ApprovalId) -> Option<ApprovalId> {
+        self.meta_of(id)?.replaced_by
     }
 
     /// The hold of a shell command of the agent itself (the local pre-tool hook): registered at once, measured in the
@@ -674,7 +720,13 @@ impl Approvals {
         let _ = self.custom(&ctx, "approval_redeem_refused", json!({"approval_id": shown_id(id), "reason": redeem_reason(err)}));
         // The agent is told "given in a different conversation", as the gate's text says; the approval's command and
         // state are not revealed.
-        agent_text::not_valid(&ApprovalId::from(shown_id(id).as_str()), err)
+        let shown = ApprovalId::from(shown_id(id).as_str());
+        // The gate's text would name the user's Cancel. (A cancelled one is the caller's own only when the conversation is.)
+        let own = || self.gate.status(&shown).is_some_and(|s| s.conversation == conversation);
+        if let (RedeemError::NotApproved(State::Cancelled), Some(new), true) = (err, self.replacement(&shown), own()) {
+            return agent_text::replaced(&shown, &new);
+        }
+        agent_text::not_valid(&shown, err)
     }
 
     /// [`Approvals::redeem`] with one more condition checked first: `still_same` says whether what the approval was
@@ -738,9 +790,12 @@ impl Approvals {
         agent_text::for_status(status)
     }
 
-    /// [`Approvals::agent_text`] that also knows who cancelled: a hold cancelled because the window detached says so
-    /// (the gate's own text would name the user's Cancel).
+    /// [`Approvals::agent_text`] that also knows who cancelled: a hold cancelled because the window detached, or because the
+    /// same call was held again, says so (the gate's own text would name the user's Cancel).
     pub fn text_for(&self, status: &Status) -> String {
+        if let (State::Cancelled, Some(new)) = (status.state, self.replacement(&status.id)) {
+            return agent_text::replaced(&status.id, &new);
+        }
         if status.state == State::Cancelled && self.meta_of(&status.id).and_then(|m| m.via) == Some(DecisionSource::NoOperatorWindow) {
             return operator::refusal_text(&format!(
                 "The window detached while the command waited for the user's approval, so the hold was cancelled and the command did NOT run. Its effect would have been: {}.",

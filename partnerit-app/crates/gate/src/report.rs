@@ -103,6 +103,11 @@ pub enum Outcome {
     ForcePushUnknownRef { reference: String },
     /// Commits on the remote branch the push would drop.
     ForcePush { reference: String, dropped: u64 },
+    /// A push that deletes refs on the remote, without telling which ones.
+    PushDeleteUnknown { remote: String },
+    /// Refs a push deletes on the remote (`name`: the only one). `lost`: how many commits are on no other known remote branch,
+    /// `None` when that is not known of every ref.
+    PushDelete { remote: String, name: Option<String>, refs: u64, lost: Option<u64> },
     // ---- migrations ----
     MigrationsUnknownTool,
     /// The status command of the tool runs code of the project, so it is only named.
@@ -188,6 +193,18 @@ impl Outcome {
             Outcome::ForcePushUnknownRef { reference } => format!("force-push to {reference}"),
             Outcome::ForcePush { reference, dropped: 0 } => format!("force-push to {reference}: drops no commits"),
             Outcome::ForcePush { reference, dropped } => format!("force-push to {reference}: drops {}", count(*dropped, "commit", "commits")),
+            Outcome::PushDeleteUnknown { remote } => format!("delete branches or tags on {remote}: which ones is not known"),
+            Outcome::PushDelete { remote, refs: 0, .. } => format!("delete no known branch on {remote}"),
+            Outcome::PushDelete { remote, name, refs, lost } => {
+                let what = name.clone().unwrap_or_else(|| count(*refs, "branch or tag", "branches or tags"));
+                let lost = match lost {
+                    None => "it is not known which commits go with it".into(),
+                    Some(0) => "every commit is on another known remote branch".into(),
+                    Some(1) => "1 commit is on no other known remote branch".into(),
+                    Some(n) => format!("{n} commits are on no other known remote branch"),
+                };
+                format!("delete {what} on {remote}: {lost}")
+            }
             Outcome::MigrationsUnknownTool => "run migrations".into(),
             Outcome::MigrationsNotListed { label } => format!("run {label}: pending migrations not listed"),
             Outcome::PsRisk { label } => label.clone(),
@@ -347,6 +364,12 @@ pub enum Note {
     FromGitStatus,
     NoLocalCopy { reference: String },
     PushBasis { reference: String, source: String },
+    /// What a deletion on the remote is counted from.
+    DeleteBasis { remote: String },
+    /// Why it is not known which refs a push deletes.
+    DeleteRefsUnknown,
+    /// `--mirror` deletes more than branches.
+    MirrorDeletes,
     UnknownMigrationTool,
     /// The command that lists the pending migrations.
     StatusCommand { command: String },
@@ -406,6 +429,9 @@ impl Note {
                 format!("There is no local copy of {reference}, so it is unknown which commits the push would drop. Run git fetch first.")
             }
             Note::PushBasis { reference, source } => format!("Commits on {reference} that {source} does not have, as of the last fetch."),
+            Note::DeleteBasis { remote } => format!("From the branches of {remote} as of the last fetch; the remote was not asked. A deleted branch or tag is gone for everyone who uses the remote."),
+            Note::DeleteRefsUnknown => "The command line does not tell which branches or tags of the remote go, or there is no local copy of them. The remote was not asked.".into(),
+            Note::MirrorDeletes => "Every ref of the remote that is not here goes, tags too; only the branches are known here.".into(),
             Note::UnknownMigrationTool => "Cannot list pending migrations for this tool.".into(),
             Note::StatusCommand { command } => {
                 format!("Not measured: the command that lists the pending migrations ({command}) loads code of the project, so nothing runs before you decide.")

@@ -75,6 +75,8 @@ fn risky_commands_are_held_once() {
         ("rm -r a, b", "ps-remove|rm -Recurse/-Force"),
         ("rm -Recurse 'C:\\Temp\\fake dir'", "ps-remove|rm -Recurse/-Force"),
         ("git reset --hard", "git-reset|git reset --hard"),
+        ("git push origin --delete old", "git-push-delete|git push --delete"),
+        ("git push origin :old", "git-push-delete|git push --delete"),
     ] {
         let got = windows(line);
         if got != [want] {

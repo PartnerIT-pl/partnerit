@@ -51,6 +51,9 @@ pub const GUARD_FAILED: &str = "Approval gate: the guard failed, so the command 
 /// A redemption that does not match its approval.
 pub const APPROVAL_NOT_VALID: &str = "Approval {id} is not valid for this call: {why}. The command was NOT run. Do not retry unless the user asks for it.";
 
+/// The hold ended because the same call was held again. `{id}`, `{new}`.
+pub const REPLACED: &str = "The question about approval {id} was withdrawn, and the command did NOT run: the session had changed, so the same call was measured and held again as approval {new}. Call approval_wait with {new} to learn the decision. Do not run the command another way.";
+
 /// Refusals outright (the drivers' guard messages). `{rule}` is the rule identifier: the rule's
 /// expression is not shown, as in the audit log. The drivers' text for a secret on the command line is gone: such a command
 /// is not refused (`partnerit_classify::guard`), its answer carries `partnerit_secrets::secret_note`.
@@ -116,6 +119,10 @@ pub fn cloud_advice(report: &Report) -> String {
 /// [`held`] for a registered hold, with [`cloud_advice`].
 pub fn held_status(status: &Status) -> String {
     format!("{}{}", held(&status.id, &status.summary), cloud_advice(&status.report))
+}
+
+pub fn replaced(id: &ApprovalId, new: &ApprovalId) -> String {
+    REPLACED.replace("{id}", id.as_str()).replace("{new}", new.as_str())
 }
 
 /// [`DENIED`] with a reason.
