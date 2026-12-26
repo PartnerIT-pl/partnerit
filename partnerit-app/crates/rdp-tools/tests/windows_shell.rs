@@ -20,6 +20,7 @@
 //!   to `out/<name>.png`, with `out/<name>.txt` as for a script;
 //! - `in/<name>.click`: `<x> <y> [label]` in desktop pixels, a left click through `tmux_rdp_click`;
 //! - `in/<name>.key`: key names separated by spaces (`Enter`, `Escape`, `Alt+y`, …) through `tmux_rdp_key`;
+//! - `in/<name>.worker`: starts the worker again, when it did not start with the connection (its reason is on the standard output);
 //! - `stop`: ends the loop, stops the worker and disconnects.
 //!
 //! Screenshots and input exist so a person-approved prompt on the VM (one UAC consent prompt, job-hfs.10) can be
@@ -65,7 +66,7 @@ impl RdpResponder for Answers {
 
 /// The next script of `in/`, by name.
 fn next_job(dir: &Path) -> Option<std::path::PathBuf> {
-    let mut v: Vec<_> = std::fs::read_dir(dir.join("in")).ok()?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| ["ps1", "shot", "click", "key"].iter().any(|k| e == *k))).collect();
+    let mut v: Vec<_> = std::fs::read_dir(dir.join("in")).ok()?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| ["ps1", "shot", "click", "key", "worker"].iter().any(|k| e == *k))).collect();
     v.sort();
     v.into_iter().next()
 }
@@ -103,7 +104,9 @@ fn windows_shell() {
         let mgr = RdpManager::new(audit, Arc::new(Answers { password }), settings);
         let v = mgr.connect(&who, &host, Some(port), &user, None, Some(SESSION)).await.unwrap_or_else(|f| panic!("connect: {f:?}"));
         println!("connected: {v}");
-        assert_eq!(v["worker"], true, "the worker must start: {v}");
+        if v["worker"] != true {
+            println!("the worker did not start; see the desktop with a .shot, repair it with .key and .click, then a .worker job");
+        }
         let drive = mgr.session(SESSION).expect("session").drive_dir().to_path_buf();
         std::fs::write(work.join("drive"), drive.to_string_lossy().as_bytes()).unwrap();
         loop {
@@ -141,6 +144,7 @@ fn windows_shell() {
                         let label = (words.len() > 2).then(|| words[2..].join(" "));
                         mgr.click(&who, Some(SESSION), x, y, "left", label.as_deref(), None).await
                     }
+                    "worker" => mgr.worker(&who, Some(SESSION), "start").await,
                     _ => mgr.key(&who, Some(SESSION), &words, None).await,
                 };
                 match r {

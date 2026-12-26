@@ -21,7 +21,8 @@
 //! - stop and the end of the session.
 //!
 //! `windows_powershell_of_the_person` is about the person at the PowerShell (job-0mrf): its state, a command, a password, the hand-back, a start
-//! past a hanging command, a closed window.
+//! past a hanging command, a closed window. `windows_powershell_is_not_entered_without_a_desktop` is about a start whose line cannot be entered
+//! (job-72dx): the session is locked, or nothing answers Win+R.
 #![cfg(target_os = "linux")]
 
 use partnerit_audit::{SystemClock, Writer, WriterConfig};
@@ -53,6 +54,10 @@ const REDIRECT: &str = r"'tiny' > \\tsclient\ai\overwrite-redirect.txt";
 /// Writes a line with a made-up password as `Out-File` does by default (UTF-16 LE). The command holds it in two pieces: a
 /// command with a whole credential is refused.
 const OUT_FILE: &str = r"$a = 'Vt4Lq9'; $b = 'Zr2Wm7Xc'; ('region=north', ('pass' + 'word=' + $a + $b), 'port=8443') | Out-File \\tsclient\ai\settings-utf16.txt";
+/// Locks the session.
+const LOCK: &str = "Start-Process rundll32.exe 'user32.dll,LockWorkStation'; Start-Sleep 3; 'locked: ' + [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)";
+/// Ends the shell, so that nothing answers Win+R; it is started again after two and a half minutes.
+const NO_SHELL: &str = "$i = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', '-NoProfile -Command \"Start-Sleep 150; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }\"'; $i.UseShellExecute = $false; $i.CreateNoWindow = $true; [void][Diagnostics.Process]::Start($i); taskkill /f /im explorer.exe; Start-Sleep 3; 'explorer runs: ' + [bool](Get-Process explorer -ErrorAction SilentlyContinue)";
 const LONG_OLD: &str = "old content that is much longer than what the session writes over it, so a missing truncation shows as a tail\r\n";
 
 fn env(name: &str) -> Option<String> {
@@ -61,7 +66,7 @@ fn env(name: &str) -> Option<String> {
 
 #[test]
 fn commands_pass_the_guard() {
-    for c in [PS_VERSION, MISSING_ITEM, NATIVE_EXIT, NON_ASCII, SET_STATE, READ_STATE, SET_CONTENT, REDIRECT, OUT_FILE] {
+    for c in [PS_VERSION, MISSING_ITEM, NATIVE_EXIT, NON_ASCII, SET_STATE, READ_STATE, SET_CONTENT, REDIRECT, OUT_FILE, LOCK, NO_SHELL] {
         assert!(partnerit_rdp_tools::guard::decide_powershell(c).is_none(), "the guard stops {c:?}");
     }
 }
@@ -352,6 +357,66 @@ async fn person(mgr: &Arc<RdpManager>, who: &ConversationId, host: &str, port: u
     assert!(!std::fs::read_to_string(audit).unwrap().contains(FAKE), "the password is in the audit log");
 }
 
+/// job-72dx: a start that types nothing says so (`worker_not_entered`, `not_entered`), and works again when the desktop is back.
+async fn not_entered(mgr: &Arc<RdpManager>, who: &ConversationId, host: &str, port: u16, user: &str) {
+    const BY: &str = "user-test-windows";
+    let say = |f: partnerit_rdp_tools::Fail| format!("{}: {}", f.kind, f.message);
+    let status = || mgr.powershell_view(SESSION, None, None).unwrap().0;
+    let connect = || async {
+        let t = Instant::now();
+        let v = mgr.connect(who, host, Some(i64::from(port)), user, None, Some(SESSION)).await.map_err(say).unwrap();
+        assert_eq!(v["worker"], true, "{v}");
+        println!("ok   connected, PowerShell runs after {} ms", t.elapsed().as_millis());
+    };
+    // Stops the worker, so that a start is needed, and starts it as the agent and as the person do.
+    let refused = |what: &'static str| async move {
+        for person in [false, true] {
+            let t = Instant::now();
+            let f = if person {
+                assert!(mgr.pause_by_user(SESSION, BY).await);
+                let r = mgr.user_powershell_start(SESSION, BY).await;
+                assert!(mgr.resume_by_user(SESSION));
+                r.expect_err(what)
+            } else {
+                mgr.worker(who, Some(SESSION), "start").await.expect_err(what)
+            };
+            println!("ok   {what}, person={person}: {} after {} ms: {}", f.kind, t.elapsed().as_millis(), f.message);
+            assert_eq!(f.kind, "worker_not_entered", "{}", f.message);
+            let s = status();
+            assert_eq!((s.state, s.reason), (State::NotStarted, Some("not_entered")));
+        }
+    };
+
+    step("the session is locked");
+    connect().await;
+    // The lock comes while the job still answers; the worker of a locked session goes on.
+    exec(mgr, who, LOCK).await;
+    mgr.worker(who, Some(SESSION), "stop").await.map_err(say).unwrap();
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    refused("a locked session").await;
+    mgr.disconnect(who, Some(SESSION)).await.map_err(say).unwrap();
+
+    step("a sign-in unlocks it, and PowerShell starts");
+    connect().await;
+
+    step("nothing answers Win+R");
+    exec(mgr, who, NO_SHELL).await;
+    mgr.worker(who, Some(SESSION), "stop").await.map_err(say).unwrap();
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    refused("no shell").await;
+
+    step("the shell is back, and the same session starts PowerShell");
+    let t = Instant::now();
+    while let Err(f) = mgr.worker(who, Some(SESSION), "start").await {
+        println!("     {}: {}", f.kind, f.message);
+        assert!(t.elapsed() < Duration::from_secs(240), "{}", f.message);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    assert_eq!(exec(mgr, who, PS_VERSION).await.0, 0);
+    assert_eq!((status().state, status().reason), (State::Idle, None));
+    mgr.end_all("test finished").await;
+}
+
 /// A manager as the tools use it, and what it asked.
 fn with_manager<F: std::future::Future<Output = ()>>(f: impl FnOnce(Arc<RdpManager>, ConversationId, String, u16, String, std::path::PathBuf, String) -> F) {
     let Some(host) = env("PARTNERIT_RDP_WIN_HOST") else {
@@ -391,4 +456,10 @@ fn windows_tools() {
 #[ignore = "needs the Windows test VM: PARTNERIT_RDP_WIN_HOST (see the module documentation)"]
 fn windows_powershell_of_the_person() {
     with_manager(|mgr, who, host, port, user, audit, _| async move { person(&mgr, &who, &host, port, &user, &audit).await });
+}
+
+#[test]
+#[ignore = "needs the Windows test VM: PARTNERIT_RDP_WIN_HOST (see the module documentation)"]
+fn windows_powershell_is_not_entered_without_a_desktop() {
+    with_manager(|mgr, who, host, port, user, _, _| async move { not_entered(&mgr, &who, &host, port, &user).await });
 }
