@@ -356,6 +356,8 @@ export async function initIssues(): Promise<void> {
       if (open && (!issues.loaded || issues.problem || (revision !== null && revision !== issues.revision))) void reloadIssues()
       else if (open) void readRegistryLists()
     },
+    // The view can be opened before this runs, near the end of the window's start: it would wait for its list for good.
+    { immediate: true },
   )
   // "All" needs the closed issues too.
   watch(

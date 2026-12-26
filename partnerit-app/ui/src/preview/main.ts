@@ -266,6 +266,7 @@
 //   linkupdate=core|window|none  with link=version_mismatch: the side the core named as too old (default core); none:
 //                         the failure names no side
 //   corever=<version>     the linked core in use reports this version of PartnerIT in its welcome (the core button's tooltip)
+//   slowstart=1           the window's start waits for the event `preview-start-on`: a view can be opened before it ends (job-wofv)
 //   corecaps=old          the linked core in use lists its capabilities without `issues_list` (job-q38c): too old for issues
 //   setup=ssh-link-compatible  as setup=ssh-link, and the quiet check found partnerit-core 0.2.8 there, another version
 //                         than the window's that can link with it, so it is used as is
@@ -716,7 +717,7 @@ function runUacInstall(plan: string, uac: string, at: number, step: (id: number,
     await step(at, 'running')
     await tell('waiting')
     if (uac === 'declined') return end('declined', 'windows_uac_declined', 'the UAC prompt was answered No or closed: nothing was installed')
-    if (uac === 'timeout') return end('timed_out', 'windows_uac_timeout', 'nobody answered the UAC prompt in time; nothing was installed, and a Yes after this time installs nothing')
+    if (uac === 'timeout') return end('timed_out', 'windows_uac_timeout', 'the elevated installation did not start in time (no answer to a UAC prompt, or Windows did not raise the rights); nothing was installed, and a Yes after this time installs nothing')
     if (uac === 'unavailable') return end('failed', 'windows_uac_unavailable', 'Windows did not start the elevated installation: The operation was canceled by the user policy.')
     if (uac === 'accepted') return tell('accepted')
     installUacAnswered = async () => {
@@ -861,6 +862,7 @@ mockIPC(
     if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer' && cmd !== 'rdp_powershell_password')
       // A pairing code is a credential: the call is noted without its arguments.
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd.startsWith('core_install_view_') || cmd === 'core_register_wss' ? {} : args })
+    if (cmd === 'display_places' && q.get('slowstart') === '1') await new Promise((r) => window.addEventListener('preview-start-on', r, { once: true }))
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return workspacesMock.mark(cmd, kbAnswer.value)

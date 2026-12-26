@@ -6799,6 +6799,14 @@ async function keyChecks(mode, extra) {
     ok(await shown('toast-handover'), 'but the tab of a view, shown after it, keeps the notification', 'no notification')
   })
   await group(mode, 'the issues', async (ok) => {
+    // Opened before the window's start reached the issues: the list must still come (job-wofv).
+    await open(`tab=1&ws=tree&slowstart=1${extra}`)
+    await key('I', CTRL | SHIFT)
+    await sleep(200)
+    ok((await shown('issues-view')) && !(await evaluate(`Boolean(document.querySelector('[data-testid=issues-count]'))`)), 'the view opens while the window still starts, without its list', 'not open, or the list was there')
+    await evaluate(`window.dispatchEvent(new Event('preview-start-on'))`)
+    await sleep(1500)
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid=issues-count]'))`), 'and the list comes once the window has started', 'still reading')
     await open(`tab=1&ws=tree${extra}`)
     await key('I', CTRL | SHIFT)
     await waitFor(`document.querySelector('[data-testid=issues-count]')`)
