@@ -1172,6 +1172,37 @@ async fn the_listed_title_follows_the_page() {
     h.finish().await;
 }
 
+/// A page that closes its own window at a click or a key press: the browser does not answer the release of the button or the
+/// key any more, and the action ends at once, as one that was done.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_that_closes_the_page_ends_at_once() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    let port = serve_page("<!doctype html><title>Popup</title><button onclick=\"window.open('/popup')\">Open</button><button onclick='window.close()'>Done</button><button onkeydown='window.close()'>Press</button><button onmousedown='window.close()'>Hold</button>");
+    h.ws.navigate(&h.tab, &format!("http://127.0.0.1:{port}/"), WAIT).await.unwrap();
+    let find = |s: &str, name: &str| s.lines().find(|l| l.contains(&format!("button \"{name}\""))).unwrap_or_else(|| panic!("no {name} in\n{s}")).rsplit_once("[ref=").unwrap().1.split(']').next().unwrap().to_owned();
+    for name in ["Done", "Press", "Hold"] {
+        let m = h.mark();
+        h.ws.click(&find(&h.snap().await, "Open")).await.unwrap();
+        let popup = h.wait_event(m, "the popup", |e| if let SessionEvent::TabOpened { tab, .. } = e { Some(tab.clone()) } else { None }).await;
+        assert!(h.ws.wait_for_load(&popup, WAIT).await.unwrap());
+        let snap = h.ws.snapshot(&popup).await.unwrap().text;
+        let button = find(&snap, name);
+        let at = Instant::now();
+        let r = if name == "Press" {
+            h.ws.focus(&button).await.unwrap();
+            h.ws.key(&popup, &KeyPress::parse("Space").unwrap()).await
+        } else {
+            h.ws.click(&button).await
+        };
+        assert!(r.is_ok() || name == "Hold" && matches!(r, Err(WebError::TargetGone(_) | WebError::NoSuchTab(_))), "{name}: {r:?}");
+        assert!(at.elapsed() < Duration::from_secs(5), "{name}: {:?}", at.elapsed());
+        h.wait_event(m, "the popup closed", |e| matches!(e, SessionEvent::TabClosed { tab, .. } if *tab == popup).then_some(())).await;
+        assert!(h.snap().await.contains("Open"), "the other tab is read as before");
+    }
+    h.finish().await;
+}
+
 /// job-4wo: a redirect to a refused origin left the browser's own "blocked" page (in the system's language) as the tab's
 /// document, and the agent read it. The tab keeps the page it had, and the navigation fails naming the refused address.
 #[tokio::test(flavor = "multi_thread")]

@@ -18,7 +18,7 @@ use crate::error::{Result, WebError};
 use crate::framing::{encode, Framer};
 use crate::window_channel::{ChannelWriter, Inbound, WindowChannel, WindowRecords};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,12 +70,21 @@ pub struct Event {
 
 type Reply = std::result::Result<Value, (String, i64)>;
 
+/// The person's input the browser has not answered: the id, and the target session it was sent to.
+pub(crate) type Unanswered = HashMap<u64, Option<String>>;
+
+/// A call that waits for its answer.
+struct Waiting {
+    session: Option<String>,
+    tx: oneshot::Sender<Reply>,
+}
+
 /// One protocol connection to one browser.
 pub struct Connection {
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     next: AtomicU64,
-    pending: Mutex<HashMap<u64, (String, oneshot::Sender<Reply>)>>,
-    input: watch::Sender<HashSet<u64>>,
+    pending: Mutex<HashMap<u64, Waiting>>,
+    input: watch::Sender<Unanswered>,
     ended: watch::Sender<bool>,
     default_timeout: Duration,
 }
@@ -103,7 +112,7 @@ impl Connection {
             writer: Mutex::new(Some(writer)),
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
-            input: watch::channel(HashSet::new()).0,
+            input: watch::channel(Unanswered::new()).0,
             ended,
             default_timeout,
         });
@@ -160,7 +169,7 @@ impl Connection {
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        lock(&self.pending).insert(id, (method.to_owned(), tx));
+        lock(&self.pending).insert(id, Waiting { session: session.map(str::to_owned), tx });
         if let Err(e) = self.write(id, method, params, session) {
             lock(&self.pending).remove(&id);
             return Err(e);
@@ -191,7 +200,7 @@ impl Connection {
     pub(crate) fn post_input(&self, method: &str, params: Value, session: Option<&str>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.input.send_modify(|i| {
-            i.insert(id);
+            i.insert(id, session.map(str::to_owned));
         });
         if self.write(id, method, params, session).is_err() {
             self.answered_input(id);
@@ -200,27 +209,42 @@ impl Connection {
     }
 
     /// The person's input the browser has not answered yet.
-    pub(crate) fn unanswered_input(&self) -> watch::Receiver<HashSet<u64>> {
+    pub(crate) fn unanswered_input(&self) -> watch::Receiver<Unanswered> {
         self.input.subscribe()
     }
 
     fn answered_input(&self, id: u64) {
-        self.input.send_if_modified(|i| i.remove(&id));
+        self.input.send_if_modified(|i| i.remove(&id).is_some());
     }
 
     fn deliver(&self, id: u64, reply: Reply) {
         self.answered_input(id);
-        if let Some((_, tx)) = lock(&self.pending).remove(&id) {
-            let _ = tx.send(reply);
+        if let Some(w) = lock(&self.pending).remove(&id) {
+            let _ = w.tx.send(reply);
         }
     }
 
     /// The window's stream ended: every waiting call fails with [`WebError::WindowDetached`] (its answer, if the
     /// window still sends one later, is dropped).
     fn detached(&self) {
-        self.input.send_modify(HashSet::clear);
-        for (_, (_, tx)) in lock(&self.pending).drain() {
-            let _ = tx.send(Err((String::new(), DETACHED_CODE)));
+        self.input.send_modify(Unanswered::clear);
+        for (_, w) in lock(&self.pending).drain() {
+            let _ = w.tx.send(Err((String::new(), DETACHED_CODE)));
+        }
+    }
+
+    /// The browser detached the target session `session` (a tab that closed, a frame whose document went to another
+    /// process): it answers none of the calls still open there, so they end now, as a later call to the session does. The
+    /// person's input to it is not waited for either: a tab closed by a click would hold up the reading of every other tab.
+    fn session_gone(&self, session: &str) {
+        self.input.send_if_modified(|i| {
+            let n = i.len();
+            i.retain(|_, s| s.as_deref() != Some(session));
+            i.len() < n
+        });
+        let gone: Vec<Waiting> = lock(&self.pending).extract_if(|_, w| w.session.as_deref() == Some(session)).map(|(_, w)| w).collect();
+        for w in gone {
+            let _ = w.tx.send(Err((SESSION_NOT_FOUND.into(), 0)));
         }
     }
 
@@ -228,17 +252,20 @@ impl Connection {
         self.ended.send_replace(true);
         // Dropping the senders wakes every waiting call with `BrowserEnded`.
         lock(&self.pending).clear();
-        self.input.send_modify(HashSet::clear);
+        self.input.send_modify(Unanswered::clear);
         lock(&self.writer).take();
     }
 }
 
 fn protocol_error(method: &str, message: &str, session: Option<&str>) -> WebError {
-    if message.contains("Session with given id not found") || message.contains("No target with given id") {
+    if message.contains(SESSION_NOT_FOUND) || message.contains("No target with given id") {
         return WebError::TargetGone(session.unwrap_or_default().to_owned());
     }
     WebError::Protocol(method.to_owned(), message.to_owned())
 }
+
+/// What the browser answers a call to a target session that no longer exists.
+const SESSION_NOT_FOUND: &str = "Session with given id not found";
 
 /// A code no protocol error has: a waiting call failed because the window's stream ended.
 const DETACHED_CODE: i64 = i64::MIN;
@@ -304,6 +331,12 @@ fn read_loop(mut source: Source, conn: std::sync::Weak<Connection>, events: mpsc
                 c.deliver(id, reply);
                 continue;
             }
+            if v["method"] == "Target.detachedFromTarget" {
+                // Here and not in the consumer of the events: a call the consumer's tasks wait for must not wait for the queue.
+                if let Some(s) = v["params"]["sessionId"].as_str() {
+                    c.session_gone(s);
+                }
+            }
             drop(c);
             let Some(method) = v.get("method").and_then(Value::as_str).map(str::to_owned) else { continue };
             let ev = Event {
@@ -347,6 +380,10 @@ mod tests {
                     if method == "Hang.forever" {
                         continue;
                     }
+                    if method == "Detach.session" {
+                        let ev = json!({"method": "Target.detachedFromTarget", "params": v["params"]});
+                        out.write_all(&encode(&ev)).unwrap();
+                    }
                     let mut ev = json!({"method": "Test.event", "params": {"n": id}});
                     if let Some(s) = v.get("sessionId") {
                         ev["sessionId"] = s.clone();
@@ -389,6 +426,35 @@ mod tests {
         c.close_pipe();
         tokio::time::timeout(Duration::from_secs(2), c.wait_ended()).await.unwrap();
         assert!(matches!(c.call("Page.enable", json!({}), None).await, Err(WebError::BrowserEnded)));
+    }
+
+    /// The browser never answers a call that was open when its session was detached; the caller hears it at once, and
+    /// the calls of other sessions go on waiting.
+    #[tokio::test]
+    async fn open_calls_of_a_detached_session_end_at_once() {
+        let (cmd_r, cmd_w) = pipe();
+        let (ev_r, ev_w) = pipe();
+        fake_browser(cmd_r, ev_w, false);
+        let (c, mut events) = Connection::new(cmd_w, ev_r, Duration::from_secs(5));
+        let hang = |s: Option<&'static str>, limit| {
+            let c = c.clone();
+            tokio::spawn(async move { c.call_timeout("Hang.forever", json!({}), s, limit).await })
+        };
+        let (gone, other, browser) = (hang(Some("S1"), Duration::from_secs(60)), hang(Some("S2"), Duration::from_secs(1)), hang(None, Duration::from_secs(1)));
+        c.post_input("Hang.forever", json!({}), Some("S1"));
+        let kept = c.post_input("Hang.forever", json!({}), Some("S2"));
+        while lock(&c.pending).len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        c.call("Detach.session", json!({"sessionId": "S1"}), None).await.unwrap();
+        let r = tokio::time::timeout(Duration::from_secs(5), gone).await.expect("the call ends at once").unwrap();
+        assert!(matches!(r, Err(WebError::TargetGone(s)) if s == "S1"));
+        assert_eq!(c.unanswered_input().borrow().keys().copied().collect::<Vec<_>>(), [kept], "input to the session is not waited for");
+        assert_eq!(events.recv().await.unwrap().method, "Target.detachedFromTarget", "the consumer hears it too");
+        for r in [other, browser] {
+            assert!(matches!(r.await.unwrap(), Err(WebError::ProtocolTimeout(_))));
+        }
+        assert!(lock(&c.pending).is_empty());
     }
 
     #[tokio::test]

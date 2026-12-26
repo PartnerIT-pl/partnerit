@@ -88,8 +88,8 @@ impl Control {
     }
 
     /// The tab has a new document. An input the browser has not answered yet may be on its way into it.
-    pub(crate) fn document_opened(&mut self, unanswered: &HashSet<u64>) {
-        let answered = self.last.is_none_or(|id| !unanswered.contains(&id));
+    pub(crate) fn document_opened(&mut self, unanswered: &crate::cdp::Unanswered) {
+        let answered = self.last.is_none_or(|id| !unanswered.contains_key(&id));
         // Of the input that made the page leave nothing is known, but it typed nothing.
         let known = self.kept + u64::from(self.leaving) >= self.inputs;
         let missed = std::mem::take(&mut self.missed);
@@ -1025,7 +1025,7 @@ mod tests {
     /// The person's input decides whether what a new page holds can be theirs.
     #[test]
     fn a_page_is_the_pages_own_until_the_person_does_something() {
-        let (none, waiting) = (HashSet::new(), HashSet::from([7, 9]));
+        let (none, waiting) = (crate::cdp::Unanswered::new(), crate::cdp::Unanswered::from([(7, None), (9, None)]));
         let mut c = Control::default();
         c.document_opened(&waiting);
         assert!(c.untouched(), "only the pointer moved");

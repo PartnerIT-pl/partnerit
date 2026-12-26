@@ -467,9 +467,16 @@ impl WebSession {
         }
         let element = now.element;
         for t in ["mousePressed", "mouseReleased"] {
-            let (_, dialog) = self
+            let r = self
                 .call_or_dialog(&rt.tab, "Input.dispatchMouseEvent", json!({"type": t, "x": cx, "y": cy, "button": "left", "buttons": if t == "mousePressed" {1} else {0}, "clickCount": 1}), &ts, INPUT_TIMEOUT)
-                .await?;
+                .await;
+            let dialog = match r {
+                Ok((_, dialog)) => dialog,
+                // The button was pressed, and the tab closed: a page that closes itself at the click. The browser does not answer
+                // the release then.
+                Err(WebError::TargetGone(_)) if t == "mouseReleased" => None,
+                Err(e) => return Err(e),
+            };
             if dialog.is_some() {
                 if t == "mousePressed" {
                     // The release still has to reach the page once the dialog is answered.
@@ -716,8 +723,13 @@ impl WebSession {
     pub async fn key(&self, tab: &str, key: &KeyPress) -> Result<ActionOutcome> {
         self.refuse_if_dialog(tab)?;
         let s = self.tab_session(tab)?;
-        for k in key_events(key) {
-            let (_, dialog) = self.call_or_dialog(tab, "Input.dispatchKeyEvent", k, &s, INPUT_TIMEOUT).await?;
+        for (up, k) in key_events(key).into_iter().enumerate() {
+            let dialog = match self.call_or_dialog(tab, "Input.dispatchKeyEvent", k, &s, INPUT_TIMEOUT).await {
+                Ok((_, dialog)) => dialog,
+                // The page closed itself at the key, as in [`WebSession::click`].
+                Err(WebError::TargetGone(_)) if up == 1 => None,
+                Err(e) => return Err(e),
+            };
             if dialog.is_some() {
                 return Ok(ActionOutcome { element: None, dialog });
             }

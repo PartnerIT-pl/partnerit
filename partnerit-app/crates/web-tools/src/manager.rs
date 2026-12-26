@@ -1159,7 +1159,7 @@ impl WebManager {
             WebError::UserInControl => return Self::users_control(s),
             WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user, because credentials must not pass through the agent. Nothing was typed. Ask the user to fill it in (tmux_web_ask_user), then take a snapshot.", k.as_str())),
             WebError::WindowDetached => Self::detached(),
-            WebError::BrowserEnded | WebError::TargetGone(_) => Fail::new(code::NOT_AVAILABLE, e.code(), format!("{e}. {}", Self::setup_instructions())),
+            WebError::BrowserEnded => Fail::new(code::NOT_AVAILABLE, e.code(), format!("{e}. {}", Self::setup_instructions())),
             WebError::ProtocolTimeout(_) => Fail::new(code::TIMEOUT, e.code(), format!("{e}; the page may be busy. Take a snapshot to see its state.")),
             _ => Fail::new(code::BUSY, e.code(), format!("{e}. It is not known how far the action went; take a snapshot to see the page before you repeat it.")),
         };
