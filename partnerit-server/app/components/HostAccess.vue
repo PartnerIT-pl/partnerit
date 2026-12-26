@@ -4,8 +4,8 @@
 // `access.<protocol>[<id>].<field>` give it. The winning value of each field is shown in the row; the sources (the person's
 // own entry, the host's configuration, a successful connection, an agent) with their dates and bases open in place, with
 // the value that won marked. The marks: values that differ between sources, an entry a collector no longer finds in the
-// host's configuration, an entry that rests only on an agent's word or an unconfirmed collector, and one the person retired.
-import type { HostAccess } from '~/utils/api-types'
+// host's configuration, an entry that rests only on an agent's word or an unconfirmed collector (or only its route does), and one the person retired.
+import type { AccessEntry, HostAccess } from '~/utils/api-types'
 
 defineProps<{ hosts: HostAccess[] }>()
 const { t, te, n } = useI18n()
@@ -14,6 +14,9 @@ const protocol = (name: string) => (te(`knowledge.channel.${name}`) ? t(`knowled
 /** The icon of a source kind, next to its words: a person, the host's own configuration, a connection, an agent's suggestion. */
 const KIND_ICON = { person: 'user', configuration: 'device', connection: 'link', agent: 'question' } as const
 const kindIcon = (kind: string) => KIND_ICON[kind as keyof typeof KIND_ICON] ?? 'info'
+/** Who gave the address; an agent's word that a device passed on for somebody else is not called an agent's. */
+const winnerWords = (entry: AccessEntry) =>
+  entry.winner === 'agent' && authorOf(entry.sources.find((source) => source.kind === 'agent')?.author ?? '').kind === 'relayed' ? t('knowledge.recordedBy.relayed') : t(`knowledge.access.kind.${entry.winner}`)
 </script>
 
 <template>
@@ -60,10 +63,10 @@ const kindIcon = (kind: string) => KIND_ICON[kind as keyof typeof KIND_ICON] ?? 
             </td>
             <td :data-label="t('knowledge.access.state')">
               <span class="cell-lines">
-                <span v-if="entry.winner" class="state-text"><AppIcon :name="kindIcon(entry.winner)" /><span>{{ t(`knowledge.access.kind.${entry.winner}`) }}</span></span>
+                <span v-if="entry.winner" class="state-text"><AppIcon :name="kindIcon(entry.winner)" /><span>{{ winnerWords(entry) }}</span></span>
                 <span v-if="entry.conflict" class="badge badge-warning" data-access-conflict><AppIcon name="conflict" /><span>{{ t('knowledge.conflict') }}</span></span>
                 <span v-if="entry.outdated" class="badge" data-access-outdated><AppIcon name="minus-circle" /><span>{{ t('knowledge.access.outdated', { when: utcTime(entry.outdated.since, false) }) }}</span></span>
-                <span v-if="entry.needs_confirmation" class="badge badge-warning" data-access-confirm><AppIcon name="question" /><span>{{ t('knowledge.access.toConfirm') }}</span></span>
+                <span v-if="entry.needs_confirmation" class="badge badge-warning" data-access-confirm><AppIcon name="question" /><span>{{ waitsFor(entry) === 'route' ? t('knowledge.access.routeToConfirm') : t('knowledge.access.toConfirm') }}</span></span>
                 <span v-if="entry.retired" class="badge" data-access-retired><AppIcon name="ban" /><span>{{ t('knowledge.access.retired') }}</span></span>
                 <span v-if="entry.last_used" class="cell-sub">{{ t('knowledge.access.lastUsed') }} <TimeUtc :value="entry.last_used" minutes /></span>
                 <span v-if="entry.reached_from.length" class="cell-sub">{{ t('knowledge.access.reachedFrom') }} {{ entry.reached_from.join(', ') }}</span>

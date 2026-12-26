@@ -274,6 +274,9 @@ const incidentsA = [
 ]
 const incidentsA2 = incidentsOf('inc-w', 'operator-a', 12, { undecided: 1 })
 const incidentsB = incidentsOf('inc-b', 'operator-b', 21, { undecided: 4 })
+// The newest incidents and records of station B name the build farm of station A, which operator B may not read.
+const BUILD_FARM = '66666666-6666-4666-8666-666666666666'
+for (const item of incidentsB.filter((item) => item.kind === 'incident').slice(-2)) item.where.system = BUILD_FARM
 
 // ---- audit (crates/audit): a hash chain per device ----
 const genesis = (device) => sha(`partnerit-audit-genesis-v1:${device}`)
@@ -327,7 +330,7 @@ const auditA2 = auditChain(devA2, [
   { ts: '2026-12-16T11:00:00.000Z', user: 'operator-a', conversation: 'conv-w-workspace', kind: 'agent_launch_workspace', data: { workspace: WS_PRODUCTION, name: 'Production' } },
   { ts: '2026-12-16T11:02:00.000Z', user: 'operator-a', conversation: 'conv-w-workspace', kind: 'tool_call_finished', data: { tool: 'kb_search', call_id: 'call-w-workspace', outcome: { status: 'ok' }, duration_ms: 35, output_bytes: 512 } },
 ]).map((record, i) => (i === 20 ? { ...record, data: {}, withheld: { reason: 'oversized', bytes: 912344 } } : record))
-const auditB = auditChain(devB, workingDays('operator-b', 'b', 2, 5))
+const auditB = auditChain(devB, workingDays('operator-b', 'b', 2, 5).map((spec, i, all) => (i < all.length - 2 ? spec : { ...spec, system: BUILD_FARM })))
 const auditOld = auditChain(devOld, workingDays('operator-b', 'r', 1, 2))
 // The core's records carry `data.context.core` (server/lib/device-labels.ts, coreOf): which core instance wrote them, where.
 const CORE = { instance: 'core-7f3a9c2e', host: 'jump01.dc1.example.test', account: 'ops-a' }
@@ -529,6 +532,20 @@ const seen = (system, host, collector, command, at, values) => Object.entries(va
   const id = `f01d0000-0000-4000-8000-00000001${pad(++factNumber, 4)}`
   return [system, 'fact_added', { fact_id: id, host_id: host, fact: { id, host_id: host, key, value, collector, command, collected_at: at, confidence: 'read' } }, at]
 })
+// The ways into a machine as a person entered them on their core, with what an agent added: a route that waits for a confirmation
+// while its address does not, a whole way that waits, and a value passed on for somebody else.
+const PERSON = { author: `user:${accounts.operatorA.id}`, basis: 'entered in the application', channel: 'local', session: null }
+const AT = '2026-12-06T09:10:00Z'
+await send(devA, 'kb', again(devA, 'kb', knowledge([
+  agentAdded(S1, 60, H(1), 'access.ssh[22].port', 22, AT, PERSON),
+  agentAdded(S1, 61, H(1), 'access.ssh[22].account', 'deploy', AT, PERSON),
+  agentAdded(S1, 62, H(1), 'access.vnc[console].address', 'web1.example.test', AT, PERSON),
+  agentAdded(S1, 63, H(1), 'access.vnc[console].display', 1, AT, PERSON),
+  agentAdded(S1, 64, H(1), 'access.vnc[console].via', 'jump@gw.example.test:22', AT, { basis: 'ssh -L to the display answered through gw' }),
+  agentAdded(S1, 65, H(1), 'access.web[panel].url', 'https://web1.example.test:8443/', AT, { basis: 'the panel answers on 8443', author: 'codex:7c11d0aa-preview' }),
+  agentAdded(S1, 66, H(2), 'access.ssh[2222].port', 2222, AT, { ...PERSON, author: 'user:somebody-else' }),
+  [S1, 'note_added', { document_id: `system:${S1}`, note_id: 'note-4', note: { id: 'note-4', document_id: `system:${S1}`, kind: 'observation', text: 'The panel is reached only from the office network.', basis: null, author: PERSON.author, created_at: AT, refs: [] } }, AT],
+])))
 const way = (protocol, id, host, at, values) => seen(NIL, host, protocol === 'k8s' ? 'connection.k8s' : 'connection.cloud', protocol === 'k8s' ? 'kubectl config view' : 'aws sts get-caller-identity', at, Object.fromEntries(Object.entries(values).map(([field, value]) => [`access.${protocol}[${id}].${field}`, value])))
 const K1 = '2026-12-16T09:40:00.000Z'
 await send(devA, 'kb', again(devA, 'kb', [...recorded.kb, ...knowledge([
@@ -565,6 +582,10 @@ await send(devA, 'kb', again(devA, 'kb', [...recorded.kb, ...knowledge([
   ...way('cloud', 'shop-aws-sso', ACCOUNT, K1, { core: 'ops@ws (core-aaaa0000)', config: '~/.aws/config', profile: 'shop-prod', region: 'eu-central-1', identity: 'arn:aws:sts::123456789012:assumed-role/ReadOnly/alice', login: 'sso', state: 'ok', verified_at: K1 }),
   ...way('k8s', 'dev', DEV, '2026-12-16T09:00:00.000Z', { core: 'ops@ws (core-aaaa0000)', config: '~/.kube/config', context: 'dev', state: 'unreachable', verified_at: '2026-12-16T09:00:00.000Z' }),
   ...[SHOP, BILLING].map((system) => [system, 'document_regenerated', { document_id: `system:${system}`, sha256: sha(`preview document of ${system}`), bytes: 1400 }, '2026-12-16T10:01:00.000Z']),
+  // What an agent recorded otherwise than the collectors: the tables of the cluster show both.
+  agentAdded(SHOP, 67, CLUSTER, 'ns[shop].gitops[argocd:shop].self_heal', false, K1, { basis: 'argocd app get shop shows selfHeal: false', subject: 'cluster' }),
+  agentAdded(SHOP, 68, CLUSTER, 'ns[shop-jobs].exists', false, K1, { basis: 'kubectl get namespace shop-jobs: NotFound', subject: 'cluster' }),
+  agentAdded(NIL, 69, CLUSTER, 'k8s.storageclass[gp3]', 'ebs.csi.aws.com, expandable', K1, { basis: 'the annotation of the default class is on efs-shared', subject: 'cluster' }),
   [SHOP, 'document_regenerated', { document_id: `host:${CLUSTER}`, sha256: sha('preview document of the cluster'), bytes: 2100 }, '2026-12-16T10:01:30.000Z'],
 ])]))
 await send(devB, 'kb', again(devB, 'kb', knowledge([

@@ -399,6 +399,23 @@ for (const locale of ['en', 'pl'] as const) {
   check(!HIDDEN.test(html) && html.split('U+202E').length === 4, `the names of a namespace, of a workload and of a key show a hidden character as its code (${locale})`, html)
 }
 
+// ---- a way in that waits for a confirmation: the way, or only its route ----
+{
+  const { waitsFor } = globalThis as any
+  const source = (field: string, kind: string, more: object = {}) => ({ field, kind, confidence: null, gone_at: null, author: 'claude:1', fact_id: field + kind, value: 1, basis: null, date: null, ...more })
+  const entry = (sources: unknown[], more: object = {}) => ({ protocol: 'vnc', id: 'x', address: 'a', port: null, display: 1, via: 'j@g:22', url: null, reached_from: [], needs_confirmation: true, winner: 'person', sources, ...more })
+  const mine = source('display', 'person', { author: 'user:u1' })
+  check(waitsFor(entry([mine, source('display', 'agent'), source('via', 'agent')])) === 'route' && waitsFor(entry([mine, source('via', 'configuration', { confidence: 'to_confirm' })])) === 'route', 'an address a person entered with a route an agent added waits for the route alone')
+  check(waitsFor(entry([source('display', 'agent'), source('via', 'agent')])) === 'entry' && waitsFor(entry([source('port', 'configuration', { confidence: 'to_confirm' })])) === 'entry' && waitsFor(entry([mine], { needs_confirmation: false })) === null, 'one whose address waits too waits as a whole, and a confirmed one does not')
+  for (const locale of ['en', 'pl'] as const) {
+    const { access, recordedBy } = messages[locale].knowledge
+    const show = async (one: unknown) => textOf(await render('HostAccess', { hosts: [{ host_id: 'h', machine_name: 'web1', entries: [one] }] }, locale))
+    const [route, whole, relayed] = [await show(entry([mine, source('via', 'agent')])), await show(entry([source('display', 'agent')], { winner: 'agent' })), await show(entry([source('display', 'agent', { author: 'relayed-by:u1' })], { winner: 'agent' }))]
+    check(route.includes(access.kind.person) && route.includes(access.routeToConfirm) && !route.includes(access.toConfirm) && whole.includes(access.toConfirm) && !whole.includes(access.routeToConfirm), `the state of a way in says which of the two waits (${locale})`, route)
+    check(!relayed.includes(access.kind.agent) && relayed.includes(recordedBy.relayed), `and does not call a value passed on for somebody else an agent's (${locale})`, relayed)
+  }
+}
+
 // ---- incidents that are not one secret ----
 for (const locale of ['en', 'pl'] as const) {
   const { incidents } = messages[locale]

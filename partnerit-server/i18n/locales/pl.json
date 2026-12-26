@@ -1142,7 +1142,8 @@
         "configuration": "W konfiguracji hosta",
         "connection": "Użyte w połączeniu",
         "agent": "Zasugerował agent"
-      }
+      },
+      "routeToConfirm": "Trasa do potwierdzenia"
     },
     "agentChannel": "przez {channel}",
     "agentSession": "sesja",

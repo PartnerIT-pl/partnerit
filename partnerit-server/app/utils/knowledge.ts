@@ -10,6 +10,24 @@ export function accessTarget(entry: Pick<AccessEntry, 'address' | 'port' | 'disp
   return `${address}${where}`.trim() || null
 }
 
+/** What a connection goes through, as opposed to where it goes. */
+const ROUTE_FIELDS = ['via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']
+const ADDRESS_FIELDS = ['address', 'port', 'display', 'url', 'context', 'profile', 'config', 'server', 'region', 'core']
+
+/**
+ * What of an entry waits for a person's confirmation: the way itself, or only the route it goes through (then the address is
+ * confirmed, and the label says which part is not). The server gives one answer for both (`needs_confirmation`,
+ * server/lib/models/access.ts); the source that counts for a field is the first one listed for it.
+ */
+export function waitsFor(entry: Pick<AccessEntry, 'needs_confirmation' | 'sources'>): 'entry' | 'route' | null {
+  if (!entry.needs_confirmation) return null
+  const waits = (field: string) => {
+    const source = entry.sources.find((one) => one.field === field)
+    return source !== undefined && (source.kind === 'agent' || (source.kind !== 'person' && source.confidence === 'to_confirm' && !source.gone_at))
+  }
+  return ROUTE_FIELDS.some(waits) && !ADDRESS_FIELDS.some(waits) ? 'route' : 'entry'
+}
+
 export const KNOWLEDGE_VIEWS = [
   { to: '/knowledge', label: 'knowledge.systems' },
   { to: '/knowledge/records', label: 'knowledge.records.nav' },

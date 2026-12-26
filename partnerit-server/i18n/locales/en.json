@@ -1142,7 +1142,8 @@
         "configuration": "In the host's configuration",
         "connection": "Used in a connection",
         "agent": "Suggested by an agent"
-      }
+      },
+      "routeToConfirm": "Route to be confirmed"
     },
     "agentChannel": "over {channel}",
     "agentSession": "session",
