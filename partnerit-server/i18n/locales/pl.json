@@ -195,7 +195,9 @@
     "doneText": "Hasło i drugi składnik są ustawione. Wróć do aplikacji i zaloguj się w niej.",
     "tooLong": "Hasło jest za długie.",
     "qrLabel": "Kod QR z kluczem dla aplikacji uwierzytelniającej",
-    "usedBefore": "Hasło jest już ustawione za pomocą tego odnośnika?"
+    "usedBefore": "Hasło jest już ustawione za pomocą tego odnośnika?",
+    "passwordSet": "Twoje hasło jest już ustawione. Konto wymaga jeszcze drugiego składnika: podaj hasło, aby zacząć konfigurację aplikacji uwierzytelniającej.",
+    "finishedBefore": "Drugi składnik też jest już ustawiony?"
   },
   "users": {
     "title": "Użytkownicy",
@@ -1143,7 +1145,8 @@
         "connection": "Użyte w połączeniu",
         "agent": "Zasugerował agent"
       },
-      "routeToConfirm": "Trasa do potwierdzenia"
+      "routeToConfirm": "Trasa do potwierdzenia",
+      "webPage": "Strona WWW"
     },
     "agentChannel": "przez {channel}",
     "agentSession": "sesja",

@@ -21,6 +21,8 @@ const busy = ref(false)
 const shown = ref(false)
 const stage = ref<'password' | 'enrol' | 'verify' | 'done'>(token ? 'password' : 'enrol')
 const invited = Boolean(token)
+/** Whoever comes here without an invitation has a password; after an answer that was lost it is not known. */
+const passwordKnown = ref(true)
 /** The server said that the invitation link no longer works. */
 const linkDead = ref(false)
 /** What the server said leads to the sign-in: the link was used, or the account has its second factor. */
@@ -76,6 +78,7 @@ const setPassword = () =>
     } catch (e) {
       // The invitation is used, so the way on is the form that asks for the password that is set.
       stage.value = 'enrol'
+      passwordKnown.value = !earlier
       await nextTick()
       currentField.value?.focus()
       throw earlier && codeOf(e) === WRONG_CREDENTIALS ? new Error(t('setup.linkUsed')) : e
@@ -181,7 +184,7 @@ const verify = () =>
   </form>
 
   <form v-else-if="stage === 'enrol'" class="form form-large" method="post" data-form="enrol" @submit.prevent="enrol">
-    <p>{{ t('setup.enrolIntro') }}</p>
+    <p>{{ passwordKnown ? t('setup.passwordSet') : t('setup.enrolIntro') }}</p>
     <div class="field">
       <label for="setup-email">{{ t('login.email') }}</label>
       <input id="setup-email" v-model="email" class="input" name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required />
@@ -196,6 +199,7 @@ const verify = () =>
     <div class="button-row">
       <button type="submit" class="button button-primary" :aria-disabled="busy">{{ t('setup.startEnrol') }}</button>
     </div>
+    <p v-if="!toSignIn">{{ t('setup.finishedBefore') }} <NuxtLink to="/login">{{ t('login.signIn') }}</NuxtLink></p>
   </form>
 
   <form v-else-if="stage === 'verify'" class="form form-large" method="post" data-form="verify" @submit.prevent="verify">

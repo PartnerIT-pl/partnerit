@@ -556,6 +556,18 @@
     }
   }
 
+  /* A name the row above already shows: only a screen reader needs it again, until each row is a card of its own. */
+  @container table (inline-size >= 62rem) {
+    .data-table.wide .repeated {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
   /* The widest column of a table of values: it is given its share, so the other columns cannot squeeze it. */
   .data-table .col-main {
     inline-size: 22%;

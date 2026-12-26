@@ -10,7 +10,8 @@ import type { AccessEntry, HostAccess } from '~/utils/api-types'
 defineProps<{ hosts: HostAccess[] }>()
 const { t, te, n } = useI18n()
 
-const protocol = (name: string) => (te(`knowledge.channel.${name}`) ? t(`knowledge.channel.${name}`) : name)
+/** The protocol as a name; the words of a channel are made for the sentence "Learned over …". */
+const protocol = (name: string) => (name === 'web' ? t('knowledge.access.webPage') : te(`knowledge.channel.${name}`) ? t(`knowledge.channel.${name}`) : name)
 /** The icon of a source kind, next to its words: a person, the host's own configuration, a connection, an agent's suggestion. */
 const KIND_ICON = { person: 'user', configuration: 'device', connection: 'link', agent: 'question' } as const
 const kindIcon = (kind: string) => KIND_ICON[kind as keyof typeof KIND_ICON] ?? 'info'
@@ -39,7 +40,7 @@ const winnerWords = (entry: AccessEntry) =>
           <tr v-for="(entry, index) in host.entries" :key="`${entry.protocol}/${entry.id}`" data-access-entry :data-protocol="entry.protocol">
             <th scope="row" :data-label="t('knowledge.host')">
               <HostRef v-if="index === 0" :id="host.host_id" :name="host.machine_name" :with-id="false" />
-              <span v-else class="visually-hidden">{{ host.machine_name ?? host.host_id }}</span>
+              <span v-else class="repeated">{{ host.machine_name ?? host.host_id }}</span>
             </th>
             <td :data-label="t('knowledge.access.protocol')">
               {{ protocol(entry.protocol) }}

@@ -419,6 +419,7 @@ export const shots = [
     steps: async (page) => {
       await page.focus('[data-agent-fact] summary')
       await page.press('Enter')
+      await toTop(page)
     },
     after: "document.querySelector('[data-agent-fact] details[open]') && document.querySelector('[data-fact-conflict]')",
   },

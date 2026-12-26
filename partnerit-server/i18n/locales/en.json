@@ -195,7 +195,9 @@
     "doneText": "The password and the second factor are set. Return to the application and sign in there.",
     "tooLong": "The password is too long.",
     "qrLabel": "QR code with the key for the authenticator application",
-    "usedBefore": "Have you already set your password with this link?"
+    "usedBefore": "Have you already set your password with this link?",
+    "passwordSet": "Your password is set. Your account still needs a second factor: enter the password to start setting up the authenticator application.",
+    "finishedBefore": "Have you already set up the second factor too?"
   },
   "users": {
     "title": "Users",
@@ -1143,7 +1145,8 @@
         "connection": "Used in a connection",
         "agent": "Suggested by an agent"
       },
-      "routeToConfirm": "Route to be confirmed"
+      "routeToConfirm": "Route to be confirmed",
+      "webPage": "Web page"
     },
     "agentChannel": "over {channel}",
     "agentSession": "session",
