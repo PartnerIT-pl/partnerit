@@ -940,6 +940,28 @@ fn taken(names: &[String], cli: &str) -> io::Result<()> {
     ))
 }
 
+/// The refusal of a launch whose project has an MCP file that cannot be read, or that the CLI may read differently from this program (job-hu8q; it was a
+/// warning for Claude Code, Copilot CLI and Codex CLI and a refusal for OpenCode). Its servers can be turned off only by name, and nobody knows the
+/// names, so the CLI could start programs that the person did not choose, or a server with the name of the application's own ([`taken`]), which the guards let
+/// pass. The person can correct the file; a warning beside a session that already runs would come too late.
+///
+/// The other CLIs are left as they are. `grok inspect` names the servers as Grok Build itself reads them, so none is missed. Antigravity CLI asks about a
+/// folder that the person did not trust before and gets a warning with the file; in print mode, where it does not ask, the launch is refused. Pi reads no
+/// MCP file of a project.
+pub(crate) fn unread_mcp(files: &[PathBuf], cli: &str) -> io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "the project's MCP configuration could not be read ({}), so PartnerIT cannot tell which servers it would start, and does not start {cli} here; correct the file or remove it",
+            names.join(", ")
+        ),
+    ))
+}
+
 /// Whether an MCP server's name is that of the application's own server in another case. The CLIs keep such a server apart from the
 /// application's, but the guards let calls of the application's tools pass by that name.
 pub(crate) fn other_case(name: &str) -> bool {
@@ -1098,11 +1120,19 @@ fn files_with_rights(folder: &Path, limit: &Path, skills: bool, found: &mut Vec<
 /// directory up to the repository root: `.github/copilot/settings.json`, `.github/copilot/settings.local.json`,
 /// `.claude/settings.json` and `.claude/settings.local.json` (`copilot help config`, 1.0.124: in the primary
 /// repository's settings it "disables user, primary repository, and plugin hooks; managed policy hooks still run").
-/// Files that cannot be read are skipped: they are only a reason for a warning (job-782).
-pub fn workspace_hooks_off(workdir: &Path) -> Vec<PathBuf> {
+/// Files that cannot be read are skipped: they are only a reason for a warning (job-782). The home directory above a project without
+/// `.git` is left out, as in [`copilot_project_code`]: the settings there are the user's own. In a launch in the home directory itself
+/// they are those of the working directory too, and Copilot CLI reads them as such.
+pub fn workspace_hooks_off(workdir: &Path, home: &Path) -> Vec<PathBuf> {
     let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
     let mut found = Vec::new();
     for dir in start.ancestors() {
+        if dir != start && same_dir(dir, home) {
+            if dir.join(".git").exists() {
+                break;
+            }
+            continue;
+        }
         for rel in [".github/copilot/settings.json", ".github/copilot/settings.local.json", ".claude/settings.json", ".claude/settings.local.json"] {
             let file = dir.join(rel);
             if let Ok(Some(v)) = read_settings(&file) {
@@ -1342,12 +1372,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
                     launch.warnings.push(format!("the project defines an MCP server named {name}, like PartnerIT's own; it is turned off in this launch"));
                 }
                 mcp_off = names.into_iter().filter(|n| other_case(n) || !user.approves_project_mcp(n)).collect();
-                for file in unread {
-                    launch.warnings.push(format!(
-                        "the project MCP file {} could not be read, so its servers are not turned off; Claude Code may load them",
-                        file.display()
-                    ));
-                }
+                unread_mcp(&unread, "Claude Code")?;
             }
             // The guard hooks are forced on against a project's or a local file's `disableAllHooks`, unless the user
             // turned hooks off in their own settings (job-782, see [`claude_settings`]). The key is written even when no
@@ -1532,6 +1557,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
             let (workspace, unread) = workspace_mcp_servers(&req.workdir, &req.home, CliKind::Copilot);
             taken(&workspace, "Copilot CLI")?;
+            unread_mcp(&unread, "Copilot CLI")?;
             // Copilot compares the names of `--disable-mcp-server` without case, so this one cannot be turned off alone.
             if let Some(name) = workspace.iter().find(|n| other_case(n)) {
                 return Err(io::Error::new(
@@ -1551,12 +1577,6 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             for name in COPILOT_DISABLED_BUILTINS.iter().map(|s| s.to_string()).chain(workspace) {
                 a.push(format!("--disable-mcp-server={name}"));
             }
-            for file in unread {
-                launch.warnings.push(format!(
-                    "the workspace MCP file {} could not be read, so its servers are not turned off; Copilot may load them",
-                    file.display()
-                ));
-            }
             // Deliberate difference from Claude Code (job-782): the owner's decision is to force the guard hooks on
             // against a project's `disableAllHooks`, but Copilot CLI 1.0.124 has no launch-level way to do it. A
             // repository's `disableAllHooks: true` turns off the launch's `hooks/partnerit.json` (checked with
@@ -1568,7 +1588,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             // Copilot reads a repository's settings only in a folder it trusts: here only when the person says so (above) or
             // has said so before. The guard check
             // then sees no session-start hook and the tab shows "not guarded"; the warning says why.
-            for file in workspace_hooks_off(&req.workdir) {
+            for file in workspace_hooks_off(&req.workdir, &req.home) {
                 launch.warnings.push(format!(
                     "the project settings file {} turns off all hooks (disableAllHooks), and Copilot CLI has no launch setting that outranks it: in a folder Copilot trusts, the application's guard hooks do not run and the launch is not guarded",
                     file.display()

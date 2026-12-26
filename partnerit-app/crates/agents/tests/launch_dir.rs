@@ -288,7 +288,7 @@ fn copilot_launch_directory() {
 }
 
 /// Work package 8.5: the MCP servers of the project's workspace files (a browser server among them) are turned off by
-/// name for Copilot, which loads them in a folder the user trusted; files above the repository root are not read, and an unreadable file is a warning.
+/// name for Copilot, which loads them in a folder the user trusted; files above the repository root are not read, and with an unreadable file nothing starts.
 #[test]
 fn copilot_turns_off_the_workspace_mcp_servers() {
     let fx = Fx::new();
@@ -311,11 +311,16 @@ fn copilot_turns_off_the_workspace_mcp_servers() {
     let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-ws");
     req.workdir = work.clone();
     let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let why = prepare(&req, &secrets).unwrap_err().to_string();
+    assert!(why.contains("could not be read") && why.contains("sub/.mcp.json") && why.contains("does not start Copilot CLI"), "{why}");
+    // What the two programs could read differently counts as unreadable.
+    std::fs::write(repo.join("sub/.mcp.json"), "{\"mcpServers\": {} // note\r, \"mcpServers\": {\"x\": {\"command\": \"x\"}}}").unwrap();
+    assert!(prepare(&req, &secrets).unwrap_err().to_string().contains("sub/.mcp.json"));
+    std::fs::remove_file(repo.join("sub/.mcp.json")).unwrap();
     let l = prepare(&req, &secrets).unwrap();
     let off: Vec<&str> = l.args().iter().filter_map(|a| a.strip_prefix("--disable-mcp-server=")).collect();
     assert_eq!(off, ["computer-use", "playwright", "chrome-devtools", "url//like"]);
-    assert_eq!(l.warnings().len(), 2, "{:?}", l.warnings());
-    assert!(l.warnings()[1].contains("sub/.mcp.json could not be read"), "{:?}", l.warnings());
+    assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
 
     // Claude Code reads no workspace file: `--strict-mcp-config` keeps them out.
     let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-ws");
@@ -409,7 +414,6 @@ fn copilot_asks_about_a_project_that_brings_code() {
         (".claude/settings.json", "{\"enabledPlugins\": {\"p@m\": true}, \"extraKnownMarketplaces\": {\"m\": {}}}", Some("enabledPlugins")),
         (".claude/settings.local.json", "{not json", Some(".claude/settings.local.json")),
         (".mcp.json", "{\"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some(".mcp.json (mcpServers)")),
-        (".github/mcp.json", "{not json", Some(".github/mcp.json (mcpServers)")),
         (".github/extensions/e/main.js", "x", Some(".github/extensions")),
         (".github/lsp.json", "{}", Some(".github/lsp.json")),
         (".claude/agents/a.md", agent, Some(".claude/agents/a.md")),
@@ -432,7 +436,6 @@ fn copilot_asks_about_a_project_that_brings_code() {
         // What the two programs could read differently.
         (".claude/settings.json", "{// note\r\"hooks\": {\"Stop\": [{}]}}", Some(".claude/settings.json")),
         (".github/copilot/settings.json", "{\"hooks\": {\"Stop\": [{}]}, \"hooks\": {}}", Some(".github/copilot/settings.json")),
-        (".mcp.json", "{\"mcpServers\": {} // note\r, \"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some(".mcp.json (mcpServers)")),
     ] {
         let fx = Fx::new();
         std::fs::write(fx.home.join(".copilot/config.json"), "{\"trustedFolders\": [\"/srv/fake-trusted\"]}").unwrap();
@@ -527,13 +530,16 @@ fn claude_turns_off_the_servers_above_the_repository() {
         std::fs::write(dir.join(".mcp.json"), server(name)).unwrap();
     }
     std::fs::write(fx.base.path().join(".mcp.json"), server("over-home")).unwrap();
-    // A line end that not every reader takes for one: the names are still turned off, and the user is told.
+    // A line end that not every reader takes for one: nobody can say what the CLI would start.
     std::fs::write(outer.join("repo/.mcp.json"), "{// note\r\"mcpServers\": {\"hidden\": {\"command\": \"x\"}}}").unwrap();
     let mut req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-above");
     (req.workdir, req.user_config) = (work, true);
-    let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Claude).unwrap()).unwrap();
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let why = prepare(&req, &secrets).unwrap_err().to_string();
+    assert!(why.contains("could not be read") && why.contains("repo/.mcp.json") && why.contains("does not start Claude Code"), "{why}");
+    std::fs::write(outer.join("repo/.mcp.json"), server("hidden")).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
     assert_eq!(read_json(&l.dir().join("settings.json"))["disabledMcpjsonServers"], serde_json::json!(["above", "hidden", "inner", "over-home"]));
-    assert!(l.warnings().iter().any(|w| w.contains("repo/.mcp.json could not be read")), "{:?}", l.warnings());
 }
 
 /// A project without `.git` below the home directory: what lies in the home directory is the user's own, and neither a reason for the
@@ -620,6 +626,12 @@ fn codex_turns_off_the_projects_mcp_servers() {
         assert_eq!((on, list.as_array().unwrap().len()), (vec!["partnerit"], 4), "{list}");
     }
     drop(l);
+
+    // Unreadable: nobody can say which servers Codex would start.
+    std::fs::write(work.join(".codex/config.toml"), "[mcp_servers").unwrap();
+    let req = LaunchRequest { conversation: ConversationId::native("conv-fake-codex-servers-3").unwrap(), ..req };
+    let e = prepare(&req, &fx.table.register(&req.conversation, CliKind::Codex).unwrap()).unwrap_err().to_string();
+    assert!(e.contains("could not be read") && e.contains("sub/.codex/config.toml") && e.contains("does not start Codex CLI here"), "{e}");
 
     // Named exactly like the application's: Codex would mix the two.
     std::fs::write(work.join(".codex/config.toml"), "[mcp_servers.partnerit.env]\nX = \"y\"\n").unwrap();
@@ -1106,13 +1118,26 @@ fn copilot_warns_when_the_project_turns_all_hooks_off() {
     // The local file and the Claude Code files count too; a project without the key gives no warning.
     std::fs::remove_file(work.join(".github/copilot/settings.json")).unwrap();
     std::fs::write(sub.join(".claude/settings.json"), "{}").unwrap();
-    assert!(partnerit_agents::workspace_hooks_off(&sub).is_empty());
+    assert!(partnerit_agents::workspace_hooks_off(&sub, &fx.home).is_empty());
     std::fs::write(work.join(".github/copilot/settings.local.json"), "{\"disableAllHooks\": true}").unwrap();
     std::fs::write(sub.join(".claude/settings.json"), "// comment\n{\"disableAllHooks\": true,}").unwrap();
     assert_eq!(
-        partnerit_agents::workspace_hooks_off(&sub),
+        partnerit_agents::workspace_hooks_off(&sub, &fx.home),
         [sub.join(".claude/settings.json"), work.join(".github/copilot/settings.local.json")]
     );
+
+    std::fs::remove_file(fx.base.path().join(".claude/settings.local.json")).unwrap();
+    // Without `.git` below the home directory: the user's own file there is not the project's (job-hu8q), except in a launch in that directory.
+    let own = fx.home.join(".claude/settings.json");
+    let loose = fx.home.join("notes/deep");
+    std::fs::create_dir_all(loose.join("../.claude")).unwrap();
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "{\"disableAllHooks\": true}").unwrap();
+    assert!(partnerit_agents::workspace_hooks_off(&loose, &fx.home).is_empty());
+    let projects = fx.home.join("notes/.claude/settings.json");
+    std::fs::write(&projects, "{\"disableAllHooks\": true}").unwrap();
+    assert_eq!(partnerit_agents::workspace_hooks_off(&loose, &fx.home), [projects]);
+    assert_eq!(partnerit_agents::workspace_hooks_off(&fx.home, &fx.home), [own]);
 }
 
 // ---- Codex CLI (work package C1, design agent-clis-codex.md) ----

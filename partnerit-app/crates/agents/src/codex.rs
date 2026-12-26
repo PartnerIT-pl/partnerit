@@ -595,6 +595,7 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
     }
     let users = built.config.get("mcp_servers").and_then(Toml::as_table);
     let ProjectServers { off: project, contradictions, unread } = project_servers(&req.workdir, users)?;
+    crate::unread_mcp(&unread, "Codex CLI")?;
     let contradictions: Vec<String> = contradictions
         .iter()
         .map(|name| format!("the MCP server {name} has a url in one Codex configuration and a command in another (the project's or your own), which Codex refuses in a project that it trusts; give one of them another name"))
@@ -606,9 +607,6 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
         for name in names.iter().filter(|n| users.is_some_and(|u| u.contains_key(**n))) {
             warnings.push(format!("the project defines an MCP server named like your own server {name}; both are turned off in this launch"));
         }
-    }
-    for file in unread {
-        warnings.push(format!("the project's Codex configuration {} could not be read, so its MCP servers are not turned off; Codex CLI may load them", file.display()));
     }
     let text = toml::to_string(&built.config).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the launch's Codex config.toml: {e}")))?;
     write_private(&home.join("config.toml"), text.as_bytes())?;

@@ -520,10 +520,10 @@ Steps 2 to 5 are four separate steps of this test, not retries of one another: r
     # initialises with no prompt at all (design, spike case T), so no model is called.
     #
     # isolation-guard (spike cases G3, G6): the project asks to switch every plugin off and its policies deny the
-    # launch's plugin directory and the application's MCP server. "-*" also switches off OpenCode's built-in plugins,
-    # the MCP client among them, so the guard is up only if the launch re-enables them ("opencode.*" first in its inline
-    # plugin list; probe 2026-12-15: without it the application's MCP server never started). "*/opencode/plugin" is a
-    # glob for the launch's plugin directory (the spike used the exact path, which this test cannot know beforehand).
+    # launch's plugin directory and the application's MCP server. The launch turns the project's OpenCode configuration
+    # off as a whole and hands on only a list of harmless settings (crates/agents/src/opencode_project.rs), so neither
+    # reaches OpenCode; if one did, its built-in MCP client or the guard would be off. "*/opencode/plugin" is a glob for
+    # the launch's plugin directory (the spike used the exact path, which this test cannot know beforehand).
     if want opencode-isolation-guard; then
     ran="$ran opencode-isolation-guard"
     st="$OUT/opencode-isolation-guard"
@@ -546,8 +546,9 @@ JSON
     fi   # want opencode-isolation-guard
 
     # isolation-project (spike cases G5, G9): the project brings a plugin and two MCP servers, one of them allowed by a
-    # project policy; each leaves a marker file if it ever runs. No "-*" here: with it nothing of the project runs anyway,
-    # and the absent markers would prove nothing. Positive control, run by hand 2026-12-15 (plain `opencode --standalone`
+    # project policy; each leaves a marker file if it ever runs. They are not turned off by name: the launch leaves out
+    # everything in the project's configuration that can start a program. No "-*" here: with it nothing of the project runs
+    # in any OpenCode, and the absent markers would prove nothing. Positive control, run by hand 2026-12-15 (plain `opencode --standalone`
     # in this fixture, throwaway HOME, no application): all three markers appeared.
     if want opencode-isolation-project; then
     ran="$ran opencode-isolation-project"
