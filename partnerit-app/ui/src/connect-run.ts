@@ -14,6 +14,7 @@ import { connectError } from './connect-errors'
 import { dialogVoice, formBack } from './dialog-voice'
 import { notify } from './notify'
 import { showView } from './panels'
+import { showFirst } from './scroll-ends'
 import { whenUncovered } from './question-turn'
 import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
 import { errorText } from './text'
@@ -30,12 +31,14 @@ export type ConnectRequest = {
   tunnel?: RowTunnel | null
 } & ({ kind: 'ssh'; open: SshOpen } | { kind: 'rdp'; open: RdpOpen } | { kind: 'vnc'; open: VncOpen } | { kind: 'web'; open: WebOpen })
 
-/** Gives the form's field the keyboard and, in a small window, scrolls so that the error above it can be read whole. */
+/** Gives the form's field the keyboard and, in a small window, scrolls so that the error above it is read from its start; the
+ *  first letter typed brings the field into view again. */
 export function focusWithProblem(selector: string): void {
   const field = document.querySelector<HTMLElement>(selector)
   field?.focus({ preventScroll: true })
   field?.scrollIntoView({ block: 'nearest' })
-  document.querySelector('[data-testid=connect-problem]')?.scrollIntoView({ block: 'nearest' })
+  const said = document.querySelector<HTMLElement>('[data-testid=connect-problem]')
+  if (said) showFirst(said)
 }
 
 /**

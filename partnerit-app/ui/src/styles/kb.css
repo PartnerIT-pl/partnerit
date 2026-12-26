@@ -1648,6 +1648,11 @@ details.kb-collector-groups > .kb-collectors {
     padding-block-start: 0;
   }
 
+  /* Why it failed, with its button, fits between the heading and the row of actions. */
+  .modal .connect-dialog > .message {
+    padding-block: var(--space-1);
+  }
+
   .modal .connect-dialog > .modal-head {
     position: sticky;
     inset-block-start: 0;

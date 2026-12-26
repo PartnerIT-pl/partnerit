@@ -83,6 +83,13 @@ function sizeOver(content: Element, edge: number, beside: Element | null, from: 
     // (An open menu lies over the content: it is no part of it.)
     if (!beside?.contains(c) && !c.closest('[popover]') && near(r) && r.height <= TALL * rem()) add(r, shown(c.parentElement!))
   }
+  // A box with a surface of its own (a warning): its first line is cut with the box's edge, or only that edge would be left.
+  for (const box of content.querySelectorAll('.message, blockquote, .command')) {
+    const r = box.getBoundingClientRect()
+    if (beside?.contains(box) || !near(r)) continue
+    const first = lines.filter((l) => l.top >= r.top - 1 && l.bottom <= r.bottom + 1).sort((a, b) => a.top - b.top)[0]
+    if (first && first.bottom <= r.bottom) add(new DOMRect(r.left, r.top, r.width, first.bottom - r.top), shown(box.parentElement!))
+  }
   // What stands beside a cut line can be cut by the new end in its turn: some rounds settle it.
   for (let i = 0; i < 8; i++) {
     const cut = lines.filter((l) => l.top < top - 1 && l.bottom > top + 1)
@@ -163,6 +170,25 @@ function behindRow(el: Element | null): { body: HTMLElement; by: number } | null
 function uncover(): void {
   const b = behindRow(document.activeElement)
   if (b) b.body.scrollTop += b.by
+}
+
+/** The dialogs that are followed now, by what lets go of the control with the keyboard. */
+const followed = new WeakMap<Element, () => void>()
+
+/** Shows a message that is read before the control that got the keyboard is used (why a connection failed, above the form): the
+ *  message is in view, and nothing scrolls the control back over it until the person types or moves the keyboard. */
+export function showFirst(message: HTMLElement): void {
+  const root = message.closest('dialog')
+  message.scrollIntoView({ block: 'nearest' })
+  // Not under the docked heading, and one that is higher than the room from its first line.
+  const body = message.closest<HTMLElement>(BODIES)
+  if (body) {
+    const head = body.querySelector(':scope > .modal-head')
+    const top = head && getComputedStyle(head).position === 'sticky' ? head.getBoundingClientRect().bottom : body.getBoundingClientRect().top
+    const over = top + 0.125 * rem() - message.getBoundingClientRect().top
+    if (over > 0) body.scrollTop -= over
+  }
+  if (root) followed.get(root)?.()
 }
 
 /** The dialogs that open now: each puts itself back to its top. */
@@ -254,6 +280,7 @@ export function watchScrollEnds(root: HTMLElement): () => void {
   root.addEventListener('focusin', onFocus)
   for (const e of ACTS) root.addEventListener(e, acts, { capture: true, passive: true })
   root.addEventListener('input', onFocus)
+  followed.set(root, () => (kept = false))
   openings.set(root, {
     top: atTop,
     again: (question) => {
@@ -271,6 +298,7 @@ export function watchScrollEnds(root: HTMLElement): () => void {
   return () => {
     signs.delete(root)
     openings.delete(root)
+    followed.delete(root)
     window.clearTimeout(reading)
     cancelAnimationFrame(frame)
     sizes?.disconnect()

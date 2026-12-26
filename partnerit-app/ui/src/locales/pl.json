@@ -4623,8 +4623,8 @@
       "instance": "używa roli maszyny",
       "static": "używa zapisanego klucza",
       "process": "logowanie przez program",
-      "user": "logowanie jako osoba",
-      "service_principal": "logowanie jako jednostka usługi albo konto usługi"
+      "user": "logowanie kontem osoby",
+      "service_principal": "logowanie jednostką usługi albo kontem usługi"
     },
     "ways": {
       "title": "Dostęp z tego rdzenia",

@@ -3027,6 +3027,56 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'the keyboard that was in the band goes back to the terminal', await active())
   })
 
+  // What a small window with a large text keeps in view: the reason of a refusal, the title of a question, a line of what it says.
+  await group(mode, 'what a small window at 200 % text keeps in view', async (ok) => {
+    const box = (sel) => evaluate(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.getClientRects().length); if (!e) return null; const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height, width: r.width, cut: e.scrollHeight - e.clientHeight } })()`)
+    await setup({ width: 800, height: 600, scale: 2 })
+    for (const lang of ['', '&lang=pl']) {
+      const at = `800x600 at 200 % text${lang}`
+      await open(`connect=db01&connectway=vnc:main&connectfail=1&connectgo=1${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+      await sleep(400)
+      const said = await box('[data-testid=connect-problem]')
+      const head = await box('[data-testid=connect-dialog] > .modal-head')
+      const row = await box('[data-testid=connect-dialog] > .actions')
+      ok(said.top >= head.bottom && said.bottom <= row.top, `${at}: why the connection failed is whole between the heading and the buttons`, JSON.stringify({ said, head, row }))
+      ok((await evaluate(`document.activeElement?.name ?? ''`)) === 'connect-way', `${at}: and the keyboard is in the form`, await active())
+
+      await open(`dialog=web-page-files-isolated${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=web-prompt-title]')`)
+      await evaluate(`(() => { const b = document.querySelector('[data-testid=web-prompt]'); b.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); b.scrollTop = b.scrollHeight })()`)
+      await sleep(200)
+      const dialog = await box('[data-testid=web-prompt]')
+      const title = await box('[data-testid=web-prompt-title]')
+      ok(title.top >= dialog.top && title.bottom <= dialog.bottom, `${at}: the title of the question for files stays while its text scrolls`, JSON.stringify({ title, dialog }))
+
+      await open(`tab=1&panel=sessions&hostq=key_changed${lang}${extra}`)
+      await waitFor(`[...document.querySelectorAll('.side-panel .host-question .actions')].some((e) => e.getClientRects().length)`)
+      await sleep(400)
+      const lines = await evaluate(`(() => { const c = document.querySelector('.side-panel .host-question .handover-card'); const r = document.createRange(); r.selectNodeContents(c.querySelector('p')); const end = c.querySelector('.actions').getBoundingClientRect().top - parseFloat(c.style.getPropertyValue('--more-size') || 0); return [...r.getClientRects()].filter((l) => l.bottom <= end + 1).length })()`)
+      ok(lines >= 1, `${at}: under the title of a question in the Sessions panel a line of its text is in view`, `${lines} lines`)
+
+      await open(`tab=3&agentcli=grok&agenterror=grokpolicy${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=terminal-error-hint]')`)
+      const refusal = await box('.term-status')
+      ok(refusal.cut <= 1, `${at}: a refused start is read whole, with what to do about it`, JSON.stringify(refusal))
+    }
+    await open(`view=issues${extra}`)
+    await waitFor(`document.querySelector('[data-testid=issues-place] button')`)
+    const link = await evaluate(`Math.min(...[...document.querySelectorAll('[data-testid=issues-place] button')].map((b) => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height) }))`)
+    ok(link >= 24, 'the names of the databases in the overview of issues are targets of 24 px at least', `${link} px`)
+
+    // At the usual size: the answers of a question on a page reach the edge of the view, and a warning is not cut to its border.
+    await setup({ width: 800, height: 600 })
+    await open(`view=kb&kbsel=web01&hostq=key_changed${extra}`)
+    await waitFor(`document.querySelector('.host-question[data-place=page] .actions')`)
+    await sleep(300)
+    const page = await box('.kb-detail')
+    const answers = await box('.host-question[data-place=page] .actions')
+    ok(Math.abs(page.bottom - answers.bottom) <= 1, 'nothing of a question shows under its docked answers', JSON.stringify({ page, answers }))
+    await setup({})
+  })
+
   // A button that approves something takes no press for a moment after it appears, after what it approves changes, and
   // after the next question put it under a pointer at rest (settle.ts); a key held down never approves. With real mouse
   // and key events; what counts is the answer the core gets.

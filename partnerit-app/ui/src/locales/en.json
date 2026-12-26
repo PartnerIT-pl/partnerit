@@ -4623,8 +4623,8 @@
       "instance": "uses the machine's own role",
       "static": "uses a stored key",
       "process": "signs in through a program",
-      "user": "signs in as a person",
-      "service_principal": "signs in as a service principal or a service account"
+      "user": "signs in with a person's account",
+      "service_principal": "signs in with a service principal or a service account"
     },
     "ways": {
       "title": "How this core reaches it",

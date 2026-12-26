@@ -303,6 +303,18 @@
   text-align: end;
 }
 
+/* A narrow window or a large text: the number columns take what their words need, and a name breaks between its words. Fixed
+   columns left the names the width of one letter, a target of 23 px. */
+@media (max-width: 34em) {
+  .issue-places .num {
+    inline-size: auto;
+  }
+
+  .issue-places tbody th {
+    overflow-wrap: break-word;
+  }
+}
+
 /* ---- one issue */
 
 .issue-detail {

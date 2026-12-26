@@ -898,14 +898,14 @@
     padding-inline: 0;
   }
 
-  /* A question with a field (a password) brings the field into view when it opens, which scrolled the heading out:
-     the heading stays docked above the content instead, as the row of buttons below it does (job-2lid). */
-  .modal .modal-body:has(> .prompt-form) {
+  /* A question with a field (a password, the files for a page) brings the field into view when it opens, which scrolled the
+     heading out: the heading stays docked above the content instead, as the row of buttons below it does (job-2lid). */
+  .modal .modal-body:has(> :is(.prompt-form, .web-chooser-field)) {
     padding-block-start: 0;
     scroll-padding-block-start: 3.5rem;
   }
 
-  .modal .modal-body:has(> .prompt-form) > .modal-head {
+  .modal .modal-body:has(> :is(.prompt-form, .web-chooser-field)) > .modal-head {
     position: sticky;
     inset-block-start: 0;
     z-index: 1;
@@ -1040,6 +1040,17 @@
   position: absolute;
   inset-inline: 0;
   inset-block-end: 100%;
+}
+
+/* In a short window the line it would cut is a large part of the band: the arrow stands in the middle of it, so the band does
+   not read as an empty strip. */
+@media (max-height: 25em) {
+  [data-more='row'] .actions::before,
+  .hold[data-more='row'] > .hold-decision::before,
+  .web-strip[data-more='row'] > .web-dialog-form::before,
+  [data-more='edge']::after {
+    align-items: center;
+  }
 }
 
 /* A held command's row has a line of its own at its top. */

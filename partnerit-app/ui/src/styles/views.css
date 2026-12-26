@@ -2299,6 +2299,13 @@
   margin-block-start: 0.15em;
 }
 
+/* In a short window a refusal is the content of its tab: nothing runs above it, and its last lines say what to do. */
+@media (max-height: 25em) {
+  .term-status[data-tone='danger'] {
+    max-block-size: 85%;
+  }
+}
+
 /* How a desktop session ended: the window's words, and the library's detail under them. */
 .desktop-end-text {
   display: flex;
@@ -2686,7 +2693,7 @@
    it waits, the page takes no other input: its address, its tabs and the line below step aside, the site that asks is named
    in the question, and the answers stay in view at the panel's end while the question scrolls under them. */
 @media (max-height: 25em) {
-  .desktop-panel:has(> .web-dialog > form) > :is(.web-nav, .web-tabs, .desktop-foot) {
+  .desktop-panel:has(> .web-dialog) > :is(.web-nav, .web-tabs, .desktop-foot) {
     display: none;
   }
 
@@ -4443,6 +4450,44 @@
   }
 }
 
+/* The same column in a short window (800 x 600 at 200 % text): a notification with a button is one low bar. Who asks for what is
+   read beside the button; the rest is what the button leads to, and a cut quotation of it said less than the rows of the
+   panel it covered. */
+@media (max-width: 45em) and (max-height: 25em) {
+  .shell[data-side] .toast {
+    padding-block: var(--space-1);
+  }
+
+  .shell[data-side] .toast:has(> .actions) {
+    align-items: center;
+  }
+
+  .shell[data-side] .toast:has(> .actions) > .toast-title {
+    display: -webkit-box;
+    grid-column: 2;
+    overflow: hidden;
+    font-size: var(--text-sm);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .shell[data-side] .toast:has(> .actions) > .toast-text {
+    display: none;
+  }
+
+  .shell[data-side] .toast > .actions,
+  .shell[data-side] .toast > .toast-text + .actions {
+    grid-row: 1;
+    grid-column: 3;
+    margin: 0;
+  }
+
+  .shell[data-side] .toast:has(> .actions) > .btn-icon {
+    grid-row: 1;
+    grid-column: 4;
+  }
+}
+
 /* ---- the person's own sessions (PersonBar.vue, HandoverQuestion.vue): the bar is a term-bar like the others; the
    question of an agent for the session waits over the top of the tab's content, just under its bars, without changing
    the terminal's size (a resize would reach the remote session), and the person may go on typing under it. */
@@ -4939,6 +4984,27 @@
   .handover-panel > .handover-card > .actions {
     inset-block-end: calc(-1 * var(--time-line));
     padding-block-end: 0;
+  }
+}
+
+/* On a page the view that scrolls has a padding at its end, and the question would show through under the docked answers:
+   they reach the view's edge. */
+.host-question[data-place='page'] > .handover-card > .actions {
+  inset-block-end: calc(-1 * var(--space-4));
+}
+
+/* The panel's own parts stand closer in a short window: the room goes to what a question says, under its title. */
+@media (max-height: 25em) {
+  #sessions-panel > .panel-head {
+    padding-block: 0;
+  }
+
+  #sessions-panel > .panel-body {
+    padding-block-start: var(--space-1);
+  }
+
+  #sessions-panel .entry:has(.handover-card) {
+    padding-block-start: var(--space-1);
   }
 }
 
