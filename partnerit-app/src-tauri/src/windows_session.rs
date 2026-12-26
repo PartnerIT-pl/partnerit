@@ -12,7 +12,7 @@
 //!   that the core is on Windows). Otherwise the window refuses with `windows_session_not_needed`, and for a core
 //!   linked another way with `windows_session_wss_only` (an RDP link holds its session itself).
 //! - **The logon.** An RDP connection to the WSS target's host, port 3389, as the target's account, made by
-//!   [`RdpLinks::open_session`]: NLA, no picture (the graphics pipeline with Suppress Output), no drive, no link
+//!   [`RdpLinks::open_session`]: NLA, a picture that nobody sees (without it Windows can drop the input, job-grms), no drive, no link
 //!   channel. The certificate and the password are the window's RDP questions under the core's id (`rdp-prompts`), as
 //!   for an RDP link: the password is typed in the window and goes only into the RDP client. The NLA logon unlocks the
 //!   session. A client edition gives the account one interactive session, so a session at the console moves to this
@@ -36,7 +36,7 @@
 //! `port` the Remote Desktop address the session is opened at.
 //!
 //! - **A logon another account holds** (job-4lj.133). While another account is signed in at the computer, Windows holds
-//!   this account's logon with one of its own dialogs, which this connection never shows (no picture), and announces it
+//!   this account's logon with one of its own dialogs, which this connection never shows to anybody, and announces it
 //!   as a logon notice (`partnerit_rdp::LogonNotice`). The connection then stays `opening`, now with `held` (the dialog:
 //!   [`notice_code`]) and `detail` (the English text of what Windows asks); it becomes `open` only when the dialog is
 //!   over (the notice is gone), and ends `closed` with the reason `rdp_logon_held` (the code and the page's text of an
@@ -866,7 +866,7 @@ mod tests {
             win11_refused_disconnected(&end, "the password prompt").await;
         }
 
-        // Pro: the window opens the session over RDP beside the WSS link (password typed in the window, no picture).
+        // Pro: the window opens the session over RDP beside the WSS link (password typed in the window, nothing shown).
         let (links, dir) = win11_links();
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let windows = WindowsSessions::new(links, Arc::new(move |e, p| drop(tx.send((e.to_string(), p)))));
