@@ -34,7 +34,8 @@
 //!   for one's own; for the others the list of processes names the account when the system shows it, and the service
 //!   manager says which processes are services and which account they run as. Session 0 is no answer: a scheduled task
 //!   or a remote login of any person runs there too. The table keeps the id of a process that has ended while another
-//!   one still holds its socket, so an id without a process is nobody known.
+//!   one still holds its socket. Windows keeps that process, and so its id, for as long: one of this account still counts
+//!   as this account's (`tests/ended.rs`), another account's is in no list any more and so nobody known.
 //! - macOS: another account's sockets are shown to root only (`proc_pidinfo`, `lsof`), so the owner is not found
 //!   and nothing is refused.
 
