@@ -375,7 +375,7 @@ impl WebSession {
             opts.download_dir.clone()
         } else {
             std::fs::create_dir_all(&opts.download_dir).map_err(|e| WebError::Io(format!("cannot make {}: {e}", opts.download_dir.display())))?;
-            std::fs::canonicalize(&opts.download_dir).unwrap_or(opts.download_dir.clone())
+            crate::canonical(&opts.download_dir).unwrap_or(opts.download_dir.clone())
         };
         let (tx, rx) = mpsc::channel(EVENT_QUEUE);
         let conn = browser.conn.clone();
@@ -1026,7 +1026,7 @@ impl WebSession {
         let in_window = self.inner.browser.in_window_host();
         let files: Vec<String> = files
             .iter()
-            .map(|f| if in_window { f.display().to_string() } else { std::fs::canonicalize(f).unwrap_or(f.clone()).display().to_string() })
+            .map(|f| if in_window { f.display().to_string() } else { crate::canonical(f).unwrap_or(f.clone()).display().to_string() })
             .collect();
         self.inner.conn.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": backend}), Some(&s)).await?;
         Ok(())

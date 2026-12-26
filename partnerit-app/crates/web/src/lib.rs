@@ -68,3 +68,16 @@ pub use typed::Rect;
 pub use view::{png_size, Frame, FrameStream, Screencast, SETTLE};
 pub use window_channel::WindowChannel;
 
+/// The canonical path of `p` in the form a browser takes. On Windows without `\\?\`: given a download directory with that
+/// prefix, Edge 159 receives the whole file and then reports the download as cancelled (win11, 2026-12-27).
+pub(crate) fn canonical(p: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let full = std::fs::canonicalize(p)?;
+    if !cfg!(windows) {
+        return Ok(full);
+    }
+    let text = full.to_string_lossy();
+    Ok(match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => text.strip_prefix(r"\\?\").map(Into::into).unwrap_or_else(|| full.clone()),
+    })
+}

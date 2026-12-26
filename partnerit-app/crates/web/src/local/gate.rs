@@ -151,7 +151,7 @@ pub fn url_allowed(url: &str, blank: bool) -> bool {
 impl Gate {
     /// `download_dir` and `staging_dir` must exist (they are canonicalised here).
     pub fn new(download_dir: &Path, staging_dir: &Path) -> Gate {
-        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon = |p: &Path| crate::canonical(p).unwrap_or_else(|_| p.to_path_buf());
         Gate { download_dir: canon(download_dir), staging_dir: canon(staging_dir) }
     }
 
@@ -251,7 +251,7 @@ impl Gate {
         if rel.is_empty() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
             return None;
         }
-        let full = std::fs::canonicalize(self.staging_dir.join(p)).ok()?;
+        let full = crate::canonical(&self.staging_dir.join(p)).ok()?;
         (full.starts_with(&self.staging_dir) && full != self.staging_dir && full.is_file()).then_some(full)
     }
 }
