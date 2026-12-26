@@ -1132,7 +1132,7 @@ pub(crate) mod tests {
 
             /// A core of the server mode with `server` (`None`: standalone), logged in through `login` when given.
             pub(crate) fn start_with(server: Option<&str>, login: Option<LoginSettings>) -> TestCore {
-                let dir = tempfile::Builder::new().prefix("pw-").tempdir_in("/tmp").unwrap();
+                let dir = tempfile::Builder::new().prefix("pw-").tempdir_in(if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() }).unwrap();
                 let settings = Settings {
                     state_dir: dir.path().join("s"),
                     data_dir: dir.path().join("data"),

@@ -1281,7 +1281,8 @@ mod tests {
                 let l = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
                 l.local_addr().unwrap().port()
             };
-            let r = greet(&tcp("ssh", closed), fast()).await;
+            // Windows asks a closed port again and says that it is refused after 2 s: the check's own limits.
+            let r = greet(&tcp("ssh", closed), Timeouts::default()).await;
             assert_eq!(judge("ssh", &r), "no_answer");
             assert_eq!(detail_of("ssh", "no_answer", &r), "no answer: connection refused");
         });
@@ -1380,7 +1381,7 @@ mod tests {
                 l.local_addr().unwrap().port()
             };
             set_entry(&f, &host, "ssh", "2299", &[("port", Value::Int(i64::from(closed)))], None);
-            let r = check_entry(&f.registry, &f.kb, &f.state, core, &host.id, "ssh", "2299", fast()).await.unwrap();
+            let r = check_entry(&f.registry, &f.kb, &f.state, core, &host.id, "ssh", "2299", Timeouts::default()).await.unwrap();
             let c = r.last_check.unwrap();
             assert_eq!((c.status.as_str(), c.detail.as_str()), ("no_answer", "no answer: connection refused"));
         });

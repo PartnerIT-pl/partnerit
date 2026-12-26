@@ -322,6 +322,7 @@ bad = "#12345"
         assert!(parse_colors("", None).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_state_directory_follows_the_xdg_variable_only_when_absolute() {
         assert_eq!(current_dir(None, Some("/home/u")), Some(PathBuf::from("/home/u/.local/state/omarchy/current")));

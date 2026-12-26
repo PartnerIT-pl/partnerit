@@ -496,7 +496,11 @@ async fn shaped_pair(rate: Arc<std::sync::atomic::AtomicUsize>, carried: Arc<std
                 return;
             }
             let r = rate.load(Ordering::Relaxed).max(1);
-            tokio::time::sleep(Duration::from_secs_f64(n as f64 / r as f64)).await;
+            let pause = Duration::from_secs_f64(n as f64 / r as f64);
+            // The shortest sleep takes 15 ms on Windows: a fast link has none.
+            if pause > Duration::from_millis(1) {
+                tokio::time::sleep(pause).await;
+            }
         }
     });
     let (core_r, _) = tokio::io::split(core_r);

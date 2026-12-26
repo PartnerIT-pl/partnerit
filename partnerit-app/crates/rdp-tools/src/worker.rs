@@ -738,7 +738,8 @@ mod tests {
     /// The session can write every file of the share. Files of 1 TiB: reading one whole would end the test.
     #[tokio::test]
     async fn files_of_any_size_are_read_in_bounds() {
-        const SIZE: u64 = 1 << 40;
+        // Sparse on Linux; Windows takes the whole size from the disk.
+        const SIZE: u64 = if cfg!(windows) { 1 << 28 } else { 1 << 40 };
         let dir = tempfile::tempdir().unwrap();
         let share = Share::new(dir.path());
         let gen = share.prepare_start(AGENT_FILE, AGENT_PS1.as_bytes()).unwrap();

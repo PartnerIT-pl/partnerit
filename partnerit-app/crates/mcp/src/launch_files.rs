@@ -232,6 +232,7 @@ mod tests {
     use crate::hooks::{tool_input, tool_use};
     use serde_json::json;
 
+    #[cfg(unix)]
     const DIR: &str = "/run/fake/1000/partnerit/launches/launch-c0-7-0badc0de";
 
     fn refused_in(dir: &str, tool: &str, input: Value, cwd: &str) -> bool {
@@ -239,6 +240,7 @@ mod tests {
         credentials_rule(&tool_use(&e), &tool_input(&e), Some(Path::new(dir))).inspect(|r| assert_eq!(r.check, "launch_credentials")).is_some()
     }
 
+    #[cfg(unix)]
     fn refused(tool: &str, input: Value) -> bool {
         refused_in(DIR, tool, input, "/w")
     }

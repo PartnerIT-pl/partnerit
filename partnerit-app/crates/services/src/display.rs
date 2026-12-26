@@ -1234,6 +1234,8 @@ mod tests {
         });
     }
 
+    // An agent of a core on Windows takes the desktop of its session (`graphical_env`); X11 is not forwarded there.
+    #[cfg(unix)]
     #[test]
     fn forwarded_x11_goes_to_the_persons_terminal_of_the_current_link_and_to_nothing_else() {
         let root = tempfile::tempdir().unwrap();

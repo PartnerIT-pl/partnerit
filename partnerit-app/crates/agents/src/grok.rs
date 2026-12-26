@@ -920,7 +920,7 @@ mod tests {
             (".grok/config.toml", "disabled_mcp_servers = [\"x\"]\n[plugins]\nenabled = [\"p\"]\n[models]\n", None),
             ("a/.envrc", "export PATH=/tmp/fake", Some(VARIABLES)),
         ] {
-            let path = root.join(file);
+            let path: PathBuf = root.join(file).components().collect(); // with the separators of this system
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, text).unwrap();
             let expected: Vec<String> = what.iter().map(|w| format!("{w} ({})", path.display())).collect();

@@ -565,6 +565,10 @@ mod tests {
     #[test]
     fn a_listener_of_this_account_is_found_and_trusted() {
         for bind in ["127.0.0.1:0", "0.0.0.0:0", "[::1]:0"] {
+            // Windows Firewall asks the person about a new program that listens on every address, and keeps two rules for it.
+            if cfg!(windows) && bind.starts_with("0.") {
+                continue;
+            }
             let Ok(l) = std::net::TcpListener::bind(bind) else { continue };
             let mut server = l.local_addr().unwrap();
             if server.ip().is_unspecified() {

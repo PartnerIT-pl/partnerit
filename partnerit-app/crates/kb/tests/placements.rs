@@ -339,7 +339,7 @@ fn facts_at_both_places_refuse_the_open_and_nothing_changes() {
     let c = clock.0.clone();
     match Kb::open_with_clock(root, std::sync::Arc::new(move || *c.lock().unwrap())) {
         Err(e @ Error::LayoutConflict { .. }) => {
-            let shown = e.to_string();
+            let shown = e.to_string().replace('\\', "/"); // the separators of Windows
             assert!(shown.contains(&format!("systems/{SYSTEM}/hosts/{HOST_A}/facts.jsonl")) && shown.contains(&format!("hosts/{HOST_A}/facts.jsonl")), "{shown}");
         }
         Err(e) => panic!("{e}"),

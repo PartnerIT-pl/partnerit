@@ -114,16 +114,18 @@ impl Fixture {
     /// with the environment the library gives it.
     fn raw_bd(&self, db: &Database, args: &[&str]) -> String {
         let bd = VerifiedBd::locate(None).unwrap();
+        // Without the `\\?\` of a canonical Windows path, as the library gives it to `bd`, which cannot open such a one.
+        let dir = PathBuf::from(db.dir().to_str().unwrap().trim_start_matches(r"\\?\"));
         let out = Command::new(bd.path())
             .args(["--sandbox"])
             .args(args)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("BEADS_DIR", db.dir().join(".beads"))
+            .env("BEADS_DIR", dir.join(".beads"))
             .env("HOME", self.beads.root().join(".bd-home"))
             .env("BD_NON_INTERACTIVE", "1")
             .env("NO_COLOR", "1")
-            .current_dir(db.dir())
+            .current_dir(&dir)
             .output()
             .unwrap();
         assert!(out.status.success(), "bd {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -142,7 +144,8 @@ fn template_dir(prefix: &str) -> PathBuf {
     for e in fs::read_dir(&base).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if let Some(pid) = name.strip_prefix("partnerit-beads-template-").and_then(|r| r.split('-').next()) {
-            if !Path::new("/proc").join(pid).exists() {
+            // Windows has no such list: everything would be of a process that is gone.
+            if cfg!(unix) && !Path::new("/proc").join(pid).exists() {
                 let _ = fs::remove_dir_all(e.path());
             }
         }

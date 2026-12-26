@@ -353,6 +353,7 @@ mod tests {
         assert_eq!(linux("/usr/bin/partnerit-core", &c).kind, Kind::Manual);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_core_for_one_account_is_its_local_installation() {
         let c = Computer::default().env("HOME", "/home/me").file("/home/me/.local/lib/partnerit-core/version", "0.2.9\n");

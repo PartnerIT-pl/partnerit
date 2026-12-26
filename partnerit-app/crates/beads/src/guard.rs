@@ -81,8 +81,10 @@ mod tests {
     fn dotdot_and_relative_paths_are_refused() {
         let t = tempfile::tempdir().unwrap();
         let root = prepare_root(t.path()).unwrap();
-        assert!(resolve_inside(&root, &root.join("systems").join("..").join("..").join("x")).is_err());
-        assert!(resolve_inside(&root, &root.join("a").join("..").join("b")).is_err());
+        // As text: `join` itself takes the `..` out of a Windows path that begins with `\\?\`, as the root does.
+        let below = |rest: &str| PathBuf::from(format!("{}/{rest}", root.display()).replace('/', std::path::MAIN_SEPARATOR_STR));
+        assert!(resolve_inside(&root, &below("systems/../../x")).is_err());
+        assert!(resolve_inside(&root, &below("a/../b")).is_err());
         assert!(resolve_inside(&root, Path::new("systems/x")).is_err());
         assert!(resolve_inside(&root, &root.parent().unwrap().join("elsewhere")).is_err());
     }

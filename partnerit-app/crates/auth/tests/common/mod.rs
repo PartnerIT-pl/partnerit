@@ -343,6 +343,8 @@ fn retire(state: &Arc<Mutex<FakeState>>, bearer: Option<&str>, body: &str) -> (u
 }
 
 fn serve(mut stream: TcpStream, state: Arc<Mutex<FakeState>>, clock: Arc<ManualClock>, issuer: &str) {
+    // On Windows an accepted socket is non-blocking like its listener: a request that has not arrived yet would be an error.
+    stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     if !state.lock().unwrap().online {
         return; // the connection is dropped: the client sees a failed request

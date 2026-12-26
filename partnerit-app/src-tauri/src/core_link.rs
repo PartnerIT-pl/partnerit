@@ -1710,7 +1710,7 @@ mod tests {
         let p = Program { id: file_id(&path), path: path.clone(), older: false };
         assert!(p.id.is_some() && !p.replaced());
         // As a package manager does: a new file, renamed over the old one.
-        std::fs::write(d.path().join("new"), "new").unwrap();
+        std::fs::write(d.path().join("new"), "newer").unwrap();
         std::fs::rename(d.path().join("new"), &path).unwrap();
         assert!(p.replaced());
         std::fs::remove_file(&path).unwrap();
@@ -1820,7 +1820,7 @@ mod tests {
     fn a_test_core_has_its_directories_and_files_under_its_base() {
         let t = TestCore::under(Path::new("/run1/core"), PathBuf::from("/run1/data"));
         assert_eq!(t.places(), Places::Dirs { state_dir: "/run1/core/s".into(), data_dir: "/run1/data".into() });
-        assert_eq!(t.serve_args(), ["--user-config", "/run1/core/core.toml", "--system-config", "/run1/core/system.toml"].map(OsString::from).to_vec());
+        assert_eq!(t.serve_args(), ["--user-config".into(), Path::new("/run1/core").join("core.toml").into(), "--system-config".into(), Path::new("/run1/core").join("system.toml").into_os_string()].to_vec());
         assert_eq!(leftovers(&t.places()), (0, false), "no core runs there");
     }
 
