@@ -160,7 +160,7 @@ pub struct Host {
     /// Finds the name of a workspace, once set ([`Host::set_workspace_names`]).
     workspace_names: Arc<std::sync::OnceLock<WorkspaceNames>>,
     /// The secret checks of the hook events (work package 6.2).
-    secrets: SecretHooks,
+    secrets: Arc<SecretHooks>,
     /// What each launch of Antigravity CLI needs from its earlier events ([`crate::antigravity`]).
     antigravity: Mutex<HashMap<ConversationId, Arc<Mutex<Memory>>>>,
     /// The conversations whose shell may be in another directory than their events say ([`SHELL_STAYS_OPEN`]).
@@ -212,7 +212,7 @@ impl Host {
             call_check: std::sync::OnceLock::new(),
             clusters: std::sync::OnceLock::new(),
             workspace_names: Default::default(),
-            secrets: SecretHooks::default(),
+            secrets: Arc::default(),
             antigravity: Mutex::default(),
             moved: Mutex::default(),
             incidents: RwLock::new(sink),
@@ -566,6 +566,7 @@ impl Host {
         let is_error = !matches!(outcome, Outcome::Ok | Outcome::Pending { .. });
         // A pending answer carries the field as the error it replaced did (crate::pending).
         let text = self.with_operator_window(name, is_error || matches!(outcome, Outcome::Pending { .. }), text);
+        let text = self.without_secrets(conversation, cli, name, &call_id, text).await;
         let known = !matches!(outcome, Outcome::Error { ref code } if code == "unknown_tool");
         let finished = HostEvent::ToolFinished { conversation: conversation.clone(), tool: known.then(|| tool_field.clone()), ok: !is_error };
         let _ = self.audit.append(
@@ -580,6 +581,26 @@ impl Host {
         );
         self.emit(finished);
         (text, is_error)
+    }
+
+    /// The result of a tool of the application without its secrets, before any CLI has it ([`SecretHooks::own_result`]).
+    async fn without_secrets(&self, conversation: &ConversationId, cli: CliKind, tool: &str, call_id: &str, text: String) -> String {
+        let (secrets, who, of) = (self.secrets.clone(), self.who(conversation), conversation.clone());
+        let (name, call, out) = (tool.to_string(), call_id.to_string(), text);
+        // A large result takes time to check. When the check ends without an answer the post-tool hook still looks at the result.
+        let checked = tokio::task::spawn_blocking(move || {
+            let found = secrets.own_result(&of, &who, cli, &name, &call, &out);
+            (out, found)
+        })
+        .await;
+        match checked {
+            Ok((_, Some((hidden, incidents)))) => {
+                self.record_incidents(incidents);
+                hidden
+            }
+            Ok((text, None)) => text,
+            Err(_) => "The application could not check this result for secrets, so it is not shown. The tool may have done its work: look at the state before you call it again.".into(),
+        }
     }
 
     /// Test driver only: runs a tool call as if it came over the MCP connection of `conversation` (same checks, same
@@ -1738,6 +1759,36 @@ mod tests {
         let finished: Value = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|r| r["kind"] == "tool_call_finished").unwrap();
         assert_eq!(finished["data"]["outcome"], json!({"status": "pending", "code": "held_for_approval"}), "{finished}");
     }
+
+    /// job-72cg: the CLI gets the result without the secret, a failed one too, and there is one incident for it.
+    #[tokio::test]
+    async fn a_secret_in_the_result_of_an_own_tool_does_not_reach_the_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let incidents = Arc::new(Incidents::default());
+        host.set_incident_sink(incidents.clone());
+        let secret = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+        for (name, fails) in [("fake_note", false), ("fake_failing", true)] {
+            let s = secret.clone();
+            let spec = ToolSpec { name: name.into(), description: "test".into(), input_schema: json!({"type": "object", "properties": {}}), reach: Reach::Registry };
+            let run = move |_, _| -> crate::ToolFuture {
+                let text = format!("{{\"note\": \"use {s} there\"}}");
+                Box::pin(async move { if fails { Err(crate::ToolError { code: "x".into(), message: text }) } else { Ok(ToolOutput::text(text)) } })
+            };
+            host.registry.register(spec, Arc::new(run)).unwrap();
+        }
+        let conv = ConversationId::native("conv-fake-own").unwrap();
+        host.register_launch(&conv, CliKind::Grok).unwrap();
+        for (name, n) in [("fake_note", 1), ("fake_failing", 2)] {
+            let (text, is_error) = host.call_tool(&conv, CliKind::Grok, name, None).await;
+            assert!(!text.contains(&secret) && text.contains("[REDACTED:") && is_error == (n == 2), "{text}");
+            assert!(serde_json::from_str::<Value>(&text).is_ok(), "{text}");
+            let all = incidents.0.lock().unwrap();
+            let last = all.last().unwrap();
+            assert_eq!((all.len(), last.route, last.reached.model, last.agent_tool.as_deref()), (n, partnerit_secrets::Route::ToolResult, partnerit_audit::Reach::No, Some(name)));
+        }
+    }
+
     /// The scope comes from the launch's row at the moment of the call; a conversation without a launch has none.
     #[tokio::test]
     async fn a_tool_call_carries_the_scope_of_its_launch() {

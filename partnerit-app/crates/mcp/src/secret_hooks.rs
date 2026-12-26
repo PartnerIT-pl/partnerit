@@ -19,6 +19,10 @@
 //! the model gets what it printed so far without any hook. So a hit in the output of such a command is recorded with `unknown`, and a
 //! command that prints a secret and is still there when the turn or the launch ends is an incident of its own ([`SecretHooks::early`]).
 //!
+//! The table is about the CLIs' own tools and those of other MCP servers. A result of one of the application's own tools, an error too, is checked before
+//! the CLI gets it ([`SecretHooks::own_result`]), so a secret in it stays out of the CLI's output and files as well. What a CLI's own tool
+//! returned, the CLI had before the hook: where it keeps or prints that text itself, the secret is still in it (Grok Build, Antigravity CLI).
+//!
 //! `reached.model` says what the record can stand behind: `no` only where the replacement is a shape the spike
 //! verified (Claude Code `Read` and MCP tools, Copilot CLI `view` and MCP tools, Codex CLI `Bash` and MCP tools, Pi
 //! every tool: its `tool_result` handler replaces the content of any tool, and the Pi spike saw it for `bash` and an
@@ -472,6 +476,32 @@ impl SecretHooks {
         }
         with_tool(&mut incidents, &tool.tool, Subject::of_arguments(&arguments(tool, &tool_input(payload))));
         Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules, unchecked: false }
+    }
+
+    /// The text that one of the application's own tools is about to give the CLI, without its secrets, and their incidents (job-72cg). `None`: nothing
+    /// was found, or there was too much to check in time, which the post-tool hook then finds as well and withholds.
+    ///
+    /// The tools of the sessions hide secrets themselves, with what they know about the command. This is for all the others (an issue, a note), and it
+    /// comes before the CLI has the result: what a CLI shows or keeps of a result is the text from before its post-tool hook (seen in the output of
+    /// Grok Build and in the database of Antigravity CLI), and with most CLIs that hook cannot replace the error text of a failed call.
+    pub fn own_result(&self, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &str, call_id: &str, text: &str) -> Option<(String, Vec<Detected>)> {
+        let mut found = Found::new(CHECK_TIME);
+        let mut red = Value::String(text.to_string());
+        self.redact_value(conversation, "text", &mut red, None, &mut found);
+        found.hide_again(&mut red);
+        if found.over() || found.groups.is_empty() {
+            return None;
+        }
+        let groups = std::mem::take(&mut found.groups);
+        let reached = Reached { model: Reach::No, host: Reach::No, disk: Reach::Unknown };
+        let (mut incidents, _) = incidents(groups, str::to_string, who, cli, "tool_result", reached);
+        for d in &mut incidents {
+            d.incident.route = Route::ToolResult;
+            d.incident.location.origin = Origin::ToolCall { tool: tool.to_string(), call_id: call_id.to_string() };
+        }
+        with_tool(&mut incidents, tool, None);
+        let Value::String(text) = red else { return None };
+        Some((text, incidents))
     }
 
     /// A post-tool (or post-tool failure) event too large for the application to check (job-5d5.6): the bridge
