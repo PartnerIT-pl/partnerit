@@ -65,6 +65,8 @@ fn texts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
 struct Roots {
     roots: Vec<String>,
     windows: bool,
+    /// On Windows: the variables of the account's own folders and where each leads.
+    vars: Vec<(String, String)>,
     /// The application's own place, where a search in the directory above the launches finds nothing but launches.
     only_launches: bool,
 }
@@ -89,7 +91,8 @@ impl Roots {
             roots.push(text);
         }
         roots.retain(|r| r.len() > 1);
-        Some(Roots { roots, windows, only_launches: parent.rsplit(['/', '\\']).next() == Some(LAUNCHES) })
+        let vars = if windows { folder_vars(|n| std::env::var(n).ok()) } else { Vec::new() };
+        Some(Roots { roots, windows, vars, only_launches: parent.rsplit(['/', '\\']).next() == Some(LAUNCHES) })
     }
 
     /// Whether what follows the directory of all launches in a path leads to credentials.
@@ -133,23 +136,91 @@ impl Roots {
     }
 
     fn in_command(&self, command: &str, cwd: Option<&str>) -> bool {
-        let command = plain(&command.replace(['\'', '"'], ""), self.windows);
+        let command = self.spelled_out(plain(&command.replace(['\'', '"'], ""), self.windows));
         let cwd = cwd.map(|c| plain(c, self.windows));
-        let inside = cwd.as_deref().is_some_and(|c| self.below(c).next().is_some()) || self.roots.iter().any(|r| command.contains(r.as_str()));
-        command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>' | '`' | '=' | ',')).any(|word| {
-            // `-f/run/…` and `@/run/…` too; what comes before the root is no part of the path.
-            let named = self.roots.iter().filter_map(|r| word.find(r.as_str()).map(|i| &word[i..])).any(|w| self.below(w).any(|rest| self.leads(rest)));
-            // `cat $CODEX_HOME/../hook.key`, `cd <launch>/codex-home; cat ../hook.key`.
+        // Looked for in the whole command, not word by word: a folder of the account can have a space in its name (`C:\Users\Jo Fake`). What comes
+        // before the root is no part of the path (`-f/run/…`, `@/run/…`).
+        let at: Vec<&str> = self.roots.iter().flat_map(|r| command.match_indices(r.as_str()).map(|(i, r)| &command[i + r.len()..])).collect();
+        if at.iter().filter_map(|rest| rest.split(ends_word).next()).any(|rest| (rest.is_empty() || rest.starts_with('/')) && self.leads(rest)) {
+            return true;
+        }
+        let inside = !at.is_empty() || cwd.as_deref().is_some_and(|c| self.below(c).next().is_some());
+        // `cat $CODEX_HOME/../hook.key`, `cd <launch>/codex-home; cat ../hook.key`.
+        command.split(ends_word).any(|word| {
             let file = word.rsplit('/').next().is_some_and(|f| CREDENTIALS.contains(&f));
-            named || (file && (inside || word.contains('$') || word.starts_with("..")) && !(word.starts_with('/') || word.starts_with('~')))
+            file && (inside || word.contains('$') || word.starts_with("..")) && !(word.starts_with(['/', '~']) || (self.windows && is_windows_path(word)))
         })
+    }
+
+    /// On Windows a path in a command has more spellings than one: a variable (`%TEMP%`, `$env:LOCALAPPDATA`), an 8.3 name (`C:\Users\JOFAKE~1`, which
+    /// `%TEMP%` itself often holds) and `..` on the way (`%TEMP%\..\PartnerIT`). `command` with the paths as the roots are written.
+    fn spelled_out(&self, mut command: String) -> String {
+        if !self.windows {
+            return command;
+        }
+        for (name, folder) in &self.vars {
+            for form in [format!("%{name}%"), format!("${{env:{name}}}"), format!("${{{name}}}")] {
+                command = command.replace(&form, folder);
+            }
+            for form in [format!("$env:{name}"), format!("${name}")] {
+                let mut out = String::with_capacity(command.len());
+                let mut rest = command.as_str();
+                while let Some(i) = rest.find(&form) {
+                    let after = &rest[i + form.len()..];
+                    out += &rest[..i];
+                    // `$template` is not `$temp`.
+                    out += if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') { &form } else { folder };
+                    rest = after;
+                }
+                command = out + rest;
+            }
+        }
+        command
+            .split_inclusive(ends_word)
+            .map(|w| {
+                let word = w.trim_end_matches(ends_word);
+                let short = is_windows_path(word) && word.contains('~');
+                let path = if short { resolve(word).last().and_then(|p| p.to_str()).map(|p| plain(p, true)) } else { None };
+                without_dots(path.as_deref().unwrap_or(word)) + &w[word.len()..]
+            })
+            .collect()
     }
 }
 
-/// `text` with one kind of separator, and on Windows in one case. In a POSIX command a backslash only hides the character behind it.
+/// What ends a word of a command.
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>' | '`' | '=' | ',')
+}
+
+/// The variables of the account's own folders on Windows, in lower case, with the folder each leads to (its long name).
+fn folder_vars(value: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"]
+        .iter()
+        .filter_map(|n| {
+            let folder = value(n).filter(|v| is_windows_path(v))?;
+            let folder = resolve(&folder).last()?.to_str().map(|f| plain(f, true))?;
+            Some((n.to_ascii_lowercase(), folder.trim_end_matches('/').to_string()))
+        })
+        .collect()
+}
+
+/// `path` without the `..` that follow a name. One that follows nothing, or a variable, stays.
+fn without_dots(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split('/') {
+        if p == ".." && parts.last().is_some_and(|l| !l.is_empty() && *l != ".." && !l.contains(['$', '%', ':'])) {
+            parts.pop();
+        } else {
+            parts.push(p);
+        }
+    }
+    parts.join("/")
+}
+
+/// `text` with one kind of separator, and on Windows in one case and without the `\\?\` that `canonicalize` writes there. In a POSIX command a backslash only hides the character behind it.
 fn plain(text: &str, windows: bool) -> String {
     if windows {
-        text.replace('\\', "/").to_ascii_lowercase()
+        text.replace('\\', "/").to_ascii_lowercase().replace("//?/unc/", "//").replace("//?/", "")
     } else {
         text.replace('\\', "")
     }
@@ -172,6 +243,8 @@ mod tests {
         refused_in(DIR, tool, input, "/w")
     }
 
+    // A launch directory of Windows has its own tests below; this one is no path there.
+    #[cfg(unix)]
     #[test]
     fn a_file_tool_does_not_open_the_credentials() {
         for (tool, field) in [("Read", "file_path"), ("view", "path"), ("read", "path"), ("read_file", "target_file"), ("mcp__files__read", "p"), ("Grep", "path")] {
@@ -194,6 +267,7 @@ mod tests {
         assert!(credentials_rule(&ToolUse::default(), &json!({}), None).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_command_does_not_print_the_credentials() {
         for c in [
@@ -233,6 +307,83 @@ mod tests {
         }
         assert!(refused_in(dir, "Read", json!({"file_path": "C:/Users/Fake/AppData/Local/partnerit/launches/launch-c0-7-1/hook.key"}), r"C:\w"));
         assert!(!refused_in(dir, "Read", json!({"file_path": r"C:\Users\Fake\AppData\Local\partnerit\launches\launch-c0-7-1\instructions.md"}), r"C:\w"));
+    }
+
+    #[test]
+    fn a_windows_command_can_name_the_folder_by_a_variable() {
+        let dir = r"C:\Users\Jo Fake\AppData\Local\PartnerIT\run\launches\launch-c0-7-1";
+        let mut roots = Roots::of(Path::new(dir)).unwrap();
+        // This test's account, not the one it runs as.
+        roots.vars = folder_vars(|n| {
+            let below = match n {
+                "USERPROFILE" => "",
+                "LOCALAPPDATA" => r"\AppData\Local",
+                "TEMP" => r"\AppData\Local\Temp",
+                _ => return None,
+            };
+            Some(format!(r"C:\Users\Jo Fake{below}"))
+        });
+        for c in [
+            r"type %LOCALAPPDATA%\PartnerIT\run\launches\launch-c0-7-1\hook.key",
+            r"Get-Content $env:LOCALAPPDATA\PartnerIT\run\launches\*\mcp.token",
+            r#"Get-Content "${env:LocalAppData}\PartnerIT\run\launches\launch-c0-7-1\mcp.token""#,
+            r#"cat "$LOCALAPPDATA/PartnerIT/run/launches/launch-c0-7-1/hook.key""#,
+            r"type %TEMP%\..\PartnerIT\run\launches\launch-c0-7-1\hook.key",
+            r"Select-String x -Path $env:TEMP\..\PartnerIT\run\launches\launch-c0-7-1\*",
+            r"Get-ChildItem -Recurse $env:USERPROFILE\AppData\Local\PartnerIT\run\launches",
+            r#"rg x "C:\Users\Jo Fake\AppData\Local\PartnerIT\run\launches""#,
+            r#"cat "/c/Users/Jo Fake/AppData/Local/PartnerIT/run/launches/launch-c0-7-1"/*"#,
+            r#"type "\\?\C:\Users\Jo Fake\AppData\Local\PartnerIT\run\launches\launch-c0-7-1\hook.key""#,
+        ] {
+            assert!(roots.in_command(c, Some(r"C:\w")), "{c}");
+        }
+        for c in [
+            r"type %LOCALAPPDATA%\PartnerIT\run\launches\launch-c0-7-1\instructions.md",
+            r"Get-ChildItem $env:TEMP",
+            r"Get-ChildItem $env:LOCALAPPDATA\PartnerIT",
+            r"echo $templates\hook",
+            r"type ..\notes.txt",
+        ] {
+            assert!(!roots.in_command(c, Some(r"C:\w")), "{c}");
+        }
+        assert_eq!(roots.spelled_out("echo $template $temp".into()), "echo $template c:/users/jo fake/appdata/local/temp");
+    }
+
+    /// Real folders of Windows, whose `canonicalize` writes `\\?\` and turns an 8.3 name into the long one.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_folders_of_windows_are_recognised_in_every_form() {
+        let d = tempfile::Builder::new().prefix("a long name with spaces ").tempdir().unwrap();
+        let dir = d.path().join("launches").join("launch-c0-7-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hook.key"), "fake").unwrap();
+        std::fs::write(dir.join("notes.md"), "x").unwrap();
+        let long = plain_long(d.path());
+        let name = Path::new(&long).file_name().unwrap().to_str().unwrap().to_string();
+        let short = std::process::Command::new("cmd").args(["/d", "/c", "for", "%I", "in", "(.)", "do", "@echo", "%~sI"]).current_dir(d.path()).output().unwrap();
+        let short = String::from_utf8_lossy(&short.stdout).trim().to_string();
+        println!("written {}, long {long}, short {short}", d.path().display());
+        let bash = format!("/{}/{}", long[..1].to_lowercase(), long[3..].replace('\\', "/"));
+        let forms = [long.clone(), long.to_uppercase(), long.replace('\\', "/"), format!(r"\\?\{long}"), bash, short, format!(r"{long}\launches\..")];
+        // The launch as the host has it: written with the long names, and with whatever `%TEMP%` holds.
+        for launch in [Path::new(&long).join(r"launches\launch-c0-7-1"), dir.clone()] {
+            let launch = launch.to_str().unwrap();
+            for f in &forms {
+                assert!(refused_in(launch, "Read", json!({"file_path": format!(r"{f}\launches\launch-c0-7-1\hook.key")}), r"C:\"), "{launch}: Read {f}");
+                assert!(!refused_in(launch, "Read", json!({"file_path": format!(r"{f}\launches\launch-c0-7-1\notes.md")}), r"C:\"), "{launch}: Read notes {f}");
+                assert!(refused_in(launch, "PowerShell", json!({"command": format!("Get-Content '{f}\\launches\\launch-c0-7-1\\hook.key'")}), r"C:\"), "{launch}: command {f}");
+                assert!(!refused_in(launch, "PowerShell", json!({"command": format!("Get-Content '{f}\\launches\\launch-c0-7-1\\notes.md'")}), r"C:\"), "{launch}: command notes {f}");
+            }
+            for f in ["$env:TEMP", "%TEMP%", "$TEMP", "${env:TMP}", r"$env:LOCALAPPDATA\Temp"] {
+                assert!(refused_in(launch, "PowerShell", json!({"command": format!(r#"type "{f}\{name}\launches\launch-c0-7-1\hook.key""#)}), r"C:\"), "{launch}: {f}");
+            }
+        }
+    }
+
+    /// The long name of a folder, without `\\?\`.
+    #[cfg(windows)]
+    fn plain_long(p: &Path) -> String {
+        std::fs::canonicalize(p).unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_string()
     }
 
     #[cfg(unix)]

@@ -1659,9 +1659,10 @@ mod tests {
     fn a_sub_agent_does_not_move_the_antigravity_launch() {
         let a = Agy::start();
         let list = |of, cwd: &str| a.send("PreToolUse", of, 2, json!({"cwd": cwd, "toolCall": {"id": "f", "name": "run_command", "args": {"CommandLine": "ls"}}}));
-        list("main", "/w/one");
-        list("sub", "/w/copy");
-        assert_eq!(a.host.launches.directory(&a.conversation).as_deref(), Some("/w/one"));
+        let (one, copy) = if cfg!(windows) { (r"C:\w\one", r"C:\w\copy") } else { ("/w/one", "/w/copy") };
+        list("main", one);
+        list("sub", copy);
+        assert_eq!(a.host.launches.directory(&a.conversation).as_deref(), Some(one));
     }
 
     /// `Workspace: "branch"`: both runs of a hook get the answer of the first, and an approval is used once.
