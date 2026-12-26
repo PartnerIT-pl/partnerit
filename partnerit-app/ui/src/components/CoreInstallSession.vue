@@ -13,6 +13,10 @@
 // `UAC_DEADLINE_SECS`, 30 s less than `windows.rs` `UAC_WAIT`, which the event's `limit_s` carries). The time left is
 // not a live region (it changes every second); the last minute is said once, through the run's polite region (`say`).
 //
+// `silent` (Windows' policy elevates without asking): CoreInstall.vue shows this view only when the installation has not
+// started after a while. Its words then say that no prompt was expected, and the session does not take the keyboard: it
+// appears unasked, and a key meant for the window could answer a prompt.
+//
 // Keyboard (accessibility/accessibility: focus never gets stuck): when the view appears the session has the keyboard,
 // and every key goes to Windows, Tab and Escape included: Tab moves between the prompt's fields, Escape and Enter answer
 // No there. That is what a Remote Desktop session does, and the hint under the session says it. Ctrl+F6 (or
@@ -24,6 +28,7 @@ import { useI18n } from 'vue-i18n'
 import type { InstallUacEvent } from '../api'
 import { DesktopSession } from '../desktop-session'
 import { errorText } from '../text'
+import { uacPromptKind, uacText, uacWords } from '../uac-prompt'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 
@@ -65,13 +70,13 @@ let toldLastMinute = false
 watch(left, (s) => {
   if (s <= LAST_MINUTE_S && s > 0 && !toldLastMinute) {
     toldLastMinute = true
-    emit('say', t('cores.install.uac.lastMinute'))
+    emit('say', t(uacWords('uac.lastMinute', prompt.value)))
   }
 })
 
 // ---- words
 
-const prompt = computed(() => props.uac.prompt ?? 'unknown')
+const prompt = computed(() => uacPromptKind(props.uac.prompt))
 const where = computed(() => ({ host: props.uac.host, account: props.uac.account ?? '', minutes: minutes.value }))
 const canvasLabel = computed(() => t('cores.install.uac.canvas', where.value))
 const problem = computed(() => {
@@ -104,7 +109,7 @@ function centre(): void {
   s.scrollTop = s.clientHeight >= bottom - top + 2 * PROMPT_MARGIN ? top - (s.clientHeight - (bottom - top)) / 2 : bottom + PROMPT_MARGIN - s.clientHeight
 }
 
-async function show(): Promise<void> {
+async function show(asked = false): Promise<void> {
   await desktop.value?.dispose()
   desktop.value = null
   if (!props.session || !canvas.value) return
@@ -119,7 +124,7 @@ async function show(): Promise<void> {
   // The section comes into view with the prompt in it, then the session takes the keyboard.
   section.value?.scrollIntoView({ block: 'nearest' })
   // The session takes the keyboard when it appears, so the answer can start at once.
-  d.focus()
+  if (asked || prompt.value !== 'silent') d.focus()
 }
 
 /** Ctrl+F6 and Ctrl+Shift+F6 leave the session; caught before the session's own keys. */
@@ -163,15 +168,16 @@ defineExpose({ focus: () => desktop.value?.focus() })
     @keydown.capture="onKey"
   >
     <div class="install-uac-head">
-      <component :is="headingTag" id="core-install-uac-title" class="install-uac-title">{{ t('cores.install.uac.title', where) }}</component>
+      <component :is="headingTag" id="core-install-uac-title" class="install-uac-title">{{ t(uacWords('uac.title', prompt), where) }}</component>
       <p class="install-uac-time" :data-tone="timeTone" data-testid="core-install-uac-time" :data-left="left">
-        <Icon name="clock" /><span>{{ left > 0 ? t('cores.install.uac.left', { time: clock }) : t('cores.install.uac.timeUp') }}</span>
+        <Icon name="clock" /><span>{{ left > 0 ? t(uacWords('uac.left', prompt), { time: clock }) : t('cores.install.uac.timeUp') }}</span>
       </p>
     </div>
-    <p id="core-install-uac-how" class="install-uac-how" data-testid="core-install-uac-how">{{ t(`cores.install.uac.how.${prompt}`, where) }}</p>
+    <p id="core-install-uac-how" class="install-uac-how" data-testid="core-install-uac-how">{{ t(uacText('uac.how.', prompt), where) }}</p>
+    <p v-if="prompt !== 'silent'" id="core-install-uac-empty" class="install-uac-keys" data-testid="core-install-uac-empty">{{ t('cores.install.uac.empty') }}</p>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-install-uac-problem">
       <Icon name="alert" /><span>{{ problem }}</span>
-      <button v-if="session" type="button" class="btn btn-sm" data-testid="core-install-uac-again" @click="show">{{ t('cores.install.uac.showAgain') }}</button>
+      <button v-if="session" type="button" class="btn btn-sm" data-testid="core-install-uac-again" @click="show(true)">{{ t('cores.install.uac.showAgain') }}</button>
     </p>
     <div ref="stage" class="install-uac-stage" data-testid="core-install-uac-stage">
       <div class="desktop-frame" data-control="user" :style="frameSize">
@@ -182,7 +188,7 @@ defineExpose({ focus: () => desktop.value?.focus() })
           role="application"
           data-control="user"
           :aria-label="canvasLabel"
-          aria-describedby="core-install-uac-how core-install-uac-keys"
+          :aria-describedby="prompt === 'silent' ? 'core-install-uac-how core-install-uac-keys' : 'core-install-uac-how core-install-uac-empty core-install-uac-keys'"
           aria-keyshortcuts="Control+F6"
           data-testid="core-install-uac-canvas"
         ></canvas>
@@ -191,6 +197,6 @@ defineExpose({ focus: () => desktop.value?.focus() })
         <LoadingState :label="t('cores.install.uac.opening', where)" :text="t('cores.install.uac.opening', where)" />
       </div>
     </div>
-    <p id="core-install-uac-keys" class="install-uac-keys" data-testid="core-install-uac-keys">{{ t('cores.install.uac.keys') }}</p>
+    <p id="core-install-uac-keys" class="install-uac-keys" data-testid="core-install-uac-keys">{{ t(uacWords('uac.keys', prompt)) }}</p>
   </section>
 </template>

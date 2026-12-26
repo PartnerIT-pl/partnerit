@@ -7,7 +7,8 @@
 //   - `core-install-session` `{plan, state: open, width, height}` / `{plan, state: closed}`: the RDP connection of a
 //     Windows run is open, so the page may show it (core_install/view.rs);
 //   - `core-install-uac` `{plan, step, state, host, account, prompt, limit_s}`: the UAC prompt of an `elevated_uac` run
-//     is up in that session (`waiting`) or was answered (`accepted`, `declined`), timed out or failed; `since` is when
+//     is expected in that session (`waiting`), the elevated installation started (`accepted`, also without a prompt), or
+//     the prompt was declined, timed out or failed; `since` is when
 //     the page heard of the wait (its countdown counts from it);
 //   - `core-install-finished` `{plan, outcome}`: the run's end (the run command answers the same outcome).
 // Only the run being watched is kept. Output lines are the computer's own words (never an answer: the window takes the

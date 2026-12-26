@@ -10,7 +10,7 @@
 //   one of their three modes, for a quick look while something is being changed)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>]
 //   (takes the pictures of the README again, README_PICTURES below, light and dark, straight into branding/)
-//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--scrollbars] [--shot <name>]
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--motion] [--scrollbars] [--shot <name>]
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --decisions [--only <substring>]
 //   (uses every button that approves or destroys something in a small window at 200 % text: preview-decisions.mjs)
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
@@ -178,13 +178,13 @@ const waitFor = async (expression, ms = 8000) => {
   throw new Error(`timed out waiting for ${expression}`)
 }
 
-async function setup({ width = 1280, height = 800, dark = false, forced = false, scale = 1 }) {
+async function setup({ width = 1280, height = 800, dark = false, forced = false, scale = 1, motion = false }) {
   await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
   await page('Emulation.setEmulatedMedia', {
     features: [
       { name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' },
       { name: 'forced-colors', value: forced ? 'active' : 'none' },
-      { name: 'prefers-reduced-motion', value: 'reduce' },
+      { name: 'prefers-reduced-motion', value: motion ? 'no-preference' : 'reduce' },
     ],
   })
   // 200 % text: the browser's default font sizes, which the page's rem units follow (the OS text scale's route).
@@ -234,7 +234,7 @@ const num = (flag, fallback) => (args.includes(flag) ? Number(args[args.indexOf(
 // ---- a probe for development: --eval '<query>' '<expression>' prints the expression's value on that page
 if (args.includes('--eval')) {
   const i = args.indexOf('--eval')
-  await setup({ width: num('--width', 1280), height: num('--height', 800), scale: num('--scale', 1), dark: args.includes('--dark'), forced: args.includes('--forced') })
+  await setup({ width: num('--width', 1280), height: num('--height', 800), scale: num('--scale', 1), dark: args.includes('--dark'), forced: args.includes('--forced'), motion: args.includes('--motion') })
   await open(args[i + 1])
   console.log(JSON.stringify(await evaluate(args[i + 2]), null, 1))
   // --shot <name>: a screenshot of the page after the expression, in partnerit-app/tmp/ui-preview/<name>.png.
@@ -1315,6 +1315,11 @@ const VIEWS = [
   ['install-rdp-uac-plan', 'screen=core-setup&setup=install-rdp-uac-plan'],
   ['install-rdp-uac-consent', 'screen=core-setup&setup=install-rdp-uac-consent'],
   ['install-rdp-uac-credentials', 'screen=core-setup&setup=install-rdp-uac-credentials'],
+  ['install-rdp-uac-silent', 'screen=core-setup&setup=install-rdp-uac-silent'],
+  ['install-rdp-uac-silent-question', 'screen=core-setup&setup=install-rdp-uac-silent-question'],
+  ['install-rdp-uac-silent-plan', 'screen=core-setup&setup=install-rdp-uac-silent-plan'],
+  ['install-rdp-uac-silent-timeout', 'screen=core-setup&setup=install-rdp-uac-silent-timeout'],
+  ['install-rdp-uac-accepted', 'screen=core-setup&setup=install-rdp-uac-accepted'],
   ['install-rdp-uac-declined', 'screen=core-setup&setup=install-rdp-uac-declined'],
   ['install-rdp-uac-timeout', 'screen=core-setup&setup=install-rdp-uac-timeout'],
   ['install-rdp-uac-unavailable', 'screen=core-setup&setup=install-rdp-uac-unavailable'],
@@ -5090,6 +5095,31 @@ async function keyChecks(mode, extra) {
     await open(`screen=core-setup&setup=install-rdp-uac-unavailable${extra}`)
     await sleep(300)
     ok((await evaluate(`document.querySelector('[data-testid=core-install-failure]')?.dataset.code`)) === 'windows_uac_unavailable' && /account/i.test(await evaluate(`document.querySelector('[data-testid=core-install-primary]')?.textContent ?? ''`)), 'Windows refusing the elevation offers this account only first', await evaluate(`document.querySelector('[data-testid=core-install-primary]')?.textContent`))
+  })
+
+  // Windows elevates without asking (`silent`): no session at first, only the words that nothing is to be answered; when
+  // the installation has not started after 15 s the session comes and leaves the keyboard where it is. The ring beside
+  // the running step still turns then. Once the installation started, nothing announces a prompt any more.
+  await group(mode, 'a Windows installation without a UAC prompt', async (ok) => {
+    const note = () => evaluate(`document.querySelector('[data-testid=core-install-uac-note]')?.dataset.state ?? ''`)
+    const step = () => evaluate(`document.querySelector('[data-testid=core-install-step][data-kind=uac_install] .install-step-title > span')?.textContent ?? ''`)
+    const turning = () => evaluate(`(async () => { const e = document.querySelector('.install-step .spinner'); if (!e) return 'no ring'; const at = () => e.getAnimations().map((a) => a.playState + ' ' + a.currentTime).join() + ' ' + getComputedStyle(e).rotate + getComputedStyle(e).transform; const one = at(); await new Promise((r) => setTimeout(r, 130)); return e.getAnimations().some((a) => a.playState === 'running') && one !== at() ? 'turns' : one })()`)
+    await setup({ motion: true })
+    await open(`screen=core-setup&setup=install-rdp-uac-silent${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-install-uac-note]')`, 4000)
+    ok((await note()) === 'waiting' && !(await shown('core-install-uac')), 'the session is not shown at once, and the words say that nothing is to be answered', await note())
+    ok(!/UAC/.test(await step()), 'the step awaits no answer', await step())
+    const keyboard = await active()
+    await sleep(7000)
+    ok((await turning()) === 'turns', 'the ring still turns after 7 s', await turning())
+    await setup({})
+    ok((await turning()) !== 'turns', 'and stands still under reduced motion', await turning())
+    await waitFor(`document.querySelector('[data-testid=core-install-uac][data-view=running]')`, 12000)
+    await sleep(300)
+    ok(!(await note()) && (await active()) === keyboard, 'after 15 s the session comes and does not take the keyboard', `${await active()}, before ${keyboard}`)
+    await open(`screen=core-setup&setup=install-rdp-uac-accepted${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-install-uac-note][data-state=accepted]')`, 4000)
+    ok(!(await shown('core-install-uac')) && !/UAC/.test(await step()) && !/UAC/.test(await evaluate(`document.querySelector('[data-testid=core-install]').innerText`)), 'once the installation started, nothing announces a prompt', await step())
   })
 
   // The forwarding of an SSH core (job-4lj.111): "Forwarding…" opens the dialog with the keyboard on the X11 choice in

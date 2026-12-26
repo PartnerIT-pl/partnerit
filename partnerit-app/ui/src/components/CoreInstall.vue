@@ -18,7 +18,8 @@
 //   running      the steps' states and their output as it comes, Cancel; a password sudo or su asks for is asked here,
 //                in the view of the run that caused it (PasswordQuestion.vue), never stored; on Windows through the
 //                UAC prompt (`elevated_uac`), the run's own session while the prompt waits, with the keyboard in it and
-//                the time left (CoreInstallSession.vue), hidden again once the prompt is answered;
+//                the time left (CoreInstallSession.vue), hidden again once the installation started; where Windows
+//                elevates without asking (`silent`) the session comes only when the installation does not start;
 //   outcome      installed (then the core is added), failed with what to do next, or cancelled.
 //
 // The steps known so far stand above the heading (ui/StepTrail.vue): what follows the check is named once the check has
@@ -62,6 +63,7 @@ import {
 } from '../api'
 import { coreErrorText } from '../cores'
 import { forgetRun, installRun, listenInstall, watchRun, type StepState } from '../core-install'
+import { SILENT_WAIT_MS, uacPromptKind, uacText, uacWords } from '../uac-prompt'
 import { pickOneFile } from '../dialogs'
 import { useShortWindow } from '../short-window'
 import ApproveButton from './ui/ApproveButton.vue'
@@ -587,16 +589,46 @@ watch(
 
 // ---- the UAC prompt of a Windows run (`elevated_uac`)
 
-/** The run's session is shown while its UAC prompt waits for the person's answer. */
+const uacPrompt = computed(() => uacPromptKind(installRun.uac?.prompt ?? plan.value?.uac_prompt))
 const uacWaiting = computed(() => stage.value === 'running' && installRun.uac?.state === 'waiting')
-const uacPrompt = computed(() => installRun.uac?.prompt ?? plan.value?.uac_prompt ?? null)
-// When the prompt was answered the session goes; the keyboard, if it was there, comes back to the run's progress line.
+/** Windows was to elevate without asking, and the installation still has not started. */
+const silentLate = ref(false)
+let silentTimer = 0
+watch(
+  () => (uacWaiting.value && uacPrompt.value === 'silent' ? (installRun.uac?.since ?? null) : null),
+  (since) => {
+    window.clearTimeout(silentTimer)
+    silentLate.value = false
+    if (since === null) return
+    // Said with the step that has just started: the region holds one text.
+    said.value = [said.value, t('cores.install.uac.silentWait', { host: host.value })].filter(Boolean).join('. ')
+    silentTimer = window.setTimeout(
+      () => {
+        silentLate.value = true
+        // The session does not take the keyboard here, so its appearance is said.
+        said.value = `${t('cores.install.uac.title_silent', { host: host.value })}. ${t('cores.install.uac.how.silent', { host: host.value })}`
+      },
+      Math.max(0, since + SILENT_WAIT_MS - Date.now()),
+    )
+  },
+)
+onBeforeUnmount(() => window.clearTimeout(silentTimer))
+/** The run's session is shown while its UAC prompt waits for the person's answer; without an expected prompt only when
+ *  the installation is late. */
+const uacShown = computed(() => uacWaiting.value && (uacPrompt.value !== 'silent' || silentLate.value))
+/** In the session's place while the elevated step runs and needs nobody: Windows elevates by itself, or it has started. */
+const uacNote = computed(() => {
+  if (stage.value !== 'running' || runningStep.value?.kind !== 'uac_install') return null
+  if (installRun.uac?.state === 'accepted') return `${t('cores.install.uac.accepted')} ${t('cores.install.uac.acceptedWait')}`
+  return uacWaiting.value && !uacShown.value ? t('cores.install.uac.silentWait', { host: host.value }) : null
+})
+// When the installation started the session goes; the keyboard, if it was there, comes back to the run's progress line.
 watch(
   () => installRun.uac?.state,
   async (now, before) => {
     if (before !== 'waiting' || now === 'waiting') return
     const hadKeyboard = Boolean(document.activeElement?.closest('[data-testid=core-install-uac]'))
-    if (now === 'accepted') said.value = t('cores.install.uac.accepted')
+    if (now === 'accepted' && stage.value === 'running') said.value = t('cores.install.uac.accepted')
     await nextTick()
     if (hadKeyboard && stage.value === 'running') progressLine.value?.focus()
   },
@@ -605,11 +637,11 @@ const leaveSession = () => progressLine.value?.focus()
 
 // ---- words
 
-const installLabel = (k: InstallKind) => t(`cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.title`, { account: accountName.value, admin: (stage.value === 'question' ? adminTyped : adminAccount).value.trim() || '…' })
+const installLabel = (k: InstallKind) => t(k === 'elevated_uac' ? uacWords('kind.windows.elevated_uac.title', uacPrompt.value) : `cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.title`, { account: accountName.value, admin: (stage.value === 'question' ? adminTyped : adminAccount).value.trim() || '…' })
 const installHint = (k: InstallKind) => {
   const n = { account: accountName.value, host: host.value }
   // The UAC prompt's way says which prompt Windows shows this account, when the sign-in told.
-  if (k === 'elevated_uac' && uacPrompt.value) return t(`cores.install.kind.windows.elevated_uac.hint_${uacPrompt.value}`, n)
+  if (k === 'elevated_uac') return t(uacText('kind.windows.elevated_uac.hint_', uacPrompt.value), n)
   return t(`cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.hint`, n)
 }
 /** The UAC prompt's way is offered first when Windows has it: the recommended one, still not chosen in advance. */
@@ -618,6 +650,8 @@ const routeLabel = (r: InstallRoute) => t(`cores.install.route.${r}.title`, { ho
 const routeHint = (r: InstallRoute) =>
   t(`cores.install.route.${r}.hint`, { host: host.value, name: plan.value?.file?.name ?? '', sums: plan.value?.file?.sums_name ?? '', manager: system.value?.package_manager ?? '' })
 function stepTitle(s: InstallStep): string {
+  // No answer is awaited where Windows elevates without asking, nor once the installation started.
+  if (s.kind === 'uac_install' && (uacPrompt.value === 'silent' || installRun.uac?.state === 'accepted')) return t('cores.install.step.uac_install_now')
   const key = s.kind === 'release_file' && s.place === 'remote_root' ? 'release_file_install' : s.kind === 'install_file' && s.place === 'remote_windows' ? 'install_file_windows' : s.kind
   return te(`cores.install.step.${key}`) ? t(`cores.install.step.${key}`) : s.kind
 }
@@ -649,7 +683,7 @@ const rootNote = computed(() => {
   if (!p || p.state !== 'ready') return null
   if (props.transport === 'rdp') {
     if (p.install === 'elevated_login') return t('cores.install.root.windowsLogin', { admin: p.admin ?? '' })
-    if (p.install === 'elevated_uac') return t(`cores.install.root.windowsUac.${uacPrompt.value ?? 'unknown'}`, { account: accountName.value, host: host.value })
+    if (p.install === 'elevated_uac') return t(uacText('root.windowsUac.', uacPrompt.value), { account: accountName.value, host: host.value })
     if (p.install === 'user') return t('cores.install.root.windowsUser')
     return null
   }
@@ -702,7 +736,7 @@ const intro = computed(() => {
     case 'probe':
       return t(`cores.install.probe.${reason.value}.intro`, n)
     case 'question':
-      if (props.transport === 'rdp') return t(offered.value.includes('elevated_uac') ? 'cores.install.question.introWindowsUac' : 'cores.install.question.introWindows', n)
+      if (props.transport === 'rdp') return t(offered.value.includes('elevated_uac') ? uacWords('question.introWindowsUac', uacPrompt.value) : 'cores.install.question.introWindows', n)
       return t(`cores.install.question.intro.${admin.value === 'unknown' ? 'unknown' : 'no'}`, n)
     case 'plan':
       return t('cores.install.plan.intro', n)
@@ -717,7 +751,8 @@ const intro = computed(() => {
       })
     }
     case 'running':
-      if (props.transport === 'rdp') return t(plan.value?.install === 'elevated_uac' ? 'cores.install.run.introWindowsUac' : 'cores.install.run.introWindows', n)
+      // The prompt is announced only until its session is shown, and never when nothing is to be answered.
+      if (props.transport === 'rdp') return t(plan.value?.install === 'elevated_uac' && uacPrompt.value !== 'silent' && !uacShown.value && installRun.uac?.state !== 'accepted' ? 'cores.install.run.introWindowsUac' : 'cores.install.run.introWindows', n)
       return t('cores.install.run.intro', n)
     case 'outcome': {
       const o = outcome.value
@@ -737,11 +772,13 @@ const failure = computed(() => {
   const n = { host: host.value, version: o.version ?? version.value, account: accountName.value, admin: plan.value?.admin ?? '', path: o.detail ?? '' }
   const step = o.step !== null ? steps.value.find((s) => s.id === o.step) : undefined
   let text: string
-  if (te(`cores.install.outcome.code.${o.code}`)) text = t(`cores.install.outcome.code.${o.code}`, { ...n, step: step ? stepTitle(step) : '' })
+  // Where Windows was to elevate without asking, the words do not blame an answer nobody was asked for.
+  const variant = (key: string) => (uacPrompt.value === 'silent' && te(`${key}_silent`) ? `${key}_silent` : key)
+  if (te(`cores.install.outcome.code.${o.code}`)) text = t(variant(`cores.install.outcome.code.${o.code}`), { ...n, step: step ? stepTitle(step) : '' })
   else if (te(`cores.link.${o.code}`)) text = t(`cores.link.${o.code}`)
   else text = t('cores.install.outcome.code.other', { code: o.code })
-  const nextKey = o.code === 'windows_uac_declined' ? `${o.code}.${uacPrompt.value ?? 'unknown'}` : o.code
-  const next = te(`cores.install.outcome.next.${nextKey}`) ? t(`cores.install.outcome.next.${nextKey}`, n) : null
+  const nextKey = o.code === 'windows_uac_declined' ? uacText('outcome.next.windows_uac_declined.', uacPrompt.value) : variant(`cores.install.outcome.next.${o.code}`)
+  const next = te(nextKey) ? t(nextKey, n) : null
   // `core_shadowed` names the other core in its detail, `root_program_untrusted` has the window's own English reason (for
   // the technical details); elsewhere the detail is the last thing the computer said.
   const own = o.code === 'root_program_untrusted'
@@ -1063,8 +1100,9 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           id-base="core-install-sudo"
         />
       </section>
+      <p v-if="uacNote" class="message" data-tone="info" data-testid="core-install-uac-note" :data-state="installRun.uac?.state"><Icon name="info" /><span>{{ uacNote }}</span></p>
       <CoreInstallSession
-        v-if="uacWaiting && installRun.uac && plan"
+        v-if="uacShown && installRun.uac && plan"
         :key="`${installRun.uac.step}-${installRun.uac.since}`"
         :plan="plan.id"
         :uac="installRun.uac"

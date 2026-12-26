@@ -1812,20 +1812,29 @@ input[type='checkbox'] {
   font-weight: 500;
 }
 
-/* ---- loading (ui-components/spinner): an indeterminate <progress> drawn as a ring. It turns for about five seconds
-   and then stands still (nothing on screen moves longer than 5 s without a way to stop it); under reduced motion it
-   does not turn at all. */
+/* ---- loading (ui-components/spinner): an indeterminate <progress> drawn as a ring. It turns for as long as
+   it is shown, because a ring that stands still reads as work that hangs: motion that says that work goes on is
+   essential (WCAG 2.2.2), so the ring is on screen only while something is in progress. Under reduced motion it does
+   not turn at all. The track is stronger than a dividing line, so the ring is seen as a whole, and weaker than the
+   turning quarter. */
 .spinner {
   appearance: none;
   box-sizing: border-box;
   inline-size: 1.25rem;
   block-size: 1.25rem;
-  border: 0.1875rem solid var(--border);
+  --spinner-track: var(--border);
+  border: 0.1875rem solid var(--spinner-track);
   border-block-start-color: var(--accent);
   border-radius: 50%;
   background: transparent;
   color: transparent;
   vertical-align: middle;
+}
+
+@supports (color: color-mix(in srgb, #000, transparent)) {
+  .spinner {
+    --spinner-track: color-mix(in srgb, var(--border-strong) 50%, transparent);
+  }
 }
 
 .spinner::-webkit-progress-bar {
@@ -1842,7 +1851,7 @@ input[type='checkbox'] {
 
 @media (prefers-reduced-motion: no-preference) {
   .spinner {
-    animation: spin 1s linear 5;
+    animation: spin 1s linear infinite;
   }
 }
 

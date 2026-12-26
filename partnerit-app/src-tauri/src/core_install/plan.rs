@@ -841,9 +841,15 @@ fn windows(version: &str, inputs: &Inputs, facts: Option<&WindowsFacts>) -> Step
 }
 
 /// Which UAC prompt Windows shows the account (`elevated_uac`): `consent` (Yes or No) for an administrator,
-/// `credentials` (an administrator's name and password) for a standard account; `None` without the logon's facts.
+/// `credentials` (an administrator's name and password) for a standard account, `silent` for an administrator on a
+/// computer whose policy elevates without asking (`ConsentPromptBehaviorAdmin` 0: no prompt appears); `None` without
+/// the logon's facts.
 pub fn uac_prompt(facts: Option<&WindowsFacts>) -> Option<&'static str> {
-    facts.map(|f| if f.admin { "consent" } else { "credentials" })
+    facts.map(|f| match (f.admin, f.consent_admin) {
+        (true, Some(0)) => "silent",
+        (true, _) => "consent",
+        (false, _) => "credentials",
+    })
 }
 
 /// The file on the connection's drive the worker writes once the UAC prompt was accepted (the elevated job started):
@@ -1452,6 +1458,9 @@ mod tests {
         assert_eq!(plan(Target::Windows(Some(&no_uac)), "0.2.2", &Inputs::default()).question.unwrap().installs, [Install::User, Install::ElevatedLogin]);
         assert_eq!(plan(Target::Windows(Some(&no_uac)), "0.2.2", &Inputs { install: Some(Install::ElevatedUac), ..Inputs::default() }).install, None, "not offered, not taken");
         assert_eq!((uac_prompt(Some(&filtered)), uac_prompt(Some(&standard)), uac_prompt(None)), (Some("consent"), Some("credentials"), None));
+        // The policy "elevate without prompting" concerns administrators only.
+        let quiet = |f: &WindowsFacts| WindowsFacts { consent_admin: Some(0), ..f.clone() };
+        assert_eq!((uac_prompt(Some(&quiet(&filtered))), uac_prompt(Some(&quiet(&standard)))), (Some("silent"), Some("credentials")));
         assert_eq!(Install::parse("elevated_uac"), Some(Install::ElevatedUac));
         assert_eq!(serde_json::to_value(Install::ElevatedUac).unwrap(), "elevated_uac");
     }

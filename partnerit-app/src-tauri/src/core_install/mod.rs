@@ -432,7 +432,7 @@ impl Installs {
             "chosen": p.chosen.as_ref().map(|c| json!({ "sha256": c.sha256, "verified": c.verified })),
             "instructions": p.steps.instructions,
             "root": if p.transport == "ssh" { root } else { None },
-            // Windows: the UAC prompt `elevated_uac` brings up (`consent` or `credentials`), when the RDP probe told.
+            // Windows: the UAC prompt `elevated_uac` brings up (`consent`, `credentials` or `silent`: none), when the RDP probe told.
             "uac_prompt": if p.transport == "rdp" { plan::uac_prompt(Self::facts(p, probed)) } else { None },
             "register": register,
         })
@@ -735,7 +735,7 @@ struct PageSink {
     account: Option<String>,
     /// The Windows account of an RDP run.
     windows_account: Option<String>,
-    /// The UAC prompt Windows shows that account (`consent` or `credentials`), when the RDP probe told.
+    /// The UAC prompt Windows shows that account (`consent`, `credentials` or `silent`: none), when the RDP probe told.
     uac_prompt: Option<&'static str>,
 }
 

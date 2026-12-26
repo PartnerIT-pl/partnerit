@@ -706,6 +706,7 @@ function runUacInstall(plan: string, uac: string, at: number, step: (id: number,
     if (uac === 'declined') return end('declined', 'windows_uac_declined', 'the UAC prompt was answered No or closed: nothing was installed')
     if (uac === 'timeout') return end('timed_out', 'windows_uac_timeout', 'nobody answered the UAC prompt in time; it may stay open in the disconnected Windows session, and a Yes there now installs nothing')
     if (uac === 'unavailable') return end('failed', 'windows_uac_unavailable', 'Windows did not start the elevated installation: The operation was canceled by the user policy.')
+    if (uac === 'accepted') return tell('accepted')
     installUacAnswered = async () => {
       installUacAnswered = null
       await tell('accepted')
@@ -995,7 +996,8 @@ mockIPC(
       case 'core_install_view_open': {
         if (!installPlanView || args.plan !== installPlanView.id) throw { code: 'install_session_not_shown', data: {} }
         const channel = args.onFrame as { onmessage: (m: unknown) => void }
-        const look = F.uacPrompt(q.get('setup')) === 'credentials' ? 'uac-credentials' : 'uac-consent'
+        const prompt = F.uacPrompt(q.get('setup'))
+        const look = prompt === 'silent' ? 'windows' : `uac-${prompt}` as const
         const view = D.openView(installPlanView.id, { width: 1280, height: 800 }, installProbeView?.host ?? '', (m) => channel.onmessage(m), look)
         return { view, width: 1280, height: 800, control: 'user' }
       }
@@ -2219,6 +2221,7 @@ async function installScenario(setup: string): Promise<void> {
     if (uac === 'plan') return
     await primary()
     if (uac === 'consent' || uac === 'credentials' || uac === 'accept') return void (await until(() => document.querySelector('[data-testid=core-install-uac][data-view=running]')))
+    if (uac === 'silent' || uac === 'accepted') return void (await until(() => document.querySelector('[data-testid=core-install-uac-note]')))
     return void (await installAt('outcome'))
   }
   // The runs: from the plan, Install.

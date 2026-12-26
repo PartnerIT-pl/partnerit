@@ -408,8 +408,8 @@ export const linkApi = {
  *  `elevated_uac`, the UAC prompt in the account's own session that the person answers, job-1q6w). */
 export type InstallKind = 'system' | 'user' | 'elevated_sudo' | 'elevated_login' | 'elevated_su' | 'elevated_uac'
 /** The UAC prompt Windows shows the account: Yes or No for an administrator, an administrator's name and password for a
- *  standard account. */
-export type InstallUacPrompt = 'consent' | 'credentials'
+ *  standard account, `silent`: no prompt, Windows' policy elevates this administrator without asking. */
+export type InstallUacPrompt = 'consent' | 'credentials' | 'silent'
 /** Where the release file comes from; `instructions`: nothing runs. */
 export type InstallRoute = 'repository' | 'release_download' | 'window_download' | 'window_file' | 'instructions'
 /** The account's administrator rights as the window can see them. */
@@ -597,7 +597,8 @@ export const installApi = {
 /** `core-install-session`: the RDP connection of a Windows run is open (the page may show it), or closed. */
 export type InstallSessionEvent = { plan: string; state: 'open'; width: number; height: number } | { plan: string; state: 'closed' }
 
-/** `core-install-uac`: the UAC prompt of an `elevated_uac` run's step. */
+/** `core-install-uac`: the UAC prompt of an `elevated_uac` run's step. `accepted`: the elevated installation started,
+ *  after the person's Yes or without any prompt. */
 export interface InstallUacEvent {
   plan: string
   step: number

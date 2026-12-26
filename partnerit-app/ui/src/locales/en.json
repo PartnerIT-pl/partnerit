@@ -3663,7 +3663,8 @@
         "adminMissing": "Enter the administrator’s account.",
         "adminInvalid": "An account name has no spaces, {'@'} or quotes, and does not start with a dash.",
         "submit": "Continue",
-        "introWindowsUac": "The Windows account {account} is not an administrator on {host}, or its session is not elevated. PartnerIT does not choose for you: install partnerit-core for this account only, or for all users, either through the UAC prompt, which you answer in the session, or through an administrator’s account."
+        "introWindowsUac": "The Windows account {account} is not an administrator on {host}, or its session is not elevated. PartnerIT does not choose for you: install partnerit-core for this account only, or for all users, either through the UAC prompt, which you answer in the session, or through an administrator’s account.",
+        "introWindowsUac_silent": "The Windows session of {account} on {host} is not elevated. PartnerIT does not choose for you: install partnerit-core for this account only, or for all users, either with the administrator’s rights of {account}, which Windows raises there without asking, or through another administrator’s account."
       },
       "kind": {
         "ssh": {
@@ -3703,9 +3704,11 @@
           },
           "elevated_uac": {
             "title": "For all users, through the UAC prompt",
-            "hint": "Windows asks in a UAC prompt in the session of {account}. PartnerIT shows you that session and you answer the prompt yourself: Yes for an administrator, or an administrator’s name and password. The core goes to %ProgramFiles%\\PartnerIT.",
+            "title_silent": "For all users, with the administrator’s rights of {account}",
+            "hint_unknown": "Windows asks in a UAC prompt in the session of {account}. PartnerIT shows you that session and you answer the prompt yourself: Yes for an administrator, or an administrator’s name and password. The core goes to %ProgramFiles%\\PartnerIT.",
             "hint_consent": "{account} is an administrator: Windows asks in a UAC prompt in this account’s session, and you confirm with Yes there. PartnerIT shows you the session and never answers for you. The core goes to %ProgramFiles%\\PartnerIT.",
-            "hint_credentials": "Windows asks in a UAC prompt in the session of {account} for an administrator’s name and password, which the administrator types into the prompt. That account needs no Remote Desktop right, and the password goes to Windows only, never to PartnerIT. The core goes to %ProgramFiles%\\PartnerIT."
+            "hint_credentials": "Windows asks in a UAC prompt in the session of {account} for an administrator’s name and password, which the administrator types into the prompt. That account needs no Remote Desktop right, and the password goes to Windows only, never to PartnerIT. The core goes to %ProgramFiles%\\PartnerIT.",
+            "hint_silent": "{account} is an administrator, and Windows on {host} raises an administrator’s rights without asking. No UAC prompt is expected, so there is nothing to answer. The core goes to %ProgramFiles%\\PartnerIT."
           }
         }
       },
@@ -3776,6 +3779,7 @@
         "windowsUac": {
           "consent": "During the run Windows asks in a UAC prompt in the session of {account}. PartnerIT shows you that session, and the installation goes on only after your Yes; PartnerIT never presses a key in the prompt.",
           "credentials": "During the run Windows asks in a UAC prompt for an administrator’s name and password. PartnerIT shows you the session of {account}; what is typed into the prompt goes to Windows only.",
+          "silent": "During the run Windows raises the rights of {account} without asking, so there is nothing to answer. If the installation does not start within 15 seconds, PartnerIT shows you the Windows session, in case Windows asks after all.",
           "unknown": "During the run Windows shows a UAC prompt in the session of {account}. PartnerIT shows you that session and you answer the prompt there; PartnerIT never presses a key in it."
         }
       },
@@ -3852,7 +3856,8 @@
         "check_elevation": "Check that the Windows session is elevated",
         "verify": "Check the installed core",
         "stop_old_core": "Stop the old core",
-        "uac_install": "Install for all users after your answer to the UAC prompt"
+        "uac_install": "Install for all users after your answer to the UAC prompt",
+        "uac_install_now": "Install for all users"
       },
       "place": {
         "window": "On this computer",
@@ -3914,7 +3919,9 @@
           "windows_not_administrator": "The account is not an administrator on {host}, so it cannot install for all users. Nothing was copied.",
           "other": "The installation failed ({code}).",
           "windows_uac_declined": "The UAC prompt was answered No or closed. Nothing was installed.",
+          "windows_uac_declined_silent": "Windows did not raise the rights of {account}, or a UAC prompt was answered No or closed. Nothing was installed.",
           "windows_uac_timeout": "Nobody answered the UAC prompt in time. Nothing was installed. The prompt may still be open in the Windows session; a Yes there now installs nothing.",
+          "windows_uac_timeout_silent": "Windows did not start the installation in time. Nothing was installed. If a UAC prompt is open in the Windows session, a Yes there now installs nothing.",
           "windows_uac_unavailable": "Windows did not start the elevated installation. Nothing was installed."
         },
         "next": {
@@ -3932,10 +3939,13 @@
           "windows_uac_declined": {
             "consent": "Try again and click Yes in the prompt, or install for this account only.",
             "credentials": "Try again with an administrator at hand to type their name and password, or install for this account only.",
+            "silent": "Try again and click Yes if a UAC prompt appears, or install for this account only.",
             "unknown": "Try again and answer Yes in the prompt, or install for this account only."
           },
           "windows_uac_timeout": "Try again and answer the prompt before the time runs out, or install for this account only.",
+          "windows_uac_timeout_silent": "Try again and click Yes if a UAC prompt appears, or install for this account only.",
           "windows_uac_unavailable": "Install for this account only, or ask an administrator of {host} whether a policy prevents the UAC prompt. What Windows said is above.",
+          "windows_uac_unavailable_silent": "Install for this account only, or ask an administrator of {host} whether a policy blocks programs that need administrator’s rights. What Windows said is above.",
           "rdp_logon_ended": "Try again: the next sign-in usually works."
         },
         "shadowed": {
@@ -3944,12 +3954,16 @@
       },
       "uac": {
         "title": "Answer the UAC prompt on {host}",
+        "title_silent": "Check the Windows session on {host}",
         "left": "{time} left to answer",
+        "left_silent": "{time} left for Windows to start the installation",
         "timeUp": "Time is up: a Yes now installs nothing.",
         "lastMinute": "One minute left to answer the UAC prompt.",
+        "lastMinute_silent": "One minute left for Windows to start the installation.",
         "how": {
           "consent": "Windows asks whether to allow the installation for all users. Click Yes to install. The prompt starts with No selected, so Enter or Escape there answer No. If the time runs out, nothing is installed.",
           "credentials": "Windows asks for an administrator’s name and password. An administrator of {host} types them into the prompt and clicks Yes; the password goes to Windows only, and PartnerIT does not keep it. Escape there answers No. If the time runs out, nothing is installed.",
+          "silent": "The installation has not started yet. No UAC prompt was expected, because Windows on {host} does not ask administrators. If there is a prompt in the session, click Yes in it. If there is none, wait: the installation starts by itself. When the time runs out, nothing is installed.",
           "unknown": "Windows asks for consent: click Yes, or an administrator types their name and password and clicks Yes. Enter or Escape there may answer No. If the time runs out, nothing is installed."
         },
         "canvas": "Windows session of {account} on {host}: the keyboard and the mouse go to the session",
@@ -3958,7 +3972,11 @@
         "showAgain": "Show the session again",
         "opening": "Opening the session on {host}…",
         "keys": "Every key goes to the session, Tab and Escape too. Ctrl+F6 leaves the session; only “Cancel the installation” stops the installation.",
-        "accepted": "The UAC prompt was accepted. Installing for all users."
+        "keys_silent": "Click the session to type in it: every key then goes to it, Tab and Escape included. Ctrl+F6 leaves the session; only “Cancel the installation” stops the installation.",
+        "accepted": "Windows has started the installation. Nothing more is needed from you.",
+        "acceptedWait": "Copying and unpacking the files takes a while.",
+        "silentWait": "Windows on {host} does not ask administrators, so no UAC prompt is expected. The installation starts by itself.",
+        "empty": "A desktop without a prompt means that Windows has not asked yet; that can take a few seconds. If Windows does not ask, the installation goes on by itself."
       },
       "already": "An installation already ran on {host}. Finished there: {steps}. Going back does not undo this.",
       "close": "Close"

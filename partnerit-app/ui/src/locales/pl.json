@@ -3663,7 +3663,8 @@
         "adminMissing": "Wpisz konto administratora.",
         "adminInvalid": "Nazwa konta nie może zawierać spacji, {'@'} ani cudzysłowów ani zaczynać się od myślnika.",
         "submit": "Dalej",
-        "introWindowsUac": "Konto Windows {account} nie jest administratorem na {host} albo jego sesja nie ma podwyższonych uprawnień. PartnerIT nie zdecyduje za Ciebie: zainstaluj partnerit-core tylko dla tego konta albo dla wszystkich użytkowników – przez okno UAC, na które odpowiesz w sesji, albo przez konto administratora."
+        "introWindowsUac": "Konto Windows {account} nie jest administratorem na {host} albo jego sesja nie ma podwyższonych uprawnień. PartnerIT nie zdecyduje za Ciebie: zainstaluj partnerit-core tylko dla tego konta albo dla wszystkich użytkowników – przez okno UAC, na które odpowiesz w sesji, albo przez konto administratora.",
+        "introWindowsUac_silent": "Sesja Windows konta {account} na {host} nie ma podwyższonych uprawnień. PartnerIT nie zdecyduje za Ciebie: zainstaluj partnerit-core tylko dla tego konta albo dla wszystkich użytkowników – z uprawnieniami administratora konta {account}, które Windows podwyższa tam bez pytania, albo przez inne konto administratora."
       },
       "kind": {
         "ssh": {
@@ -3703,9 +3704,11 @@
           },
           "elevated_uac": {
             "title": "Dla wszystkich użytkowników, przez okno UAC",
-            "hint": "Windows zapyta w oknie UAC w sesji konta {account}. PartnerIT pokaże Ci tę sesję, a odpowiedź należy do Ciebie: Tak, jeśli to konto administratora, albo nazwa i hasło administratora. Rdzeń trafi do %ProgramFiles%\\PartnerIT.",
+            "title_silent": "Dla wszystkich użytkowników, z uprawnieniami administratora konta {account}",
+            "hint_unknown": "Windows zapyta w oknie UAC w sesji konta {account}. PartnerIT pokaże Ci tę sesję, a odpowiedź należy do Ciebie: Tak, jeśli to konto administratora, albo nazwa i hasło administratora. Rdzeń trafi do %ProgramFiles%\\PartnerIT.",
             "hint_consent": "Konto {account} jest administratorem: Windows zapyta w oknie UAC w sesji tego konta, a Ty potwierdzisz przyciskiem Tak. PartnerIT pokaże Ci sesję i nigdy nie odpowie za Ciebie. Rdzeń trafi do %ProgramFiles%\\PartnerIT.",
-            "hint_credentials": "Windows poprosi w oknie UAC w sesji konta {account} o nazwę i hasło administratora, które administrator wpisze w tym oknie. To konto nie potrzebuje prawa do Pulpitu zdalnego, a hasło trafi tylko do Windows, nigdy do PartnerIT. Rdzeń trafi do %ProgramFiles%\\PartnerIT."
+            "hint_credentials": "Windows poprosi w oknie UAC w sesji konta {account} o nazwę i hasło administratora, które administrator wpisze w tym oknie. To konto nie potrzebuje prawa do Pulpitu zdalnego, a hasło trafi tylko do Windows, nigdy do PartnerIT. Rdzeń trafi do %ProgramFiles%\\PartnerIT.",
+            "hint_silent": "Konto {account} jest administratorem, a Windows na {host} podwyższa uprawnienia administratorów bez pytania. Okno UAC nie powinno się pojawić, więc nie musisz na nic odpowiadać. Rdzeń trafi do %ProgramFiles%\\PartnerIT."
           }
         }
       },
@@ -3776,6 +3779,7 @@
         "windowsUac": {
           "consent": "W trakcie instalacji Windows zapyta w oknie UAC w sesji konta {account}. PartnerIT pokaże Ci tę sesję, a instalacja ruszy dopiero po Twoim „Tak”; PartnerIT nigdy nie naciska klawiszy w tym oknie.",
           "credentials": "W trakcie instalacji Windows poprosi w oknie UAC o nazwę i hasło administratora. PartnerIT pokaże Ci sesję konta {account}; to, co zostanie wpisane w tym oknie, trafi tylko do Windows.",
+          "silent": "W trakcie instalacji Windows podwyższy uprawnienia konta {account} bez pytania, więc nie musisz na nic odpowiadać. Jeśli instalacja nie ruszy w ciągu 15 sekund, PartnerIT pokaże Ci sesję Windows, na wypadek gdyby Windows jednak o coś pytał.",
           "unknown": "W trakcie instalacji Windows pokaże okno UAC w sesji konta {account}. PartnerIT pokaże Ci tę sesję i to w niej odpowiesz; PartnerIT nigdy nie naciska klawiszy w tym oknie."
         }
       },
@@ -3852,7 +3856,8 @@
         "check_elevation": "Sprawdzenie, czy sesja Windows ma podwyższone uprawnienia",
         "verify": "Sprawdzenie zainstalowanego rdzenia",
         "stop_old_core": "Zatrzymanie starego rdzenia",
-        "uac_install": "Instalacja dla wszystkich użytkowników po odpowiedzi w oknie UAC"
+        "uac_install": "Instalacja dla wszystkich użytkowników po odpowiedzi w oknie UAC",
+        "uac_install_now": "Instalacja dla wszystkich użytkowników"
       },
       "place": {
         "window": "Na tym komputerze",
@@ -3914,7 +3919,9 @@
           "windows_not_administrator": "Konto nie jest administratorem na {host}, więc nie może instalować dla wszystkich użytkowników. Nic nie zostało skopiowane.",
           "other": "Instalacja się nie powiodła ({code}).",
           "windows_uac_declined": "W oknie UAC wybrano Nie albo okno zostało zamknięte. Nic nie zostało zainstalowane.",
+          "windows_uac_declined_silent": "Windows nie podwyższył uprawnień konta {account} albo w oknie UAC wybrano Nie lub je zamknięto. Nic nie zostało zainstalowane.",
           "windows_uac_timeout": "Nikt nie odpowiedział na okno UAC na czas. Nic nie zostało zainstalowane. Okno może nadal być otwarte w sesji Windows; kliknięcie w nim „Tak” niczego już nie zainstaluje.",
+          "windows_uac_timeout_silent": "Windows nie rozpoczął instalacji na czas. Nic nie zostało zainstalowane. Jeśli w sesji Windows jest otwarte okno UAC, kliknięcie w nim „Tak” niczego już nie zainstaluje.",
           "windows_uac_unavailable": "Windows nie uruchomił instalacji z podwyższonymi uprawnieniami. Nic nie zostało zainstalowane."
         },
         "next": {
@@ -3932,10 +3939,13 @@
           "windows_uac_declined": {
             "consent": "Spróbuj ponownie i kliknij Tak w oknie albo zainstaluj tylko dla tego konta.",
             "credentials": "Spróbuj ponownie, gdy administrator będzie mógł wpisać swoją nazwę i hasło, albo zainstaluj tylko dla tego konta.",
+            "silent": "Spróbuj ponownie i kliknij Tak, jeśli pojawi się okno UAC, albo zainstaluj tylko dla tego konta.",
             "unknown": "Spróbuj ponownie i odpowiedz Tak w oknie albo zainstaluj tylko dla tego konta."
           },
           "windows_uac_timeout": "Spróbuj ponownie i odpowiedz w oknie, zanim minie czas, albo zainstaluj tylko dla tego konta.",
+          "windows_uac_timeout_silent": "Spróbuj ponownie i kliknij Tak, jeśli pojawi się okno UAC, albo zainstaluj tylko dla tego konta.",
           "windows_uac_unavailable": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy okna UAC nie blokują zasady. Komunikat Windows jest powyżej.",
+          "windows_uac_unavailable_silent": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy zasady nie blokują programów wymagających uprawnień administratora. Komunikat Windows jest powyżej.",
           "rdp_logon_ended": "Spróbuj ponownie: kolejne logowanie zwykle się udaje."
         },
         "shadowed": {
@@ -3944,12 +3954,16 @@
       },
       "uac": {
         "title": "Odpowiedz na okno UAC na {host}",
+        "title_silent": "Sprawdź sesję Windows na {host}",
         "left": "Na odpowiedź zostało {time}",
+        "left_silent": "Windows ma jeszcze {time} na rozpoczęcie instalacji",
         "timeUp": "Czas minął: „Tak” niczego już nie zainstaluje.",
         "lastMinute": "Została minuta na odpowiedź w oknie UAC.",
+        "lastMinute_silent": "Została minuta na rozpoczęcie instalacji przez Windows.",
         "how": {
           "consent": "Windows pyta, czy zezwolić na instalację dla wszystkich użytkowników. Kliknij Tak, aby zainstalować. W oknie domyślnie wybrane jest Nie, więc Enter albo Escape odpowiadają tam Nie. Gdy czas minie, nic nie zostanie zainstalowane.",
           "credentials": "Windows prosi o nazwę i hasło administratora. Administrator komputera {host} wpisuje je w oknie i klika Tak; hasło trafia tylko do Windows, a PartnerIT go nie przechowuje. Escape odpowiada tam Nie. Gdy czas minie, nic nie zostanie zainstalowane.",
+          "silent": "Instalacja jeszcze nie ruszyła. Okno UAC nie powinno się pojawić, bo Windows na {host} nie pyta administratorów o zgodę. Jeśli w sesji widać okno UAC, kliknij w nim Tak. Jeśli go nie ma, poczekaj: instalacja ruszy sama. Gdy czas minie, nic nie zostanie zainstalowane.",
           "unknown": "Windows prosi o zgodę: kliknij Tak albo poproś administratora, by wpisał swoją nazwę i hasło i kliknął Tak. Enter albo Escape mogą tam oznaczać Nie. Gdy czas minie, nic nie zostanie zainstalowane."
         },
         "canvas": "Sesja Windows konta {account} na {host}: klawiatura i mysz trafiają do sesji",
@@ -3958,7 +3972,11 @@
         "showAgain": "Pokaż sesję ponownie",
         "opening": "Otwieranie sesji na {host}…",
         "keys": "Każdy klawisz trafia do sesji, także Tab i Escape. Ctrl+F6 opuszcza sesję; instalację przerywa tylko „Anuluj instalację”.",
-        "accepted": "Okno UAC zostało zaakceptowane. Trwa instalacja dla wszystkich użytkowników."
+        "keys_silent": "Kliknij sesję, aby w niej pisać: każdy klawisz trafia wtedy do niej, także Tab i Escape. Ctrl+F6 opuszcza sesję; instalację przerywa tylko „Anuluj instalację”.",
+        "accepted": "Windows rozpoczął instalację. Nie musisz już nic robić.",
+        "acceptedWait": "Kopiowanie i rozpakowywanie plików chwilę potrwa.",
+        "silentWait": "Windows na {host} nie pyta administratorów o zgodę, więc okno UAC nie powinno się pojawić. Instalacja ruszy sama.",
+        "empty": "Pulpit bez okna UAC oznacza, że Windows jeszcze nie zapytał; może to potrwać kilka sekund. Jeśli Windows nie zapyta, instalacja ruszy sama."
       },
       "already": "Na {host} instalacja już działała. Ukończone tam kroki: {steps}. Powrót ich nie cofa.",
       "close": "Zamknij"

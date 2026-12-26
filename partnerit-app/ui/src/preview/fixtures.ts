@@ -9,6 +9,7 @@ import type { DisplayView,
   InstallPlan,
   InstallProbe,
   InstallRdpProbe,
+  InstallUacPrompt,
   InstallReleaseFile,
   InstallRoute,
   InstallStep,
@@ -1329,11 +1330,11 @@ export function installProbe(scenario: string | null, host: string, user: string
 /** `core_install_probe_rdp`: a Windows account without administrator's rights (an administrator for the plan) and no core. */
 export function installRdpProbe(probe: string, account: string, scenario: string | null): InstallRdpProbe {
   const uac = uacScenario(scenario)
-  const admin = scenario === 'install-rdp-plan' || scenario === 'install-rdp-done' || scenario === 'install-rdp-consent' || (uac !== null && uacPrompt(scenario) === 'consent')
+  const admin = scenario === 'install-rdp-plan' || scenario === 'install-rdp-done' || scenario === 'install-rdp-consent' || (uac !== null && uacPrompt(scenario) !== 'credentials')
   return {
     probe,
     account,
-    windows: { admin, elevated: false, uac: true, consent_admin: 5, arch: 'AMD64', cores: [] },
+    windows: { admin, elevated: false, uac: true, consent_admin: uacPrompt(scenario) === 'silent' ? 0 : 5, arch: 'AMD64', cores: [] },
     admin: admin ? 'yes' : 'no',
     core: { installed: null, wanted: INSTALL_VERSION, matches: false, path: null, scope: null },
     installs: uac ? ['elevated_uac', 'user', 'elevated_login'] : ['user', 'elevated_login'],
@@ -1343,13 +1344,16 @@ export function installRdpProbe(probe: string, account: string, scenario: string
 
 /** The installation through the UAC prompt (`install-rdp-uac-…`, job-1q6w): question (a standard account's
  *  question), plan (an administrator chose it), consent and credentials (the prompt waits, the session shown), accept
- *  (consent; a click in the session answers it and the run installs), declined, timeout, unavailable. Null otherwise. */
+ *  (consent; a click in the session answers it and the run installs), accepted (the installation started and still
+ *  runs), declined, timeout, unavailable; silent (Windows elevates without asking and the installation does not start,
+ *  so the session comes after 15 s). `silent-…` before one of the others: the same with that policy. Null otherwise. */
 export function uacScenario(scenario: string | null): string | null {
-  return scenario?.startsWith('install-rdp-uac-') ? scenario.slice('install-rdp-uac-'.length) : null
+  return scenario?.startsWith('install-rdp-uac-') ? scenario.slice('install-rdp-uac-'.length).replace(/^silent-/, '') : null
 }
 /** Which prompt Windows shows the scenario's account: a standard account's credentials prompt in `question` and
- *  `credentials`, an administrator's consent prompt otherwise. */
-export function uacPrompt(scenario: string | null): 'consent' | 'credentials' {
+ *  `credentials`, none for `silent…`, an administrator's consent prompt otherwise. */
+export function uacPrompt(scenario: string | null): InstallUacPrompt {
+  if (scenario?.startsWith('install-rdp-uac-silent')) return 'silent'
   const u = uacScenario(scenario)
   return u === 'question' || u === 'credentials' ? 'credentials' : 'consent'
 }
