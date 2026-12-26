@@ -24,6 +24,9 @@ const overlap = (): number => parseFloat(getComputedStyle(document.documentEleme
  *  change takes nothing back that was read. */
 const LOADING_MS = 2000
 
+/** What a person scrolls with. */
+const ACTS = ['keydown', 'pointerdown', 'wheel'] as const
+
 export const regionOf = (button: Element | null): HTMLElement | null => button?.closest<HTMLElement>('.prompt-question') ?? button?.closest<HTMLElement>(REGIONS) ?? null
 
 interface Seen {
@@ -138,6 +141,10 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
   let timer = 0
   let since = 0
   let place = 0
+  /** Where the question stands in the window, and whether the person has done anything since it came. */
+  let stands = 0
+  let acted = false
+  const act = () => (acted = true)
   const sizes =
     typeof ResizeObserver === 'function'
       ? new ResizeObserver(() => {
@@ -181,9 +188,12 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
     keepTop(of)
     measureSigns(of)
     // A page that loads moves the question under what comes in above it: what was in view for that moment has not been read.
+    // The same when the list around it scrolls although nobody scrolled it.
     const now = placeOf(of)
-    if (Math.abs(now - place) > MOVED && performance.now() - since < LOADING_MS) seen = new WeakMap()
+    const at = of.getBoundingClientRect().top
+    if ((Math.abs(now - place) > MOVED || (!acted && Math.abs(at - stands) > MOVED)) && performance.now() - since < LOADING_MS) seen = new WeakMap()
     place = now
+    stands = at
     reached.value = !unseen(of).length
     return reached.value
   }
@@ -196,6 +206,8 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
     followed = of
     since = performance.now()
     place = of ? placeOf(of) : 0
+    stands = of?.getBoundingClientRect().top ?? 0
+    acted = false
     sizes?.disconnect()
     changes.disconnect()
     if (!of) return
@@ -270,6 +282,7 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
     void nextTick(look)
     document.addEventListener('scroll', look, { capture: true, passive: true })
     window.addEventListener('resize', soon)
+    for (const e of ACTS) document.addEventListener(e, act, { capture: true, passive: true })
   })
   onBeforeUnmount(() => {
     window.clearTimeout(timer)
@@ -277,6 +290,7 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
     changes.disconnect()
     document.removeEventListener('scroll', look, { capture: true })
     window.removeEventListener('resize', soon)
+    for (const e of ACTS) document.removeEventListener(e, act, { capture: true })
   })
   return { reached, look, bring }
 }
