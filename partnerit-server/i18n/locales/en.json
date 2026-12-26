@@ -1304,7 +1304,9 @@
         "instance": "Role of the machine",
         "static": "Stored access key",
         "process": "External program",
-        "unknown": "Unknown way of signing in"
+        "unknown": "Unknown way of signing in",
+        "user": "User account",
+        "service_principal": "Service principal or service account"
       },
       "meaning": {
         "moved": "Agents on this core do not use it until a person decides.",

@@ -1304,7 +1304,9 @@
         "instance": "Rola maszyny",
         "static": "Zapisany klucz dostępu",
         "process": "Zewnętrzny program",
-        "unknown": "Nieznany sposób logowania"
+        "unknown": "Nieznany sposób logowania",
+        "user": "Konto użytkownika",
+        "service_principal": "Jednostka usługi albo konto usługi"
       },
       "meaning": {
         "moved": "Agenci na tym rdzeniu go nie używają, dopóki nie zdecyduje osoba.",
