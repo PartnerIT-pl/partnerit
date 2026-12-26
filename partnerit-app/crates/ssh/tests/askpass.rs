@@ -82,7 +82,16 @@ async fn run_program(program: &Path, env: &BTreeMap<String, String>, hint: Optio
     if let Some(h) = hint {
         c.env("SSH_ASKPASS_PROMPT", h);
     }
-    let o = c.output().await.unwrap();
+    // A test copies the program and runs the copy at once. A child that another test starts in that moment has the copy open
+    // for writing until its own `exec`, and the system runs no such file.
+    let mut tries = 0;
+    let o = loop {
+        match c.output().await {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => tries += 1,
+            o => break o.unwrap(),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
     Run { code: o.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&o.stdout).into_owned(), stderr: String::from_utf8_lossy(&o.stderr).into_owned() }
 }
 
