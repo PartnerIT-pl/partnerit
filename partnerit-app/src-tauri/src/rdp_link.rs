@@ -458,7 +458,7 @@ mod share {
     const WORKER_STALE: Duration = Duration::from_secs(5);
     const BOM: &str = "\u{feff}";
     const JOB_PREAMBLE: [&str; 2] = ["$ErrorActionPreference = \"Continue\"", "$ProgressPreference = \"SilentlyContinue\""];
-    const JOB_EPILOGUE: &str = "$global:__airc = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }";
+    const JOB_EPILOGUE: &str = "$global:__airc = if ($?) { 0 } elseif (Get-Variable -Name LASTEXITCODE -ErrorAction Ignore | Where-Object Value) { $LASTEXITCODE } else { 1 }";
 
     /// The largest generation, heartbeat or end file that is read (as in `rdp-tools`); the real ones are one short line.
     const SMALL_FILE_MAX: u64 = 4096;

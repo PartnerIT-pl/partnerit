@@ -405,7 +405,8 @@ impl Pwsh {
     fn start(dir: &Path) -> Option<Pwsh> {
         let docker = |args: &[&str]| Command::new("docker").args(args).stdin(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
         docker(&["image", "inspect", IMAGE])?;
-        let name = format!("partnerit-powershell-{}", std::process::id());
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = format!("partnerit-powershell-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let id = |a: &str| Command::new("id").arg(a).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap();
         let (user, share) = (format!("{}:{}", id("-u"), id("-g")), format!("{}:/share", dir.display()));
         docker(&["run", "-d", "--name", &name, "--network", "none", "--user", &user, "-e", "HOME=/tmp", "-e", "POWERSHELL_TELEMETRY_OPTOUT=1", "-v", &share, IMAGE, "sleep", "600"])?;
@@ -435,6 +436,49 @@ async fn run(p: &PowerShell, by: By, command: &str) -> String {
     p.share.erase(&id);
     p.finished(&id, Some(0), None);
     out
+}
+
+/// A job's output and its exit code, as the worker wrote them.
+async fn run_code(p: &PowerShell, command: &str) -> (i32, String) {
+    let id = worker::new_job_id();
+    p.submit(job(&id, agent(), command), "c", command, OK).unwrap_or_else(|f| panic!("{}: {}", f.kind, f.message));
+    until(command, 30, || matches!(p.share.done(&id), Ok(Some(t)) if !worker::strip_bom(&t).trim().is_empty())).await;
+    let code = worker::strip_bom(&p.share.done(&id).unwrap().unwrap()).trim().parse().unwrap();
+    let out = p.share.output(&id).unwrap().text;
+    p.share.erase(&id);
+    p.finished(&id, Some(code), None);
+    (code, out)
+}
+
+/// `Set-StrictMode` stays in the worker's scope, where `$LASTEXITCODE` does not exist until a program has run: the
+/// job's last line must not turn a failing command's output into its own error (job-dnhf).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_command_keeps_its_output_and_code_under_strict_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(c) = Pwsh::start(dir.path()) else {
+        println!("SKIP: docker or the image {IMAGE} is not available");
+        return;
+    };
+    let p = on(dir.path());
+    let first = p.begin_start("agent.ps1", worker::AGENT_PS1.as_bytes()).unwrap();
+    c.worker();
+    until("the first heartbeat", 40, || state(&p).0 == State::Idle).await;
+    p.start_ended(&first);
+
+    run(&p, agent(), "Set-StrictMode -Version Latest").await;
+    // No program has run in this PowerShell yet.
+    let (code, out) = run_code(&p, "'before'; Get-Item /no/such/fake").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("before") && out.contains("/no/such/fake") && !out.contains("LASTEXITCODE"), "{out}");
+    // A program's own code survives, and a success after it is 0 again.
+    let (code, out) = run_code(&p, "sh -c 'echo from-sh; exit 3'").await;
+    assert_eq!((code, out.trim()), (3, "from-sh"));
+    assert_eq!(run_code(&p, "'fine'").await.0, 0);
+    // A failing cmdlet after a program that ended well: 1, not the program's 0.
+    run_code(&p, "sh -c 'exit 0'").await;
+    let (code, out) = run_code(&p, "'again'; Get-Item /no/such/fake").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("again"), "{out}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

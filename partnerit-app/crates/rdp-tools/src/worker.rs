@@ -75,7 +75,9 @@ pub const WORKER_STALE: Duration = Duration::from_secs(5);
 pub const DONE_CONTENT_WAIT: Duration = Duration::from_secs(2);
 /// The first lines of every job script, and its last line (`cmd_exec`).
 pub const JOB_PREAMBLE: [&str; 2] = ["$ErrorActionPreference = \"Continue\"", "$ProgressPreference = \"SilentlyContinue\""];
-pub const JOB_EPILOGUE: &str = "$global:__airc = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }";
+/// `$?` comes first; `$LASTEXITCODE` is asked for before it is read, because it does not exist until a program has run
+/// and a job may have left `Set-StrictMode` in the worker's scope (job-dnhf).
+pub const JOB_EPILOGUE: &str = "$global:__airc = if ($?) { 0 } elseif (Get-Variable -Name LASTEXITCODE -ErrorAction Ignore | Where-Object Value) { $LASTEXITCODE } else { 1 }";
 /// UTF-8 byte order mark: Windows PowerShell 5.1 reads a `.ps1` without it in the ANSI code page (the original's
 /// incident of 2026-10-15: a non-ASCII letter broke the script).
 pub const BOM: &str = "\u{feff}";
@@ -666,7 +668,7 @@ mod tests {
         let s = job_script("Get-Date");
         assert_eq!(
             s,
-            "\u{feff}$ErrorActionPreference = \"Continue\"\r\n$ProgressPreference = \"SilentlyContinue\"\r\nGet-Date\r\n$global:__airc = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }\r\n"
+            "\u{feff}$ErrorActionPreference = \"Continue\"\r\n$ProgressPreference = \"SilentlyContinue\"\r\nGet-Date\r\n$global:__airc = if ($?) { 0 } elseif (Get-Variable -Name LASTEXITCODE -ErrorAction Ignore | Where-Object Value) { $LASTEXITCODE } else { 1 }\r\n"
         );
     }
 
