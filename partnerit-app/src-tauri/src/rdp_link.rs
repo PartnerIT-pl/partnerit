@@ -1007,7 +1007,7 @@ impl RdpLinks {
             match ws.connection.start_worker().await {
                 Ok(()) => return Ok((ws, true)),
                 Err(e) => {
-                    eprintln!("[PartnerIT] rdp: the kept connection's worker is gone ({e}); logging on again");
+                    crate::log_file::window_log!("rdp: the kept connection's worker is gone ({e}); logging on again");
                     ws.close().await;
                 }
             }
