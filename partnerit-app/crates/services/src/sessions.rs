@@ -335,6 +335,10 @@ pub struct TunnelView {
     /// `<instance>[/<host>]:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`;
     /// `<bastion group>/<bastion>/<VM group>/<VM>:<port>` for `azure_bastion`.
     pub remote: String,
+    /// The web session of this name is still being opened and has no row yet: `web_session_disconnect` with the row's name
+    /// stops it, and its tunnel with it. Also while the tunnel itself is open already (the browser starts). False for the
+    /// tunnel of a VNC session.
+    pub session_opening: bool,
 }
 
 /// The custody of the person's own SSH, RDP or VNC session (design job-w646.1, 6.4).
@@ -744,12 +748,13 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
     }
 }
 
-/// The rows of the SSH tunnels (`SshManager::forwards()`: those of tunnelled VNC and web sessions).
-pub fn tunnel_rows(ssh: &SshManager) -> Vec<SessionRow> {
-    ssh.forwards().into_iter().map(tunnel_row).collect()
+/// The rows of the SSH tunnels (`SshManager::forwards()`: those of tunnelled VNC and web sessions). `opening` tells whether a
+/// web session of a name is still being opened ([`WebManager::is_opening`]).
+pub fn tunnel_rows(ssh: &SshManager, opening: impl Fn(&str) -> bool) -> Vec<SessionRow> {
+    ssh.forwards().into_iter().map(|f| tunnel_row(f, &opening)).collect()
 }
 
-fn tunnel_row(f: ForwardInfo) -> SessionRow {
+fn tunnel_row(f: ForwardInfo, opening: impl Fn(&str) -> bool) -> SessionRow {
     let (account, host) = target_parts(&f.target);
     let (account, host) = (account.to_string(), host.to_string());
     SessionRow {
@@ -768,7 +773,7 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
         desktop: None,
         vnc: None,
         web: None,
-        tunnel: Some(TunnelView { kind: "ssh", local: f.local, remote: f.remote }),
+        tunnel: Some(TunnelView { kind: "ssh", local: f.local, remote: f.remote, session_opening: opening(&f.name) }),
         person: None,
         powershell: None,
         workspaces: Vec::new(),
@@ -817,7 +822,7 @@ pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
             desktop: None,
             vnc: None,
             web: None,
-            tunnel: Some(TunnelView { kind: t.kind, local: t.local, remote: t.remote }),
+            tunnel: Some(TunnelView { kind: t.kind, local: t.local, remote: t.remote, session_opening: state == "CONNECTING" }),
             person: None,
             powershell: None,
             workspaces: Vec::new(),
@@ -834,7 +839,7 @@ pub fn rows_of(r: &Running) -> Vec<SessionRow> {
     rows.extend(rdp_rows(&r.rdp.mgr, &r.agents));
     rows.extend(vnc_rows(&r.vnc.mgr, &r.agents));
     rows.extend(web_rows(&r.web.mgr, &r.agents));
-    rows.extend(tunnel_rows(&r.ssh));
+    rows.extend(tunnel_rows(&r.ssh, |n| r.web.mgr.is_opening(n)));
     rows.extend(kube_tunnel_rows(&r.web.mgr));
     if let Some(registry) = r.systems.as_deref() {
         fill_workspaces_by_address(&mut rows, registry);
@@ -942,7 +947,7 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
             now.extend(rdp_rows(&rdp.mgr, &agents));
             now.extend(vnc_rows(&vnc.mgr, &agents));
             now.extend(web_rows(&web.mgr, &agents));
-            now.extend(tunnel_rows(&ssh));
+            now.extend(tunnel_rows(&ssh, |n| web.mgr.is_opening(n)));
             now.extend(kube_tunnel_rows(&web.mgr));
             let mut compare = now.clone();
             for r in &mut compare {
@@ -1174,7 +1179,7 @@ mod tests {
         let tunnelled = vnc_row(info(Some("tester@gate.example.test:22")), 120, &holder);
         assert_eq!(tunnelled.vnc.map(|v| (v.tunnelled, v.via)), Some((true, Some("tester@gate.example.test:22".to_string()))));
 
-        let t = tunnel_row(ForwardInfo {
+        let forward = ForwardInfo {
             name: "ai-127-0-0-1-vnc-5901".into(),
             id: 9,
             target: "tester@gate.example.test:22".into(),
@@ -1182,12 +1187,16 @@ mod tests {
             remote: "localhost:5901".into(),
             terminal: "t9".into(),
             created_ms: 0,
-        });
+        };
+        let t = tunnel_row(forward.clone(), |n| n == "ai-panel");
         assert_eq!((t.kind, t.state, t.phase, t.host.as_str(), t.account.as_str(), t.target.as_str()), ("tunnel", "OPEN", "ready", "gate.example.test", "tester", "tester@gate.example.test:22"));
-        assert_eq!(t.tunnel, Some(TunnelView { kind: "ssh", local: "127.0.0.1:40001".into(), remote: "localhost:5901".into() }));
+        assert_eq!(t.tunnel, Some(TunnelView { kind: "ssh", local: "127.0.0.1:40001".into(), remote: "localhost:5901".into(), session_opening: false }));
         assert!(t.holder.is_none() && t.desktop.is_none() && t.vnc.is_none());
         let v = serde_json::to_value(&t).unwrap();
-        assert_eq!(v["tunnel"]["remote"], "localhost:5901");
+        assert_eq!((&v["tunnel"]["remote"], &v["tunnel"]["session_opening"]), (&json!("localhost:5901"), &json!(false)));
+        // The tunnel is open, the web session it is for not yet.
+        let t = tunnel_row(ForwardInfo { name: "ai-panel".into(), ..forward }, |n| n == "ai-panel");
+        assert_eq!((t.state, t.tunnel.unwrap().session_opening), ("OPEN", true));
     }
 
     #[test]

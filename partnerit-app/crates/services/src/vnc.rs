@@ -844,7 +844,7 @@ pub(crate) mod tests {
         assert_eq!(rows.len(), 1);
         let vnc = rows[0].vnc.clone().unwrap();
         assert_eq!((vnc.tunnelled, vnc.via.as_deref()), (true, Some(ssh_end.as_str())));
-        let tunnels = tunnel_rows(&ssh.mgr);
+        let tunnels = tunnel_rows(&ssh.mgr, |_| false);
         assert_eq!(tunnels.len(), 1, "{tunnels:?}");
         let t = &tunnels[0];
         assert_eq!((t.kind, t.name.as_str(), t.state, t.phase, t.target.as_str(), t.account.as_str(), t.host.as_str()), ("tunnel", name.as_str(), "OPEN", "ready", ssh_end.as_str(), "tester", "127.0.0.1"));
@@ -878,7 +878,7 @@ pub(crate) mod tests {
         assert_eq!(ssh.mgr.forwards().len(), 1, "the tunnel is open before the end");
         assert_eq!(layer.end("the user logged out").await, 1);
         assert!(ssh.mgr.forwards().is_empty(), "the VNC layer closed the tunnel before the SSH layer ended");
-        assert!(tunnel_rows(&ssh.mgr).is_empty());
+        assert!(tunnel_rows(&ssh.mgr, |_| false).is_empty());
         assert!(layer.mgr.list().is_empty());
         nothing_left(&layer).await;
         // Then the SSH layer's end finds nothing of the tunnel to end.

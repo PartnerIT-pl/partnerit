@@ -238,7 +238,7 @@ mod tests {
         let rows = web_rows_with(&layer.mgr, other);
         let web = rows.iter().find(|r| r.name == "ai-panel").and_then(|r| r.web.clone()).expect("the web row");
         assert_eq!((web.via.as_deref(), web.via_remote.as_deref()), (Some(ssh_end.as_str()), Some(format!("{PANEL}:8443").as_str())));
-        let tunnels = tunnel_rows(&ssh.mgr);
+        let tunnels = tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n));
         assert_eq!(tunnels.len(), 1, "{tunnels:?}");
         assert_eq!((tunnels[0].name.as_str(), tunnels[0].target.as_str(), tunnels[0].state), ("ai-panel", ssh_end.as_str(), "OPEN"));
         // The knowledge base's way in names the SSH end.
@@ -254,11 +254,25 @@ mod tests {
 
         // 3. Plain HTTP under another name, with `to`: the SSH host connects to its own 127.0.0.1:8080, the page sees the
         //    name the agent gave.
-        let (text, is_error) = call("tmux_web_open", json!({"url": "http://admin.internal.example.test:9999/", "purpose": "read the second tunnelled panel", "name": "ai-admin", "via": {"target": "tester@127.0.0.1", "port": ssh_port, "to": "127.0.0.1:8080"}})).await;
+        // While its browser starts, the tunnel's row says that the session can be stopped.
+        let opening = async {
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                let rows = tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n));
+                if let Some(t) = rows.iter().find(|t| t.name == "ai-admin") {
+                    return (t.state, t.tunnel.as_ref().unwrap().session_opening);
+                }
+                assert!(Instant::now() < until, "the tunnel has no row");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let ((text, is_error), seen) = tokio::join!(call("tmux_web_open", json!({"url": "http://admin.internal.example.test:9999/", "purpose": "read the second tunnelled panel", "name": "ai-admin", "via": {"target": "tester@127.0.0.1", "port": ssh_port, "to": "127.0.0.1:8080"}})), opening);
+        assert_eq!(seen, ("OPEN", true));
+        assert!(tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n)).iter().all(|t| !t.tunnel.as_ref().unwrap().session_opening), "it is open");
         assert!(!is_error, "{text}");
         let (text, is_error) = call("tmux_web_snapshot", json!({"session": "ai-admin"})).await;
         assert!(!is_error && text.contains("Host: admin.internal.example.test:9999"), "{text}");
-        assert_eq!(tunnel_rows(&ssh.mgr).len(), 2);
+        assert_eq!(tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n)).len(), 2);
         assert_eq!(*ends.lock().unwrap(), [("http://admin.internal.example.test:9999".to_string(), "127.0.0.1:8080".to_string())], "asked where the tunnel of the second one ends");
 
         // 3b. The person's own session through a tunnel (`user_web_open`'s `via`): the tunnel is the person's, the page
@@ -275,20 +289,20 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(attempt.state(), partnerit_tool_common::attempt::AttemptState::Succeeded, "the person's page loaded through the tunnel");
-        assert!(tunnel_rows(&ssh.mgr).iter().any(|t| t.name == opened.session), "the person's tunnel has its row");
+        assert!(tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n)).iter().any(|t| t.name == opened.session), "the person's tunnel has its row");
         assert!(layer.mgr.disconnect_by_user(&opened.session, "user-test").await);
-        assert_eq!(tunnel_rows(&ssh.mgr).len(), 2, "the person's Disconnect closed its tunnel");
+        assert_eq!(tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n)).len(), 2, "the person's Disconnect closed its tunnel");
 
         // 4. A refusal before anything is opened: `via` without an account.
         let (text, is_error) = call("tmux_web_open", json!({"url": url, "purpose": "x", "name": "ai-bad", "via": {"target": "127.0.0.1", "port": ssh_port}})).await;
         assert!(is_error && text.contains("Nothing was opened"), "{text}");
-        assert_eq!(tunnel_rows(&ssh.mgr).len(), 2);
+        assert_eq!(tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n)).len(), 2);
 
         // 5. The agent closes the first session: its tunnel goes with it. Then the end of the login closes the second
         //    before the SSH layer is asked to end anything.
         let (text, is_error) = call("tmux_web_close", json!({"session": "ai-panel"})).await;
         assert!(!is_error, "{text}");
-        let left = tunnel_rows(&ssh.mgr);
+        let left = tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n));
         assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["ai-admin"], "{left:?}");
         assert_eq!(layer.end("the user logged out").await, 1);
         assert!(ssh.mgr.forwards().is_empty(), "the web layer closed its tunnels before the SSH layer ended");

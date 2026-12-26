@@ -941,6 +941,9 @@ export interface TunnelEnds {
   local: string
   /** `host:port` as the SSH host sees it; for the core's own forwards what they reach (`TunnelEnds.kind`). */
   remote: string
+  /** The web session of this name is still being opened and has no row yet, also when the tunnel is `OPEN` already:
+   *  `web_session_disconnect` with the row's name stops it. Absent in older cores' rows. */
+  session_opening?: boolean
 }
 
 /** A tab of the browser of a web session (src-tauri/src/sessions.rs `WebTabView`). */
