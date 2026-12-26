@@ -88,7 +88,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
               <td class="cell-text" :data-label="t('audit.user')"><bdi v-if="row.user"><PlainText :text="row.user" /></bdi><NoValue v-else /></td>
               <td :data-label="t('audit.tool')"><code v-if="row.tool" dir="ltr"><PlainText :text="row.tool" /></code><NoValue v-else /></td>
               <td :data-label="t('audit.server')"><code v-if="row.server" dir="ltr"><PlainText :text="row.server" /></code><NoValue v-else /></td>
-              <td :data-label="t('common.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>
+              <td :data-label="t('common.system')"><SystemRef :id="row.system" :name="row.system_name" :hidden="row.system_name_hidden" :with-id="false" /></td>
               <td :data-label="t('common.device')">
                 <NamedRef :value="row.device" :what="t('common.deviceId')" />
                 <!-- The core that wrote the record, as the core reported it: where it runs and as whom. -->

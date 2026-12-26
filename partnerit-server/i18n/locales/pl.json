@@ -38,7 +38,9 @@
     "withheldOversized": "Treść zatrzymana przez aplikację: była za duża",
     "refusedByServer": "Odrzucone przez serwer",
     "refusedRule": "reguła",
-    "name": "Nazwa"
+    "name": "Nazwa",
+    "systemHidden": "niedostępny dla Ciebie",
+    "systemHiddenHint": "Twoje konto nie może odczytać tego systemu albo serwer go nie zna."
   },
   "shell": {
     "skip": "Przejdź do treści",

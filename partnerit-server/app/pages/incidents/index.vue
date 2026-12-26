@@ -90,7 +90,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
               </td>
               <!-- The tool, and under it the file or the command. -->
               <td :data-label="t('incidents.toolAndSubject')"><IncidentSubject :incident="row" brief /></td>
-              <td :data-label="t('incidents.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>
+              <td :data-label="t('incidents.system')"><SystemRef :id="row.system" :name="row.system_name" :hidden="row.system_name_hidden" :with-id="false" /></td>
               <td :data-label="t('incidents.reached')"><IncidentReach :reached="row.state === 'rejected' ? null : row.reached" /></td>
               <td class="num" :data-label="t('incidents.occurrences')"><template v-if="row.occurrences !== null && row.state !== 'rejected'">{{ n(row.occurrences) }}</template><NoValue v-else /></td>
             </tr>

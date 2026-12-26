@@ -9,10 +9,10 @@ const id = computed(() => param(route.params.document))
 const { data, state, detail, reload } = useApi<DocumentDetail>(() => ({ path: `/api/manager/knowledge/documents/${segment(id.value)}` }))
 const documentName = useDocumentName()
 const subject = computed(() => documentSubject(id.value))
-const systemId = computed(() => (subject.value.kind === 'system' ? subject.value.id : (data.value?.versions[0]?.system_id ?? null)))
+const systemId = computed(() => (subject.value.kind === 'system' ? subject.value.id : (data.value?.system_id ?? null)))
 const crumbs = computed(() => [
   { to: '/knowledge', label: t('knowledge.title') },
-  ...(systemId.value ? [{ to: systemPage(systemId.value), label: t('knowledge.system') }] : []),
+  ...(systemId.value && !data.value?.system_name_hidden ? [{ to: systemPage(systemId.value), label: t('knowledge.system') }] : []),
 ])
 /** Newest first: the version a reader wants is the current one. */
 const versions = computed(() => [...(data.value?.versions ?? [])].reverse())
@@ -20,7 +20,7 @@ const versions = computed(() => [...(data.value?.versions ?? [])].reverse())
 
 <template>
   <div class="page page-narrow">
-    <PageHead :title="documentName(id)" :crumbs="crumbs" />
+    <PageHead :title="documentName(id, data?.system_name)" :crumbs="crumbs" />
 
     <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :back="{ to: '/knowledge', label: t('knowledge.backToList') }" @retry="reload" />
     <template v-else-if="data">
@@ -31,7 +31,7 @@ const versions = computed(() => [...(data.value?.versions ?? [])].reverse())
           <dd><CopyValue :value="data.document_id" :what="t('knowledge.documentId')" /></dd>
           <template v-if="systemId">
             <dt>{{ t('common.system') }}</dt>
-            <dd><SystemRef :id="systemId" /></dd>
+            <dd><SystemRef :id="systemId" :name="data.system_name" :hidden="data.system_name_hidden" /></dd>
           </template>
         </dl>
         <p class="muted">{{ t('knowledge.noText') }}</p>

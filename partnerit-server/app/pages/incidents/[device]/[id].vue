@@ -60,7 +60,7 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
             <dt>{{ t('incidents.user') }}</dt>
             <dd><bdi v-if="incident.user"><PlainText :text="incident.user" /></bdi><NoValue v-else /></dd>
             <dt>{{ t('incidents.system') }}</dt>
-            <dd><SystemRef :id="incident.system" :name="incident.system_name" /></dd>
+            <dd><SystemRef :id="incident.system" :name="incident.system_name" :hidden="incident.system_name_hidden" /></dd>
             <dt>{{ t('incidents.host') }}</dt>
             <dd><HostRef :id="incident.host" :name="incident.host_name" /></dd>
             <dt>{{ t('incidents.session') }}</dt>

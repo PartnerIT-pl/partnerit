@@ -38,7 +38,9 @@
     "withheldOversized": "Content withheld by the application: it was too large",
     "refusedByServer": "Refused by the server",
     "refusedRule": "rule",
-    "name": "Name"
+    "name": "Name",
+    "systemHidden": "not available to you",
+    "systemHiddenHint": "Your account may not read this system, or the server does not know it."
   },
   "shell": {
     "skip": "Skip to the content",

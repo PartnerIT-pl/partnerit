@@ -408,6 +408,28 @@ for (const [locale, words] of [['en', 'Sent by Bob, not by the first reporter'],
   }
 }
 
+// ---- a system the reader may not read, or the server does not know, and one without a known name ----
+{
+  provide({ useDirectory: () => ({ systemWords: (_: string, name?: string | null) => name ?? null, hostName: () => null, targetKind: () => null }) })
+  for (const locale of ['en', 'pl'] as const) {
+    const { common } = messages[locale]
+    const system = async (props: object) => render('SystemRef', { id: 'sys-1', ...props }, locale)
+    const [hidden, unnamed, named] = [await system({ name: null, hidden: true }), await system({ name: null, hidden: false }), await system({ name: 'Billing', hidden: false })]
+    check(textOf(hidden).includes(common.systemHidden) && textOf(hidden).includes(common.systemHiddenHint) && !textOf(hidden).includes(common.nameNotKnown) && !/<a[ >]/.test(hidden), `a system the reader may not read is called that, without a link to it (${locale})`, hidden)
+    check(textOf(unnamed).includes(common.nameNotKnown) && !textOf(unnamed).includes(common.systemHidden) && textOf(named).includes('Billing') && !textOf(named).includes(common.systemHidden), `one without a known name is not (${locale})`, unnamed)
+    const database = textOf(await render('DatabaseRef', { id: 'system:sys-1', systemId: 'sys-1', systemName: null, systemHidden: true, withId: false }, locale))
+    check(database.includes(common.systemHidden), `the database of such a system says the same (${locale})`, database)
+  }
+}
+
+// ---- a command in words ----
+{
+  const command = 'kubectl get deployments,statefulsets,daemonsets -o json\n  --all-namespaces'
+  const html = await render('CommandText', { text: command })
+  const whole = [...html.matchAll(/<span class="word">(.*?)<\/span>/g)].map((m) => m[1])
+  check(textOf(html) === command && ['kubectl', 'deployments,', 'daemonsets', '--all-namespaces'].every((word) => whole.includes(word)), 'the words of a source command stay whole, a list of names breaks between two of them, and nothing in it changes', html)
+}
+
 // ---- an empty list ----
 for (const active of [[], ['q']]) {
   const said = textOf(await render('ListEmpty', { list: { active: ref(active), cleared: ref('/') }, empty: 'none', scope: 'only yours' }))
