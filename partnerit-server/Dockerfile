@@ -3,6 +3,7 @@
 #   docker build -t ghcr.io/partnerit-pl/partnerit-server:dev .
 # scripts/release.sh builds and publishes it for a version. docker-compose.release.yml runs it with PostgreSQL.
 
+# By its tag on purpose, not by a digest: every release is built on the base with the security fixes of that day.
 ARG NODE_IMAGE=node:26-bookworm-slim
 
 # ---- build: dependencies, the Nuxt build and the two command-line tools ----

@@ -2,21 +2,21 @@
 # End-to-end proof of the Arch Linux packages and the pacman repository (scripts/arch.sh) with real pacman in containers.
 #
 # What it does, with a throwaway GPG key ("PartnerIT Test Key <test@invalid>") generated in a temporary directory:
-#   1. The .deb files of the public release v0.1.1 (downloaded read-only, cached in ~/.cache/partnerit-e2e-repos, the cache
+#   1. The .deb files of the public release v0.3.0 (downloaded read-only, cached in ~/.cache/partnerit-e2e-repos, the cache
 #      of scripts/e2e-repos.sh) are repackaged by scripts/arch.sh into partnerit and partnerit-core, signed, and indexed
 #      with repo-add --sign into the repository of x86_64.
 #   2. The repository is served by a local web server that answers like GitHub does: every file URL redirects (302) to a
 #      storage URL with another name and a query string. An archlinux container gets the pacman.conf stanza of the README
 #      with SigLevel = Required. Without the key it refuses the database; after pacman-key --add and --lsign-key it installs
 #      partnerit-core. A second container installs the window (partnerit) and checks that no library is missing.
-#   3. A fake newer partnerit-core 0.1.2 (a re-versioned copy, signed with the test key, local only) for x86_64 and for
+#   3. A fake newer partnerit-core 0.3.999 (a re-versioned copy, signed with the test key, local only) for x86_64 and for
 #      aarch64 (the second architecture is only metadata here) is added to the repositories: pacman -Sy partnerit-core
 #      upgrades it. The aarch64 packages carry arch = aarch64, the database of that architecture is signed.
 #   4. Negative checks: a tampered database, a tampered package, a package without signature, a package signed with another
 #      key, a missing key.
-#   5. The AUR recipes for the public release v0.2.11, whose checksum files the real project key signed.
+#   5. The AUR recipes for the public release v0.3.0, whose checksum files the real project key signed.
 # Containers are named partnerit-arch-* and removed at the end. Nothing leaves the machine except the download of the public
-# v0.1.1 and v0.2.11 files and of Arch Linux's own packages. Run it through the memory cap:
+# v0.3.0 files and of Arch Linux's own packages. Run it through the memory cap:
 #   scripts/run-limited.sh bash scripts/e2e-arch.sh
 # Environment: PARTNERIT_E2E_KEEP=1 keeps the working directory, PARTNERIT_E2E_WINDOW=0 skips the install of the window.
 set -uo pipefail
@@ -24,9 +24,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARCH_SH="$ROOT/scripts/arch.sh"
 AUR_SH="$ROOT/scripts/aur.sh"
-CACHE="${PARTNERIT_E2E_CACHE:-$HOME/.cache/partnerit-e2e-repos}/v0.1.1"
+CACHE="${PARTNERIT_E2E_CACHE:-$HOME/.cache/partnerit-e2e-repos}/v0.3.0"
 REAL_URL="https://github.com/PartnerIT-pl/partnerit/releases/download"
-FILES="partnerit_0.1.1_amd64.deb partnerit-core_0.1.1_amd64.deb"
+FILES="partnerit_0.3.0_amd64.deb partnerit-core_0.3.0_amd64.deb"
 PASS="test-passphrase-not-secret"
 W="$(mktemp -d "${TMPDIR:-/tmp}/partnerit-e2e-arch.XXXXXX")"
 NET=""
@@ -57,10 +57,10 @@ command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 command -v gpg >/dev/null || { echo "gpg is required on the host (to make the throwaway key)" >&2; exit 1; }
 
 # ---------------------------------------------------------------- the files and the throwaway key
-say "real v0.1.1 .deb files (cache: $CACHE)"
+say "real v0.3.0 .deb files (cache: $CACHE)"
 mkdir -p "$CACHE" "$W/real" "$W/pub"
 for f in $FILES; do
-  [ -s "$CACHE/$f" ] || curl -fsSL -o "$CACHE/$f" "$REAL_URL/v0.1.1/$f" || { echo "cannot download $f" >&2; exit 1; }
+  [ -s "$CACHE/$f" ] || curl -fsSL -o "$CACHE/$f" "$REAL_URL/v0.3.0/$f" || { echo "cannot download $f" >&2; exit 1; }
   cp "$CACHE/$f" "$W/real/"
 done
 ls -l "$W/real" | sed 's/^/  /'
@@ -151,17 +151,17 @@ expect_fail "private key of another key pair" "is not the key committed" env PAR
 expect_fail "wrong passphrase" "cannot sign" env PARTNERIT_GPG_PASSPHRASE=wrong "$ARCH_SH" check-key
 
 # ---------------------------------------------------------------- phase 1: build, sign, index
-say "1. repackage the v0.1.1 .deb files, sign, repo-add --sign"
+say "1. repackage the v0.3.0 .deb files, sign, repo-add --sign"
 mkdir -p "$W/pk1" "$W/repo"
-"$ARCH_SH" build v0.1.1 --assets "$W/real" --out "$W/pk1" || { echo "build failed" >&2; exit 1; }
-expect_fail "an unsigned package is refused by update" "has no signature" "$ARCH_SH" update v0.1.1 --assets "$W/pk1" --repo "$W/r0"
-check "the pre-release is not added" bash -c "$ARCH_SH update v0.2.0-rc.1 --assets $W/pk1 --repo $W/r0 2>&1 | grep -q 'pre-release'"
+"$ARCH_SH" build v0.3.0 --assets "$W/real" --out "$W/pk1" || { echo "build failed" >&2; exit 1; }
+expect_fail "an unsigned package is refused by update" "has no signature" "$ARCH_SH" update v0.3.0 --assets "$W/pk1" --repo "$W/r0"
+check "the pre-release is not added" bash -c "$ARCH_SH update v0.4.0-rc.1 --assets $W/pk1 --repo $W/r0 2>&1 | grep -q 'pre-release'"
 "$ARCH_SH" sign "$W/pk1" || { echo "sign failed" >&2; exit 1; }
 expect_fail "a package signed with another key is refused" "other than the project key\\|signature is not valid" bash -c "
-  mkdir -p $W/pk-other && cp $W/pk1/partnerit-core-0.1.1-1-x86_64.pkg.tar.zst $W/pk-other/ &&
-  GNUPGHOME=$GNUPGHOME2 gpg --batch --quiet --detach-sign --no-armor -o $W/pk-other/partnerit-core-0.1.1-1-x86_64.pkg.tar.zst.sig $W/pk-other/partnerit-core-0.1.1-1-x86_64.pkg.tar.zst &&
-  $ARCH_SH update v0.1.1 --assets $W/pk-other --repo $W/r0"
-"$ARCH_SH" update v0.1.1 --assets "$W/pk1" --repo "$W/repo" || { echo "update failed" >&2; exit 1; }
+  mkdir -p $W/pk-other && cp $W/pk1/partnerit-core-0.3.0-1-x86_64.pkg.tar.zst $W/pk-other/ &&
+  GNUPGHOME=$GNUPGHOME2 gpg --batch --quiet --detach-sign --no-armor -o $W/pk-other/partnerit-core-0.3.0-1-x86_64.pkg.tar.zst.sig $W/pk-other/partnerit-core-0.3.0-1-x86_64.pkg.tar.zst &&
+  $ARCH_SH update v0.3.0 --assets $W/pk-other --repo $W/r0"
+"$ARCH_SH" update v0.3.0 --assets "$W/pk1" --repo "$W/repo" || { echo "update failed" >&2; exit 1; }
 echo "  files for the release arch-x86_64:"; ls -l "$W/repo/x86_64" | sed 's/^/    /'
 echo "  kept: $(tr '\n' ' ' <"$W/repo/x86_64.keep")"
 serve "$W/repo"
@@ -177,7 +177,7 @@ expect_fail "unknown key: the database is refused" "signature\\|unknown trust\\|
 trust_key "$C"
 echo "-- pacman -Sy partnerit-core (SigLevel = Required):"
 dx "$C" "pacman -Sy --noconfirm partnerit-core 2>&1 | grep -Ei 'partnerit|signature|key|error|installing|resolving' | head -20"
-check "partnerit-core 0.1.1 installed and runs" dx "$C" "pacman -Q partnerit-core | grep -x 'partnerit-core 0.1.1-1' && test -x /usr/bin/partnerit-core && pacman -Qi partnerit-core | grep -E '^(Name|Version|Architecture|Packager|Depends On|Validated By)'"
+check "partnerit-core 0.3.0 installed and runs" dx "$C" "pacman -Q partnerit-core | grep -x 'partnerit-core 0.3.0-1' && test -x /usr/bin/partnerit-core && pacman -Qi partnerit-core | grep -E '^(Name|Version|Architecture|Packager|Depends On|Validated By)'"
 check "the package was validated by signature (not only by checksum)" dx "$C" "pacman -Qi partnerit-core | grep -E '^Validated By' | grep -q Signature"
 check "the redirects were followed (storage URLs were requested)" grep -q 'GET /storage/' "$W/server.log"
 check "the licence is installed" dx "$C" "test -s /usr/share/licenses/partnerit-core/LICENSE"
@@ -189,33 +189,35 @@ if [ "${PARTNERIT_E2E_WINDOW:-1}" != 0 ]; then
   dx "$CW" "pacman -Sy --noconfirm partnerit 2>&1 | grep -Ei 'partnerit|webkit2gtk|error|conflict' | head -8"
   check "partnerit installed" dx "$CW" "pacman -Q partnerit && test -x /usr/bin/partnerit-app && test -f /usr/share/applications/partnerit.desktop && test -f /usr/share/licenses/partnerit/LICENSE"
   check "no shared library of the window is missing (the dependency names are right)" bash -c "docker exec $CW bash -c 'ldd /usr/bin/partnerit-app | grep \"not found\"; test \$? -ne 0'"
-  echo "  desktop entry installed by the package (the one inside the v0.1.1 .deb; later releases get packaging/desktop/partnerit.desktop.template):"
+  echo "  desktop entry installed by the package:"
   dx "$CW" "sed 's/^/    /' /usr/share/applications/partnerit.desktop"
   docker rm -fv "$CW" >/dev/null
 fi
 
 # ---------------------------------------------------------------- phase 3: an upgrade, both architectures
-say "3. a newer (fake) partnerit-core 0.1.2 for x86_64 and aarch64"
+say "3. a newer (fake) partnerit-core 0.3.999 for x86_64 and aarch64"
 mkdir -p "$W/fake" "$W/a2" "$W/pk2"
-cp "$W/real/partnerit-core_0.1.1_amd64.deb" "$W/fake/"
+. "$ROOT/scripts/tool-image.sh"
+tool_image partnerit-repos-tools:local "$ROOT/scripts/repos" || { echo "cannot build the image that makes the fake debs" >&2; exit 1; }
+cp "$W/real/partnerit-core_0.3.0_amd64.deb" "$W/fake/"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$W/fake:/fake" -v "$W/a2:/out" partnerit-repos-tools:local bash -ec '
-  cd /tmp && rm -rf d && mkdir d && dpkg-deb -R /fake/partnerit-core_0.1.1_amd64.deb d
-  sed -i "s/^Version: .*/Version: 0.1.2/" d/DEBIAN/control
-  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.1.2_amd64.deb >/dev/null
+  cd /tmp && rm -rf d && mkdir d && dpkg-deb -R /fake/partnerit-core_0.3.0_amd64.deb d
+  sed -i "s/^Version: .*/Version: 0.3.999/" d/DEBIAN/control
+  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.3.999_amd64.deb >/dev/null
   sed -i "s/^Architecture: .*/Architecture: arm64/" d/DEBIAN/control
-  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.1.2_arm64.deb >/dev/null' \
-  || { echo "cannot make the fake debs (the image partnerit-repos-tools:local comes from scripts/repos.sh)" >&2; exit 1; }
-"$ARCH_SH" build v0.1.2 --assets "$W/a2" --out "$W/pk2" || { echo "build failed" >&2; exit 1; }
+  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.3.999_arm64.deb >/dev/null' \
+  || { echo "cannot make the fake debs" >&2; exit 1; }
+"$ARCH_SH" build v0.3.999 --assets "$W/a2" --out "$W/pk2" || { echo "build failed" >&2; exit 1; }
 "$ARCH_SH" sign "$W/pk2" >/dev/null || { echo "sign failed" >&2; exit 1; }
-"$ARCH_SH" update v0.1.2 --assets "$W/pk2" --repo "$W/repo" || { echo "update failed" >&2; exit 1; }
+"$ARCH_SH" update v0.3.999 --assets "$W/pk2" --repo "$W/repo" || { echo "update failed" >&2; exit 1; }
 echo "  kept (x86_64): $(tr '\n' ' ' <"$W/repo/x86_64.keep")"
-check "the superseded core 0.1.1 is no longer kept, the window 0.1.1 still is" bash -c "! grep -q 'partnerit-core-0.1.1' $W/repo/x86_64.keep && grep -q '^partnerit-0.1.1-1-x86_64.pkg.tar.zst$' $W/repo/x86_64.keep && grep -q 'partnerit-core-0.1.2' $W/repo/x86_64.keep"
-check "the aarch64 package says arch = aarch64" bash -c "docker run --rm -v $W/pk2:/p:ro archlinux:latest bash -c \"bsdtar -xOf /p/partnerit-core-0.1.2-1-aarch64.pkg.tar.zst .PKGINFO | grep -x 'arch = aarch64'\""
-check "the aarch64 repository exists, its database and package are signed" bash -c "test -s $W/repo/aarch64/partnerit.db.sig && test -s $W/repo/aarch64/partnerit-core-0.1.2-1-aarch64.pkg.tar.zst.sig"
+check "the superseded core 0.3.0 is no longer kept, the window 0.3.0 still is" bash -c "! grep -q 'partnerit-core-0.3.0' $W/repo/x86_64.keep && grep -q '^partnerit-0.3.0-1-x86_64.pkg.tar.zst$' $W/repo/x86_64.keep && grep -q 'partnerit-core-0.3.999' $W/repo/x86_64.keep"
+check "the aarch64 package says arch = aarch64" bash -c "docker run --rm -v $W/pk2:/p:ro archlinux:latest bash -c \"bsdtar -xOf /p/partnerit-core-0.3.999-1-aarch64.pkg.tar.zst .PKGINFO | grep -x 'arch = aarch64'\""
+check "the aarch64 repository exists, its database and package are signed" bash -c "test -s $W/repo/aarch64/partnerit.db.sig && test -s $W/repo/aarch64/partnerit-core-0.3.999-1-aarch64.pkg.tar.zst.sig"
 serve "$W/repo"
 echo "-- pacman -Sy partnerit-core (upgrade):"
 dx "$C" "pacman -Sy --noconfirm partnerit-core 2>&1 | grep -Ei 'partnerit|upgrading|error' | head"
-check "pacman upgraded partnerit-core to 0.1.2" dx "$C" "pacman -Q partnerit-core | grep -x 'partnerit-core 0.1.2-1'"
+check "pacman upgraded partnerit-core to 0.3.999" dx "$C" "pacman -Q partnerit-core | grep -x 'partnerit-core 0.3.999-1'"
 
 # ---------------------------------------------------------------- phase 4: tampering
 say "4. tampering is refused (signature checks are really on)"
@@ -224,25 +226,26 @@ serve "$W/repo4"
 printf 'x' >>"$W/repo4/x86_64/partnerit.db"
 expect_fail "a tampered database is refused" "signature\\|corrupt\\|invalid\\|failed" dx "$C" "pacman -Syy --noconfirm 2>&1"
 cp -r "$W/repo" "$W/repo5"; serve "$W/repo5"
-cp "$W/repo5/x86_64/partnerit-core-0.1.2-1-x86_64.pkg.tar.zst" "$W/pk-tampered.zst"
-printf 'x' >>"$W/repo5/x86_64/partnerit-core-0.1.2-1-x86_64.pkg.tar.zst"
+cp "$W/repo5/x86_64/partnerit-core-0.3.999-1-x86_64.pkg.tar.zst" "$W/pk-tampered.zst"
+printf 'x' >>"$W/repo5/x86_64/partnerit-core-0.3.999-1-x86_64.pkg.tar.zst"
 dx "$C" "pacman -Rdd --noconfirm partnerit-core >/dev/null 2>&1; rm -f /var/cache/pacman/pkg/partnerit-core*; pacman -Syy --noconfirm partnerit-core" >"$W/t5.out" 2>&1
 if pacman_q="$(docker exec "$C" pacman -Q partnerit-core 2>&1)"; then echo "  FAIL  a tampered package was installed: $pacman_q"; fail=1
 else echo "  PASS  a tampered package is refused: $(grep -i -m1 'signature\|corrupt\|invalid\|failed' "$W/t5.out" | cut -c1-160)"; fi
 cp -r "$W/repo" "$W/repo6"; serve "$W/repo6"
-rm -f "$W/repo6/x86_64/partnerit-core-0.1.2-1-x86_64.pkg.tar.zst.sig"
+rm -f "$W/repo6/x86_64/partnerit-core-0.3.999-1-x86_64.pkg.tar.zst.sig"
 dx "$C" "pacman -Rdd --noconfirm partnerit-core >/dev/null 2>&1; rm -f /var/cache/pacman/pkg/partnerit-core*; pacman -Syy --noconfirm partnerit-core" >"$W/t6.out" 2>&1
 if docker exec "$C" pacman -Q partnerit-core >/dev/null 2>&1; then echo "  FAIL  a package without signature was installed"; fail=1
 else echo "  PASS  a package without signature is refused: $(grep -i -m1 'signature\|not found\|failed' "$W/t6.out" | cut -c1-160)"; fi
 serve "$W/repo"
 dx "$C" "pacman -Syy --noconfirm partnerit-core 2>&1 | tail -3"
-check "the intact repository installs again" dx "$C" "pacman -Q partnerit-core | grep -x 'partnerit-core 0.1.2-1'"
+check "the intact repository installs again" dx "$C" "pacman -Q partnerit-core | grep -x 'partnerit-core 0.3.999-1'"
 rm -rf "$W/repo4" "$W/repo5" "$W/repo6"
 
 # ---------------------------------------------------------------- phase 5: the AUR packages
-# v0.2.11, because the recipes are written only for a release whose checksum files are signed (v0.2.10 and later), with the
-# real project key. Other files than the genuine ones are refused: scripts/test-signing.sh.
-AURV=0.2.11; AURCACHE="${CACHE%/*}/v$AURV"
+# v0.3.0, because the recipes are written only for a release whose checksum files are signed (v0.2.10 and later) and expect the
+# PAM file of partnerit-core (v0.3.0 and later); signed with
+# the real project key. Other files than the genuine ones are refused: scripts/test-signing.sh.
+AURV=0.3.0; AURCACHE="${CACHE%/*}/v$AURV"
 say "5. the AUR packages prepared for the public release v$AURV and built from its real assets"
 mkdir -p "$W/aur"
 env -u PARTNERIT_GPG_PUBLIC_KEY_FILE "$AUR_SH" prepare "v$AURV" --out "$W/aur" --arches x86_64 --cache "$AURCACHE" || { echo "aur.sh failed" >&2; fail=1; }
