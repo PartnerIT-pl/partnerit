@@ -31,7 +31,7 @@ import WindowsSessionConfirm from './WindowsSessionConfirm.vue'
 
 const props = defineProps<{
   core: string
-  phase: 'starting' | 'running' | 'disconnected' | 'ended' | 'error'
+  phase: 'starting' | 'running' | 'disconnected' | 'window_here' | 'ended' | 'error'
 }>()
 const { t, te } = useI18n()
 const view = windowsSession(props.core)

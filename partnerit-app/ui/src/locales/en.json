@@ -178,6 +178,7 @@
     "clipboard_secret": "The text looks like a secret ({rule}), so it was not sent to the session.",
     "clipboard_too_large": "The text is longer than the session's clipboard takes ({limit}).",
     "display_session_disconnected": "The Windows session of this display is disconnected or locked. The picture and your input come back when it is connected and unlocked.",
+    "display_window_here": "The PartnerIT window is open on the desktop of this display. Agents do not get that desktop, because it shows the approvals. The picture and your input come back when that window is closed.",
     "windows_session_rdp_unreachable": "Remote Desktop on {host} does not answer, so PartnerIT cannot open the Windows session. Windows Home has no Remote Desktop; on Windows Pro it may be switched off or blocked by a firewall. Sign in and unlock the session at the computer instead.",
     "target_scope_required": "An empty scope would put the whole record in the system. Choose namespaces, resource groups, regions or tags, or choose the whole record on purpose.",
     "target_scope_invalid": "This scope does not fit the record, or one of its names breaks the rules: a cluster has namespaces, an account has regions and tags, an Azure subscription also resource groups, and the whole record has no parts. Nothing was changed.",
@@ -4173,12 +4174,14 @@
     "state": {
       "starting": "Opening…",
       "disconnected": "Disconnected",
+      "window_here": "PartnerIT window open there",
       "ended": "Ended",
       "error": "Could not be shown"
     },
     "toWindow": "Open in a window",
     "toTab": "Move to a tab",
     "disconnected": "The Windows session of this display is disconnected or locked. The picture and your input come back when it is connected and unlocked.",
+    "windowHere": "The PartnerIT window is open on the desktop of this display. Agents do not get that desktop, because it shows the approvals. The picture and your input come back when that window is closed.",
     "canvas": "{label}: programs with a graphical interface",
     "opening": "Opening {label}…",
     "ended": "The display session has ended.",
@@ -4191,7 +4194,8 @@
       "since": "since {time}",
       "state": {
         "active": "Running",
-        "disconnected": "Disconnected or locked"
+        "disconnected": "Disconnected or locked",
+        "window_here": "PartnerIT window open there"
       },
       "inTab": "Shown in a tab",
       "inWindow": "Shown in a separate window",

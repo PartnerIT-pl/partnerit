@@ -13,6 +13,8 @@
 //     refused with `display_session_disconnected`); a line under the bar says when the picture comes back, and the
 //     view opens again by itself once the session is active (`reopen`). For a core linked over WSS the line also
 //     offers to open the session over Remote Desktop, and says while the window holds it (WindowsSessionLine.vue);
+//   - window_here: the PartnerIT window runs on the desktop of an agent's display (the session's state, or the view refused
+//     with `display_window_here`): as above, but unlocking helps nothing, so the line says what does;
 //   - ended: the display session is gone (its conversation ended, "end all"); the picture greys out; a tab offers to
 //     close, a separate window says it can be closed (its own close button does it).
 //
@@ -60,19 +62,23 @@ const canvas = ref<HTMLCanvasElement | null>(null)
 const stage = ref<HTMLElement | null>(null)
 const bar = ref<HTMLElement | null>(null)
 
-const refusedDisconnected = computed(() => state.status === 'error' && state.error?.code === 'display_session_disconnected')
-const phase = computed<'starting' | 'running' | 'disconnected' | 'ended' | 'error'>(() => {
+/** Why there is no picture although the session goes on: the refusal of the view, by its code. */
+const AWAY: Record<string, 'disconnected' | 'window_here'> = { display_session_disconnected: 'disconnected', display_window_here: 'window_here' }
+const refusedAway = computed(() => (state.status === 'error' ? AWAY[state.error?.code ?? ''] : undefined))
+const phase = computed<'starting' | 'running' | 'disconnected' | 'window_here' | 'ended' | 'error'>(() => {
   if (state.status === 'ended' || (state.status === 'running' && props.known && !props.view)) return 'ended'
-  if (refusedDisconnected.value || props.view?.state === 'disconnected') return 'disconnected'
+  // The session's state is newer than the refusal of the view, which may have had the other reason.
+  if (props.view && props.view.state !== 'active') return props.view.state
+  if (refusedAway.value) return refusedAway.value
   if (state.status === 'error') return 'error'
   return state.status === 'starting' ? 'starting' : 'running'
 })
 
-// The Windows session is back: a view that was refused while it was away is opened again.
+// The desktop is back: a view that was refused while it was away is opened again.
 watch(
   () => props.view?.state,
   (now) => {
-    if (now === 'active' && refusedDisconnected.value) emit('reopen')
+    if (now === 'active' && refusedAway.value) emit('reopen')
   },
 )
 
@@ -82,7 +88,10 @@ const empty = computed(() => phase.value === 'running' && isEmptyDisplay(props.v
 /** The core is linked over WSS: the window can open its Windows session over Remote Desktop. */
 const windowsOffered = computed(() => windowsSessionOffered(props.desktop.core))
 
-const STATE_ICON = { starting: 'monitor', running: 'appWindow', disconnected: 'alert', ended: 'power', error: 'alert' } as const
+/** The session goes on without a picture. */
+const away = computed(() => phase.value === 'disconnected' || phase.value === 'window_here')
+
+const STATE_ICON = { starting: 'monitor', running: 'appWindow', disconnected: 'alert', window_here: 'alert', ended: 'power', error: 'alert' } as const
 
 // ---- scaled to fit, never up
 
@@ -140,7 +149,7 @@ defineExpose({ chrome, focusBar })
 
 <template>
   <div class="display-stage-wrap" :data-place="place" :data-state="phase" data-testid="display-view">
-    <div ref="bar" class="term-bar display-bar" :data-tone="phase === 'disconnected' ? 'warning' : 'neutral'" data-testid="display-bar" :data-state="phase">
+    <div ref="bar" class="term-bar display-bar" :data-tone="away ? 'warning' : 'neutral'" data-testid="display-bar" :data-state="phase">
       <Icon :name="STATE_ICON[phase]" />
       <span class="term-bar-text">
         <strong data-testid="display-label">{{ label }}</strong>
@@ -170,9 +179,12 @@ defineExpose({ chrome, focusBar })
     <p v-else-if="phase === 'disconnected'" class="display-line" data-tone="warning" data-testid="display-disconnected">
       <Icon name="alert" /><span class="display-line-text" role="status">{{ t('display.disconnected') }}</span>
     </p>
+    <p v-if="phase === 'window_here'" class="display-line" data-tone="warning" data-testid="display-window-here">
+      <Icon name="alert" /><span class="display-line-text" role="status">{{ t('display.windowHere') }}</span>
+    </p>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="display-problem"><Icon name="alert" /><span>{{ errorText(t, te, problem) }}</span></p>
     <div ref="stage" class="desktop-stage display-stage" :data-place="place" data-testid="display-stage">
-      <div v-show="phase !== 'disconnected' && phase !== 'error'" class="desktop-frame" :data-ended="phase === 'ended'" :style="fit.width ? { inlineSize: `${fit.width}px`, blockSize: `${fit.height}px` } : undefined">
+      <div v-show="!away && phase !== 'error'" class="desktop-frame" :data-ended="phase === 'ended'" :style="fit.width ? { inlineSize: `${fit.width}px`, blockSize: `${fit.height}px` } : undefined">
         <canvas
           ref="canvas"
           class="desktop-canvas"

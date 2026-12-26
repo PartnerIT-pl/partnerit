@@ -841,6 +841,7 @@ async function handOver(): Promise<void> {
         }}</StatusBadge>
       </div>
       <p v-if="v.state === 'disconnected'" class="message" data-tone="warning" data-testid="display-row-disconnected"><Icon name="alert" /><span>{{ t('display.disconnected') }}</span></p>
+      <p v-else-if="v.state === 'window_here'" class="message" data-tone="warning" data-testid="display-row-window-here"><Icon name="alert" /><span>{{ t('display.windowHere') }}</span></p>
       <p class="session-note" data-testid="display-row-place" :data-place="placeOf(v).place"><Icon :name="placeOf(v).icon" /><span>{{ placeOf(v).text }}</span></p>
       <div class="session-actions">
         <div class="actions">

@@ -148,7 +148,7 @@
 //   files=chosen|sending|failed  with dialog=web-file(s): files named, the first being sent, or one refused as too large
 //   desktop=web-downloads the page with four kept downloads: not saved, being saved, saved, refused (already there);
 //                         save=1 saves the first through the system's save dialog (answered at once)
-//   display=tab|disconnected|ended  the display session of the Claude Code conversation in a tab: running, refused while
+//   display=tab|disconnected|here|ended  the display session of the Claude Code conversation in a tab: running, refused while
 //                         its Windows session is disconnected, or just ended (panel=sessions lists both display sessions)
 //   windows=none          with display=tab: no program has a window on that display; the event `preview-window` opens one
 //   clones=1              two more sessions, to cloned machines that report one name
@@ -377,9 +377,11 @@ const desktopParam = q.get('desktop')
 const displayParam = q.get('display')
 const displayWindow = displayParam?.startsWith('window') ?? false
 const displayState = displayWindow ? (displayParam!.slice(7) || 'running') : (displayParam ?? '')
+/** Its picture is away: the Windows session is disconnected, or the PartnerIT window is open on that desktop. */
+const displayAway = displayState === 'disconnected' ? displayState : displayState === 'here' ? 'window_here' : null
 let displays: DisplayView[] = empty
   ? []
-  : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayState === 'disconnected' ? { ...v, state: 'disconnected' as const } : v.name === F.DISPLAY_AGENT && q.get('windows') === 'none' ? { ...v, windows: 'none' as const, programs: [] } : v))
+  : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayAway ? { ...v, state: displayAway } : v.name === F.DISPLAY_AGENT && q.get('windows') === 'none' ? { ...v, windows: 'none' as const, programs: [] } : v))
 /** programs=running|left|kept  programs of the Claude Code agent with a window: they run beside it, it has ended and they
  *  wait for the person's answer, or the person left them running. progerr=1 refuses the answer. */
 const programsParam = q.get('programs')
@@ -433,7 +435,7 @@ function winPublish(core: string, s: { state: 'opening' | 'open' | 'closed'; rea
   winState = s.state
   void emit('windows-session', { ...s, ...WIN_TARGET }, core)
 }
-function setDisplayState(state: 'active' | 'disconnected', core: string): void {
+function setDisplayState(state: DisplayView['state'], core: string): void {
   displays = displays.map((v) => (v.name === F.DISPLAY_AGENT ? { ...v, state } : v))
   void emit('display_sessions', displays, core)
 }
@@ -1343,7 +1345,7 @@ mockIPC(
       case 'display_view_open': {
         const v = displays.find((x) => x.name === args.name)
         if (!v) throw { code: 'session_failed', data: { kind: 'no_session', detail: `There is no display session '${String(args.name)}'.` } }
-        if (v.state === 'disconnected') throw { code: 'display_session_disconnected', data: {} }
+        if (v.state !== 'active') throw { code: v.state === 'disconnected' ? 'display_session_disconnected' : 'display_window_here', data: {} }
         const channel = args.onFrame as { onmessage: (m: unknown) => void }
         const view = D.openView(v.name, { width: v.width, height: v.height }, 'build-01', (m) => channel.onmessage(m), 'x11')
         return { view, width: v.width, height: v.height, control: 'user' }
@@ -1904,7 +1906,7 @@ async function workspaceScenario(): Promise<void> {
     await emit(DISPLAY_PLACE_EVENT, { core: shownCore() ?? 'local', name: F.DISPLAY_AGENT, program: 'gedit', place: 'tab', window: null })
     await until(() => workspace.desktops.some((d) => d.kind === 'display'))
     const tab = workspace.desktops.find((d) => d.kind === 'display')!
-    if (displayState !== 'disconnected') await until(() => (tab.desktop.stats.rects ?? 0) >= 6)
+    if (!displayAway) await until(() => (tab.desktop.stats.rects ?? 0) >= 6)
     else await until(() => tab.desktop.state.status === 'error')
     if (displayState === 'disconnected') await winScenario()
     if (displayState === 'ended') {
@@ -2531,9 +2533,9 @@ setupI18n().then(async (i18n) => {
     // Its core is the active one of the list (cores=windows: the Windows computer linked over WSS).
     if (coresList.active) setShownCore(coresList.active)
     createApp(DisplayWindow).use(i18n).directive('tip', vTip).mount('#app')
-    await until(() => document.querySelector(displayState === 'disconnected' ? '[data-testid=display-view][data-state=disconnected]' : '.desktop-canvas'))
-    if (displayState !== 'disconnected') await new Promise((r) => setTimeout(r, 400))
-    else await winScenario()
+    await until(() => document.querySelector(displayAway ? `[data-testid=display-view][data-state=${displayAway}]` : '.desktop-canvas'))
+    if (!displayAway) await new Promise((r) => setTimeout(r, 400))
+    else if (displayState === 'disconnected') await winScenario()
     if (displayState === 'ended') {
       D.endSession(F.DISPLAY_AGENT, 'the display session ended with its conversation', 'ended')
       displays = displays.filter((v) => v.name !== F.DISPLAY_AGENT)

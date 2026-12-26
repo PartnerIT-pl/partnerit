@@ -178,6 +178,7 @@
     "clipboard_secret": "Tekst wygląda na sekret ({rule}), więc nie trafił do sesji.",
     "clipboard_too_large": "Tekst jest dłuższy, niż przyjmuje schowek sesji ({limit}).",
     "display_session_disconnected": "Sesja Windows tego ekranu jest rozłączona lub zablokowana. Obraz i sterowanie wrócą, gdy zostanie połączona i odblokowana.",
+    "display_window_here": "Na pulpicie tego ekranu jest otwarte okno PartnerIT. Agenci nie mają dostępu do tego pulpitu, bo widać na nim zatwierdzenia. Obraz i sterowanie wrócą, gdy to okno zostanie zamknięte.",
     "windows_session_rdp_unreachable": "Pulpit zdalny na {host} nie odpowiada, więc PartnerIT nie może otworzyć sesji Windows. Windows Home nie ma Pulpitu zdalnego, a w Windows Pro może być wyłączony lub zablokowany przez zaporę. Zaloguj się i odblokuj sesję przy komputerze.",
     "target_scope_required": "Pusty zakres wstawiłby do systemu cały rekord. Wybierz przestrzenie nazw, grupy zasobów, regiony lub tagi albo świadomie wybierz cały rekord.",
     "target_scope_invalid": "Ten zakres nie pasuje do rekordu albo któraś z nazw łamie zasady: klaster ma przestrzenie nazw, konto ma regiony i tagi, subskrypcja Azure także grupy zasobów, a cały rekord nie ma części. Nic nie zmieniono.",
@@ -4173,12 +4174,14 @@
     "state": {
       "starting": "Otwieranie…",
       "disconnected": "Rozłączona",
+      "window_here": "Otwarte tam okno PartnerIT",
       "ended": "Zakończona",
       "error": "Nie udało się wyświetlić"
     },
     "toWindow": "Otwórz w oknie",
     "toTab": "Przenieś do karty",
     "disconnected": "Sesja Windows tego ekranu jest rozłączona lub zablokowana. Obraz i sterowanie wrócą, gdy zostanie połączona i odblokowana.",
+    "windowHere": "Na pulpicie tego ekranu jest otwarte okno PartnerIT. Agenci nie mają dostępu do tego pulpitu, bo widać na nim zatwierdzenia. Obraz i sterowanie wrócą, gdy to okno zostanie zamknięte.",
     "canvas": "{label}: programy z interfejsem graficznym",
     "opening": "Otwieranie: {label}…",
     "ended": "Sesja graficzna się zakończyła.",
@@ -4191,7 +4194,8 @@
       "since": "od {time}",
       "state": {
         "active": "Działa",
-        "disconnected": "Rozłączona lub zablokowana"
+        "disconnected": "Rozłączona lub zablokowana",
+        "window_here": "Otwarte tam okno PartnerIT"
       },
       "inTab": "Widoczna w karcie",
       "inWindow": "Widoczna w osobnym oknie",
