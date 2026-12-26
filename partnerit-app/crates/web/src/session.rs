@@ -97,8 +97,15 @@ pub(crate) struct Tab {
     reported: Option<String>,
     /// The failed load that is being looked at or repeated ([`repeat_lost_load`]).
     repeat: Option<Repeat>,
-    /// The address whose load was repeated, until the tab has a page again: a load is repeated once.
-    repeated: Option<String>,
+    /// The address whose load was repeated and how often, until the tab has a page again: at most [`REPEATS`] times.
+    repeated: Option<(String, u32)>,
+}
+
+impl Tab {
+    /// How often the lost load of this address was repeated without the tab getting a page since.
+    fn repeats_of(&self, url: &str) -> u32 {
+        self.repeated.as_ref().filter(|(u, _)| u == url).map_or(0, |(_, n)| *n)
+    }
 }
 
 /// A load that failed: the loader of the error page, and whether the load was asked for again.
@@ -116,6 +123,9 @@ const NETWORK_CHANGED: &str = "ERR_NETWORK_CHANGED";
 /// one container often follows another): repeated at once, the load was lost again in 4 of 15 runs beside a program that
 /// started and removed containers.
 const NETWORK_SETTLES: Duration = Duration::from_millis(700);
+/// How often a lost load is repeated: another container may start during the repeated load. A network that keeps changing
+/// ends it, and the caller hears why.
+const REPEATS: u32 = 3;
 /// How long the browser's error page is read for its error, and how long the repeated load may take to commit before
 /// nobody waits for it any more.
 const ERROR_PAGE_WAIT: Duration = Duration::from_secs(5);
@@ -782,7 +792,7 @@ impl WebSession {
         let s = self.tab_session(tab)?;
         let mut clock = Clock { page: wait, questions };
         let calling = Navigating::new(self, tab);
-        let mut again = false;
+        let mut repeats = 0;
         let (v, dialog) = loop {
             self.mark_api_nav(tab, url);
             self.clear_refusal(tab);
@@ -796,16 +806,16 @@ impl WebSession {
             }
             // `Page.navigate` sends a GET, so asking again changes nothing. A certificate question raised by the load that was
             // lost stays open; the error of the repeated load joins it, or is answered with what was decided meanwhile.
-            if again || error.strip_prefix("net::") != Some(NETWORK_CHANGED) || clock.page.is_zero() {
+            if repeats == REPEATS || error.strip_prefix("net::") != Some(NETWORK_CHANGED) || clock.page.is_zero() {
                 break (v, dialog);
             }
-            again = true;
+            repeats += 1;
             let settles = NETWORK_SETTLES.min(clock.page);
             tokio::time::sleep(settles).await;
             clock.passed(settles, false);
-            tracing::info!("a network interface changed during a load: the load is repeated once");
+            tracing::info!("a network interface changed during a load: the load is repeated ({repeats} of {REPEATS})");
             if let Some(t) = self.inner.st().tabs.get_mut(tab) {
-                t.repeated = Some(url.to_owned());
+                t.repeated = Some((url.to_owned(), repeats));
             }
         };
         drop(calling);
@@ -1200,7 +1210,7 @@ fn handle(ws: &WebSession, ev: Event) {
                     t.repeat = None;
                     if lost.is_empty() {
                         t.repeated = None;
-                    } else if may_repeat && t.navigating == 0 && t.reported.as_ref() != Some(&t.loader) && t.repeated.as_deref() != Some(lost) {
+                    } else if may_repeat && t.navigating == 0 && t.reported.as_ref() != Some(&t.loader) && t.repeats_of(lost) < REPEATS {
                         t.repeat = Some(Repeat { loader: t.loader.clone(), sent: false });
                         tokio::spawn(repeat_lost_load(ws.clone(), tab.clone(), s.clone(), t.loader.clone(), lost.to_owned()));
                     }
@@ -1416,7 +1426,7 @@ fn handle(ws: &WebSession, ev: Event) {
     }
 }
 
-/// Asks once more for a page whose load the browser gave up with [`NETWORK_CHANGED`]: one the page, the person or the
+/// Asks again for a page whose load the browser gave up with [`NETWORK_CHANGED`]: one the page, the person or the
 /// history asked for, or a call of this library that no longer waits. The browser's event does not name the error, and the
 /// events that do (the `Network` domain) would report every request of every page, so it is read from the browser's own error
 /// page, where it is the same in every language. Chromium itself loads a failed page again in some cases only, and a second
@@ -1442,7 +1452,7 @@ async fn repeat_lost_load(ws: WebSession, tab: String, s: String, loader: String
         match st.tabs.get_mut(&tab) {
             Some(t) if t.loader == loader && t.dialog.is_none() => {
                 t.api_nav = Some((url.clone(), Instant::now()));
-                t.repeated = Some(url);
+                t.repeated = Some((url.clone(), t.repeats_of(&url) + 1));
                 if let Some(r) = &mut t.repeat {
                     r.sent = true;
                 }
@@ -1452,7 +1462,7 @@ async fn repeat_lost_load(ws: WebSession, tab: String, s: String, loader: String
         }
     };
     if ask {
-        tracing::info!("a network interface changed during a load: the load is repeated once");
+        tracing::info!("a network interface changed during a load: the load is repeated, at most {REPEATS} times");
         // With the loader, the browser reloads only this error page, not a page that came in its place meanwhile. A reload
         // keeps the entry of the history and the referring page.
         let sent = ws.call_tab("Page.reload", json!({"loaderId": loader}), &s, ERROR_PAGE_WAIT).await;

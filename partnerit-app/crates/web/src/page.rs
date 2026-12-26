@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 
 /// How long an input call may wait for the page.
 const INPUT_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a snapshot waits for a page that is asked for again.
-const REPEATED_WAIT: Duration = Duration::from_secs(5);
+/// How long a snapshot waits for a page that is asked for again. A repeat that is lost too comes a second or two after the one
+/// before, so all of them fit.
+const REPEATED_WAIT: Duration = Duration::from_secs(8);
 
 impl WebSession {
     /// Where a reference points, if it is still usable.

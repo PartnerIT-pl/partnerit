@@ -1,7 +1,7 @@
 //! job-09fc: Chromium gives up a load whose connection is still being set up when a network interface of its computer gets
-//! an address, which every start of a container does (`net::ERR_NETWORK_CHANGED`). The session asks for the page once more,
-//! and never sends a second time what a form sent. The change is a real one: the tests start a container of their own while
-//! their HTTPS server holds the browser's connection before the TLS handshake.
+//! an address, which every start of a container does (`net::ERR_NETWORK_CHANGED`). The session asks for the page again,
+//! at most three times, and never sends a second time what a form sent. The change is a real one: the tests start a
+//! container of their own while their HTTPS server holds the browser's connection before the TLS handshake.
 //!
 //! Needs an installed Chromium-family browser, Docker and one of [`IMAGES`] (made by the tests of `partnerit-ssh` and
 //! `partnerit-web-tools`); skipped without them.
@@ -57,6 +57,8 @@ struct Server {
     /// While set, a new connection gets no handshake, and stays without one until the browser gives it up.
     hold: AtomicBool,
     held: AtomicUsize,
+    /// Those the browser gave up.
+    lost: AtomicUsize,
     /// "METHOD /path" of the requests that arrived.
     requests: Mutex<Vec<String>>,
 }
@@ -65,6 +67,7 @@ impl Server {
     /// From now on connections are held (the browser may open more than one).
     fn hold(&self) {
         self.held.store(0, Ordering::SeqCst);
+        self.lost.store(0, Ordering::SeqCst);
         self.hold.store(true, Ordering::SeqCst);
     }
 
@@ -104,6 +107,7 @@ fn answer(server: &Server, config: Arc<rustls::ServerConfig>, mut s: std::net::T
     if server.hold.load(Ordering::SeqCst) {
         server.held.fetch_add(1, Ordering::SeqCst);
         while s.read(&mut buf).is_ok_and(|n| n > 0) {}
+        server.lost.fetch_add(1, Ordering::SeqCst);
         return;
     }
     let Ok(conn) = rustls::ServerConnection::new(config) else { return };
@@ -147,7 +151,7 @@ struct Fx {
 }
 
 async fn fx() -> Option<Fx> {
-    // One test at a time: the containers of another would change the network again, and a load is repeated once.
+    // One test at a time: the containers of another would change the network again, and a load is repeated a few times only.
     static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let alone = ALONE.lock().await;
     let image = image()?;
@@ -206,13 +210,31 @@ impl Fx {
         tokio::task::spawn_blocking(move || Container::start(image)).await.unwrap()
     }
 
+    /// The network changes `times` times, each time while the browser waits for a held connection, or until `over`. Connections
+    /// are held on until the last one is lost. The containers run until the caller drops them: their end is a change too.
+    async fn network_changes_during(&self, times: usize, over: impl Fn() -> bool) -> Vec<Container> {
+        let (held, lost) = (|| self.server.held.load(Ordering::SeqCst), || self.server.lost.load(Ordering::SeqCst));
+        let mut running = Vec::new();
+        for _ in 0..times {
+            until("the browser did not connect", || held() > lost() || over()).await;
+            if over() {
+                break;
+            }
+            let image = self.image;
+            running.push(tokio::task::spawn_blocking(move || Container::start(image)).await.unwrap());
+            until("the connection was not lost", || held() == lost()).await;
+        }
+        self.server.hold.store(false, Ordering::SeqCst);
+        running
+    }
+
     fn url(&self) -> String {
         self.ws.tabs().into_iter().find(|t| t.tab == self.tab).unwrap().url
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_load_lost_to_a_network_change_is_repeated_once() {
+async fn a_load_lost_to_a_network_change_is_repeated() {
     let Some(fx) = fx().await else { return };
     fx.opened().await;
 
@@ -260,6 +282,40 @@ async fn a_load_lost_to_a_network_change_is_repeated_once() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(fx.server.count("POST /post") + fx.server.count("GET /post"), 0, "{:?}", fx.server.requests.lock().unwrap());
     assert!(!fx.ws.snapshot(&fx.tab).await.unwrap().text.contains("Virtual machines"));
+    drop(c);
+    let _ = fx.ws.close().await;
+}
+
+/// The network changes again during the repeated load: it is repeated again. It is given up after the third repeat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_load_that_is_lost_too_is_repeated_again() {
+    let Some(fx) = fx().await else { return };
+    fx.opened().await;
+    // Asked for by a call.
+    fx.server.hold();
+    let nav = fx.navigate("/called", WAIT, Duration::ZERO);
+    let c = fx.network_changes_during(2, || nav.is_finished()).await;
+    let n = nav.await.unwrap().unwrap();
+    assert_eq!((n.title.as_str(), n.loaded, n.error), ("Panel", true, None));
+    assert_eq!((fx.server.count("GET /called"), c.len()), (1, 2));
+    drop(c);
+
+    // Asked for by the page. The snapshot waits for the page through both repeats.
+    fx.server.hold();
+    fx.click("link \"Link\"").await;
+    let c = fx.network_changes_during(2, || false).await;
+    let s = fx.ws.snapshot(&fx.tab).await.unwrap();
+    assert!(s.url.ends_with("/linked") && s.text.contains("Virtual machines"), "{} {}", s.url, s.text);
+    assert_eq!(fx.server.count("GET /linked"), 1);
+    drop(c);
+
+    // A network that goes on changing: the call says what happened, and nothing is asked for later.
+    fx.server.hold();
+    let nav = fx.navigate("/never", Duration::from_secs(60), Duration::ZERO);
+    let c = fx.network_changes_during(10, || nav.is_finished()).await;
+    let n = nav.await.unwrap().unwrap();
+    assert!(n.error.as_deref().is_some_and(|e| e.contains("ERR_NETWORK_CHANGED")), "{:?}", n.error);
+    assert!(c.len() <= 4, "one load and three repeats: {}", c.len());
     drop(c);
     let _ = fx.ws.close().await;
 }
@@ -320,7 +376,7 @@ async fn a_late_answer_still_gives_the_page() {
     let at = Instant::now();
     match fx.navigate("/", short, WAIT).await.unwrap() {
         Err(WebError::NavigationPending(_)) => {}
-        // Containers of other programs may have changed the network twice.
+        // Containers of other programs may have changed the network each time.
         Ok(n) if n.error.as_deref().is_some_and(|e| e.contains("ERR_NETWORK_CHANGED")) => {}
         r => panic!("{r:?}"),
     }
