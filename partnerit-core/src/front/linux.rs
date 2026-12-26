@@ -2,7 +2,8 @@
 //!
 //! It is the only service of PartnerIT, installed disabled by the package (`partnerit-core-front.service`), and runs as
 //! its own unprivileged user. For each TCP connection it
-//! 1. counts the source against the limits ([`super::limits`]): connections per period and connections held open;
+//! 1. counts the source against the limits ([`super::limits`]): connections per period and connections held open; one over
+//!    them is let in only by the proof of a window key in its ClientHello;
 //! 2. reads the TLS ClientHello without consuming it ([`super::hello`]) and takes the account from the server name
 //!    `<account>.<jumphost>` ([`super::directory::account_of`]); a hello that is slow, malformed or has no such name ends the
 //!    connection;
@@ -20,10 +21,12 @@
 //! connections of its own account. No lock is held while the front waits.
 //!
 //! The front sees no plaintext and holds no key: the account's core terminates TLS with its own certificate authority
-//! and checks the window key bound to the TLS exporter value. A core whose WSS switch is off refuses what it is handed.
+//! and checks the window key bound to the TLS exporter value. The front knows only the public halves of the window keys the
+//! core accepts, for the limits. A core whose WSS switch is off refuses what it is handed.
 
 use super::directory::{self, Directory, Served};
 use super::handoff::{self, CoreLink, Ended, NotTaken};
+use super::arrival::{arrive, NotArrived};
 use super::hello;
 use super::limits::{Counters, Exceeded, Limits};
 use std::collections::HashMap;
@@ -303,7 +306,8 @@ async fn accept_cores(shared: Arc<Shared>, listener: handoff::Listener) {
             }
             partnerit_pty::debug(&format!("the core of uid {uid} linked to the front"));
             shared.registered.send_modify(|n| *n += 1);
-            let ended = link.listen(|sources| shared.counters.known(uid, sources)).await;
+            link.want_keys();
+            let ended = link.listen(|said| shared.counters.said(uid, said)).await;
             shared.forget(uid, id);
             if matches!(ended, Ended::Descriptor) {
                 listener.bar(uid);
@@ -402,14 +406,10 @@ async fn close(mut stream: TcpStream, unread: usize, answer: &[u8]) {
 
 async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
     let refuse = |why: Refusal| Outcome::Refused { source, why };
-    let _open = match shared.counters.connection(source) {
-        Ok(o) => o,
-        Err(e) => return shared.outcome(refuse(Refusal::Limit(e))),
-    };
-    let deadline = Instant::now() + shared.config.hello_time_limit;
-    let (name, peeked) = match hello::peek(&stream, deadline).await {
-        Ok(x) => x,
-        Err(e) => {
+    let arrived = match arrive(&shared.counters, &stream, source, shared.config.hello_time_limit).await {
+        Ok(a) => a,
+        Err(NotArrived::Limit(e)) => return shared.outcome(refuse(Refusal::Limit(e))),
+        Err(NotArrived::Hello(e)) => {
             let why = match e {
                 hello::NoHello::Slow => Refusal::SlowHello,
                 hello::NoHello::Closed | hello::NoHello::Io(_) => Refusal::Closed,
@@ -418,9 +418,10 @@ async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
             return shared.outcome(refuse(why));
         }
     };
+    let (name, peeked) = (&arrived.hello.name, arrived.peeked);
     let Some(account) = name.as_deref().and_then(directory::account_of).map(str::to_string) else {
         close(stream, peeked, &UNRECOGNIZED_NAME).await;
-        return shared.outcome(refuse(Refusal::NoAccount(name)));
+        return shared.outcome(refuse(Refusal::NoAccount(name.clone())));
     };
     let directory = shared.directory.clone();
     let looked_up = account.clone();
@@ -437,7 +438,7 @@ async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
             return shared.outcome(refuse(Refusal::NotAllowed(account)));
         }
     };
-    let Ok(_waiting) = shared.counters.account(uid, source) else {
+    let Ok(_waiting) = shared.counters.proved_account(uid, source, arrived.key.as_ref()) else {
         close(stream, peeked, &[]).await;
         return shared.outcome(refuse(Refusal::AccountLimit(account)));
     };

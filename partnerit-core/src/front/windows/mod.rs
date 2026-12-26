@@ -1,6 +1,7 @@
 //! The front listener on Windows (spike 9.0g): a Windows service, run as its own virtual account, that listens on
 //! `0.0.0.0:7443` ([`rules::LISTEN`]). For each TCP connection it
-//! 1. counts the source against the limits ([`super::limits`]);
+//! 1. counts the source against the limits ([`super::limits`]); one over them is let in only by the proof of a window
+//!    key in its ClientHello;
 //! 2. reads the TLS ClientHello without consuming it ([`super::hello`]) and takes the account from the server name
 //!    `<account>.<jumphost>` ([`rules::account_of`]);
 //! 3. serves only local user accounts that are members of the group the administrator named at install and that are
@@ -25,8 +26,9 @@ pub mod service;
 pub mod sys;
 pub mod task;
 
+use super::arrival::{arrive, NotArrived};
 use super::hello;
-use super::limits::{Counters, Exceeded, Limits};
+use super::limits::{Counters, Exceeded, Limits, Said};
 use super::rules;
 use pipe::{Cores, HandError, Serves};
 use std::io;
@@ -194,7 +196,7 @@ impl Front {
         let serves: Serves = Arc::new(move |sid: &str| allowed.serves_sid(sid));
         let counters = Counters::new(config.limits);
         let told = counters.clone();
-        let cores = pipe::listen(serves, Arc::new(move |sid: &str, sources: &[IpAddr]| told.known(limit_key(sid), sources)))?;
+        let cores = pipe::listen(serves, Arc::new(move |sid: &str, said: Said| told.said(limit_key(sid), said)))?;
         Ok(Front { shared: Arc::new(Shared { counters, config, group, cores, next: AtomicU64::new(1) }), tcp })
     }
 
@@ -250,14 +252,10 @@ fn limit_key(sid: &str) -> u32 {
 
 async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
     let refuse = |why: Refusal| outcome(Outcome::Refused { source, why });
-    let _open = match shared.counters.connection(source) {
-        Ok(o) => o,
-        Err(e) => return refuse(Refusal::Limit(e)),
-    };
-    let deadline = Instant::now() + shared.config.hello_time_limit;
-    let (name, peeked) = match hello::peek(&stream, deadline).await {
-        Ok(x) => x,
-        Err(e) => {
+    let arrived = match arrive(&shared.counters, &stream, source, shared.config.hello_time_limit).await {
+        Ok(a) => a,
+        Err(NotArrived::Limit(e)) => return refuse(Refusal::Limit(e)),
+        Err(NotArrived::Hello(e)) => {
             let why = match e {
                 hello::NoHello::Slow => Refusal::SlowHello,
                 hello::NoHello::Closed | hello::NoHello::Io(_) => Refusal::Closed,
@@ -266,9 +264,10 @@ async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
             return refuse(why);
         }
     };
+    let (name, peeked) = (&arrived.hello.name, arrived.peeked);
     let Some(account) = name.as_deref().and_then(rules::account_of).map(str::to_string) else {
         close(stream, peeked, Some(rules::ALERT_UNRECOGNIZED_NAME)).await;
-        return refuse(Refusal::NoAccount(name));
+        return refuse(Refusal::NoAccount(name.clone()));
     };
     let looked_up = account.clone();
     let served = {
@@ -291,7 +290,7 @@ async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
             return refuse(Refusal::NoLogin(account));
         }
     };
-    let Ok(_waiting) = shared.counters.account(limit_key(&sid), source) else {
+    let Ok(_waiting) = shared.counters.proved_account(limit_key(&sid), source, arrived.key.as_ref()) else {
         close(stream, peeked, None).await;
         return refuse(Refusal::AccountLimit(account));
     };

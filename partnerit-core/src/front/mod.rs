@@ -7,6 +7,8 @@
 //! a Windows service run as its own virtual account ([`windows`]). Reading the ClientHello ([`hello`]) and the limits
 //! ([`limits`]) are shared.
 
+#[cfg(any(target_os = "linux", windows))]
+mod arrival;
 pub mod hello;
 pub mod limits;
 

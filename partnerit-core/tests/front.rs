@@ -7,6 +7,7 @@ use partnerit_core::front::directory::{Directory, Served};
 use partnerit_core::front::handoff::{self, FrontLink};
 use partnerit_core::front::limits::{Exceeded, KnownSources, Limits};
 use partnerit_core::front::{Config, Front, Outcome, Refusal, Starter};
+use partnerit_link::{early, WindowKeyPair};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -120,6 +121,11 @@ impl Bed {
 
 /// A TLS 1.3 ClientHello as a client sends it: one handshake record, with the server name when given.
 fn client_hello(server_name: Option<&str>) -> Vec<u8> {
+    proving_hello(server_name, None)
+}
+
+/// [`client_hello`] with an early proof (or what stands in its place) among the application protocols.
+fn proving_hello(server_name: Option<&str>, proof: Option<&[u8]>) -> Vec<u8> {
     let mut ext = Vec::new();
     let mut put = |kind: u16, data: &[u8]| {
         ext.extend(kind.to_be_bytes());
@@ -133,6 +139,12 @@ fn client_hello(server_name: Option<&str>) -> Vec<u8> {
         let mut data = (list.len() as u16).to_be_bytes().to_vec();
         data.extend(list);
         put(0, &data);
+    }
+    if let Some(proof) = proof {
+        let mut data = (proof.len() as u16 + 1).to_be_bytes().to_vec();
+        data.push(proof.len() as u8);
+        data.extend(proof);
+        put(16, &data);
     }
     put(43, &[2, 3, 4]); // supported_versions: TLS 1.3
     put(51, &[0, 38, 0, 29, 0, 32].iter().copied().chain([0x42u8; 32]).collect::<Vec<_>>()); // key_share
@@ -501,6 +513,91 @@ async fn a_source_the_core_knows_gets_in_while_strangers_use_up_the_account() {
     for _ in 0..3 {
         assert!(handed.recv().await.is_some());
     }
+    core.abort();
+}
+
+/// A window that proves its key gets in at an address whose share strangers used up, in every limit of the front, and
+/// nobody else does: not without a proof, not with a wrong one, not with one that was used, and every one of them gets
+/// the same answer.
+#[tokio::test]
+async fn a_window_key_has_a_share_that_strangers_at_its_address_cannot_use_up() {
+    const NAME: &str = "operator.jump.example";
+    let mut bed = bed(|c| c.limits = Limits { per_source: 20, unproved: 4, per_key: 2, ..Limits::default() }).await;
+    let (ours, revoked) = (WindowKeyPair::generate().unwrap(), WindowKeyPair::generate().unwrap());
+    let accepted = Arc::new(Mutex::new(vec![ours.public(), revoked.public()]));
+    let keys = accepted.clone();
+    let known = Arc::new(KnownSources::with_keys(move || keys.lock().unwrap().clone()));
+    let (tx, mut handed) = mpsc::unbounded_channel();
+    let core = tokio::spawn(handoff::serve_handed(bed.handoff.clone(), Duration::from_millis(50), known.clone(), move |s| {
+        let _ = tx.send(s);
+    }));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let send = |bytes: Vec<u8>| {
+        let addr = bed.addr;
+        async move {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(&bytes).await.unwrap();
+            s
+        }
+    };
+    // The flood: connections that say nothing hold every place of the address, and go on coming.
+    let mut silent = Vec::new();
+    for _ in 0..30 {
+        silent.push(TcpStream::connect(bed.addr).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let hello = proving_hello(Some(NAME), Some(&early::proof(&ours, NAME).unwrap()));
+    let _window = send(hello.clone()).await;
+    let handed_one = tokio::time::timeout(Duration::from_secs(2), handed.recv()).await.expect("in time").unwrap();
+    let mut got = vec![0u8; hello.len()];
+    TcpStream::from_std(handed_one).unwrap().read_exact(&mut got).await.unwrap();
+    assert_eq!(got, hello, "the core reads the proof itself");
+
+    // Strangers, and the answers they get. Each is looked at alone, once the limit of the period is used up for good.
+    drop(silent);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    while TcpStream::connect(bed.addr).await.is_ok() {
+        if matches!(tokio::time::timeout(Duration::from_millis(600), bed.outcomes.recv()).await, Ok(Some(Outcome::Refused { why: Refusal::Limit(Exceeded::Source), .. }))) {
+            break;
+        }
+    }
+    while tokio::time::timeout(Duration::from_millis(600), bed.outcomes.recv()).await.is_ok() {}
+    let stranger = WindowKeyPair::generate().unwrap();
+    let hellos = [
+        ("no proof", client_hello(Some(NAME))),
+        ("a key the core does not accept", proving_hello(Some(NAME), Some(&early::proof(&stranger, NAME).unwrap()))),
+        ("a used proof", hello),
+        ("a proof for another account", proving_hello(Some(NAME), Some(&early::proof(&ours, "second.jump.example").unwrap()))),
+        ("an account that does not exist", proving_hello(Some("nobody-here.jump.example"), Some(&early::proof(&stranger, "nobody-here.jump.example").unwrap()))),
+        ("no hello", b"GET / HTTP/1.1\r\n\r\n".to_vec()),
+    ];
+    for (what, bytes) in hellos {
+        let mut s = send(bytes).await;
+        assert!(read_to_end(&mut s).await.is_empty(), "{what}: closed without a word");
+        assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::Limit(Exceeded::Source), .. }), "{what}");
+    }
+
+    // The share is the key's own, and it has an end. A key revoked meanwhile has none once the core told the front.
+    let prove = |key: &WindowKeyPair| proving_hello(Some(NAME), Some(&early::proof(key, NAME).unwrap()));
+    accepted.lock().unwrap().pop();
+    known.add("192.0.2.1".parse().unwrap());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _s = send(prove(&revoked)).await;
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::Limit(_), .. }), "revoked");
+    let mut let_in = 0;
+    for _ in 0..40 {
+        let _s = send(prove(&ours)).await;
+        match bed.outcome().await {
+            Outcome::Handed { .. } => let_in += 1,
+            other => {
+                assert_eq!(other, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::AccountLimit("operator".into()) });
+                break;
+            }
+        }
+    }
+    // What is left of the address's 30 connections to the account, then the key's own two.
+    assert!((2..=31).contains(&let_in), "{let_in}");
     core.abort();
 }
 

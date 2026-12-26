@@ -503,6 +503,14 @@ pub async fn open<S>(stream: S, target: &Target, trust: Trust<'_>) -> io::Result
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    open_with(stream, target, trust, None).await
+}
+
+/// [`open`] with an early proof ([`crate::early`]) in the ClientHello.
+async fn open_with<S>(stream: S, target: &Target, trust: Trust<'_>, proof: Option<Vec<u8>>) -> io::Result<Opened>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let provider = provider();
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|e| tls_error("the TLS configuration", e))?;
     let (mut config, pairing) = match trust {
@@ -514,6 +522,8 @@ where
     };
     // Every connection is a full handshake, so the pairing verifier always sees the certificate.
     config.resumption = rustls::client::Resumption::disabled();
+    // The list ends with what is spoken inside, for whoever on the way reads it. The core answers no entry.
+    config.alpn_protocols = proof.map_or_else(Vec::new, |p| vec![p, b"http/1.1".to_vec()]);
     let name = server_name(target)?;
     let tls_stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream).await?;
     let binding = if target.behind_proxy { Vec::new() } else { exporter(tls_stream.get_ref().1)? };
@@ -571,7 +581,10 @@ pub async fn connect_over<S>(stream: S, target: &Target, authority: &[u8], hello
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let opened = within(time_limit, async { open(stream, target, Trust::Pinned(authority)).await.map_err(open_error) }).await?;
+    // Not through a proxy that ends the TLS: the hello does not reach the core, and a proxy may refuse protocols it does
+    // not know. A window without random numbers for it links as one without a proof.
+    let proof = if target.behind_proxy { None } else { crate::early::proof(hello.key, &target.server_name()).ok() };
+    let opened = within(time_limit, async { open_with(stream, target, Trust::Pinned(authority), proof).await.map_err(open_error) }).await?;
     let meant = if target.behind_proxy { Meant::Proxied(authority) } else { Meant::Over(Transport::Wss) };
     handshake::connect_stream(opened.stream, hello, meant, &opened.binding, time_limit, opts).await
 }

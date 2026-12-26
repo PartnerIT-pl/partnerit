@@ -2,7 +2,8 @@
 //!
 //! The front never terminates TLS: it peeks (`MSG_PEEK`) at the first records of the connection until the whole
 //! ClientHello is there, takes the `server_name` extension (RFC 6066) and leaves every byte in the socket's receive
-//! buffer for the account's core, which reads the same ClientHello as if it had accepted the connection itself.
+//! buffer for the account's core, which reads the same ClientHello as if it had accepted the connection itself. The same
+//! look finds the early proof of a window key (`partnerit_link::early`) among the application protocols (RFC 7301).
 //!
 //! A ClientHello normally fits one TLS record (rustls, browsers). One split across consecutive handshake records is
 //! accepted up to [`MAX_RECORDS`] records, so that a hello cut into tiny records cannot make the front peek at an
@@ -24,15 +25,25 @@ const RECORD_HEADER: usize = 5;
 const CONTENT_HANDSHAKE: u8 = 22;
 const HANDSHAKE_CLIENT_HELLO: u8 = 1;
 const EXTENSION_SERVER_NAME: u16 = 0;
+const EXTENSION_ALPN: u16 = 16;
 const NAME_TYPE_HOST: u8 = 0;
 /// The largest TLS plaintext record (RFC 8446, section 5.1).
 const MAX_RECORD: usize = 16 * 1024;
 
+/// What the front and the core read of a ClientHello.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hello {
+    /// Its server name (lower case), if it has one.
+    pub name: Option<String>,
+    /// The entry that looks like an early proof, unchecked.
+    pub proof: Option<Vec<u8>>,
+}
+
 /// What the bytes peeked so far say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
-    /// A whole ClientHello: its server name, if it has one.
-    Hello(Option<String>),
+    /// A whole ClientHello.
+    Hello(Hello),
     /// Not enough bytes yet.
     Partial,
     /// Not a ClientHello, or one the front does not read.
@@ -67,8 +78,8 @@ pub fn parse(buf: &[u8]) -> Parsed {
                 return Parsed::Malformed("the ClientHello is too long");
             }
             if handshake.len() >= 4 + body {
-                return match server_name(&handshake[4..4 + body]) {
-                    Ok(name) => Parsed::Hello(name),
+                return match read(&handshake[4..4 + body]) {
+                    Ok(hello) => Parsed::Hello(hello),
                     Err(why) => Parsed::Malformed(why),
                 };
             }
@@ -106,8 +117,8 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The host name of the `server_name` extension of a ClientHello's body (RFC 8446, section 4.1.2).
-fn server_name(body: &[u8]) -> Result<Option<String>, &'static str> {
+/// The server name and the early proof of a ClientHello's body (RFC 8446, section 4.1.2).
+fn read(body: &[u8]) -> Result<Hello, &'static str> {
     let mut r = Reader(body);
     r.take(2)?; // legacy_version
     r.take(32)?; // random
@@ -121,28 +132,48 @@ fn server_name(body: &[u8]) -> Result<Option<String>, &'static str> {
     if r.vec8()?.is_empty() {
         return Err("the ClientHello has no compression method");
     }
+    let mut hello = Hello::default();
     if r.0.is_empty() {
-        return Ok(None);
+        return Ok(hello);
     }
     let mut extensions = Reader(r.vec16()?);
     while !extensions.0.is_empty() {
         let kind = extensions.u16()?;
         let data = extensions.vec16()?;
-        if kind != EXTENSION_SERVER_NAME {
-            continue;
+        match kind {
+            // The first one counts; TLS allows no second (the core's TLS ends the connection).
+            EXTENSION_SERVER_NAME if hello.name.is_none() => hello.name = server_name(data)?,
+            EXTENSION_ALPN if hello.proof.is_none() => hello.proof = early_proof(data)?,
+            _ => {}
         }
-        let mut list = Reader(Reader(data).vec16()?);
-        while !list.0.is_empty() {
-            let name_type = list.u8()?;
-            let name = list.vec16()?;
-            if name_type == NAME_TYPE_HOST {
-                if name.is_empty() || !name.is_ascii() {
-                    return Err("the server name is not an ASCII host name");
-                }
-                return Ok(Some(String::from_utf8_lossy(name).to_ascii_lowercase()));
+    }
+    Ok(hello)
+}
+
+/// The host name of a `server_name` extension.
+fn server_name(data: &[u8]) -> Result<Option<String>, &'static str> {
+    let mut list = Reader(Reader(data).vec16()?);
+    while !list.0.is_empty() {
+        let name_type = list.u8()?;
+        let name = list.vec16()?;
+        if name_type == NAME_TYPE_HOST {
+            if name.is_empty() || !name.is_ascii() {
+                return Err("the server name is not an ASCII host name");
             }
+            return Ok(Some(String::from_utf8_lossy(name).to_ascii_lowercase()));
         }
-        return Ok(None);
+    }
+    Ok(None)
+}
+
+/// The first entry of a list of application protocols that looks like an early proof.
+fn early_proof(data: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+    let mut list = Reader(Reader(data).vec16()?);
+    while !list.0.is_empty() {
+        let entry = list.vec8()?;
+        if partnerit_link::early::is_proof(entry) {
+            return Ok(Some(entry.to_vec()));
+        }
     }
     Ok(None)
 }
@@ -158,12 +189,12 @@ pub enum NoHello {
     Io(String),
 }
 
-/// Waits until the whole ClientHello is in the socket's receive buffer, at most until `deadline`, and returns its server
-/// name and how many bytes were in the receive buffer (the hello and whatever followed it). Nothing is consumed.
+/// Waits until the whole ClientHello is in the socket's receive buffer, at most until `deadline`, and returns what it
+/// says and how many bytes were in the receive buffer (the hello and whatever followed it). Nothing is consumed.
 ///
 /// Unread data keeps a socket readable, so peeking again at once would return the same bytes in a busy loop: while
 /// the hello is incomplete the front waits a little longer between peeks (5 ms, doubling up to 100 ms).
-pub async fn peek(stream: &TcpStream, deadline: Instant) -> Result<(Option<String>, usize), NoHello> {
+pub async fn peek(stream: &TcpStream, deadline: Instant) -> Result<(Hello, usize), NoHello> {
     let mut buf = vec![0u8; MAX_PEEK];
     let mut seen = 0;
     let mut pause = Duration::from_millis(5);
@@ -175,7 +206,7 @@ pub async fn peek(stream: &TcpStream, deadline: Instant) -> Result<(Option<Strin
             Ok(Ok(n)) => n,
         };
         match parse(&buf[..n]) {
-            Parsed::Hello(name) => return Ok((name, n)),
+            Parsed::Hello(hello) => return Ok((hello, n)),
             Parsed::Malformed(why) => return Err(NoHello::Malformed(why)),
             Parsed::Partial if n >= MAX_PEEK => return Err(NoHello::Malformed("the ClientHello is too long")),
             Parsed::Partial => {
@@ -192,6 +223,17 @@ pub async fn peek(stream: &TcpStream, deadline: Instant) -> Result<(Option<Strin
                 }
             }
         }
+    }
+}
+
+/// What the ClientHello at the start of `stream` says, when it is there whole already, as it is on a connection the
+/// front hands over. Nothing is consumed and nothing is waited for; the stream is non-blocking.
+pub fn peek_now(stream: &std::net::TcpStream) -> Option<Hello> {
+    let mut buf = vec![0u8; MAX_PEEK];
+    let n = stream.peek(&mut buf).ok()?;
+    match parse(&buf[..n]) {
+        Parsed::Hello(hello) => Some(hello),
+        _ => None,
     }
 }
 
@@ -226,6 +268,10 @@ pub(crate) mod tests {
         (EXTENSION_SERVER_NAME, data)
     }
 
+    fn named(name: &str) -> Parsed {
+        Parsed::Hello(Hello { name: Some(name.into()), proof: None })
+    }
+
     /// A ClientHello for `name`, in records of at most `record` bytes of handshake data.
     pub(crate) fn client_hello(name: Option<&str>, record: usize) -> Vec<u8> {
         let mut extensions = vec![(10u16, vec![0, 2, 0, 29]), (43, vec![2, 3, 4])];
@@ -248,10 +294,26 @@ pub(crate) mod tests {
     #[test]
     fn the_server_name_is_read_from_a_whole_hello() {
         let hello = client_hello(Some("Operator.Jump.Example"), MAX_RECORD);
-        assert_eq!(parse(&hello), Parsed::Hello(Some("operator.jump.example".into())));
+        assert_eq!(parse(&hello), named("operator.jump.example"));
         let mut more = hello.clone();
         more.extend([23, 3, 3, 0, 1, 0]);
-        assert_eq!(parse(&more), Parsed::Hello(Some("operator.jump.example".into())));
+        assert_eq!(parse(&more), named("operator.jump.example"));
+    }
+
+    #[test]
+    fn an_early_proof_is_found_among_the_application_protocols() {
+        let alpn = |entries: &[&[u8]]| {
+            let list: Vec<u8> = entries.iter().flat_map(|e| std::iter::once(e.len() as u8).chain(e.iter().copied())).collect();
+            let mut data = (list.len() as u16).to_be_bytes().to_vec();
+            data.extend(list);
+            (EXTENSION_ALPN, data)
+        };
+        let proof = &b"partnerit-early/1/AAAA"[..];
+        for order in [vec![alpn(&[b"h2", proof]), sni("a.b")], vec![sni("a.b"), alpn(&[proof, b"http/1.1"])]] {
+            assert_eq!(read(&body(&order)), Ok(Hello { name: Some("a.b".into()), proof: Some(proof.to_vec()) }));
+        }
+        assert_eq!(read(&body(&[sni("a.b"), alpn(&[b"h2"])])), Ok(Hello { name: Some("a.b".into()), proof: None }));
+        assert!(read(&body(&[sni("a.b"), (EXTENSION_ALPN, vec![0, 5, 9, 1])])).is_err());
     }
 
     #[test]
@@ -266,7 +328,7 @@ pub(crate) mod tests {
     fn a_hello_split_into_records_is_read_up_to_the_limit() {
         let len = client_hello(None, MAX_RECORD).len() - RECORD_HEADER;
         let split = client_hello(Some("operator.jump.example"), len.div_ceil(MAX_RECORDS) + 8);
-        assert_eq!(parse(&split), Parsed::Hello(Some("operator.jump.example".into())));
+        assert_eq!(parse(&split), named("operator.jump.example"));
         let header_split = client_hello(Some("operator.jump.example"), 2);
         assert!(matches!(parse(&header_split), Parsed::Malformed(_)), "a hello in 2-byte records needs more records than allowed");
         let tiny = client_hello(Some("operator.jump.example"), 16);
@@ -275,7 +337,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_hello_without_a_server_name_has_none() {
-        assert_eq!(parse(&client_hello(None, MAX_RECORD)), Parsed::Hello(None));
+        assert_eq!(parse(&client_hello(None, MAX_RECORD)), Parsed::Hello(Hello::default()));
     }
 
     #[test]

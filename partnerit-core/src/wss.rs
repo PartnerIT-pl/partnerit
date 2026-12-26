@@ -10,8 +10,10 @@
 //! trusts, so a refusal inside TLS could not be read by the window anyway, and nothing of an unauthenticated peer is
 //! processed.
 
+use crate::front::hello;
 use crate::front::limits::{source_key, KnownSources};
 use crate::Links;
+use partnerit_link::early;
 use partnerit_link::wss::{self, ServerTls};
 use partnerit_link::CORE_TIME_LIMIT;
 use partnerit_services::core_identity::CoreContext;
@@ -27,6 +29,10 @@ const MAX_OPENING: usize = 32;
 
 /// The same for sources a link has authenticated from before: places the connections of strangers do not take.
 const MAX_OPENING_KNOWN: usize = 16;
+
+/// The same for connections whose ClientHello proves a window key this core accepts ([`partnerit_link::early`]): places
+/// that strangers behind the same address cannot take either.
+const MAX_OPENING_PROVED: usize = 16;
 
 /// The TLS settings of WSS links, from the configuration.
 #[derive(Clone, Debug, Default)]
@@ -59,7 +65,9 @@ pub struct WssLinks {
     links: Links,
     opening: Arc<Semaphore>,
     opening_known: Arc<Semaphore>,
+    opening_proved: Arc<Semaphore>,
     known: Arc<KnownSources>,
+    proofs: Arc<early::Reader>,
 }
 
 impl WssLinks {
@@ -75,7 +83,17 @@ impl WssLinks {
         } else {
             None
         };
-        WssLinks { on, tls, links, opening: Arc::new(Semaphore::new(MAX_OPENING)), opening_known: Arc::new(Semaphore::new(MAX_OPENING_KNOWN)), known: Arc::default() }
+        let accepted = links.keys.authorized.clone();
+        WssLinks {
+            on,
+            tls,
+            links,
+            opening: Arc::new(Semaphore::new(MAX_OPENING)),
+            opening_known: Arc::new(Semaphore::new(MAX_OPENING_KNOWN)),
+            opening_proved: Arc::new(Semaphore::new(MAX_OPENING_PROVED)),
+            known: Arc::new(KnownSources::with_keys(move || accepted.keys())),
+            proofs: Arc::default(),
+        }
     }
 
     /// The certificate (DER) of the authority a pairing window pins; `None` while WSS is off or has no certificate.
@@ -83,7 +101,7 @@ impl WssLinks {
         self.tls.as_ref().map(|t| t.authority().to_vec())
     }
 
-    /// The sources WSS links authenticated from; the front is told them.
+    /// The sources WSS links authenticated from and the keys the core accepts; the front is told them.
     pub fn known(&self) -> Arc<KnownSources> {
         self.known.clone()
     }
@@ -104,8 +122,22 @@ impl WssLinks {
             eprintln!("[PartnerIT] a WSS connection from {source} is refused: the core has no usable certificate");
             return;
         };
+        // A proved key counts for itself, in the attempt limits too: what others at its address do is not its concern. The
+        // core checks the proof on its own, whatever the front made of it, and against the keys it accepts now.
+        let proved = stream.set_nonblocking(true).ok().and_then(|()| hello::peek_now(&stream)).and_then(|h| {
+            let (name, proof) = (h.name?, h.proof?);
+            self.proofs.check(&proof, &name, &self.links.keys.authorized.keys())
+        });
+        let counted = match &proved {
+            Some(key) => format!("{counted} with the window key {key}"),
+            None => counted,
+        };
         let is_known = peer.is_some_and(|ip| self.known.contains(ip));
-        let places = if is_known { &self.opening_known } else { &self.opening };
+        let places = match (proved, is_known) {
+            (Some(_), _) => &self.opening_proved,
+            (None, true) => &self.opening_known,
+            (None, false) => &self.opening,
+        };
         let Ok(permit) = places.clone().try_acquire_owned() else {
             eprintln!("[PartnerIT] a WSS connection from {source} is refused: too many connections are opening");
             return;
@@ -113,6 +145,7 @@ impl WssLinks {
         let (links, known) = (self.links.clone(), self.known.clone());
         rt::spawn(async move {
             let opened = async {
+                // Set already, unless that failed: tokio must not get a blocking socket.
                 stream.set_nonblocking(true)?;
                 let tcp = tokio::net::TcpStream::from_std(stream)?;
                 // No Nagle delay and a small unsent-data limit, so pictures wait in the link, behind keystrokes.

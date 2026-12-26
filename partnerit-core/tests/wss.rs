@@ -107,3 +107,98 @@ fn a_core_whose_wss_switch_is_off_refuses_a_handed_connection() {
     });
     core.stop();
 }
+
+/// Connections of strangers at the window's own address that open TLS and the WebSocket and then say nothing hold every
+/// handshake the address may have open; a paired window links all the same, and one that does not prove its key does not.
+#[test]
+fn a_paired_window_links_beside_silent_handshakes_from_its_own_address() {
+    let core = Core::start_switched(Switches { ssh: true, wss: true });
+    let authority = core.program().wss().authority().unwrap();
+    rt::block_on(async {
+        let key = WindowKeyPair::generate().unwrap();
+        let code = CodeFile::in_dir(&core.dir.path().join("s")).issue().unwrap();
+        let (_, end, _q) = wss::pair_over(handed_to(&core).await, &target(), &code, &hello(&key), LIMIT, Options::default()).await.expect("paired over WSS");
+        end.close();
+        let mut silent = Vec::new();
+        for _ in 0..8 {
+            silent.push(wss::open(handed_to(&core).await, &target(), wss::Trust::Pinned(&authority)).await.unwrap());
+        }
+        // The paired window without its early proof (as one before it): the address has no handshake left.
+        let opened = wss::open(handed_to(&core).await, &target(), wss::Trust::Pinned(&authority)).await.unwrap();
+        let e = connect_stream(opened.stream, &hello(&key), Meant::Over(Transport::Wss), &opened.binding, LIMIT, Options::default()).await.unwrap_err();
+        assert_eq!(e.code(), "too_many_attempts", "{e}");
+        let e = wss::connect_over(handed_to(&core).await, &target(), &authority, &hello(&WindowKeyPair::generate().unwrap()), LIMIT, Options::default()).await.unwrap_err();
+        assert_eq!(e.code(), "too_many_attempts", "a key the core does not accept: {e}");
+        let (_, end, _q) = wss::connect_over(handed_to(&core).await, &target(), &authority, &hello(&key), LIMIT, Options::default()).await.expect("linked beside them");
+        end.close();
+        drop(silent);
+    });
+    core.stop();
+}
+
+/// The whole way: a flood of connections from the window's own address against the front listener, and the paired
+/// window links through it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_paired_window_links_through_a_front_flooded_from_its_own_address() {
+    use partnerit_core::front::directory::{Directory, Served};
+    use partnerit_core::front::{handoff, Config, Front, Starter};
+    use std::sync::Arc;
+    struct Only(u32);
+    impl Directory for Only {
+        fn served(&self, account: &str) -> Served {
+            if account == "operator" { Served::Uid(self.0) } else { Served::Unknown }
+        }
+        fn serves_uid(&self, uid: u32) -> bool {
+            uid == self.0
+        }
+        fn may_log_in(&self, _: &str) -> std::io::Result<bool> {
+            Ok(true)
+        }
+    }
+    impl Starter for Only {
+        fn start(&self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let core = Core::start_switched(Switches { ssh: true, wss: true });
+    let authority = core.program().wss().authority().unwrap();
+    rt::block_on(async {
+        // SAFETY: no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let socket = core.dir.path().join("handoff.sock");
+        let front = Front::bind(Config::new("127.0.0.1:0".parse().unwrap(), socket.clone()), Arc::new(Only(me)), Arc::new(Only(me))).await.unwrap();
+        let addr = front.local_addr().unwrap();
+        let front = tokio::spawn(front.run());
+        let links = core.program().wss();
+        let linked = tokio::spawn(handoff::serve_handed(socket, Duration::from_millis(50), links.known(), move |s| links.hand(s)));
+        let key = WindowKeyPair::generate().unwrap();
+        let code = CodeFile::in_dir(&core.dir.path().join("s")).issue().unwrap();
+        let (_, end, _q) = wss::pair_over(TcpStream::connect(addr).await.unwrap(), &target(), &code, &hello(&key), LIMIT, Options::default()).await.expect("paired through the front");
+        end.close();
+
+        let flood = tokio::spawn(async move {
+            let mut held = std::collections::VecDeque::new();
+            loop {
+                if let Ok(s) = TcpStream::connect(addr).await {
+                    held.push_back(s);
+                }
+                if held.len() > 200 {
+                    held.pop_front();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let e = wss::open(TcpStream::connect(addr).await.unwrap(), &target(), wss::Trust::Pinned(&authority)).await;
+        assert!(e.is_err(), "the address has no place left for a window without a proof");
+        for _ in 0..3 {
+            let (_, end, _q) = wss::connect_over(TcpStream::connect(addr).await.unwrap(), &target(), &authority, &hello(&key), LIMIT, Options::default()).await.expect("linked through the flood");
+            end.close();
+        }
+        flood.abort();
+        front.abort();
+        linked.abort();
+    });
+    core.stop();
+}

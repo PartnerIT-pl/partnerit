@@ -335,11 +335,46 @@ names it):
   extend the wait. The failures of others at an address the window shares with them (a proxy, a network behind one
   address) therefore do not keep it out;
 - at most 8 handshakes of a source are open at a time (`AttemptLimits`); an IPv6 source on WSS is its /64 network. One
-  more is refused with `too_many_attempts` before its hello is read, whatever its key.
+  more is refused with `too_many_attempts` before its hello is read. A window that proved its key early is a source of its
+  own (below).
 
-Two limits come before the key is known and so apply to an accepted key too: the 8 open handshakes, and on WSS the
-front's limits on connections (`partnerit-core/packaging/jumphost.md`, "Limits"). Someone at the same address who keeps
-using them up keeps a paired window at that address out for as long as they go on; windows at other addresses still link.
+**The early proof.** The 8 open handshakes, and on WSS the front's limits on connections
+(`partnerit-core/packaging/jumphost.md`, "Limits"), come before the handshake has proved a key, so someone at the same
+address who keeps using them up would keep a paired window at that address out. A window that links over WSS therefore proves
+its key in the TLS ClientHello already, which both the front and the core read without answering anything
+(`early.rs`). The proof is the first entry of the hello's list of application protocols (ALPN, RFC 7301; `http/1.1`
+follows): `partnerit-early/1/` and, in URL-safe base64 without padding,
+
+```
+u64 LE  the time, in seconds since 1970
+|| 16 random bytes, the nonce
+|| the key's name: the first 16 bytes of SHA-256("PartnerIT link: the key of an early proof\0" || the public key (32 bytes) || time || nonce)
+|| 64 bytes, the window key's signature over "PartnerIT link: early proof of a window key\0" || time || nonce || the server name (lower case)
+```
+
+It counts when the name is that of a key the core accepts, the signature checks for the server name of the same hello, the time
+is at most 10 minutes off the reader's clock, and the nonce was not used with that key before. It then gives the connection
+a place in the share of that key: at the front 30 connections a minute and 8 waiting for the core (32 for all keys of an
+account), at the core the 8 open handshakes and 10 failures counted for the address with that key. The front uses the
+share only when the ordinary limits refuse the connection. It opens nothing: the handshake follows as for every window.
+
+- *Nobody else can use the share up*: it takes the secret half of the key. A proof copied from the network was used by the
+  window that made it; the front and the core each check every proof they see, needed or not, so none is left over.
+- *Nobody learns which keys are known*: a connection over a limit is closed without a word whatever its hello holds, and one
+  signature is checked whether the name fits a key or not. The hello travels in the clear, so it carries the name, which is
+  different in every proof, and not the key.
+- *Reading the hello costs a place too*: the front reads the hellos of connections over a limit in 64 places of their
+  own, in which a new connection takes the place of the oldest. Holding them open therefore keeps nobody out; a
+  stranger would have to open 64 connections in the time between a window's connection and its hello, one round trip.
+- *Where it does not help*: a window whose clock is more than 10 minutes off, a window before v0.3.2, a first
+  link (a pairing) and a connection through a TLS-terminating proxy (no proof is sent there) count for their address as
+  before; so does a paired window until the core has told the front its keys, which it does when it links itself to the front and
+  when a link authenticates over WSS. A flood that fills the network or the processor is not what these limits are
+  for.
+
+A core tells the front the keys it accepts (their public halves, at most 64, the ones accepted last) over the hand-off
+link, once the front has said that it takes them; either end may be older. The front keeps them in memory. An older core or
+front ignores the entry.
 
 The window gives up after 30 seconds by default (the accepting side may have to start the core first).
 

@@ -105,9 +105,11 @@ account and 600 to one account; 16 connections of a source and 1024 in all may b
 share leaves the account's owner, who comes from another address, a place. A core that does not take a connection within 3 seconds costs that connection
 alone: the other accounts are served meanwhile, and the core gets its next one.
 
-The listener counts connections before any key is checked, so everyone behind one address (a proxy, a NAT) has one share:
-one of them who keeps using it up keeps the others at that address out, paired windows too. Let the listener see the
-operators' own addresses, and keep strangers off its port with the VPN.
+Everyone behind one address (a proxy, a NAT) has one share. A paired window (v0.3.2 or newer) does not depend on it: it proves its
+key in the first bytes of its connection, and the listener keeps 30 connections a minute for each key the core accepts, so
+strangers at the same address do not keep it out. The proof carries the time: let the clocks of the workstations and the
+jumphost agree to within 10 minutes. A window that pairs, or an older one, still shares the address's places with
+everybody there; keep strangers off the port with the VPN.
 
 ## Display sessions
 

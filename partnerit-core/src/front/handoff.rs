@@ -11,8 +11,9 @@
 //! link per account and only of accounts it serves, and gives each hand-over a time limit
 //! ([`CoreLink::hand`]): a core that takes nothing costs only its own account the connection.
 //!
-//! In the other direction only small messages without descriptors go: the hello, and the sources the core's links
-//! authenticated from ([`super::limits::known_message`]). Closing a descriptor somebody else opened can take as long as they
+//! In the other direction only small messages without descriptors go: the hello, the sources the core's links
+//! authenticated from ([`super::limits::known_message`]) and, once the front said that it takes them
+//! ([`super::limits::WANTS_KEYS`]), the window keys the core accepts ([`super::limits::keys_message`]). Closing a descriptor somebody else opened can take as long as they
 //! like, so the front never takes one: the kernel refuses to pass it (`SO_PASSRIGHTS`, Linux 6.16), and on an older
 //! kernel the front looks at each message before it receives it, leaves one with a descriptor where it is, closes that
 //! link on a thread of its own ([`Closer`]) and does not let the account connect again ([`Listener::bar`]).
@@ -25,7 +26,8 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use super::limits::{known_message, parse_known, KnownSources, KNOWN_PER_MESSAGE};
+use super::limits::{keys_message, known_message, parse_said, KnownSources, Said, KNOWN_PER_MESSAGE, LONGEST_MESSAGE, WANTS_KEYS};
+use partnerit_link::WindowKey;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -391,7 +393,7 @@ impl Drop for CoreLink {
         let Some(fd) = self.fd.take().map(AsyncFd::into_inner) else { return };
         // SAFETY: plain integers. Nothing arrives after it, so the socket holds what is looked at next.
         unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_RDWR) };
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; LONGEST_MESSAGE];
         for _ in 0..64 {
             match recv_plain(fd.as_raw_fd(), &mut buf) {
                 Ok(Ok(0)) | Err(_) => return,
@@ -449,20 +451,32 @@ impl CoreLink {
         unsafe { libc::shutdown(self.fd().as_raw_fd(), libc::SHUT_RDWR) };
     }
 
-    /// Reads what the core says for as long as it is linked, the sources its links authenticated from; resolves when the core
-    /// has closed its end (it stopped, or it was killed) or sent anything else.
-    pub async fn listen(&self, known: impl Fn(&[IpAddr])) -> Ended {
-        let mut buf = [0u8; 64];
+    /// Tells the core that this front takes the window keys it accepts. A core that does not read has none to tell.
+    pub fn want_keys(&self) {
+        let _ = send(self.fd().as_raw_fd(), WANTS_KEYS, None);
+    }
+
+    /// Reads what the core says for as long as it is linked; resolves when the core has closed its end (it stopped, or it
+    /// was killed) or sent anything that is not of the protocol.
+    pub async fn listen(&self, said: impl Fn(Said)) -> Ended {
+        let mut buf = [0u8; LONGEST_MESSAGE];
         loop {
             match self.message(&mut buf).await {
-                Ok(n) => match parse_known(&buf[..n]) {
-                    Some(sources) => known(&sources),
+                Ok(n) => match parse_said(&buf[..n]) {
+                    Some(what) => said(what),
                     None => return Ended::Unknown,
                 },
                 Err(end) => return end,
             }
         }
     }
+}
+
+/// What the front sent to a core.
+pub enum FromFront {
+    Connection(std::net::TcpStream),
+    /// It takes the window keys the core accepts.
+    WantsKeys,
 }
 
 /// The core's end, connected to the front.
@@ -497,8 +511,27 @@ impl FrontLink {
         Ok(())
     }
 
+    /// Tells the front the window keys this core accepts, once the front wants them; `false` when the message did not fit.
+    pub fn tell_keys(&self, keys: &[WindowKey]) -> io::Result<bool> {
+        match send(self.fd.as_raw_fd(), &keys_message(keys), None) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            r => r.map(|()| true),
+        }
+    }
+
     /// The next connection the front hands over; `None` when the front closed the link.
     pub async fn next(&self) -> io::Result<Option<std::net::TcpStream>> {
+        loop {
+            match self.next_message().await? {
+                Some(FromFront::Connection(stream)) => return Ok(Some(stream)),
+                Some(FromFront::WantsKeys) => {}
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// The next message of the front; `None` when it closed the link.
+    pub async fn next_message(&self) -> io::Result<Option<FromFront>> {
         let mut buf = [0u8; 16];
         loop {
             let (n, fd) = self.fd.async_io(Interest::READABLE, |s| recv(s.as_raw_fd(), &mut buf)).await?;
@@ -509,9 +542,10 @@ impl FrontLink {
                 Some(fd) if buf[..n] == [CONNECTION] && is_tcp(fd.as_fd()) => {
                     let stream = std::net::TcpStream::from(fd);
                     stream.set_nonblocking(true)?;
-                    return Ok(Some(stream));
+                    return Ok(Some(FromFront::Connection(stream)));
                 }
-                // Not a connection: dropped (and its descriptor, if any, closed).
+                None if &buf[..n] == WANTS_KEYS => return Ok(Some(FromFront::WantsKeys)),
+                // Not of the protocol: dropped (and its descriptor, if any, closed).
                 _ => {}
             }
         }
@@ -549,7 +583,7 @@ fn check_owner(path: &Path, front: u32) -> io::Result<()> {
 }
 
 /// The core's side for as long as it runs: connects to the front at `path` (again every `retry` while it is not there,
-/// and after it went away), tells it the sources `known` and passes every connection the front hands over to `handle`.
+/// and after it went away), tells it what is `known` and passes every connection the front hands over to `handle`.
 pub async fn serve_handed<F>(path: PathBuf, retry: Duration, known: Arc<KnownSources>, handle: F)
 where
     F: Fn(std::net::TcpStream) + Send + Sync + 'static,
@@ -563,25 +597,37 @@ where
                 let mut added = known.subscribe();
                 added.mark_changed();
                 let mut told = BTreeSet::new();
-                loop {
-                    let next = tokio::select! {
-                        next = link.next() => next,
+                let mut wants_keys = false;
+                let mut told_keys = None;
+                let ended = loop {
+                    tokio::select! {
+                        message = link.next_message() => match message {
+                            Ok(Some(FromFront::Connection(stream))) => {
+                                handle(stream);
+                                continue;
+                            }
+                            Ok(Some(FromFront::WantsKeys)) => wants_keys = true,
+                            Ok(None) => break Ok(()),
+                            Err(e) => break Err(e),
+                        },
                         Ok(()) = added.changed() => {
                             let new: Vec<IpAddr> = known.all().into_iter().filter(|s| told.insert(*s)).collect();
-                            match link.tell_known(&new) {
-                                Ok(()) => continue,
-                                Err(e) => Err(e),
+                            if let Err(e) = link.tell_known(&new) {
+                                break Err(e);
                             }
                         }
-                    };
-                    match next {
-                        Ok(Some(stream)) => handle(stream),
-                        Ok(None) => break,
-                        Err(e) => {
-                            partnerit_pty::log(&format!("the front listener's link failed: {e}"));
-                            break;
+                    }
+                    let keys = Some(known.keys()).filter(|k| wants_keys && told_keys.as_ref() != Some(k));
+                    if let Some(keys) = keys {
+                        match link.tell_keys(&keys) {
+                            Ok(true) => told_keys = Some(keys),
+                            Ok(false) => {}
+                            Err(e) => break Err(e),
                         }
                     }
+                };
+                if let Err(e) = ended {
+                    partnerit_pty::log(&format!("the front listener's link failed: {e}"));
                 }
             }
             // No front (it is disabled or not started): normal, and tried again quietly.
