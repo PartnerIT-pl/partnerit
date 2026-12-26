@@ -190,7 +190,7 @@ fn run_box_error(e: RunBoxError) -> HandshakeError {
     let code = match &e {
         RunBoxError::NoPicture(_) => "rdp_no_picture",
         RunBoxError::ShellNotAnswering => "rdp_shell_not_answering",
-        RunBoxError::RunBoxMissing => "rdp_run_box_missing",
+        RunBoxError::RunBoxMissing(_) => "rdp_run_box_missing",
         RunBoxError::TextNotSeen => "rdp_input_not_seen",
         RunBoxError::Session(SessionError::Ended(end)) => return ended_during_logon(end),
         RunBoxError::Session(_) => "rdp_failed",
@@ -1472,7 +1472,7 @@ pub(crate) mod tests {
         for (e, code) in [
             (RunBoxError::NoPicture("x".into()), "rdp_no_picture"),
             (RunBoxError::ShellNotAnswering, "rdp_shell_not_answering"),
-            (RunBoxError::RunBoxMissing, "rdp_run_box_missing"),
+            (RunBoxError::RunBoxMissing("nothing"), "rdp_run_box_missing"),
             (RunBoxError::TextNotSeen, "rdp_input_not_seen"),
             (RunBoxError::Session(SessionError::Ended(EndReason::UserLogoff)), "rdp_logon_ended"),
             (RunBoxError::Session(SessionError::InputPaused), "rdp_failed"),

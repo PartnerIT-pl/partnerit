@@ -8,6 +8,8 @@
 //!   cargo test -p partnerit-rdp-tools --test windows_shell -- --ignored --nocapture
 //! ```
 //!
+//! `PARTNERIT_RDP_WIN_SHELL_GFX=1` takes the picture through the graphics pipeline, as the window's own links do.
+//!
 //! Protocol of `<dir>`:
 //! - `drive`: written at start, the path of the session's share on this workstation (`\\tsclient\ai` in Windows), so
 //!   large files (a source archive) can be copied there directly;
@@ -91,6 +93,10 @@ fn windows_shell() {
     let mut settings = RdpSettings::new(tmp.path().join("drives"), tmp.path().join("known_hosts"));
     settings.ready_wait = Duration::from_secs(120);
     settings.user_id = Some("user-test-windows-shell".into());
+    if env("PARTNERIT_RDP_WIN_SHELL_GFX").is_some() {
+        // The picture as the window's own links get it: the graphics pipeline, whose codecs lose a little.
+        (settings.connect.remotefx, settings.connect.graphics_pipeline) = (false, true);
+    }
     let who = ConversationId::external("conversation-test-windows-shell").unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     rt.block_on(async {
