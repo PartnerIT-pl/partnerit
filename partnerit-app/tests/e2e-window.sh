@@ -86,6 +86,15 @@
 # log: F7, F8, F9 and a middle click that the user typed in the desktop view must have reached the X session, F10, typed
 # while the agents had control, must not; and the fake password must be in no file of the window's data directory.
 #
+# The rdp-powershell case (job-w4xb) needs a Windows with PowerShell, which no container has: it runs only with
+# PARTNERIT_E2E_WIN_HOST=<address of the win11 test VM> (account PARTNERIT_E2E_WIN_USER, default User; password
+# PARTNERIT_E2E_WIN_PASSWORD, default the VM's test password), otherwise it is skipped with a line that says so. Free, in the
+# standalone mode, in a data directory of its own (tests/window/rdp-powershell.js, given to the page from outside, so the
+# case is no part of the page's sources): an agent connects over RDP through the test-only direct call, the PowerShell view of the
+# session is opened once, and two commands of the agent, the second one while it runs, appear in it without it being opened again.
+# Afterwards the script checks that the page was told of them by the core's `rdp-powershell` events, and that no event carried
+# a command's text.
+#
 # The vnc case (job-rrg.2, the page) runs the VNC question, the sessions panel's VNC and tunnel rows and the VNC desktop
 # view against two containers (`partnerit-e2e-window-vnc-<pid>`: the TigerVNC image of tests/vnc, a direct connection;
 # `partnerit-e2e-window-vncssh-<pid>`: the VNC-over-SSH image of tests/vnc-ssh, a connection through an SSH tunnel; both
@@ -160,7 +169,7 @@
 # destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct workspaces machines issues cluster display-window revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp rdp-powershell vnc web direct workspaces machines issues cluster display-window revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -355,7 +364,7 @@ run_case() {
 needs_login() {
   local c
   for c in $ONLY; do
-    case $c in mode-choice | standalone | mode-pinned | single-instance | login-cancel | login-timeout | login-refused | login-address) ;; *) return 0 ;; esac
+    case $c in mode-choice | standalone | mode-pinned | single-instance | rdp-powershell | login-cancel | login-timeout | login-refused | login-address) ;; *) return 0 ;; esac
   done
   return 1
 }
@@ -1669,6 +1678,23 @@ if want rdp; then                               # job-yd4.8: the RDP questions, 
     docker stop -t 1 "$XRDP" >/dev/null 2>&1 && XRDP_PORT=""
   else
     FAILS=$((FAILS+1))
+  fi
+fi
+if want rdp-powershell; then                    # job-w4xb: an agent's new command in the open PowerShell view (free, win11)
+  if [ -z "${PARTNERIT_E2E_WIN_HOST:-}" ]; then
+    echo "# case rdp-powershell skipped: PARTNERIT_E2E_WIN_HOST does not name the Windows test VM"
+  else
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-powershell"
+    mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    PARTNERIT_WORK_MODE=standalone PARTNERIT_SELFTEST_SCRIPT="$APP/tests/window/rdp-powershell.js" \
+      PARTNERIT_SELFTEST_RDP_TARGET="${PARTNERIT_E2E_WIN_USER:-User}@$PARTNERIT_E2E_WIN_HOST" PARTNERIT_SELFTEST_RDP_PORT=3389 \
+      PARTNERIT_SELFTEST_RDP_PASSWORD="${PARTNERIT_E2E_WIN_PASSWORD:-testtest}" run_case rdp-powershell en_US.UTF-8
+    if [ "$(grep -c '"event":"rdp-powershell"' "$PARTNERIT_SELFTEST_DIR/events.jsonl" 2>/dev/null)" -ge 2 ] 2>/dev/null; then pass "rdp-powershell: the core told the page of the new commands"
+    else fail "rdp-powershell: the page got no rdp-powershell events"; fi
+    if grep '"event":"rdp-powershell"' "$PARTNERIT_SELFTEST_DIR/events.jsonl" 2>/dev/null | grep -q 'live-'; then fail "rdp-powershell: an event carried a command's text"
+    else pass "rdp-powershell: no event carried a command's text"; fi
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
   fi
 fi
 if want vnc; then                               # job-rrg.2: the VNC question, the panel rows and the desktop view (free)

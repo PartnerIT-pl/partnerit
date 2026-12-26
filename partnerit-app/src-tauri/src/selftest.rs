@@ -77,8 +77,9 @@ pub struct Config {
 
 #[tauri::command]
 pub fn selftest_config() -> Config {
-    // The mode restart test (below) is driven from Rust; the page must not run its own checks beside it.
-    Config { enabled: enabled() && mode_restart_target().is_none(), lang_env: std::env::var("LANG").ok(), case: std::env::var("PARTNERIT_SELFTEST_CASE").ok() }
+    // The mode restart test and a script from outside the page (below) are driven from Rust; the page must not run its own
+    // checks beside them.
+    Config { enabled: enabled() && mode_restart_target().is_none() && page_script().is_none(), lang_env: std::env::var("LANG").ok(), case: std::env::var("PARTNERIT_SELFTEST_CASE").ok() }
 }
 
 /// What is left of the self-test's core: (processes, socket present). The self-test uses it to prove that a change of
@@ -143,10 +144,11 @@ pub fn setup(app: &tauri::App) {
         let _ = w.set_size(tauri::LogicalSize::new(960.0, 600.0));
     }
     mode_restart_test(app.handle().clone());
+    run_page_script(app.handle().clone());
     let handle = app.handle().clone();
     let limit = match std::env::var("PARTNERIT_SELFTEST_CASE").as_deref() {
         Ok("ssh") => LIMIT_SSH,
-        Ok("rdp") => LIMIT_RDP,
+        Ok("rdp" | "rdp-powershell") => LIMIT_RDP,
         Ok("web") => LIMIT_WEB,
         Ok("direct") => LIMIT_DIRECT,
         Ok("workspaces" | "issues" | "machines") => LIMIT_SCOPES,
@@ -180,6 +182,42 @@ pub fn mode_restart_target() -> Option<crate::settings::WorkMode> {
 #[cfg(not(feature = "ui-selftest"))]
 pub fn mode_restart_target() -> Option<crate::settings::WorkMode> {
     None
+}
+
+/// A script of `tests/window` that is run in the page (`PARTNERIT_SELFTEST_SCRIPT`), for a case that needs nothing of the page's own
+/// sources: it sees the page as a person does, calls the test commands of this file through the page's bridge and ends the run
+/// with `selftest_report`. Only in a build with `ui-selftest` and with `PARTNERIT_UI_SELFTEST=1`.
+#[cfg(feature = "ui-selftest")]
+fn page_script() -> Option<std::path::PathBuf> {
+    enabled().then(|| std::env::var_os("PARTNERIT_SELFTEST_SCRIPT")).flatten().map(Into::into)
+}
+
+#[cfg(not(feature = "ui-selftest"))]
+fn page_script() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Gives the script to the main window until it says that it runs (`selftest_progress`): what is evaluated before the page is
+/// there is lost without an error. The script runs once, however often it is given.
+#[cfg(feature = "ui-selftest")]
+fn run_page_script(app: AppHandle) {
+    let Some(path) = page_script() else { return };
+    std::thread::spawn(move || {
+        let script = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => finish(&app, None, &format!("the script {} cannot be read: {e}", path.display())),
+        };
+        let once = format!("if (window.__TAURI_INTERNALS__ && document.getElementById('app') && !window.__partneritScript) {{ window.__partneritScript = true;\n{script}\n}}");
+        for _ in 0..60 {
+            if PROGRESS.lock().unwrap().is_some() {
+                return;
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.eval(once.clone());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
 }
 
 /// Called by `Controller::set_work_mode` just before the real restart.
