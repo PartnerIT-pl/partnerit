@@ -289,9 +289,26 @@ function setWeb(core: string, questions: WebQuestion[]): void {
   forgetAnswered()
 }
 
+/** The place of each held command in the panel: the order they came in, except that a call held again (the old question then
+ *  ends as `replaced`) stands where its old question stood, not at the end. */
+const places = new Map<string, number>()
+let lastPlace = 0
+export const sameCall = (a: HoldView, b: HoldView): boolean =>
+  a.core === b.core && a.command === b.command && a.conversation === b.conversation && JSON.stringify(a.origin) === JSON.stringify(b.origin)
+
 function setHolds(core: string, views: HoldView[]): void {
   const now = performance.now()
-  asked.holds.set(core, views.map((view) => ({ view: { ...view, core }, received: now })))
+  const before = asked.holds.get(core) ?? []
+  const next = views.map((view) => ({ view: { ...view, core }, received: now }))
+  const place = (h: { view: HoldView }) => places.get(itemKey(core, h.view.id))!
+  for (const h of next) {
+    const key = itemKey(core, h.view.id)
+    if (places.has(key)) continue
+    const old = before.find((x) => sameCall(x.view, h.view))
+    places.set(key, old ? place(old) : ++lastPlace)
+  }
+  for (const h of before) if (!next.some((x) => x.view.id === h.view.id)) places.delete(itemKey(core, h.view.id))
+  asked.holds.set(core, next.sort((a, b) => place(a) - place(b)))
   services.holds = [...asked.holds.values()].flat()
 }
 

@@ -629,7 +629,7 @@
         "end_of_login": "The login ended",
         "no_operator_window": "No window was linked to the core",
         "session_changed": "The session changed after the approval",
-        "replaced": "The session changed, so the command was held again with a new question",
+        "replaced": "The same command is held again: decide on the new question",
         "refusedElsewhere": "Refused in another window",
         "approvedElsewhere": "Approved in another window",
         "other": "It no longer waits for a decision"

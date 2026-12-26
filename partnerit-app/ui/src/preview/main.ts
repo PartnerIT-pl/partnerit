@@ -2430,6 +2430,25 @@ async function scenario(): Promise<void> {
       linkPrompts = [...linkPrompts, question]
       void emit('ssh-link-prompt', question)
     },
+    /** The agent's call of the hold `id` is held again: the core sends the new question, then the end of the old one. */
+    holdAgain: async (id: string) => {
+      const old = holds.find((h) => h.id === id)!
+      holds = [...holds, { ...old, id: `hold-demo-${++holdNumber}-${calls.length}` }]
+      void emit('approvals', holds, askCore ?? undefined)
+      await new Promise((r) => setTimeout(r, 60))
+      endHold(old.id, 'cancelled', 'replaced')
+    },
+    /** The same, and the page does not know yet: the next decision on the old one comes too late. */
+    replaceUnseen: (id: string) => {
+      const old = holds.find((h) => h.id === id)!
+      endedHolds = [{ id: old.id, command: old.command, origin: old.origin, conversation: old.conversation, asker: old.asker, state: 'cancelled', reason: 'replaced', ended_ms: Date.now() }, ...endedHolds]
+      holds = holds.map((h) => (h === old ? { ...old, id: `hold-demo-${++holdNumber}-${calls.length}` } : h))
+    },
+    /** The audit log of the running tools: cannot be written (a key of F.auditFailures), or can again (null). */
+    auditLog: (code: string | null) => {
+      auditLog = code
+      void emit('tools-status', toolsStatus())
+    },
     /** The CLI of every agent in a tab prints this. */
     agentPrints: (text: string) => {
       for (const x of workspace.tabs) if (x.agent) x.session.term.write(text)

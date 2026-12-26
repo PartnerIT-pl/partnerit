@@ -12,7 +12,7 @@ import { plain } from '../excerpt-lines'
 import { closeSide, showView } from '../panels'
 import { withKeys } from '../keyboard'
 import { vCard, vMore } from '../scroll-ends'
-import { decideHold, heldUntil, services } from '../services'
+import { decideHold, heldUntil, sameCall, services } from '../services'
 import { coreTag, itemKey } from '../cores'
 import { errorText, clusterOf, noteText, originParts, outcomeText } from '../text'
 import { agentTab, askerWords } from '../person-text'
@@ -39,30 +39,45 @@ const ENDED_WAIT_MS = 500
 // hold never takes the keyboard out of a terminal the user is typing in; it is announced instead. With no hold left
 // and the panel still open (the list emptied by itself, below), the keyboard goes to the panel's heading rather than
 // being lost.
+// The keyboard stays on a hold that is still there. The question that had it can be replaced by a new one of the same call: the
+// new one is shown in its place with the keyboard on Refuse, wherever it was on the old one, never on Approve.
+const holdAt = (e: Element | null) => {
+  const card = e?.closest<HTMLElement>('[data-testid=hold]')
+  return card ? itemKey(card.dataset.core, card.dataset.id!) : null
+}
+/** What stands in the panel, by key: read when it changes, to know the hold that has gone. */
+let stood = new Map<string, HoldView>()
 watch(
   () => [services.panelOpen, services.holds.map((h) => itemKey(h.view.core, h.view.id)).join(',')] as const,
   async ([open], before) => {
     if (!open) return
     const opened = !before?.[0]
+    const had = holdAt(document.activeElement)
+    const old = had ? stood.get(had) : undefined
+    stood = new Map(services.holds.map((h) => [itemKey(h.view.core, h.view.id), h.view]))
     await nextTick()
     const panel = document.querySelector<HTMLElement>('[data-testid=approvals-panel]')
     // Closed meanwhile by the person's decision on the last hold: the keyboard goes back where it came from instead.
     if (!panel || !services.panelOpen) return
     const active = document.activeElement
     if (!opened && active && active !== document.body && !panel.contains(active)) return
-    const cancel = panel.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
+    if (!opened && had && holdAt(active) === had) return
+    const heir = old && services.holds.find((h) => sameCall(h.view, old))
+    const cards = [...panel.querySelectorAll<HTMLElement>('.hold')]
+    const card = cards.find((c) => heir && holdAt(c) === itemKey(heir.view.core, heir.view.id)) ?? cards[0]
+    const cancel = card?.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
     if (!cancel) {
       if (!opened) panel.querySelector<HTMLElement>('h2')?.focus()
       return
     }
     // The buttons of a hold stay in view by themselves (sticky), so the focus does not scroll the panel: the first
-    // hold is shown from its top, where the command is.
+    // hold (or the one that took the place of another) is shown from its top, where the command is.
     cancel.focus({ preventScroll: true })
     panel.scrollTop = 0
     // In a short panel the heading scrolls with the list (views.css), and the hold starts at the panel's edge.
     const head = panel.querySelector('.panel-head')
-    const first = panel.querySelector('.hold')
-    if (head && first && getComputedStyle(head).position === 'static') panel.scrollTop = first.getBoundingClientRect().top - panel.getBoundingClientRect().top
+    const docked = head && getComputedStyle(head).position !== 'static' ? head.getBoundingClientRect().height : 0
+    if (card !== cards[0] || (head && !docked)) panel.scrollTop = card.getBoundingClientRect().top - panel.getBoundingClientRect().top - docked
     // Unless the panel is too low for that (800 x 600 at 200 % text, above a notification): a focused button is whole.
     // Measured two frames later: the notification of this very hold leaves as the panel opens, and its room with it.
     requestAnimationFrame(() =>

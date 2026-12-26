@@ -3,6 +3,8 @@
 // says it and stays until it is closed. Several ends share it, so a closing agent with five held commands does not cover
 // the window. The panel has no list of them: it shows what waits for a decision, and the past is in the audit, where the
 // notification leads.
+// A hold that the same call replaced by a new one is no such end: the new question stands in its place and says it all. Only a
+// decision that the person had just sent on the old one is answered: it did not count, and the new question waits for it.
 // The page is told of every hold that ended in the last hour, also after a start or a new link (services.ts
 // `endedHolds`). Only one it has shown waiting is news.
 import { watch } from 'vue'
@@ -85,7 +87,7 @@ export function watchHoldEnds(t: T, te: Te): void {
       for (const h of services.holds) shown.add(itemKey(h.view.core, h.view.id))
       const news = services.endedHolds.filter((h) => {
         const what = `${h.state} ${cameTooLate(h)}`
-        if (!shown.has(keyOf(h)) || ownDecision(h) || told.get(keyOf(h)) === what) return false
+        if (!shown.has(keyOf(h)) || ownDecision(h) || (h.reason === 'replaced' && !cameTooLate(h)) || told.get(keyOf(h)) === what) return false
         told.set(keyOf(h), what)
         return true
       })
