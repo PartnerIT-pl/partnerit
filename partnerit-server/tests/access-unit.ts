@@ -62,6 +62,10 @@ ok('access.rdp[3389].domain', 'CORP', 'person', 'CORP', 'an RDP entry has a doma
 refused('access.ssh[22].domain', 'CORP', 'person', 'only an RDP entry has a domain')
 ok('access.ssh[22].address', '[::1]', 'person', '::1', 'an IPv6 address loses its brackets')
 refused('access.ssh[22].address', 'host name', 'person', 'an address with a space is refused')
+// An entry whose route alone rests on an agent waits for the person, as in the application.
+const input = (key: string, value: unknown, kind: 'person' | 'agent', factId: string) => ({ key, value, kind, at: new Date('2026-12-14T09:00:00Z'), basis: 'fake', confidence: null, factId, author: null, goneAt: null })
+const routed = groupAccess([input('access.ssh[22].port', 22, 'person', 'p1'), input('access.ssh[22].via', 'jump@gw.example:22', 'agent', 'a1')])[0]
+check(routed?.needs_confirmation === true, 'an entry whose route an agent wrote is marked as waiting for a confirmation', JSON.stringify(routed))
 
 // ---- the fold and the read side (test database)
 const url = process.env.DATABASE_URL?.trim()

@@ -86,6 +86,8 @@ try {
     const down = await describe(tx as never, { userId: 'user-of-reader', deviceId: 'reader-dev' }, SA, {})
     seen.downHosts = down.hosts.map((h: any) => h.host_id)
     seen.downValues = down.facts.items.map((f: any) => f.value)
+    const mine = await describe(tx as never, { userId: ALICE, deviceId: 'ro-alice-2' }, SA, {})
+    seen.own = [down.facts.items.map((f: any) => f.own), mine.facts.items.map((f: any) => f.own)]
     const downB = await describe(tx as never, { userId: 'user-of-reader', deviceId: 'reader-dev' }, SB, {})
     seen.downBHosts = downB.hosts.map((h: any) => h.host_id)
 
@@ -112,6 +114,7 @@ check(j(seen.pairs) === j([`1:${ALICE}`, `2:${BOB}`]), 'the right to read a syst
 check(j(seen.placements) === j([`a1>1:true`, `b1>2:true`]), 'another user\'s placement of a host into their system, and their unassignment of it, change nothing', j(seen.placements))
 check(j(seen.downHosts) === j([HA]) && j(seen.downBHosts) === j([HB]), 'the download of a system lists the hosts its first reporter placed, so another user\'s system does not list a host that is not theirs', j([seen.downHosts, seen.downBHosts]))
 check(j(seen.downValues) === j(['alice-2.example.test']), 'the current fact of the host in the download is the latest of its first reporter\'s account, not a later one another user stated', j(seen.downValues))
+check(j(seen.own) === j([[false], [true]]), 'a description says of a fact whether the signed-in account uploaded it, also from another core of that account', j(seen.own))
 check(j(seen.bobAfter) === j({ systems: [SA, SB], hosts: [HA, HB] }), 'a user whose device downloaded the description of a system (the way an adopted system is attached) reads it, and the hosts its first reporter placed in it', j(seen.bobAfter))
 check(seen.report !== null && seen.report.skipped === 0, 'models of version 29 are rebuilt without skipping an item', j(seen.report))
 check(j(seen.rebuiltPairs) === j(seen.pairs) && j(seen.rebuiltPlacements) === j(seen.placements) && j(seen.rebuiltBob) === j(seen.bobAfter) && j(seen.rebuiltPairsBob) === j(['2']), 'the rebuild of the models of version 29 gives the rows the intake gives, and takes the stored right Bob had to the system he only named back (his download stays)', j([seen.rebuiltPairs, seen.rebuiltPlacements, seen.rebuiltBob, seen.rebuiltPairsBob]))

@@ -389,6 +389,8 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     const liveConfiguration = cands.some((c) => c.kind === 'configuration' && !c.goneAt)
     const identifying = protocol === 'web' ? ['url', 'address', 'port', 'display']
       : protocol === 'k8s' ? ['context', 'config', 'server', 'core'] : protocol === 'cloud' ? ['profile', 'config', 'region', 'core'] : ['port', 'display', 'address', 'url']
+    // What the connection goes through waits for a confirmation as the address does (the application's rule, crates/kb/src/access.rs).
+    const route = ['via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']
     const winnerField = identifying.find((f) => winners.has(f))
     const reached = winners.get('reached_from')?.value
     const sources: AccessSource[] = cands.map((c) => ({
@@ -403,7 +405,7 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
       domain: text('domain'), via: text('via'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
       sources, winner: winnerField ? winners.get(winnerField)!.kind : null, conflict: differs.length > 0, differs,
       outdated: goneSince && !liveConfiguration ? { reason: 'gone', since: iso(goneSince) } : null,
-      needs_confirmation: identifying.some((f) => winners.has(f) && [2, 3].includes(winners.get(f)!.rank)),
+      needs_confirmation: [...identifying, ...route].some((f) => winners.has(f) && [2, 3].includes(winners.get(f)!.rank)),
       updated: iso(new Date(Math.max(...cands.map((c) => c.at.getTime())))),
       binding: isBindingProtocol(protocol)
         ? { core: text('core'), config: text('config'), context: text('context'), server: text('server'), profile: text('profile'), region: text('region'), identity: text('identity'), login: text('login'), rights: text('rights'), client_version: text('client_version'), state: text('state'), verified_at: text('verified_at') }

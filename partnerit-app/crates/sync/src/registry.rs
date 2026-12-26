@@ -20,11 +20,11 @@
 //!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at",
 //!                "reachable_from":[{"instance","host","account","last_connected_at"}]}],
 //!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
-//!                         "supersedes","device":{"id","name"}}],"page","limit","total"},
+//!                         "supersedes","device":{"id","name"},"own"}],"page","limit","total"},
 //!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs","revision","edited_at","deleted_at"}],
 //!      "notes_page","notes_limit","notes_total",
 //!      "agent_facts":[{"fact_id","host_id","system_id" (null: the host in every system),"key","value","subject","basis",
-//!                      "channel","session","author","recorded_at","device":{"id","name"}}],
+//!                      "channel","session","author","recorded_at","device":{"id","name"},"own"}],
 //!      "agent_facts_page","agent_facts_limit","agent_facts_total"}
 //! 404 {"error":"not_found"}     the server knows no such system
 //!
@@ -226,6 +226,9 @@ pub struct RemoteFact {
     pub supersedes: Option<String>,
     #[serde(default)]
     pub device: Option<Named>,
+    /// The account that uploaded it is the one this device is signed in with. A server that predates the flag sends none.
+    #[serde(default)]
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -262,6 +265,9 @@ pub struct RemoteAgentFact {
     pub recorded_at: Option<String>,
     #[serde(default)]
     pub device: Option<Named>,
+    /// The account that uploaded it is the one this device is signed in with. A server that predates the flag sends none.
+    #[serde(default)]
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

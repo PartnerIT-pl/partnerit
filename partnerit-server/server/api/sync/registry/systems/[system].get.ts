@@ -12,13 +12,13 @@ import { BadRequest, describe, NotFound } from '../../../../lib/registry'
 //   reachable_from:[{instance, host, account, last_connected_at}] (the cores that connected to the host record, newest first)}] (the host records placed
 //   in this system now, at most 1000),
 //   facts:{items:[ (of a cluster or an account only what the scope of its placement covers: namespaces, regions, tags; the rights of a context are reduced to those namespaces){fact_id, host_id, key, value, collector, command, collected_at, confidence, supersedes,
-//   device:{id,name}}], page, limit (1 to 500, default 500), total} (the current facts that are not gone, by host and key),
+//   device:{id,name}, own (true when the account that uploaded it is the caller's)}], page, limit (1 to 500, default 500), total} (the current facts that are not gone, by host and key),
 //   notes:[{note_id, document_id, kind, text, basis, author, created_at, refs, revision, edited_at, deleted_at}] (the current version of each; a note the person deleted has
 //   its deleted_at and no text, so that the device deletes its copy; of `system:<id>` and the notes its hosts have in this system, never
 //   notes of another system; oldest first, paged by notes_page (from 1) and notes_limit (1 to 500, default 500); the facts page and the notes page are
 //   independent), notes_page, notes_limit, notes_total,
 //   agent_facts:[{fact_id, host_id, system_id (null for a fact of the host in every system, else the system it was recorded in), key, value, subject, basis,
-//   channel, session, author, recorded_at, device:{id,name}}] (what agents learned about these hosts over any channel: the current one of each host and key,
+//   channel, session, author, recorded_at, device:{id,name}, own}] (what agents learned about these hosts over any channel: the current one of each host and key,
 //   as it holds in this system; the person's own fact (author `user:<label>`, for example a way into a host: key `access.<protocol>[<id>].<field>`) is a row
 //   of its own beside an agent's fact of the same key, so one key can come twice (the person's after the agent's); by host, key, person; by host and key, paged by agent_facts_page (from 1) and agent_facts_limit (1 to 500, default 500) independently of the
 //   facts and the notes), agent_facts_page, agent_facts_limit, agent_facts_total}. A client that ignores notes_page gets the first 500 notes and sees the rest in notes_total. No document text: the application regenerates the document.

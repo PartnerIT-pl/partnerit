@@ -536,6 +536,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
       items: facts.map((f) => ({
         fact_id: f.factId, host_id: f.hostId, key: f.key, value: valueInScope(f.key, isRecord(f.value) ? (f.value.v ?? null) : null, scopes.get(f.hostId)), collector: f.collector, command: f.command,
         collected_at: iso(f.collectedAt), confidence: f.confidence, supersedes: f.supersedes, device: names.device(f.deviceId),
+        // Whether the account that uploaded it is the caller's own: from the signed-in user, never from anything a client sent.
+        own: f.userId === who.userId,
       })),
       page,
       limit,
@@ -543,7 +545,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     },
     agent_facts: agentFacts.map((f) => ({
       fact_id: f.factId, host_id: f.hostId, system_id: f.systemId === UNASSIGNED ? null : f.systemId, key: f.key, value: valueInScope(f.key, isRecord(f.value) ? (f.value.v ?? null) : null, scopes.get(f.hostId)),
-      subject: f.subject, basis: f.basis, channel: f.channel, session: f.session, author: f.author, recorded_at: iso(f.recordedAt), device: names.device(f.deviceId),
+      subject: f.subject, basis: f.basis, channel: f.channel, session: f.session, author: f.author, recorded_at: iso(f.recordedAt), device: names.device(f.deviceId), own: f.userId === who.userId,
     })),
     agent_facts_page: agentPage,
     agent_facts_limit: agentLimit,

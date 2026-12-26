@@ -23,6 +23,7 @@ fn fact(id: &str, key: &str, value: Value, at: &str) -> ImportedFact {
         confidence: Confidence::Read,
         device: Some("device-a".into()),
         remote_host: Some(REMOTE_HOST.into()),
+        own: false,
     }
 }
 
@@ -212,6 +213,7 @@ fn agent_fact(id: &str, key: &str, value: &str, at: &str, placement: bool) -> Im
         placement,
         device: Some("device-a".into()),
         remote_host: Some(REMOTE_HOST.into()),
+        own: false,
     }
 }
 

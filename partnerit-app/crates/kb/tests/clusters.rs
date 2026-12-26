@@ -282,6 +282,7 @@ fn nothing_secret_enters_through_the_fields_of_a_binding() {
         confidence: Confidence::Read,
         device: None,
         remote_host: None,
+        own: false,
     };
     let set = ImportSet {
         from: "server".into(),

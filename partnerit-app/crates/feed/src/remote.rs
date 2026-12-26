@@ -489,6 +489,7 @@ fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d
             confidence: if f.confidence.as_deref() == Some("to_confirm") { Confidence::ToConfirm } else { Confidence::Read },
             device: f.device.as_ref().map(|d| d.id.clone()),
             remote_host: Some(f.host_id.clone()),
+            own: f.own,
         })
         .collect();
     // What agents learned about this machine on any core: of the host in every system or of this system (the server
@@ -518,6 +519,7 @@ fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d
             placement: f.system_id.is_some(),
             device: f.device.as_ref().map(|d| d.id.clone()),
             remote_host: Some(f.host_id.clone()),
+            own: f.own,
         })
         .collect();
     let system_doc = format!("system:{system_id}");

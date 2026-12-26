@@ -53,6 +53,9 @@ pub struct ImportedFact {
     pub device: Option<String>,
     /// The other station's identifier of the host.
     pub remote_host: Option<String>,
+    /// The server said the account that uploaded it is this person's own ([`Origin::own`]).
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// A fact an agent of another core recorded, as the caller parsed it ([`crate::Kb::add_agent_fact`] made it there).
@@ -76,6 +79,9 @@ pub struct ImportedAgentFact {
     pub device: Option<String>,
     /// The other station's identifier of the host.
     pub remote_host: Option<String>,
+    /// The server said the account that uploaded it is this person's own ([`Origin::own`]).
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Which document an imported note belongs to.
@@ -214,11 +220,12 @@ impl Kb {
         let mut report = ImportReport::default();
         let mut inner = self.lock();
         let now = self.now();
-        let origin = |device: &Option<String>, remote_host: Option<String>| Origin {
+        let origin = |device: &Option<String>, remote_host: Option<String>, own: bool| Origin {
             from: from.clone(),
             device: device.as_deref().and_then(label),
             remote_host,
             imported_at: now.clone(),
+            own,
         };
 
         // ---- facts
@@ -324,7 +331,7 @@ impl Kb {
                 collected_at,
                 confidence: f.confidence,
                 supersedes,
-                origin: Some(origin(&f.device, remote_host)),
+                origin: Some(origin(&f.device, remote_host, f.own)),
             };
             current.insert(key, fact.clone());
             accepted.push(fact);
@@ -443,7 +450,7 @@ impl Kb {
                 recorded_at,
                 supersedes: current.map(|c| c.id.clone()),
                 system_id: place.1.clone(),
-                origin: Some(origin(&f.device, f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok()))),
+                origin: Some(origin(&f.device, f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok()), f.own)),
             };
             ids.insert(fact.id.clone());
             inner.agent_facts.entry(place.clone()).or_default().insert(slot, fact.clone());
@@ -530,7 +537,7 @@ impl Kb {
                 author: author.to_string(),
                 created_at,
                 refs,
-                origin: Some(origin(&n.device, None)),
+                origin: Some(origin(&n.device, None, false)),
                 revision: n.revision,
                 edited_at,
                 deleted_at: None,

@@ -156,6 +156,10 @@ pub struct Origin {
     pub remote_host: Option<String>,
     /// When it was imported here.
     pub imported_at: String,
+    /// The server said the account that uploaded it is this person's own: what their other core read or they wrote
+    /// there needs no confirmation here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 /// A key that a later complete run of its collector no longer reported.
@@ -519,8 +523,8 @@ pub(crate) fn fact_slot(key: &str, author: &str, imported: bool) -> String {
 
 impl AgentFact {
     /// Whether the person of this core wrote this fact, in its window (see [`PERSON_AUTHOR_PREFIX`]). The author of a fact
-    /// that came from another core is only what that core said: the server's description does not tell whether the account that sent it
-    /// is this person's, so not even the person's own other core counts.
+    /// that came from another core is only what that core said, so it does not count here, also not from the person's own
+    /// other core ([`Origin::own`] only spares the question in the view of the access entries).
     pub fn is_person(&self) -> bool {
         self.origin.is_none() && self.author.starts_with(PERSON_AUTHOR_PREFIX)
     }

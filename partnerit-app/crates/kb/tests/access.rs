@@ -397,6 +397,7 @@ fn entries_travel_through_the_existing_import_with_the_persons_fact_kept_apart()
         placement: false,
         device: Some("device-example".into()),
         remote_host: None,
+        own: false,
     };
     let set = ImportSet {
         from: "server".into(),
@@ -410,6 +411,7 @@ fn entries_travel_through_the_existing_import_with_the_persons_fact_kept_apart()
             confidence: Confidence::Read,
             device: Some("device-example".into()),
             remote_host: None,
+            own: false,
         }],
         notes: vec![],
         agent_facts: vec![
@@ -450,6 +452,7 @@ fn from_elsewhere(n: u32, key: &str, value: Value, author: &str, at: &str) -> Im
         placement: false,
         device: Some("device-example".into()),
         remote_host: None,
+        own: false,
     }
 }
 
@@ -464,6 +467,7 @@ fn read_elsewhere(n: u32, key: &str, value: Value, at: &str) -> ImportedFact {
         confidence: Confidence::Read,
         device: Some("device-example".into()),
         remote_host: None,
+        own: false,
     }
 }
 
@@ -509,6 +513,33 @@ fn what_another_core_sent_never_replaces_what_the_person_wrote_or_this_core_read
     let back = ImportedAgentFact { id: own.id, ..from_elsewhere(9, URL, Value::text(OWN_URL), &own.author, &own.recorded_at) };
     let r = kb.import(HOST_A, SYSTEM, &ImportSet { from: "server".into(), agent_facts: vec![back], ..ImportSet::default() }).unwrap();
     assert_eq!((r.agent_facts_added, r.agent_facts_known), (0, 1), "{r:?}");
+}
+
+#[test]
+fn what_the_persons_own_other_core_read_or_they_wrote_there_needs_no_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+    let at = "2026-12-14T09:00:00Z";
+    let mine = |f: ImportedAgentFact| ImportedAgentFact { own: true, ..f };
+    let set = |facts, agent_facts| ImportSet { from: "server".into(), facts, notes: vec![], agent_facts };
+    let web = |kb: &Kb| entries(kb).into_iter().find(|e| e.protocol == "web").unwrap();
+    // The person's word from there, with the route the connection goes through.
+    let written = set(vec![], vec![mine(from_elsewhere(1, URL, Value::text(OWN_URL), "user:alice.example", at)), mine(from_elsewhere(2, "access.web[https-443].via", Value::text("admin@jump.example.test:22"), "user:alice.example", at))]);
+    kb.import(HOST_A, SYSTEM, &written).unwrap();
+    let e = web(&kb);
+    assert_eq!((e.winner, e.needs_confirmation), (Some(SourceKind::Person), false), "{e:?}");
+    assert!(e.sources.iter().all(|s| s.elsewhere), "it still says where it comes from: {e:?}");
+    // An agent's fact of that core is still asked about, and so is the route of an account that is not this person's.
+    let agents = set(vec![], vec![mine(from_elsewhere(3, "access.vnc[5901].display", Value::Int(1), "claude:conv-example", at))]);
+    kb.import(HOST_A, SYSTEM, &agents).unwrap();
+    assert!(entries(&kb).iter().find(|e| e.protocol == "vnc").unwrap().needs_confirmation);
+    // What that core read itself counts as read; what is still to be confirmed there stays so.
+    let read = |n, key: &str, confidence| ImportedFact { own: true, confidence, ..read_elsewhere(n, key, Value::Int(2222), at) };
+    kb.import(HOST_A, SYSTEM, &set(vec![read(1, "access.ssh[2222].port", Confidence::Read), read(2, "access.ssh[2200].port", Confidence::ToConfirm)], vec![])).unwrap();
+    let all = entries(&kb);
+    let ssh = |id: &str| all.iter().find(|e| e.protocol == "ssh" && e.id == id).unwrap();
+    assert!(!ssh("2222").needs_confirmation && ssh("2222").settled(&["port"]), "{:?}", ssh("2222"));
+    assert!(ssh("2200").needs_confirmation, "{:?}", ssh("2200"));
 }
 
 #[test]

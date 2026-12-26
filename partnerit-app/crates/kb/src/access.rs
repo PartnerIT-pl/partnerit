@@ -19,9 +19,12 @@
 //! An author `user:` and the confidence `read` count only for a fact that arose on this core. A fact that came from another
 //! core ([`crate::Origin`]) is what that core said, whoever sent it: it is shown, it needs the person's confirmation, and it
 //! never replaces what this core read or its person wrote. The rule is applied when the entries are made, from the stored
-//! origin, so it holds for facts imported by an earlier version too. The core cannot tell the person's own other core from
-//! another person's (the server's description names the device of a fact, not whose it is), so an entry from there is
-//! confirmed once on each core.
+//! origin, so it holds for facts imported by an earlier version too.
+//!
+//! One exception: the server says of a fact whether the account that uploaded it is the person's own ([`crate::Origin::own`]).
+//! What their other core read, and what they wrote there, is then theirs and needs no confirmation; an agent's fact and a
+//! value still to be confirmed there stay so. A server that predates the flag says nothing, and every entry from elsewhere
+//! is confirmed; so is a fact this core imported before the flag existed.
 //!
 //! # Bindings: the contexts of a cluster and the profiles of a cloud account
 //!
@@ -41,7 +44,7 @@ use partnerit_secrets::scan;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{invalid, Error, Result};
-use crate::model::{is_channel_name, is_connection_collector, AgentFact, Confidence, Fact, Value};
+use crate::model::{PERSON_AUTHOR_PREFIX, is_channel_name, is_connection_collector, AgentFact, Confidence, Fact, Value};
 
 /// The first segment of every key of the family.
 pub const ACCESS_PREFIX: &str = "access.";
@@ -781,17 +784,24 @@ struct Candidate {
     gone_at: Option<String>,
     /// It came from another core.
     imported: bool,
+    /// That core is one of this person's account.
+    own: bool,
 }
 
 impl Candidate {
     fn collected(f: &Fact, gone_at: Option<String>) -> Candidate {
         let kind = if is_connection_collector(&f.collector) { SourceKind::Connection } else { SourceKind::Configuration };
-        Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.collected_at.clone(), basis: f.command.clone(), confidence: Some(f.confidence), fact_id: f.id.clone(), author: None, gone_at, imported: f.origin.is_some() }
+        Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.collected_at.clone(), basis: f.command.clone(), confidence: Some(f.confidence), fact_id: f.id.clone(), author: None, gone_at, imported: f.origin.is_some(), own: f.origin.as_ref().is_some_and(|o| o.own) }
     }
 
-    /// Whether the value may be used without asking the person: they wrote it, or this core read it.
+    /// Whether the value may be used without asking the person: they wrote it, or a core of theirs read it.
     fn settled(&self) -> bool {
-        self.kind == SourceKind::Person || (self.confidence == Some(Confidence::Read) && !self.imported)
+        self.kind == SourceKind::Person || (self.confidence == Some(Confidence::Read) && !self.from_another())
+    }
+
+    /// It came from another core that the server does not say is this person's.
+    fn from_another(&self) -> bool {
+        self.imported && !self.own
     }
 }
 
@@ -847,8 +857,10 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         if !is_access_key(&f.key) {
             continue;
         }
-        let kind = if f.is_person() { SourceKind::Person } else { SourceKind::Agent };
-        push(&f.key, Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.recorded_at.clone(), basis: f.basis.clone(), confidence: None, fact_id: f.id.clone(), author: Some(f.author.clone()), gone_at: None, imported: f.origin.is_some() });
+        // What the person wrote on another core of their own is the person's word here too.
+        let own = f.origin.as_ref().is_some_and(|o| o.own);
+        let kind = if f.is_person() || (own && f.author.starts_with(PERSON_AUTHOR_PREFIX)) { SourceKind::Person } else { SourceKind::Agent };
+        push(&f.key, Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.recorded_at.clone(), basis: f.basis.clone(), confidence: None, fact_id: f.id.clone(), author: Some(f.author.clone()), gone_at: None, imported: f.origin.is_some(), own });
     }
     let mut out = Vec::new();
     for ((protocol, id), mut cands) in by_entry {
@@ -907,7 +919,7 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
                 value: c.value.clone(),
                 date: c.date.clone(),
                 basis: c.basis.clone(),
-                confidence: c.confidence.map(|given| match (c.imported, confirmable(&c.field)) {
+                confidence: c.confidence.map(|given| match (c.from_another(), confirmable(&c.field)) {
                     (true, true) => Confidence::ToConfirm,
                     (true, false) => Confidence::Read,
                     _ => given,
