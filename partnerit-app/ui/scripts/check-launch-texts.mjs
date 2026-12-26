@@ -121,6 +121,7 @@ const words = (parts) => parts.map((p) => p.text).join('')
     ['agents/src/codex.rs', "the project's {} defines an MCP server named {name}", 'codexMcpTaken', ['partnerit', FILE]],
     ['agents/src/lib.rs', 'the project defines an MCP server named {name}, like PartnerIT\'s own, and Copilot CLI', 'copilotMcpTaken', ['partnerit', '.mcp.json', '.github/mcp.json', '.copilot/mcp-config.json']],
     ['agents/src/lib.rs', 'the project defines an MCP server named {MCP_SERVER_NAME}, which is the name', 'mcpTaken', ['partnerit', '.mcp.json']],
+    ['agents/src/lib.rs', "the project's MCP configuration could not be read ({})", 'projectMcpUnread', [FILE]],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration file {} could not be read", 'opencodeProjectUnread', [SAMPLE.why, FILE]],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration is too large", 'opencodeProjectTooLarge', ['.opencode']],
   ]) {

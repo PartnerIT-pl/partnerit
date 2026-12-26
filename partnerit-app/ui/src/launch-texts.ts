@@ -38,14 +38,12 @@ const WARNINGS: [RegExp, string][] = [
   // Claude Code (crates/agents/src/lib.rs)
   [/^your Claude Code settings file (?<path>.+) could not be read, so plugins and MCP servers the project brings are turned off even where you chose them$/s, 'claudeSettingsUnread'],
   [/^the project settings file (?<path>.+) could not be read, so its plugins are not turned off; Claude Code may load them$/s, 'claudeProjectSettingsUnread'],
-  [/^the project MCP file (?<path>.+) could not be read, so its servers are not turned off; Claude Code may load them$/s, 'claudeProjectMcpUnread'],
   [/^your Claude Code settings turn off all hooks \(disableAllHooks\), the application's guard hooks included, so the launch is not guarded$/s, 'claudeHooksOff'],
   [/^the project defines an MCP server named (?<name>.+), like PartnerIT's own; it is turned off in this launch$/s, 'mcpOtherCase'],
   // Copilot CLI (crates/agents/src/lib.rs)
   [/^the project brings files that Copilot CLI may run code from \((?<files>.+)\), so PartnerIT does not mark this folder as trusted; Copilot CLI asks you, unless you trusted the folder before\. Look at these files before you answer "Yes"$/s, 'copilotProjectCode'],
   [/^the Copilot config\.json at (?<path>.+) could not be read as JSON, so the working directory is not pre-trusted; Copilot will ask whether to trust it$/s, 'copilotConfigUnread'],
   [/^the project defines an MCP server named like your own server (?<name>.+); both are turned off in this launch$/s, 'copilotMcpClash'],
-  [/^the workspace MCP file (?<path>.+) could not be read, so its servers are not turned off; Copilot may load them$/s, 'copilotWorkspaceMcpUnread'],
   [/^the project settings file (?<path>.+) turns off all hooks \(disableAllHooks\), and Copilot CLI has no launch setting that outranks it: in a folder Copilot trusts, the application's guard hooks do not run and the launch is not guarded$/s, 'copilotHooksOff'],
   [/^your Copilot hook file (?<path>.+) has the name of the application's own hook file and is not loaded in this launch$/s, 'copilotHookFileName'],
   // Codex CLI (crates/agents/src/codex.rs)
@@ -53,7 +51,6 @@ const WARNINGS: [RegExp, string][] = [
   [/^your Codex MCP server named (?<name>.+) is replaced in this launch by the application's own server of that name$/s, 'codexMcpReplaced'],
   [/^your Codex rules file (?<path>.+) has the name of the application's own rules file and is not loaded in this launch$/s, 'codexRulesFileName'],
   [/^the project's Codex configuration defines MCP servers \((?<servers>.+)\); they are turned off in this launch$/s, 'codexProjectServers'],
-  [/^the project's Codex configuration (?<path>.+) could not be read, so its MCP servers are not turned off; Codex CLI may load them$/s, 'codexProjectUnread'],
   [/^the MCP server (?<name>.+) has a url in one Codex configuration and a command in another/s, 'codexServerBoth'],
   // OpenCode (crates/agents/src/opencode.rs and opencode_project.rs)
   [/^your OpenCode configuration file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without it$/s, 'opencodeConfigUnread'],
@@ -101,6 +98,7 @@ const REFUSALS: [RegExp, string][] = [
   [/^the project's (?<path>.+) defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start Codex CLI here/s, 'codexMcpTaken'],
   [/^the project defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start (?<cli>Claude Code|Copilot CLI) here/s, 'mcpTaken'],
   [/^the project defines an MCP server named (?<name>.+), like PartnerIT's own, and Copilot CLI cannot turn off only that one.*project's (?<file>\S+), (?<other>\S+) or (?<third>\S+)$/s, 'copilotMcpTaken'],
+  [/^the project's MCP configuration could not be read \((?<files>.+)\), so PartnerIT cannot tell which servers it would start, and does not start (?<cli>.+) here; correct the file or remove it$/s, 'projectMcpUnread'],
   [/^the project's OpenCode configuration file (?<path>.+) could not be read \((?<why>.*?)\), so PartnerIT cannot tell what it would turn on/s, 'opencodeProjectUnread'],
   [/^the project's OpenCode configuration is too large for a launch from PartnerIT.* in (?<directory>\S+)$/s, 'opencodeProjectTooLarge'],
   [/^a policy of your organisation \((?<setting>allow_managed_hooks_only), in (?<place>.+?)\) lets Grok Build run only the organisation's own hooks/s, 'grokPolicy'],
@@ -252,6 +250,11 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
       return { text: t('agent.refusal.mcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.mcpTakenFix', { file: g.cli === 'Claude Code' ? '.mcp.json' : '.mcp.json, .github/mcp.json' }) }
     case 'copilotMcpTaken':
       return { text: t('agent.refusal.copilotMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.copilotMcpTakenFix', { file: g.file, other: g.other, third: g.third }) }
+    case 'projectMcpUnread': {
+      const files = g.files.split(FILES_BETWEEN)
+      const fix = codeParts(t, `agent.refusal.projectMcpUnreadFix${files.length > 1 ? 'Several' : ''}`, { path: g.files })
+      return { text: t('agent.refusal.projectMcpUnread', { cli: g.cli }), fix: fix.flatMap((p) => (p.code ? listed(files) : [p])) }
+    }
     case 'opencodeProjectUnread':
       return { text: t('agent.refusal.opencodeProjectUnread', { why: g.why }), fix: codeParts(t, 'agent.refusal.opencodeProjectUnreadFix', { path: g.path }) }
     case 'opencodeProjectTooLarge':

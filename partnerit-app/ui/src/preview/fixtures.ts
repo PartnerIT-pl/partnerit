@@ -86,7 +86,7 @@ export const uncheckedPrompts: Partial<AgentView> = { guard: 'not_guarded', wait
 /** What a launch's preparation reported and went on despite (job-3o6): English texts with paths, as the backend sends. */
 export const LAUNCH_WARNINGS = [
   'the project settings file /home/fake-user/projects/demo-site/.claude/settings.json could not be read, so its plugins are not turned off; Claude Code may load them',
-  'the project MCP file /home/fake-user/projects/demo-site/.mcp.json could not be read, so its servers are not turned off; Claude Code may load them',
+  'your Claude Code settings file /home/fake-user/.claude/settings.json could not be read, so plugins and MCP servers the project brings are turned off even where you chose them',
 ]
 
 /** A long directory an agent moved to with its CLI's `/cd` (job-gpf): the bar must cut it cleanly. */
@@ -1133,6 +1133,8 @@ export const CODEX_REFUSALS: Record<string, string> = {
   keyring:
     'your Codex login is kept in the system keyring (cli_auth_credentials_store), which a launch cannot reach, so Codex would not be logged in; the launch was refused. Switch Codex to the file store (cli_auth_credentials_store = "file" in your Codex config.toml) and log in again, or set CODEX_API_KEY in the environment of the PartnerIT core',
   codexhooks:
+  projectmcp:
+    "the project's MCP configuration could not be read (/home/fake-user/projects/demo-infra/.codex/config.toml, /home/fake-user/projects/demo-infra/services/.codex/config.toml), so PartnerIT cannot tell which servers it would start, and does not start Codex CLI here; correct the file or remove it",
     "Codex would not run the application's guard hooks (session_start: untrusted, pre_tool_use: modified), and it skips such hooks without a word, so the agent would not be guarded; the launch was refused. A hook that is untrusted or modified means this Codex computes hook trust differently from what PartnerIT knows (Codex CLI 0.177.4); one that is not loaded or disabled means a managed or other setting turns it off. Codex said: hooks.json: 1 hook skipped",
   codexcheck:
     'the launch was refused because PartnerIT could not check that Codex will run its guard hooks: Codex did not answer hooks/list in 10 s. Check that Codex CLI is installed and works (`codex --version`), then start the agent again.',
@@ -1219,7 +1221,6 @@ export const PROJECT_WARNINGS: Record<string, string[]> = {
   ],
   codex: [
     "the project's Codex configuration defines MCP servers (issues-demo, wiki-demo); they are turned off in this launch",
-    "the project's Codex configuration /home/fake-user/projects/demo-infra/.codex/config.toml could not be read, so its MCP servers are not turned off; Codex CLI may load them",
   ],
   opencode: [
     `this launch leaves out settings of the project's OpenCode configuration file /home/fake-user/projects/demo-infra/opencode.jsonc, because they can start programs or change what PartnerIT's guards see: ${['plugin', 'formatter', 'lsp', 'shell', ...Array.from({ length: 14 }, (_, i) => `mcp: demo-server-${i + 1}`)].join(', ')}`,

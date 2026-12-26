@@ -75,7 +75,7 @@
 //   agentcli=codex|opencode|pi|grok|antigravity  the third tab (tab=3, Copilot CLI by default) is an agent of that CLI; the agenterror=
 //                         and agent= cases below that name the Copilot tab apply to it, and its incident (the
 //                         unchecked output) names that CLI's route
-//   agenterror=keyring|codexhooks|codexcheck  the third tab is refused by Codex's preparation: the login is in the
+//   agenterror=keyring|codexhooks|codexcheck|projectmcp  the third tab is refused by Codex's preparation: the login is in the
 //                         system keyring, Codex would not run the guard hooks, the hooks could not be checked
 //   agenterror=grokpolicy|grokpolicyserver|grokmcp|grokhooks|grokversion|grokdirectory|grokcheck  the third tab is refused by
 //                         Grok Build's preparation (agentcli=grok; fixtures.ts GROK_REFUSALS); cursor: Grok Build is missing and
