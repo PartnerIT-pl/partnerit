@@ -396,6 +396,13 @@ mod tests {
         assert_eq!(held(mgr.type_text(&who, third, None).await), id);
         panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
         mgr.type_text(&who, third, Some(&id)).await.unwrap_or_else(|f| panic!("{}", f.message));
+        // The display's server reads what was sent in its own time.
+        for _ in 0..100 {
+            if pointer.lock().unwrap().last() == Some(&(0, 21, 22)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         assert_eq!(pointer.lock().unwrap().last(), Some(&(0, 21, 22)));
 
         // An approval that was given before the person used the display is not extended: the repeated call is a new question.
