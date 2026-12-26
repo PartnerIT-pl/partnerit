@@ -1354,6 +1354,18 @@ mod tests {
         assert_eq!(read(",\"workspace\":\"w\""), Some(Some("w".into())));
     }
 
+    /// What the start dialog gets from a core on Windows: Antigravity CLI cannot start there, installed or not, and it is the only one.
+    #[test]
+    #[cfg(windows)]
+    fn a_windows_core_says_that_antigravity_cannot_start_there() {
+        let env = probe_env(|k| std::env::var(k).ok());
+        for c in CliKind::ALL {
+            let v = serde_json::to_value(AgentCli::of(&cli_state(c, &env))).unwrap();
+            println!("{}: installed={} unavailable={}", c.as_str(), v["installed"], v["unavailable"]);
+            assert_eq!(v["unavailable"].as_str().is_some_and(|t| t.contains("Windows")), c == CliKind::Antigravity, "{v}");
+        }
+    }
+
     /// job-213, on a Windows test account with every CLI installed and none of them logged in: the core finds each
     /// (npm's `.cmd` launchers included), reads its state with the environment the launch's status commands get, and
     /// refuses or launches as on Linux: OpenCode is launched (free models), the others are refused with the login
