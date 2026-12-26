@@ -8,6 +8,7 @@
 //! - Image: [`Session::frame`] (the whole desktop), [`Session::damage`] (damaged regions, bounded memory),
 //!   [`Session::resize`] (Display Control), [`Session::pointer`] (shape and position).
 //! - Input: mouse, wheel, keys by scan code, Unicode text, [`Combo`] key combinations, [`Session::release_all`].
+//! - The Run box: [`type_into_run_box`] starts a line through Win+R, typing only what the picture proves to arrive there.
 //! - Clipboard: text both ways, held by the library, with a size limit.
 //! - Drive: a directory as a drive in the session ([`DriveOptions`]), confined to that directory, optionally read-only.
 //! - The link channel: the dynamic virtual channel [`LINK_CHANNEL`] that carries a window's link to a core in the
@@ -63,6 +64,7 @@ mod input;
 mod limits;
 mod link;
 mod manager;
+mod run_box;
 mod session;
 mod target;
 mod tls;
@@ -77,6 +79,7 @@ pub use input::{us_scancode, Combo, InputEvent, Key, Modifier, MouseButton, Scan
 pub use link::{LINK_CHANNEL, LINK_MESSAGE_MAX};
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
 pub use partnerit_credentials::Secret;
+pub use run_box::{type_into_run_box, RunBoxError};
 pub use session::{
     live_session_tasks, DamageStream, Frame, FrameUpdate, Hand, Liveness, PointerShape, PointerState, Readiness, Region, Session, TYPE_DELAY,
 };

@@ -97,7 +97,8 @@ pub struct ConnectOptions {
     /// Ask the server for no graphics updates from the start (Suppress Output without a rectangle), and send that
     /// again after every reactivation instead of asking for a redraw: a link connection shows no picture. Windows
     /// honours it only while the desktop does not change (spike 9.0f, "Logon without the picture"); with
-    /// [`ConnectOptions::graphics_pipeline`] what it still sends is small.
+    /// [`ConnectOptions::graphics_pipeline`] what it still sends is small. Input can be lost while it is on: see
+    /// [`Session::suppress`].
     pub suppress_graphics: bool,
 }
 

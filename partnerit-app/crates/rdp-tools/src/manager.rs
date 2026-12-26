@@ -291,6 +291,9 @@ fn now_text() -> String {
     time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
 }
 
+/// How long the shell of a session may take to answer and to show its Run box, before the worker counts as not started.
+const RUN_BOX_WAIT: Duration = Duration::from_secs(30);
+
 /// A lease held for one operation (see `partnerit-ssh`'s `LeaseTicket`; `partnerit_desktop_tools::lease::Ticket`).
 pub(crate) type LeaseTicket<'a> = Ticket<'a>;
 
@@ -736,12 +739,16 @@ impl RdpManager {
             // The worker right after login (the desktop needs a moment before Win+R works).
             tokio::time::sleep(self.settings.worker_settle).await;
             let mut st = self.start_worker(&s, who, self.settings.worker_wait).await;
-            if !st.running() && !s.ended() {
+            // Not when the line was not entered: that already tried for as long as it is worth.
+            if !st.running() && !s.ended() && !matches!(st, WorkerState::NotEntered(_)) {
                 tokio::time::sleep(self.settings.worker_settle).await;
                 st = self.start_worker(&s, who, self.settings.worker_wait).await;
             }
             if !st.running() {
-                notes.push("The PowerShell worker did not start. When the desktop is ready: tmux_rdp_worker with action start (take a screenshot first).".into());
+                notes.push(match &st {
+                    WorkerState::NotEntered(why) => format!("The PowerShell worker did not start: {why}. Take a screenshot; when the desktop is ready: tmux_rdp_worker with action start."),
+                    _ => "The PowerShell worker did not start. When the desktop is ready: tmux_rdp_worker with action start (take a screenshot first).".into(),
+                });
             }
             st
         } else {
@@ -1043,6 +1050,14 @@ impl RdpManager {
                     Err(_) => Ok(()),
                 },
                 StartStep::Text(t) => hand.type_text(&t, TextMode::Unicode).await,
+                StartStep::RunBox(line) => match partnerit_rdp::type_into_run_box(&hand, &line, RUN_BOX_WAIT).await {
+                    Ok(()) => Ok(()),
+                    Err(partnerit_rdp::RunBoxError::Session(e)) => Err(e),
+                    Err(e) => {
+                        self.record_worker(s, person, json!({"what": "not entered", "generation": starting.gen, "reason": e.message()}));
+                        return Err(WorkerState::NotEntered(e.message()));
+                    }
+                },
                 StartStep::Click(x, y) => hand.click(MouseButton::Left, x, y).await,
                 StartStep::Wait(d) => {
                     tokio::time::sleep(d).await;
@@ -1097,11 +1112,11 @@ impl RdpManager {
                     }
                     Ok(v)
                 } else {
-                    Err(Fail::new(
-                        code::NOT_AVAILABLE,
-                        "worker_not_started",
-                        "The PowerShell worker did not report within 25 s. Take a screenshot: Win+R may not have opened (locked screen, sign-in window), or a policy blocks 'powershell -File' from \\\\tsclient.",
-                    )
+                    let text = match &st {
+                        WorkerState::NotEntered(why) => format!("The PowerShell worker was not started: {why}. Take a screenshot to see what the desktop shows."),
+                        _ => "The PowerShell worker did not report within 25 s, although its line was entered. Take a screenshot: a policy may block 'powershell -File' from \\\\tsclient.".to_string(),
+                    };
+                    Err(Fail::new(code::NOT_AVAILABLE, "worker_not_started", text)
                     .with("worker", json!(st.describe())))
                 }
             }

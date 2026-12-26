@@ -8,13 +8,15 @@
 //!   core's id: the page shows them as it shows a core's RDP questions. The password goes only from the page's answer
 //!   into the RDP client ([`RdpPrompts::answer`]); the window keeps no copy. An accepted certificate is kept in the
 //!   window's own known-certificates file. The connection shows no picture: it offers the graphics pipeline and sends
-//!   Suppress Output (`ConnectOptions::suppress_graphics`), and liveness is the link's own ping.
+//!   Suppress Output (`ConnectOptions::suppress_graphics`), and liveness is the link's own ping. Only while the worker is
+//!   started the picture is on, because the start reads it, and because Windows can drop input without it.
 //! - **The channel.** The connection registers the link channel `PartnerIT::Link`; the account's core opens its server
 //!   end in its own session (`partnerit-core/src/rdp.rs`), and the link runs over it with the transport stated by the
 //!   core (`rdp`).
 //! - **The worker.** When the core does not open the channel (it does not run), or does not accept this window's key
-//!   yet, the window starts the PowerShell worker exactly as the RDP tools start it (Win+R and the worker's line, on the
-//!   connection's redirected drive `\\tsclient\ai`, the window's private directory for this connection) and has it run
+//!   yet, the window starts the PowerShell worker as the RDP tools start it (Win+R and the worker's line, on the
+//!   connection's redirected drive `\\tsclient\ai`, the window's private directory for this connection; typed only into
+//!   a Run box the picture shows, `partnerit_rdp::type_into_run_box`) and has it run
 //!   `partnerit-core pair --for <window key>` (a first link: it starts the core when needed and gives the pairing code,
 //!   so the window pairs inside this RDP connection and the person types no code) or `partnerit-core start` (a link
 //!   after a break, which never pairs). The worker is told to stop after its job; the job's result, which can hold the
@@ -51,8 +53,8 @@ use crate::core_link::PageError;
 use partnerit_link::pairing::PAIRING_TIME_LIMIT;
 use partnerit_link::{HandshakeError, Options, PairingCode, Questions, Secret, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
 use partnerit_rdp::{
-    Combo, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions, DriveStatus, EndReason, FileTrust,
-    Key, KnownHostsFile, LogonNotice, Security, Session, SessionError, Target, TextMode, TrustAnswer, TrustQuestion,
+    ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions, DriveStatus, EndReason, FileTrust,
+    KnownHostsFile, LogonNotice, RunBoxError, Security, Session, SessionError, Target, TrustAnswer, TrustQuestion,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -72,12 +74,13 @@ const CHANNEL_WAIT: Duration = Duration::from_secs(5);
 const STARTED_CHANNEL_WAIT: Duration = Duration::from_secs(30);
 /// How long the window waits for the connection's drive (the session's logon announces it).
 const DRIVE_WAIT: Duration = Duration::from_secs(60);
-/// A new session ignores typing for several seconds after the logon (spike 0.5, pitfall 5); the RDP tools wait 6 s.
-const TYPING_SETTLE: Duration = Duration::from_secs(6);
-/// The worker's heartbeat after Win+R, per try (as the original: 20 s, then once more).
-const WORKER_WAIT: Duration = Duration::from_secs(20);
-/// The pause before the second start of the worker after a logon (job-a7bf).
-const WORKER_RETRY_PAUSE: Duration = Duration::from_secs(5);
+/// How long the Windows shell may take to answer and to show its Run box. A new session ignores typing for several
+/// seconds after the logon (spike 0.5, pitfall 5), the first one after the computer started for about 20 s; the start
+/// looks for the shell instead of waiting a fixed time as the original does.
+const RUN_BOX_WAIT: Duration = Duration::from_secs(45);
+/// The worker's heartbeat after its line was entered in the Run box. The original waits 20 s and types once more; here
+/// the line is known to have arrived, so typing it again changes nothing.
+const WORKER_WAIT: Duration = Duration::from_secs(25);
 /// The worker's job: the core's start and the pairing code.
 const JOB_WAIT: Duration = Duration::from_secs(60);
 /// The first id of the window's own RDP questions: far above the ids of a core's question queue. A core's question
@@ -180,6 +183,19 @@ fn logon_held(n: LogonNotice) -> HandshakeError {
 
 fn session_error(e: SessionError) -> HandshakeError {
     refused("rdp_failed", e.message())
+}
+
+/// The error of a worker start that stopped before Enter: what the session's picture did not show.
+fn run_box_error(e: RunBoxError) -> HandshakeError {
+    let code = match &e {
+        RunBoxError::NoPicture(_) => "rdp_no_picture",
+        RunBoxError::ShellNotAnswering => "rdp_shell_not_answering",
+        RunBoxError::RunBoxMissing => "rdp_run_box_missing",
+        RunBoxError::TextNotSeen => "rdp_input_not_seen",
+        RunBoxError::Session(SessionError::Ended(end)) => return ended_during_logon(end),
+        RunBoxError::Session(_) => "rdp_failed",
+    };
+    refused(code, e.message())
 }
 
 // ---- the questions
@@ -637,50 +653,107 @@ fn job_outcome(job: Job, rc: i32, output: &Secret) -> Outcome {
 
 // ---- one connection
 
-/// A private directory of this process for one connection's drive, removed with the connection.
-fn private_dir() -> std::io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let dir = std::env::temp_dir().join(format!("pit-rdp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    // Only Unix sets a mode, so the builder is changed only there (job-rg92).
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
+/// A private directory of this process for one connection's drive. It goes when this value is dropped, so also when the
+/// person cancels the logon or the worker's start, which drops the future that owns it.
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    fn new() -> std::io::Result<PrivateDir> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!("pit-rdp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        // Only Unix sets a mode, so the builder is changed only there (job-rg92).
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut b = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
+        }
+        b.create(&dir)?;
+        Ok(PrivateDir(dir))
     }
-    b.create(&dir)?;
-    Ok(dir)
+}
+
+impl std::ops::Deref for PrivateDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for PrivateDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+            return;
+        }
+        // A session dropped without a disconnect ends a moment later (`Session`'s drop, at most `DISCONNECT_WAIT`), and the worker in
+        // it may still write its heartbeat, or a file may still be open (Windows).
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let dir = std::mem::take(&mut self.0);
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                let _ = std::fs::remove_dir_all(dir);
+            });
+        }
+    }
+}
+
+/// How far a link may go to reach the core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkAs {
+    /// The first link: the worker starts the core when needed and gets a pairing code.
+    First,
+    /// A link after a break: the worker starts the core when needed; it never pairs.
+    Again,
+    /// Only to a core that already opens the link channel in the session: no input, no worker, no start of the core.
+    /// For a link nobody works over (the removal of a core, which only revokes the window's key).
+    AttachOnly,
+}
+
+impl LinkAs {
+    /// The worker's job when no core answers in the session; `None`: the link ends there.
+    fn job(self) -> Option<Job> {
+        match self {
+            LinkAs::First => Some(Job::PairFor),
+            LinkAs::Again => Some(Job::Start),
+            LinkAs::AttachOnly => None,
+        }
+    }
+}
+
+/// [`LinkAs::AttachOnly`] found no core.
+fn core_not_running() -> HandshakeError {
+    refused("core_not_running", "the core does not run in this account's Windows session; it was not started")
 }
 
 struct Connection {
+    // Dropped in this order: the session disconnects, then its directory goes.
     session: Arc<Session>,
-    dir: PathBuf,
     share: share::Share,
-    connected: Instant,
+    dir: PrivateDir,
 }
 
 impl Connection {
     async fn open(links: &RdpLinks, core: &str, target: &RdpTarget) -> Result<Connection, HandshakeError> {
         target.target()?;
-        let dir = private_dir().map_err(|e| refused("rdp_failed", format!("the connection's directory could not be made: {e}")))?;
-        let options = ConnectOptions { drive: Some(DriveOptions::new(&dir)), link_channel: true, ..logon_options() };
-        match links.logon(core, target, &options, target.purpose()).await {
-            Ok(session) => Ok(Connection { session: Arc::new(session), share: share::Share::new(&dir), dir, connected: Instant::now() }),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                Err(connect_error(&e))
-            }
-        }
+        let dir = PrivateDir::new().map_err(|e| refused("rdp_failed", format!("the connection's directory could not be made: {e}")))?;
+        let options = ConnectOptions { drive: Some(DriveOptions::new(&*dir)), link_channel: true, ..logon_options() };
+        let session = links.logon(core, target, &options, target.purpose()).await.map_err(|e| connect_error(&e))?;
+        Ok(Connection { session: Arc::new(session), share: share::Share::new(&dir), dir })
     }
 
     /// Disconnects (the Windows session stays) and removes the drive's directory.
     async fn close(self) {
         self.session.disconnect().await;
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 
-    async fn link(&self, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    async fn link(&self, hello: &WindowHello<'_>, opts: Options, how: LinkAs) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
         // A core that runs in the session opens the channel within moments of the logon.
         match self.session.link_stream(CHANNEL_WAIT).await {
             Ok(stream) => {
@@ -688,14 +761,14 @@ impl Connection {
                 match partnerit_link::connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts.clone()).await {
                     Ok(linked) => return Ok(linked),
                     // A first link of a window the core does not know yet: the worker gets the code.
-                    Err(e) if !again && e.code() == "window_key_not_accepted" => {}
+                    Err(e) if how == LinkAs::First && e.code() == "window_key_not_accepted" => {}
                     Err(e) => return Err(e),
                 }
             }
             Err(SessionError::NotAvailable(_)) => {}
             Err(e) => return Err(session_error(e)),
         }
-        let job = if again { Job::Start } else { Job::PairFor };
+        let job = how.job().ok_or_else(core_not_running)?;
         let outcome = self.run_job(job, &hello.key.public().to_text()).await?;
         let stream = match self.session.link_stream(STARTED_CHANNEL_WAIT).await {
             Ok(s) => s,
@@ -738,8 +811,7 @@ impl Connection {
         }
     }
 
-    /// Starts the worker (Win+R and its line, typed blind: the connection shows no picture) and runs one job; the
-    /// worker is told to stop after it.
+    /// Starts the worker and runs one job; the worker is told to stop after it.
     async fn run_job(&self, job: Job, key: &str) -> Result<Outcome, HandshakeError> {
         let command = job_command(job, key).ok_or_else(|| refused("rdp_failed", "the window key cannot be passed to the worker"))?;
         self.start_worker().await?;
@@ -751,48 +823,29 @@ impl Connection {
 
     /// Starts the worker in the session, unless the worker of a kept connection ([`RdpLinks::keep`]) still runs there.
     ///
-    /// A start that fails with `rdp_worker_unavailable` while the session is still up is tried once more in the same
-    /// connection (job-a7bf): on the win11 VM the first logon after another account's session ended often lost the
-    /// typed Win+R line while Windows was still preparing the desktop, and a later try worked. Trying again in the
-    /// connection costs only time; a new logon would ask the person for the password again.
+    /// Deliberate difference from the original, which types blind: the line goes only into a Run box the session's
+    /// picture shows, and Enter follows only when the text stands in it (`partnerit_rdp::type_into_run_box`, job-28ir).
+    /// Until v0.3.0 this connection typed without a picture, and Windows dropped the keys in some reconnected sessions,
+    /// or another program got them. The whole start is bounded: the drive ([`DRIVE_WAIT`], usually within a second or
+    /// two), the shell ([`RUN_BOX_WAIT`]) and the heartbeat ([`WORKER_WAIT`]).
     async fn start_worker(&self) -> Result<(), HandshakeError> {
         if self.share.alive() {
             return Ok(());
         }
-        match self.start_worker_once().await {
-            Err(e) if e.code() == "rdp_worker_unavailable" && self.session.end_reason().is_none() && !matches!(self.session.drive_status(), DriveStatus::Refused(_)) => {
-                eprintln!("[PartnerIT] rdp: the worker did not start after the logon ({e}); trying once more in the same connection");
-                tokio::time::sleep(WORKER_RETRY_PAUSE).await;
-                self.start_worker_once().await
-            }
-            r => r,
-        }
-    }
-
-    /// Waits for the drive and starts the worker in the session: Win+R and its line, twice at most.
-    async fn start_worker_once(&self) -> Result<(), HandshakeError> {
         self.wait_drive().await?;
-        let settle = TYPING_SETTLE.saturating_sub(self.connected.elapsed());
-        tokio::time::sleep(settle).await;
         let io = |e: std::io::Error| refused("rdp_worker_unavailable", format!("the worker's files could not be written: {e}"));
         self.share.prepare_start().map_err(io)?;
-        let mut started = false;
-        for _ in 0..2 {
-            let t = Instant::now();
-            self.session.key_combo(&Combo::win_r()).await.map_err(session_error)?;
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            self.session.type_text(share::WINDOWS_RUN_LINE, TextMode::Unicode).await.map_err(session_error)?;
-            self.session.key_press(Key::Enter).await.map_err(session_error)?;
-            while t.elapsed() < WORKER_WAIT && !self.share.alive() {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+        let hand = self.session.hand(self.session.turn());
+        partnerit_rdp::type_into_run_box(&hand, share::WINDOWS_RUN_LINE, RUN_BOX_WAIT).await.map_err(run_box_error)?;
+        let t = Instant::now();
+        while !self.share.alive() {
+            if let Some(e) = self.session.end_reason() {
+                return Err(ended_during_logon(&e));
             }
-            if self.share.alive() {
-                started = true;
-                break;
+            if t.elapsed() >= WORKER_WAIT {
+                return Err(refused("rdp_worker_unavailable", "the PowerShell worker did not start in the session, although its line was entered in the Run box"));
             }
-        }
-        if !started {
-            return Err(refused("rdp_worker_unavailable", "the PowerShell worker did not start in the session"));
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         Ok(())
     }
@@ -1034,14 +1087,14 @@ impl RdpLinks {
     }
 
     /// The link to the core `core` (its id on the list of cores) in the Windows session of `target`: one RDP connection
-    /// for the life of the link, disconnected when the link ends. `again`: a link after a break, which never pairs.
+    /// for the life of the link, disconnected when the link ends. `how`: how far it may go to reach the core.
     ///
     /// A connection kept for `target` ([`RdpLinks::keep`]: the core wizard's, which installed the core in this session
     /// moments ago) serves the link instead of a new logon, so the person is not asked for the password again. Its
     /// security is the link's own: the same account on the same host and port, logged on with NLA by the person's
     /// password, the server's certificate checked against the same known-certificates file, and the same options (the
     /// window's private drive, the link channel). Its worker, still running, does the link's job.
-    pub async fn link(&self, core: &str, target: &RdpTarget, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    pub async fn link(&self, core: &str, target: &RdpTarget, hello: &WindowHello<'_>, opts: Options, how: LinkAs) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
         let connection = match self.take_kept(target) {
             Some(ws) => ws.connection,
             None => Connection::open(self, core, target).await?,
@@ -1050,7 +1103,7 @@ impl RdpLinks {
         {
             *lock(&self.last_session) = Some(Arc::downgrade(&connection.session));
         }
-        match connection.link(hello, opts, again).await {
+        match connection.link(hello, opts, how).await {
             Ok((welcomed, end, questions)) => {
                 let watched = end.clone();
                 tokio::spawn(async move {
@@ -1302,7 +1355,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_worker_files_are_written_read_once_and_removed() {
-        let dir = private_dir().unwrap();
+        let dir = PrivateDir::new().unwrap();
         let share = share::Share::new(&dir);
         share.prepare_start().unwrap();
         assert!(dir.join("agent.ps1").exists() && !share.alive());
@@ -1333,7 +1386,7 @@ pub(crate) mod tests {
     /// The session writes the worker's files: one that is larger than the worker's is refused, not read whole.
     #[test]
     fn a_worker_file_that_is_too_large_ends_the_job() {
-        let dir = private_dir().unwrap();
+        let dir = PrivateDir::new().unwrap();
         let share = share::Share::new(&dir);
         share.prepare_start().unwrap();
         let gen = std::fs::read_to_string(dir.join("agent.gen")).unwrap();
@@ -1390,7 +1443,179 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A cancelled check drops the future of its logon or of the worker's start.
+    #[tokio::test]
+    async fn the_drives_directory_goes_when_its_owner_is_dropped() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let logon = tokio::spawn(async move {
+            let dir = PrivateDir::new().unwrap();
+            std::fs::create_dir(dir.join("queue")).unwrap();
+            std::fs::write(dir.join("queue/job.ps1"), "a job").unwrap();
+            tx.send(dir.to_path_buf()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        let dir = rx.await.unwrap();
+        assert!(dir.join("queue/job.ps1").exists());
+        logon.abort();
+        assert!(logon.await.unwrap_err().is_cancelled());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_link_that_only_attaches_has_no_job_for_the_worker() {
+        assert_eq!((LinkAs::First.job(), LinkAs::Again.job(), LinkAs::AttachOnly.job()), (Some(Job::PairFor), Some(Job::Start), None));
+        assert_eq!(core_not_running().code(), "core_not_running");
+    }
+
+    #[test]
+    fn a_start_that_stopped_before_enter_says_what_was_missing() {
+        for (e, code) in [
+            (RunBoxError::NoPicture("x".into()), "rdp_no_picture"),
+            (RunBoxError::ShellNotAnswering, "rdp_shell_not_answering"),
+            (RunBoxError::RunBoxMissing, "rdp_run_box_missing"),
+            (RunBoxError::TextNotSeen, "rdp_input_not_seen"),
+            (RunBoxError::Session(SessionError::Ended(EndReason::UserLogoff)), "rdp_logon_ended"),
+            (RunBoxError::Session(SessionError::InputPaused), "rdp_failed"),
+        ] {
+            assert_eq!(run_box_error(e).code(), code);
+        }
+    }
+
     // ---- the check on the win11 VM
+
+    /// The win11 VM, job-28ir: sign-ins to the same account, each into the session the one before left disconnected.
+    /// Every one must start the worker. Before the fix one in about ten failed after 91 s.
+    /// `PIT_ROUNDS` (12), `PIT_PAUSE` seconds between them (3), `PIT_ACCOUNT` (`User`),
+    /// `PIT_COMMAND`: what the worker runs at each (`whoami`).
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app rdp_link::tests::win11_every -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the win11 VM"]
+    async fn win11_every_sign_in_to_the_same_account_starts_the_worker() {
+        let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
+        let target = RdpTarget { host: std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST"), port: 3389, account: var("PIT_ACCOUNT", "User") };
+        let (rounds, pause): (usize, u64) = (var("PIT_ROUNDS", "12").parse().unwrap(), var("PIT_PAUSE", "3").parse().unwrap());
+        let (links, dir) = win11_links();
+        let mut failed = Vec::new();
+        for n in 1..=rounds {
+            let t = Instant::now();
+            match links.worker_session("win11", &target).await {
+                Ok(ws) => {
+                    let took = t.elapsed().as_millis();
+                    let r = ws.run(&var("PIT_COMMAND", "whoami"), Duration::from_secs(60)).await;
+                    println!("PIT-28IR sign-in {n}: worker in {took} ms, {:?}", r.as_ref().map(|r| r.1.expose().trim().to_string()).map_err(|e| e.to_string()));
+                    assert!(r.is_ok());
+                    ws.close().await;
+                }
+                Err(e) => {
+                    println!("PIT-28IR sign-in {n} FAILED after {} ms: {} {e}", t.elapsed().as_millis(), e.code());
+                    failed.push((n, e.code().to_string()));
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(pause)).await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        println!("PIT-28IR {} of {rounds} sign-ins started the worker", rounds - failed.len());
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// A maximised text window for the win11 VM that keeps what it received in `%TEMP%\pit-window.txt`: `keys` with every
+    /// key, `<code>` for every character. Two minutes after explorer ended (ten minutes at most) it closes and starts explorer
+    /// again. Not on the drive: a program that uses `\\tsclient` across a reconnect hangs.
+    const WIN11_TEXT_WINDOW: &str = r#"Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object System.Windows.Forms.Form; $f.Text = 'PartnerIT text window'; $f.WindowState = 'Maximized'
+$b = New-Object System.Windows.Forms.TextBox; $b.Multiline = $true; $b.Dock = 'Fill'; $f.Controls.Add($b)
+$script:keys = ''; $script:n = 0; $script:gone = 0
+$b.Add_KeyDown({ $script:keys += "$($_.KeyCode) " }); $b.Add_KeyPress({ $script:keys += "<$([int]$_.KeyChar)> " })
+$t = New-Object System.Windows.Forms.Timer; $t.Interval = 500
+$t.Add_Tick({ $script:n++; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { $script:gone++ }
+  [IO.File]::WriteAllText("$env:TEMP\pit-window.txt", "text=[$($b.Text)] focused=$($b.Focused) without_explorer=$($script:gone -gt 0) keys=[$script:keys]")
+  if ($script:gone -gt 240 -or $script:n -gt 1200) { $f.Close() } })
+$t.Start(); $f.Add_Shown({ $f.Activate(); $b.Focus() }); [void]$f.ShowDialog()
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }"#;
+
+    /// The win11 VM, job-28ir: the owner's case. A program with a text field is in front and explorer does not run, so
+    /// Win+R opens nothing. The sign-in must end with its own code and the program must get not one character. A link
+    /// that only attaches (the removal of a core) prepares and sends nothing, with explorer and without.
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app rdp_link::tests::win11_without -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the win11 VM"]
+    async fn win11_without_a_shell_the_program_in_front_gets_no_character() {
+        let target = RdpTarget { host: std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST"), port: 3389, account: "User".into() };
+        let (links, dir) = win11_links();
+        const READ: &str = "[IO.File]::ReadAllText(\"$env:TEMP\\pit-window.txt\")";
+
+        async fn attach_only(links: &Arc<RdpLinks>, target: &RdpTarget) -> Connection {
+            let key = partnerit_link::WindowKeyPair::generate().unwrap();
+            let hello = WindowHello { id: "w-win11-attach", key: &key, resume: None, desktop: None };
+            let c = Connection::open(links, "win11", target).await.unwrap_or_else(|e| panic!("{} {e}", e.code()));
+            let t = Instant::now();
+            let r = c.link(&hello, Options::default(), LinkAs::AttachOnly).await.map(drop);
+            println!("PIT-28IR attach only: {:?} after {} ms", r.as_ref().map_err(|e| e.code().to_string()), t.elapsed().as_millis());
+            assert_eq!(r.unwrap_err().code(), "core_not_running");
+            assert!(t.elapsed() < Duration::from_secs(10));
+            // `agent.alive` can be there: the worker of the sign-in before still runs in the Windows session and writes to
+            // the drive of whoever is connected.
+            for name in ["agent.ps1", "agent.gen", "queue"] {
+                assert!(!c.dir.join(name).exists(), "no worker and no job was prepared: {name}");
+            }
+            c
+        }
+        let read = |out: &Secret| out.expose().trim().replace(['\r', '\n'], " ");
+
+        let first = links.worker_session("win11", &target).await.unwrap_or_else(|e| panic!("{} {e}", e.code()));
+        // The script travels as an encoded command, so nothing of it stays on C:.
+        let encoded: Vec<u8> = WIN11_TEXT_WINDOW.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let window = format!(
+            "$i = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', '-NoProfile -EncodedCommand {}'; $i.UseShellExecute = $false; $i.CreateNoWindow = $true; [void][Diagnostics.Process]::Start($i); Start-Sleep 6; {READ}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, encoded)
+        );
+        let (_, out) = first.run(&window, Duration::from_secs(60)).await.unwrap();
+        println!("PIT-28IR the window opened: {}", read(&out));
+        first.close().await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+
+        // With explorer the worker starts although the window is in front, and the window gets no character.
+        let c = attach_only(&links, &target).await;
+        c.start_worker().await.unwrap_or_else(|e| panic!("{} {e}", e.code()));
+        let (_, out) = c.job(&format!("Start-Sleep 1; {READ}"), Duration::from_secs(30)).await.unwrap();
+        println!("PIT-28IR after a good start: {}", read(&out));
+        assert!(read(&out).starts_with("text=[]") && !read(&out).contains('<'));
+        let (_, out) = c.job("taskkill /f /im explorer.exe; Start-Sleep 3; 'explorer runs: ' + [bool](Get-Process explorer -ErrorAction SilentlyContinue)", Duration::from_secs(30)).await.unwrap();
+        println!("PIT-28IR {}", read(&out));
+        assert!(out.expose().contains("explorer runs: False"));
+        let _ = c.share.stop();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        c.close().await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+
+        let c = attach_only(&links, &target).await;
+        let t = Instant::now();
+        let r = c.start_worker().await;
+        let took = t.elapsed();
+        println!("PIT-28IR without explorer: {:?} after {} ms", r.as_ref().map_err(|e| (e.code().to_string(), e.to_string())), took.as_millis());
+        // The window closes, explorer runs again, and the same connection starts the worker.
+        let mut again = Err(refused("rdp_failed", "not tried"));
+        for _ in 0..4 {
+            again = c.start_worker().await;
+            println!("PIT-28IR again: {:?}", again.as_ref().map_err(|e| e.code().to_string()));
+            if again.is_ok() {
+                break;
+            }
+        }
+        again.unwrap();
+        let (_, out) = c.job(&format!("{READ}; Remove-Item \"$env:TEMP\\pit-window.txt\""), Duration::from_secs(30)).await.unwrap();
+        let got = read(&out);
+        println!("PIT-28IR what the window received in all: {got}");
+        let _ = c.share.stop();
+        c.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(r.unwrap_err().code(), "rdp_shell_not_answering");
+        assert!(took < Duration::from_secs(90));
+        assert!(got.starts_with("text=[] focused=True without_explorer=True"), "{got}");
+        assert!(!got.contains('<'), "no character, not even the r of Win+R: {got}");
+    }
 
     pub(crate) fn win11_raw(v: &Value) -> Box<serde_json::value::RawValue> {
         serde_json::value::to_raw_value(v).unwrap()
@@ -1421,7 +1646,8 @@ pub(crate) mod tests {
         let asked = Arc::new(AtomicU64::new(0));
         let counted = asked.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
-        let dir = private_dir().unwrap();
+        // The test that asked for the links removes it.
+        let dir = std::mem::take(&mut PrivateDir::new().unwrap().0);
         let links = RdpLinks::new(Arc::new(move |e, p| drop(tx.send((e.to_string(), p)))), dir.join(KNOWN_CERTIFICATES));
         let prompts = links.prompts().clone();
         tokio::spawn(async move {
@@ -1487,7 +1713,7 @@ pub(crate) mod tests {
         let hello = WindowHello { id: "w-win11-check", key: &key, resume: None, desktop: None };
 
         let t = Instant::now();
-        let (welcomed, end, questions) = links.link(&core, &target, &hello, Options::default(), false).await.unwrap_or_else(|e| panic!("first link: {} {e}", e.code()));
+        let (welcomed, end, questions) = links.link(&core, &target, &hello, Options::default(), LinkAs::First).await.unwrap_or_else(|e| panic!("first link: {} {e}", e.code()));
         println!(
             "[win11] first link after {} ms: transport={} paired={} instance={} host={} account={} session={} generation={}",
             t.elapsed().as_millis(),
@@ -1522,7 +1748,7 @@ pub(crate) mod tests {
         let resume = partnerit_link::Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token };
         let hello = WindowHello { id: "w-win11-check", key: &key, resume: Some(&resume), desktop: None };
         let t = Instant::now();
-        let (again, end, questions) = links.link(&core, &target, &hello, Options::default(), true).await.unwrap_or_else(|e| panic!("second link: {} {e}", e.code()));
+        let (again, end, questions) = links.link(&core, &target, &hello, Options::default(), LinkAs::Again).await.unwrap_or_else(|e| panic!("second link: {} {e}", e.code()));
         println!(
             "[win11] second link after {} ms: transport={} paired={} instance={} session={} generation={}",
             t.elapsed().as_millis(),
@@ -1613,7 +1839,7 @@ pub(crate) mod tests {
         let core = format!("rdp:User@{host}:3389");
         let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
         let hello = WindowHello { id: "w-win11-display", key: &key, resume: None, desktop: None };
-        let (welcomed, end, _questions) = links.link(&core, &target, &hello, Options::default(), false).await.unwrap_or_else(|e| panic!("first link: {} {e}", e.code()));
+        let (welcomed, end, _questions) = links.link(&core, &target, &hello, Options::default(), LinkAs::First).await.unwrap_or_else(|e| panic!("first link: {} {e}", e.code()));
         println!("[win11] linked: transport={} paired={} instance={}", welcomed.transport, welcomed.paired, welcomed.core.instance);
 
         // The display session and the program.
@@ -1659,7 +1885,7 @@ pub(crate) mod tests {
 
         let resume = partnerit_link::Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token };
         let hello = WindowHello { id: "w-win11-display", key: &key, resume: Some(&resume), desktop: None };
-        let (again, end, _questions) = links.link(&core, &target, &hello, Options::default(), true).await.unwrap_or_else(|e| panic!("second link: {} {e}", e.code()));
+        let (again, end, _questions) = links.link(&core, &target, &hello, Options::default(), LinkAs::Again).await.unwrap_or_else(|e| panic!("second link: {} {e}", e.code()));
         assert_eq!(again.core.instance, welcomed.core.instance, "the same core");
         for (label, tool, _, _) in &deferred {
             let r = win11_call(&end, "test_tool_call", json!({ "collect": label })).await.expect("collect");

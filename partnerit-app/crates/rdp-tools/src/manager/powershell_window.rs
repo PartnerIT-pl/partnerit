@@ -101,7 +101,7 @@ impl RdpManager {
                 Ok(starting) => self.wait_started(s, None, starting, self.settings.worker_wait).await,
                 Err(st) => st,
             };
-            if st.running() {
+            if st.running() || matches!(st, WorkerState::NotEntered(_)) {
                 break;
             }
         }
@@ -151,11 +151,11 @@ impl RdpManager {
         };
         self.connected(&s)?;
         if !st.running() {
-            return Err(Fail::new(
-                code::NOT_AVAILABLE,
-                "worker_not_started",
-                "PowerShell did not report. Look at the desktop: it may be locked or show a sign-in window, or a policy may block scripts from \\\\tsclient.",
-            )
+            let text = match &st {
+                WorkerState::NotEntered(why) => format!("PowerShell was not started: {why}. Look at the desktop."),
+                _ => "PowerShell did not report. Look at the desktop: it may be locked or show a sign-in window, or a policy may block scripts from \\\\tsclient.".to_string(),
+            };
+            return Err(Fail::new(code::NOT_AVAILABLE, "worker_not_started", text)
             .with("session", json!(s.name())));
         }
         Ok(())

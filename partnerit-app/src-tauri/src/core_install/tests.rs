@@ -934,6 +934,8 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         let answer_again = async {
             let events: Vec<view::UserInput> = serde_json::from_value(again).unwrap();
             let (input, _) = view::to_events(&events, s.size()).unwrap();
+            // No page shows this session, and Windows can drop input while no picture is asked for (job-28ir).
+            s.suppress(false).await.unwrap();
             tokio::time::sleep(Duration::from_secs(6)).await;
             s.input_from_user(&input).await.unwrap();
             std::future::pending::<()>().await
@@ -941,8 +943,7 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         tokio::select! {
             r = ws.run(remove, Duration::from_secs(120)) => match r {
                 Ok((_, out)) => println!("PIT-UAC cleanup: {}", out.expose().trim()),
-                // The installation above is what this test is about. On the VM the job was seen waiting for its
-                // elevated part although the answer was sent (2026-12-25): the core stays for the person who runs the test to remove.
+                // The installation above is what this test is about.
                 Err(e) => println!("PIT-UAC cleanup: NOT removed, remove C:\\Program Files\\PartnerIT yourself: {} {e}", e.code()),
             },
             _ = answer_again => {}
@@ -1000,7 +1001,7 @@ async fn win11_one_sign_in_for_the_probe_the_run_and_the_first_link() {
     let key = partnerit_link::WindowKeyPair::generate().unwrap();
     let hello = partnerit_link::WindowHello { id: "w-win11-once", key: &key, resume: None, desktop: None };
     let listed = RdpTarget { host: host.to_ascii_lowercase(), ..rdp.clone() };
-    let linked = links.link(&format!("rdp:User@{host}:3389"), &listed, &hello, partnerit_link::Options::default(), false).await;
+    let linked = links.link(&format!("rdp:User@{host}:3389"), &listed, &hello, partnerit_link::Options::default(), crate::rdp_link::LinkAs::First).await;
     let paired = match &linked {
         Ok((welcomed, _, _)) => {
             println!("PIT-ONCE first link: transport {:?} paired {} core {} {}", welcomed.transport, welcomed.paired, welcomed.core.host, welcomed.core.account);
@@ -1032,9 +1033,7 @@ async fn win11_one_sign_in_for_the_probe_the_run_and_the_first_link() {
 }
 
 /// The win11 VM, job-a7bf: logons that alternate between `pitstd` and `User`, each right after the other account's
-/// session was disconnected. A worker start that needed the second try in the same connection says so on standard
-/// error ("trying once more in the same connection"); `rdp_worker_unavailable` must not end a logon any more. A
-/// logon the server itself ends (seen: "the user logged off") cannot be tried again in its connection: the check
+/// session was disconnected. No start of the worker may fail (job-28ir). A logon the server itself ends (seen: "the user logged off") cannot be tried again in its connection: the check
 /// records it and logs on again, as the person would with "Try again".
 ///
 /// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_worker_after -- --ignored --nocapture
@@ -1069,7 +1068,7 @@ async fn win11_worker_after_another_account_s_session_starts_in_one_logon() {
     }
     println!("PIT-A7BF failed logons: {failed:?}");
     let _ = std::fs::remove_dir_all(dir);
-    assert!(failed.iter().all(|f| f.2 != "rdp_worker_unavailable"), "the worker start is tried again in the connection: {failed:?}");
+    assert!(failed.iter().all(|f| f.2 == "rdp_logon_ended"), "the worker starts in every session that stays: {failed:?}");
     // A logon Windows ends right after the sign-in is `rdp_logon_ended` with its advice, no longer `rdp_failed` with
     // "the user logged off".
     assert!(failed.iter().all(|f| !f.3.contains("logged off")), "the logoff during the logon is said as rdp_logon_ended: {failed:?}");

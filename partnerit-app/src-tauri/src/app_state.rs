@@ -879,8 +879,8 @@ impl Controller {
 
     /// Revokes the window's key on a registered core (`core_window_unpair`) over the window's link to it, or over a
     /// link made for this when the window holds none; then ends the link and removes the core from the list with the
-    /// window's copy of its refresh token. A core that cannot be reached is removed only with `force`; its key then
-    /// stays accepted there. The local core is found at every start and is not removed.
+    /// window's copy of its refresh token. A core that cannot be reached is removed only with `force`, which makes no
+    /// link for the revocation; its key then stays accepted there. The local core is found at every start and is not removed.
     pub(crate) async fn unregister_core(self: &Arc<Self>, id: &str, force: bool) -> Result<Value, ApiErrorOut> {
         if id == cores::LOCAL {
             return Err(api(PageError::new("core_local_not_removable")));
@@ -889,6 +889,8 @@ impl Controller {
         let shared = self.links.shared().clone();
         let revoked = match (self.links.get(id).filter(|l| l.is_linked()), entry.endpoint()) {
             (Some(link), _) => link.call_json(cores::UNPAIR, Value::Null).await.map(|v| v["revoked"].as_bool().unwrap_or(false)),
+            // "Remove anyway" follows an attempt that has just failed: another one would only sign in and wait again.
+            (None, Some(_)) if force => Err(PageError::new("core_not_linked")),
             // Not linked now: a link for the revocation alone (no window of this one is attached there to take over).
             (None, Some(Endpoint::Wss { target, authority })) => match cores::link_wss(shared.dialer(), &target, &authority, &shared.remote_hello()).await {
                 Ok((_, end, _questions)) => cores::unpair(&end).await,
@@ -898,7 +900,8 @@ impl Controller {
                 Ok((_, end, _questions)) => cores::unpair(&end).await,
                 Err(e) => Err(cores::handshake_error(&e)),
             },
-            (None, Some(Endpoint::Rdp { target })) => match shared.link_rdp(id, &target, None, true).await {
+            // A removal starts neither the PowerShell worker nor the core: a core that does not run is `core_not_running`.
+            (None, Some(Endpoint::Rdp { target })) => match shared.link_rdp(id, &target, None, crate::rdp_link::LinkAs::AttachOnly).await {
                 Ok((_, end, _questions)) => cores::unpair(&end).await,
                 Err(e) => Err(cores::handshake_error(&e)),
             },

@@ -239,6 +239,8 @@ pub enum WorkerState {
     NotStarted,
     /// Started, but no fresh heartbeat of the current generation.
     NotRunning,
+    /// The start stopped before Enter: the session's picture did not show what it needs. The reason, for the caller.
+    NotEntered(String),
     Running(Heartbeat),
 }
 
@@ -250,6 +252,7 @@ impl WorkerState {
                 format!("running(generation={},pid={}{})", h.generation, h.pid, h.busy_with().map(|j| format!(",busy:{j}")).unwrap_or_default())
             }
             WorkerState::NotRunning => "NOT RUNNING(start it: tmux_rdp_worker action start)".into(),
+            WorkerState::NotEntered(why) => format!("NOT RUNNING({why})"),
             WorkerState::NotStarted => "not started".into(),
         }
     }
@@ -543,6 +546,9 @@ pub enum StartStep {
     Keys(String),
     /// Text typed as Unicode key events.
     Text(String),
+    /// This line entered in the Run box, once the session's picture shows that the box is there
+    /// (`partnerit_rdp::type_into_run_box`).
+    RunBox(String),
     /// A left click at desktop coordinates (to focus a window).
     Click(u16, u16),
     Wait(Duration),
@@ -552,7 +558,11 @@ pub enum StartStep {
 /// the script is on the share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerStart {
-    /// The original: Win+R, one second, the PowerShell line, Enter; the script is [`AGENT_PS1`].
+    /// The PowerShell line in the Run box (Win+R); the script is [`AGENT_PS1`].
+    ///
+    /// Deliberate difference: the original presses Win+R, waits a second and types blind. In a session whose shell does
+    /// not answer, the line and Enter went into the program in front (job-28ir), so nothing is typed before the box is
+    /// seen.
     WindowsRun,
     /// A test's own worker (the xrdp container's stand-in): its script file on the share and the steps that start it.
     Custom { script_name: String, script: Vec<u8>, steps: Vec<StartStep> },
@@ -571,12 +581,7 @@ impl WorkerStart {
 
     pub fn steps(&self) -> Vec<StartStep> {
         match self {
-            WorkerStart::WindowsRun => vec![
-                StartStep::Keys("super+r".into()),
-                StartStep::Wait(Duration::from_secs(1)),
-                StartStep::Text(WINDOWS_RUN_LINE.into()),
-                StartStep::Keys("Return".into()),
-            ],
+            WorkerStart::WindowsRun => vec![StartStep::RunBox(WINDOWS_RUN_LINE.into())],
             WorkerStart::Custom { steps, .. } => steps.clone(),
             WorkerStart::Disabled => Vec::new(),
         }
@@ -703,24 +708,14 @@ mod tests {
         assert_eq!(ps_log_name(created), "2026-12-08_10-05-09.log");
     }
 
+    /// No key and no text of its own: everything goes through the checked Run box.
     #[test]
-    fn windows_start_is_win_r_the_line_and_enter() {
+    fn windows_start_is_the_line_in_the_run_box() {
         assert_eq!(
             WorkerStart::WindowsRun.steps(),
-            vec![
-                StartStep::Keys("super+r".into()),
-                StartStep::Wait(Duration::from_secs(1)),
-                StartStep::Text(r"powershell -ExecutionPolicy Bypass -WindowStyle Minimized -File \\tsclient\ai\agent.ps1".into()),
-                StartStep::Keys("Return".into()),
-            ]
+            vec![StartStep::RunBox(r"powershell -ExecutionPolicy Bypass -WindowStyle Minimized -File \\tsclient\ai\agent.ps1".into())]
         );
         assert_eq!(WorkerStart::WindowsRun.script().unwrap().0, "agent.ps1");
-        // Every key step of the strategy is a valid key name.
-        for s in WorkerStart::WindowsRun.steps() {
-            if let StartStep::Keys(k) = s {
-                crate::keys::parse(&k).unwrap();
-            }
-        }
     }
 
     /// A file of `size` bytes that takes no space on the disk (a hole after `start`), as the session can make one.

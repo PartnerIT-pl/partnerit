@@ -1,0 +1,395 @@
+//! The start against a drawn desktop: every character is counted where it lands, in the program in front, in Start's
+//! search or in the Run box. The drawn Run box has the measures of the real one (win11, 100 %).
+
+use std::sync::Mutex;
+
+use super::*;
+
+/// What Windows does with the keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shell {
+    Works,
+    /// Explorer ended: no Start, and Win+R reaches the program as `r` (seen on the win11 VM).
+    Ended,
+    /// The Windows key combinations are off by policy: Start opens, Win+R types `r` where the focus is.
+    CombosOff,
+    /// Every key is dropped (a session without a foreground window).
+    Deaf,
+    /// Win+R opens a message ("This operation has been cancelled due to restrictions..."), not the Run box.
+    RunForbidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Program,
+    Start,
+    Run,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Theme {
+    page: [u8; 3],
+    back: [u8; 3],
+    panel: [u8; 3],
+    button: [u8; 3],
+    line: [u8; 3],
+    text: [u8; 3],
+    select: [u8; 3],
+}
+
+const LIGHT: Theme = Theme { page: [255; 3], back: [255; 3], panel: [240; 3], button: [253; 3], line: [122; 3], text: [0; 3], select: [0, 120, 215] };
+const DARK: Theme = Theme { page: [30; 3], back: [43; 3], panel: [32; 3], button: [55; 3], line: [154; 3], text: [255; 3], select: [0, 120, 215] };
+const CONTRAST: Theme = Theme { page: [0; 3], back: [0; 3], panel: [0; 3], button: [0; 3], line: [255; 3], text: [255; 3], select: [26, 235, 255] };
+
+struct State {
+    shell: Shell,
+    focus: Focus,
+    start: bool,
+    message: bool,
+    /// The Run box's text and whether it is selected.
+    run: Option<(String, bool)>,
+    program: String,
+    search: String,
+    launched: Vec<String>,
+    sent: Vec<Stroke>,
+    looks: u32,
+    /// The program takes the focus back this many characters after the box opened.
+    steal_after: Option<usize>,
+    pointer: (u16, u16),
+}
+
+struct Drawn {
+    size: (u16, u16),
+    scale: f64,
+    theme: Theme,
+    mirrored: bool,
+    /// The program shows a video over most of its window.
+    video: bool,
+    /// The program's page shows a picture of a Run box.
+    pictured: bool,
+    state: Mutex<State>,
+}
+
+impl Drawn {
+    fn new(shell: Shell) -> Drawn {
+        Drawn {
+            // Small: the pictures are drawn and searched without optimisation.
+            size: (800, 600),
+            scale: 1.0,
+            theme: LIGHT,
+            mirrored: false,
+            video: false,
+            pictured: false,
+            state: Mutex::new(State {
+                shell,
+                focus: Focus::Program,
+                start: false,
+                message: false,
+                run: None,
+                program: String::new(),
+                search: String::new(),
+                launched: Vec::new(),
+                sent: Vec::new(),
+                looks: 0,
+                steal_after: None,
+                pointer: (0, 0),
+            }),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    async fn start(&self, seconds: u64) -> Result<(), RunBoxError> {
+        super::start(self, LINE, Duration::from_secs(seconds)).await
+    }
+}
+
+const LINE: &str = r"powershell -File \\tsclient\ai\agent.ps1";
+
+struct Canvas(Frame);
+
+impl Canvas {
+    fn fill(&mut self, x: f64, y: f64, w: f64, h: f64, c: [u8; 3]) {
+        let (fw, fh) = (usize::from(self.0.width), usize::from(self.0.height));
+        let clip = |v: f64, max: usize| (v.round().max(0.0) as usize).min(max);
+        for py in clip(y, fh)..clip(y + h, fh) {
+            for px in clip(x, fw)..clip(x + w, fw) {
+                self.0.rgba[(py * fw + px) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+
+    /// Characters as marks of different heights, `s` the scale; the last ones that fit.
+    fn text(&mut self, x: f64, y: f64, room: f64, s: f64, text: &str, c: [u8; 3]) {
+        let fits = (room / (6.0 * s)) as usize;
+        let skip = text.chars().count().saturating_sub(fits);
+        for (i, ch) in text.chars().skip(skip).enumerate() {
+            let h = 4.0 + f64::from(ch as u32 % 7);
+            self.fill(x + i as f64 * 6.0 * s, y + (11.0 - h) * s, 5.0 * s, h * s, c);
+        }
+    }
+
+    fn run_box(&mut self, x: f64, y: f64, s: f64, t: &Theme, text: &str, selected: bool) {
+        self.fill(x, y, 398.0 * s, 204.0 * s, t.line);
+        self.fill(x + s, y + s, 396.0 * s, 142.0 * s, t.back);
+        self.fill(x + s, y + 143.0 * s, 396.0 * s, 60.0 * s, t.panel);
+        self.text(x + 75.0 * s, y + 50.0 * s, 300.0 * s, s, "Type the name of a program, folder", t.text);
+        self.text(x + 12.0 * s, y + 104.0 * s, 40.0 * s, s, "Open:", t.text);
+        self.fill(x + 63.0 * s, y + 99.0 * s, 321.0 * s, 23.0 * s, t.line);
+        let thick = s.floor().max(1.0);
+        self.fill(x + 63.0 * s + thick, y + 99.0 * s + thick, 321.0 * s - 2.0 * thick, 23.0 * s - 2.0 * thick, t.back);
+        let length = (text.chars().count() as f64 * 6.0 * s).min(290.0 * s);
+        if selected {
+            self.fill(x + 69.0 * s, y + 102.0 * s, length, 15.0 * s, t.select);
+        }
+        self.text(x + 69.0 * s, y + 104.0 * s, 290.0 * s, s, text, t.text);
+        for (i, left) in [110.0, 204.0, 299.0].into_iter().enumerate() {
+            self.fill(x + left * s, y + 162.0 * s, 86.0 * s, 24.0 * s, if i == 0 { t.select } else { t.line });
+            self.fill(x + left * s + thick, y + 162.0 * s + thick, 86.0 * s - 2.0 * thick, 24.0 * s - 2.0 * thick, t.button);
+            self.text(x + (left + 25.0) * s, y + 168.0 * s, 40.0 * s, s, ["OK", "Cancel", "Browse"][i], t.text);
+        }
+    }
+}
+
+impl Desktop for Drawn {
+    fn frame(&self) -> Frame {
+        let mut st = self.state();
+        st.looks += 1;
+        let ((w, h), s, t) = (self.size, self.scale, &self.theme);
+        let (fw, fh) = (f64::from(w), f64::from(h));
+        let mut c = Canvas(Frame { width: w, height: h, rgba: vec![255; usize::from(w) * usize::from(h) * 4] });
+        c.fill(0.0, 0.0, fw, fh, t.page);
+        for i in 0..12 {
+            c.text(40.0, 60.0 + f64::from(i) * 40.0 * s, fw - 80.0, s, "a page the person was reading, line by line", t.text);
+        }
+        c.text(40.0, 20.0, fw - 80.0, s, &st.program, t.text);
+        if self.video {
+            c.fill(100.0, 80.0, fw - 200.0, fh - 200.0, [(st.looks * 37 % 256) as u8, (st.looks * 91 % 256) as u8, 60]);
+        }
+        if self.pictured {
+            c.run_box(fw - 450.0 * s, 40.0, s, t, "cmd", false);
+        }
+        // The taskbar, with a clock.
+        c.fill(0.0, fh - 48.0 * s, fw, 48.0 * s, t.panel);
+        c.text(fw - 70.0 * s, fh - 40.0 * s, 60.0 * s, s, &format!("{}", st.looks / 10), t.text);
+        if st.start {
+            c.fill(fw / 2.0 - 320.0 * s, fh - 48.0 * s - 460.0 * s, 640.0 * s, 460.0 * s, [90, 110, 160]);
+            c.text(fw / 2.0 - 300.0 * s, fh - 48.0 * s - 440.0 * s, 600.0 * s, s, &st.search, t.text);
+        }
+        if st.message {
+            c.fill(fw / 2.0 - 200.0, fh / 2.0 - 60.0, 400.0, 120.0, t.panel);
+            c.fill(fw / 2.0 + 100.0, fh / 2.0 + 25.0, 80.0, 24.0, t.line);
+        }
+        if let Some((text, selected)) = &st.run {
+            let y = fh - (48.0 + 12.0 + 204.0) * s;
+            c.run_box(16.0 * s, y, s, t, text, *selected);
+            // The list of earlier lines, over the field's upper edge (win11).
+            if !text.is_empty() && !selected {
+                c.fill(79.0 * s, y + 20.0 * s, 321.0 * s, 82.0 * s, t.line);
+                c.fill(80.0 * s, y + 21.0 * s, 319.0 * s, 80.0 * s, t.back);
+                c.text(85.0 * s, y + 30.0 * s, 280.0 * s, s, "powershell an earlier line", t.text);
+            }
+        }
+        if self.mirrored {
+            let row = usize::from(w) * 4;
+            for line in c.0.rgba.chunks_mut(row) {
+                let flipped: Vec<u8> = line.chunks(4).rev().flatten().copied().collect();
+                line.copy_from_slice(&flipped);
+            }
+        }
+        c.0
+    }
+
+    /// A text pointer over the field of a real box, an arrow elsewhere.
+    fn pointer(&self) -> Option<PointerShape> {
+        let st = self.state();
+        let (x, y) = (f64::from(st.pointer.0) / self.scale - 16.0, (f64::from(st.pointer.1) - f64::from(self.size.1)) / self.scale + 264.0);
+        let text = st.run.is_some() && (63.0..384.0).contains(&x) && (99.0..122.0).contains(&y);
+        Some(PointerShape { width: if text { 3 } else { 12 }, height: 19, hotspot_x: 0, hotspot_y: 0, rgba: Vec::new() })
+    }
+
+    async fn send(&self, s: Stroke) -> Result<(), SessionError> {
+        let mut st = self.state();
+        st.sent.push(s);
+        if let Stroke::Point(x, y) = s {
+            st.pointer = (x, y);
+        }
+        if st.shell == Shell::Deaf {
+            return Ok(());
+        }
+        let typed = match (s, st.shell) {
+            (Stroke::Point(..), _) => None,
+            (Stroke::Win, Shell::Ended) => None,
+            (Stroke::Win, _) => {
+                st.start = !st.start;
+                st.focus = if st.start { Focus::Start } else { Focus::Program };
+                st.search.clear();
+                None
+            }
+            (Stroke::WinR, Shell::Works) => {
+                st.start = false;
+                st.focus = Focus::Run;
+                let last = st.run.take().map_or("cmd /c an earlier line that is long enough to be cut in the field of the box".into(), |r| r.0);
+                st.run = Some((last, true));
+                None
+            }
+            (Stroke::WinR, Shell::RunForbidden) => {
+                (st.start, st.message) = (false, true);
+                None
+            }
+            (Stroke::WinR, _) => Some('r'),
+            (Stroke::Char(c), _) => {
+                if st.steal_after == Some(st.sent.iter().filter(|s| matches!(s, Stroke::Char(_))).count() - 1) {
+                    st.focus = Focus::Program;
+                }
+                Some(c)
+            }
+            (Stroke::Enter, _) => Some('\n'),
+        };
+        match (typed, st.focus) {
+            (None, _) => {}
+            (Some('\n'), Focus::Run) => {
+                let (text, _) = st.run.take().unwrap();
+                st.launched.push(text);
+                st.focus = Focus::Program;
+            }
+            (Some(c), Focus::Run) => {
+                let (text, selected) = st.run.as_mut().unwrap();
+                if std::mem::take(selected) {
+                    text.clear();
+                }
+                text.push(c);
+            }
+            (Some(c), Focus::Start) => st.search.push(c),
+            (Some(c), Focus::Program) => st.program.push(c),
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_line_runs_from_the_run_box_and_no_program_gets_a_character() {
+    let d = Drawn::new(Shell::Works);
+    assert_eq!(d.start(10).await, Ok(()));
+    let st = d.state();
+    assert_eq!((st.launched.as_slice(), st.program.as_str(), st.search.as_str()), ([LINE.to_string()].as_slice(), "", ""));
+}
+
+/// The owner's case: another program in front and no Run box.
+#[tokio::test(start_paused = true)]
+async fn without_a_run_box_not_one_character_reaches_the_program_in_front() {
+    for (shell, video, pictured) in [
+        (Shell::Ended, false, false),
+        (Shell::Ended, true, false),
+        (Shell::Ended, false, true),
+        (Shell::Ended, true, true),
+        (Shell::CombosOff, false, false),
+        (Shell::CombosOff, false, true),
+        (Shell::RunForbidden, false, false),
+        (Shell::RunForbidden, false, true),
+        (Shell::Deaf, false, false),
+        (Shell::Deaf, true, true),
+    ] {
+        let d = Drawn { video, pictured, ..Drawn::new(shell) };
+        let r = d.start(8).await;
+        let st = d.state();
+        let case = format!("{shell:?} video {video} pictured {pictured}: {:?}", st.sent);
+        assert_eq!(st.program, "", "{case}");
+        assert!(!st.sent.iter().any(|s| matches!(s, Stroke::Char(_) | Stroke::Enter)), "{case}");
+        assert!(st.launched.is_empty(), "{case}");
+        let answers = matches!(shell, Shell::CombosOff | Shell::RunForbidden);
+        assert_eq!(r, Err(if answers { RunBoxError::RunBoxMissing } else { RunBoxError::ShellNotAnswering }), "{case}");
+        assert!(!answers || !st.start, "Start is closed again: {case}");
+        if !answers {
+            assert!(!st.sent.contains(&Stroke::WinR), "Win+R itself is a character without a shell: {case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_the_shell_is_bounded_and_a_late_shell_is_used() {
+    let d = Drawn::new(Shell::Ended);
+    let t = Instant::now();
+    assert!(d.start(15).await.is_err());
+    assert!((15..=25).contains(&t.elapsed().as_secs()), "{:?}", t.elapsed());
+
+    let d = std::sync::Arc::new(Drawn::new(Shell::Deaf));
+    let run = tokio::spawn({
+        let d = d.clone();
+        async move { d.start(30).await }
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    d.state().shell = Shell::Works;
+    assert_eq!(run.await.unwrap(), Ok(()));
+    assert_eq!(d.state().launched, [LINE]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_box_left_open_and_a_page_with_a_video_or_a_picture_of_the_box_do_not_stop_the_start() {
+    let left = Drawn::new(Shell::Works);
+    left.state().run = Some(("half a line".into(), false));
+    for d in [left, Drawn { video: true, ..Drawn::new(Shell::Works) }] {
+        assert_eq!(d.start(10).await, Ok(()));
+        let st = d.state();
+        assert_eq!((st.launched.as_slice(), st.program.as_str()), ([LINE.to_string()].as_slice(), ""));
+    }
+}
+
+/// A sign-in that was cancelled in the middle leaves Start open.
+#[tokio::test(start_paused = true)]
+async fn start_left_open_is_closed_first() {
+    for (shell, theme) in [(Shell::Works, LIGHT), (Shell::Works, DARK), (Shell::CombosOff, LIGHT), (Shell::CombosOff, CONTRAST)] {
+        let d = Drawn { theme, ..Drawn::new(shell) };
+        {
+            let mut st = d.state();
+            (st.start, st.focus) = (true, Focus::Start);
+        }
+        let r = d.start(8).await;
+        let st = d.state();
+        assert_eq!(st.program, "", "{shell:?} {:?}", st.sent);
+        assert_eq!(r.is_ok(), shell == Shell::Works, "{shell:?} {r:?} {:?}", st.sent);
+    }
+}
+
+/// A program that takes the focus while the line is typed: Enter is not pressed there.
+#[tokio::test(start_paused = true)]
+async fn enter_stays_out_when_the_text_does_not_show_in_the_box() {
+    let d = Drawn::new(Shell::Works);
+    d.state().steal_after = Some(0);
+    assert_eq!(d.start(10).await, Err(RunBoxError::TextNotSeen));
+    let st = d.state();
+    assert_eq!(st.program, "p", "the one character sent before the check");
+    assert!(!st.sent.contains(&Stroke::Enter));
+}
+
+#[test]
+fn the_box_is_found_at_every_scaling_and_in_every_theme() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+        for theme in [LIGHT, DARK, CONTRAST] {
+            for mirrored in [false, true] {
+                for (text, selected) in [("", false), ("a much longer line than the field of the box can show at once, cut", true)] {
+                    let size = ((440.0 * scale) as u16 + 60, (290.0 * scale) as u16 + 30);
+                    let d = Drawn { scale, theme, mirrored, size, ..Drawn::new(Shell::Works) };
+                    let case = format!("{scale} {theme:?} mirrored {mirrored} text {text:?}");
+                    assert_eq!(find_run_box(&d.frame()), None, "no box: {case}");
+                    d.state().start = true;
+                    assert_eq!(find_run_box(&d.frame()), None, "Start: {case}");
+                    d.state().start = false;
+                    d.state().run = Some((text.into(), selected));
+                    let f = d.frame();
+                    let b = find_run_box(&f).unwrap_or_else(|| panic!("not found: {case}"));
+                    let height = f64::from(size.1);
+                    let (top, bottom) = (height - 264.0 * scale + 99.0 * scale, height - 264.0 * scale + 121.0 * scale);
+                    assert!((b.field.top as f64 - top).abs() <= 2.0 * scale && (b.field.bottom as f64 - bottom).abs() <= 2.0 * scale, "{b:?}: {case}");
+                    assert!(b.field_there(&f), "{case}");
+                    // Another text shows as a change, the same text does not.
+                    assert!(!text_changed(&d.frame(), &f, b.field, 4), "{case}");
+                    d.state().run = Some(("x".into(), false));
+                    assert!(text_changed(&d.frame(), &f, b.field, 4), "{case}");
+                }
+            }
+        }
+    }
+}

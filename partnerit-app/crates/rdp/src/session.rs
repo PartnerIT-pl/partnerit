@@ -335,6 +335,8 @@ pub(crate) struct Shared {
     pub logon_notice: Mutex<Option<LogonNotice>>,
     painted: AtomicUsize,
     display_control: AtomicBool,
+    /// The server is asked for no picture now ([`Session::suppress`]).
+    suppressed: AtomicBool,
     input_paused: AtomicBool,
     /// Counts who has the desktop: see [`Session::turn`].
     turn: AtomicU64,
@@ -371,6 +373,7 @@ impl Shared {
             logon_notice: Mutex::new(None),
             painted: AtomicUsize::new(0),
             display_control: AtomicBool::new(false),
+            suppressed: AtomicBool::new(false),
             input_paused: AtomicBool::new(false),
             turn: AtomicU64::new(0),
             reported: AtomicBool::new(false),
@@ -449,7 +452,11 @@ pub struct Hand<'a> {
     turn: Option<u64>,
 }
 
-impl Hand<'_> {
+impl<'a> Hand<'a> {
+    pub(crate) fn session(&self) -> &'a Session {
+        self.session
+    }
+
     /// Sends input events in order, unless the turn is over.
     pub async fn input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
         self.send_ops(events.iter().map(|e| e.operation()).collect()).await
@@ -620,9 +627,17 @@ impl Session {
         self.call(|tx| Command::LinkSend(data, tx)).await
     }
 
-    /// Suppress Output on (no graphics updates) or off (the whole desktop again).
+    /// Suppress Output on (no graphics updates) or off (the whole desktop again), also after a later reactivation.
+    ///
+    /// While it is on, Windows can drop all input: it treats the session as that of a minimised client and leaves it
+    /// without a foreground window (job-28ir, seen on Windows 11). Turn it off before sending keys or the mouse.
     pub async fn suppress(&self, on: bool) -> Result<(), SessionError> {
         self.call(|tx| Command::Suppress(on, tx)).await
+    }
+
+    /// Whether the server is asked for no picture now.
+    pub fn suppressed(&self) -> bool {
+        self.shared.suppressed.load(Ordering::SeqCst)
     }
 
     pub fn id(&self) -> u64 {
@@ -1031,7 +1046,7 @@ struct Runner {
     /// for it to be sent.
     pending_resize: Option<PendingResize>,
     /// [`crate::ConnectOptions::suppress_graphics`]: Suppress Output at the start and after every reactivation, in
-    /// place of a redraw.
+    /// place of a redraw. Follows [`Session::suppress`].
     suppress_graphics: bool,
 }
 
@@ -1303,6 +1318,7 @@ impl Runner {
     async fn send_suppress(&mut self, on: bool) -> Result<(), EndReason> {
         use ironrdp_pdu::rdp::suppress_output::SuppressOutputPdu;
         let desktop_rect = (!on).then(|| InclusiveRectangle { left: 0, top: 0, right: self.desktop.0.saturating_sub(1), bottom: self.desktop.1.saturating_sub(1) });
+        self.shared.suppressed.store(on, Ordering::SeqCst);
         let mut buf = WriteBuf::new();
         self.stage
             .encode_static(&mut buf, ShareDataPdu::SuppressOutput(SuppressOutputPdu { desktop_rect }))
@@ -1403,6 +1419,8 @@ impl Runner {
                 ended.map_or(Ok(()), Err)
             }
             Command::Suppress(on, reply) => {
+                // Also what the next reactivation sends: until job-28ir it suppressed a picture that had been turned on.
+                self.suppress_graphics = on;
                 let r = self.send_suppress(on).await;
                 let _ = reply.send(r.as_ref().map(|_| ()).map_err(|e| SessionError::Ended(e.clone())));
                 r

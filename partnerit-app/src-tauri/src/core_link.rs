@@ -725,9 +725,9 @@ impl Shared {
         &self.rdp
     }
 
-    /// One link to the core `core` over RDP, as the window makes it: `again` after a break (it never pairs).
-    pub async fn link_rdp(&self, core: &str, target: &crate::rdp_link::RdpTarget, resume: Option<&Resume>, again: bool) -> Result<(partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions), partnerit_link::HandshakeError> {
-        self.rdp.link(core, target, &self.remote_hello_resuming(resume), Options::default(), again).await
+    /// One link to the core `core` over RDP; `how` says whether it may start the core and pair.
+    pub async fn link_rdp(&self, core: &str, target: &crate::rdp_link::RdpTarget, resume: Option<&Resume>, how: crate::rdp_link::LinkAs) -> Result<(partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions), partnerit_link::HandshakeError> {
+        self.rdp.link(core, target, &self.remote_hello_resuming(resume), Options::default(), how).await
     }
 
     /// The core of a development build or of the self-test, when this window has one.
@@ -1105,7 +1105,7 @@ impl CoreLink {
     /// when its work mode is the window's. `again`: the link after a break, which never pairs.
     async fn open_rdp(self: &Arc<Self>, wanted: &Wanted, target: &crate::rdp_link::RdpTarget, again: bool) -> Result<Opened, (String, String)> {
         let resume = lock(&self.inner).resume.clone();
-        let linked = self.shared.link_rdp(&self.core, target, resume.as_ref(), again).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
+        let linked = self.shared.link_rdp(&self.core, target, resume.as_ref(), if again { crate::rdp_link::LinkAs::Again } else { crate::rdp_link::LinkAs::First }).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
         self.remote_opened(wanted, linked).await
     }
 
