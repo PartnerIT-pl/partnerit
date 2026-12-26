@@ -52,7 +52,7 @@
 
 use crate::core_link::PageError;
 use partnerit_link::pairing::PAIRING_TIME_LIMIT;
-use partnerit_link::{HandshakeError, Options, PairingCode, Questions, Secret, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
+use partnerit_link::{HandshakeError, Meant, Options, PairingCode, Questions, Secret, Transport, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
 use partnerit_rdp::{
     ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions, DriveStatus, EndReason, FileTrust,
     KnownHostsFile, LogonNotice, RunBoxError, Security, Session, SessionError, Target, TrustAnswer, TrustQuestion,
@@ -735,6 +735,10 @@ fn core_not_running() -> HandshakeError {
     refused("core_not_running", "the core does not run in this account's Windows session; it was not started")
 }
 
+/// What the window signs for on this link: the channel of an RDP session, so that the signature opens no link of another kind.
+/// (Up to v0.3.1 the window left it unsaid. Every core with the statement accepts both; one before v0.3.0 is not told.)
+const MEANT: Meant<'static> = Meant::Over(Transport::Rdp);
+
 struct Connection {
     // Dropped in this order: the session disconnects, then its directory goes.
     session: Arc<Session>,
@@ -760,8 +764,7 @@ impl Connection {
         // A core that runs in the session opens the channel within moments of the logon.
         match self.session.link_stream(CHANNEL_WAIT).await {
             Ok(stream) => {
-                let (r, w) = tokio::io::split(stream);
-                match partnerit_link::connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts.clone()).await {
+                match partnerit_link::connect_stream(stream, hello, MEANT, &[], WINDOW_TIME_LIMIT, opts.clone()).await {
                     Ok(linked) => return Ok(linked),
                     // A first link of a window the core does not know yet: the worker gets the code.
                     Err(e) if how == LinkAs::First && e.code() == "window_key_not_accepted" => {}
@@ -778,10 +781,9 @@ impl Connection {
             Err(SessionError::NotAvailable(_)) => return Err(refused("core_not_started", "the core runs, but it did not open the RDP link channel in this session")),
             Err(e) => return Err(session_error(e)),
         };
-        let (r, w) = tokio::io::split(stream);
         match outcome {
-            Outcome::Code(code) => partnerit_link::pair(r, w, hello, &code, &[], PAIRING_TIME_LIMIT, opts).await,
-            Outcome::Ready => partnerit_link::connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts).await,
+            Outcome::Code(code) => partnerit_link::pair_stream(stream, hello, &code, MEANT, &[], PAIRING_TIME_LIMIT, opts).await,
+            Outcome::Ready => partnerit_link::connect_stream(stream, hello, MEANT, &[], WINDOW_TIME_LIMIT, opts).await,
             Outcome::Failed { code, detail } => Err(refused(code, detail)),
         }
     }
@@ -1552,6 +1554,40 @@ pub(crate) mod tests {
         assert!(links.take_kept(&target).is_none());
         assert_eq!(links.close_kept("p1").await, 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The core side of the channel (`partnerit-core/src/rdp.rs`) takes what the window signs for an RDP link,
+    /// and what a window up to v0.3.1 signed; a link of another kind does not take it. (An earlier core, which
+    /// asks for no statement: `partnerit-link`, `a_window_signs_the_earlier_message_for_an_earlier_core`.)
+    #[tokio::test]
+    async fn the_link_says_that_it_is_over_rdp() {
+        use partnerit_link::{Acceptor, Attempts, CoreConfig, Incoming, Stated};
+        let key = partnerit_link::WindowKeyPair::generate().unwrap();
+        let link = async |stated: Transport, meant: Meant<'static>| {
+            let accepted = key.public();
+            let acceptor = Acceptor::new(CoreConfig::new("core-test", "lab.test", "tester"), Arc::new(move |k: &partnerit_link::WindowKey| *k == accepted), Attempts::default());
+            let (core, window) = tokio::io::duplex(64 * 1024);
+            let incoming = Incoming { stated: Stated::ByCore(stated), binding: Vec::new(), source: "rdp".into(), authority: None };
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None };
+            let window = partnerit_link::connect_stream(window, &hello, meant, &[], Duration::from_secs(10), Options::default());
+            let core = async {
+                match acceptor.accept_stream(core, incoming).await {
+                    Ok(verified) => {
+                        let welcome = partnerit_link::Welcome { window_session: "ws-1".into(), resume_token: Secret::new("visibly-fake-token"), generation: 1, key_changes: Vec::new(), events: Default::default() };
+                        Some(verified.welcome(welcome, Options::default()).await.unwrap())
+                    }
+                    Err(_) => None,
+                }
+            };
+            let (window, _core) = tokio::join!(window, core);
+            window.map(|(w, ..)| w.transport).map_err(|e| e.code().to_string())
+        };
+        assert_eq!(MEANT, Meant::Over(Transport::Rdp));
+        assert_eq!(link(Transport::Rdp, MEANT).await, Ok(Transport::Rdp));
+        assert_eq!(link(Transport::Rdp, Meant::Unstated).await, Ok(Transport::Rdp), "a window up to v0.3.1");
+        for other in [Transport::Ssh, Transport::Local, Transport::Wss] {
+            assert_eq!(link(other, MEANT).await, Err("bad_signature".into()), "{other:?}");
+        }
     }
 
     /// A cancelled check drops the future of its logon or of the worker's start.

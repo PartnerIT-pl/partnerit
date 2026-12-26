@@ -160,7 +160,8 @@ half of its window key:
 
 The use is what the window itself knows it is linking, never what the other end says: `local`, `ssh`, `rdp`, `wss`
 (a connection with a binding value), `wss authority=<SHA-256 of the pinned authority's DER, base64url>` (behind a
-proxy), `wss pairing shown=<digest>` (behind a proxy, to pair; "Pairing" below), or empty when the window's code does not name the stream. The core
+proxy), `wss pairing shown=<digest>` (behind a proxy, to pair; "Pairing" below), or empty when the window's code does not name the stream (since v0.3.2 none of PartnerIT's own links; a window up to v0.3.1 leaves it
+empty over RDP). The core
 builds the same text from its own side: the transport it knows and the authority it gives a pairing window to pin. It
 accepts the empty use on `local`, `ssh` and `rdp`, never on `wss`; `wss pairing …` only from a hello that pairs, whose
 code it then checks even for a key it accepts.
