@@ -657,10 +657,18 @@ impl Session {
 
     /// A copy of the whole desktop (for a screenshot).
     pub fn frame(&self) -> Frame {
+        self.frame_within(usize::MAX).expect("no limit")
+    }
+
+    /// [`Session::frame`], or `None` when the desktop has more than `most` pixels; nothing is copied then.
+    pub(crate) fn frame_within(&self, most: usize) -> Option<Frame> {
         let img = self.shared.image.lock().unwrap_or_else(|p| p.into_inner());
+        if usize::from(img.width()) * usize::from(img.height()) > most {
+            return None;
+        }
         let mut rgba = img.data().to_vec();
         opaque(&mut rgba);
-        Frame { width: img.width(), height: img.height(), rgba }
+        Some(Frame { width: img.width(), height: img.height(), rgba })
     }
 
     /// Subscribes to damaged regions (for the live view). The first update covers the whole desktop.

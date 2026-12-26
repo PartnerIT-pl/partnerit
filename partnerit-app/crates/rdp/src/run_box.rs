@@ -21,12 +21,15 @@
 //!    Then the Run box must be in the picture and Start must be gone. The box is recognised by its layout
 //!    ([`find_run_box`]), which is the same in every language, theme and scaling: three equal buttons in a row under one
 //!    wide field. When the same box stood there before, the mouse pointer tells a window from a picture of one.
-//! 3. **The text arrives in it.** After the first character the field must change; after the last one it must have
-//!    changed again and still be there. Only then Enter is pressed.
+//! 3. **The text arrives in it.** The first character goes alone, the others in parts of at most [`PART`]. The last
+//!    character of each part must change the text in the field before anything else is sent, and Enter follows only the
+//!    last character of the line.
 //!
-//! What it does not promise: a program that takes the focus between two checks can get a character typed at that
-//! moment (Enter then stays out), and a full-screen Remote Desktop client inside the session shows the other computer's
-//! Start and Run box, which look the same.
+//! What it does not promise. Nothing here holds the focus. A program that takes it while the line is typed gets the rest
+//! of that part, at most [`PART`] characters; the part's last character then does not show in the field, and neither
+//! the rest of the line nor Enter is sent. A program that takes the focus in the moment between the last look at the
+//! picture and the next key gets that key, which can be Enter. And a full-screen Remote Desktop client inside the session
+//! shows the other computer's Start and Run box, which look the same.
 
 use std::fmt;
 use std::future::Future;
@@ -56,7 +59,7 @@ pub enum RunBoxError {
 impl RunBoxError {
     pub fn message(&self) -> String {
         match self {
-            RunBoxError::NoPicture(why) => format!("the session sent no picture, so nothing was typed into it ({why})"),
+            RunBoxError::NoPicture(why) => format!("the session's picture could not be read, so nothing was typed ({why})"),
             RunBoxError::ShellNotAnswering => {
                 "the Windows desktop does not answer: the Windows key does not open Start in this session, so nothing was typed. The Windows shell (explorer) is not running or hangs, or Windows shows its own page or prompt in front of the desktop".into()
             }
@@ -75,6 +78,11 @@ impl fmt::Display for RunBoxError {
 
 impl std::error::Error for RunBoxError {}
 
+/// The most characters typed between two looks at the field.
+const PART: usize = 30;
+/// The most pixels of a desktop this looks at (8K). The server chooses the size, and up to four pictures are held at a
+/// time, of 4 bytes a pixel.
+const MOST_PIXELS: usize = 7680 * 4320;
 /// How long the first whole picture may take.
 const PICTURE_WAIT: Duration = Duration::from_secs(15);
 /// The pause between two looks at the picture.
@@ -131,7 +139,8 @@ enum Stroke {
 
 /// A session as the start sees it; a test puts a drawn desktop in its place.
 trait Desktop {
-    fn frame(&self) -> Frame;
+    /// The desktop; `None` when it has more than [`MOST_PIXELS`].
+    fn frame(&self) -> Option<Frame>;
     /// The pointer's picture; `None` when it is hidden.
     fn pointer(&self) -> Option<PointerShape>;
     fn send(&self, s: Stroke) -> impl Future<Output = Result<(), SessionError>> + Send;
@@ -140,8 +149,8 @@ trait Desktop {
 struct Shown<'a>(&'a Hand<'a>);
 
 impl Desktop for Shown<'_> {
-    fn frame(&self) -> Frame {
-        self.0.session().frame()
+    fn frame(&self) -> Option<Frame> {
+        self.0.session().frame_within(MOST_PIXELS)
     }
 
     fn pointer(&self) -> Option<PointerShape> {
@@ -181,15 +190,19 @@ async fn start<D: Desktop>(d: &D, line: &str, limit: Duration) -> Result<(), Run
     }
 }
 
+fn picture<D: Desktop>(d: &D) -> Result<Frame, RunBoxError> {
+    d.frame().ok_or_else(|| RunBoxError::NoPicture(format!("the desktop has more than {MOST_PIXELS} pixels")))
+}
+
 /// Looks at the picture until `f` gives something, for at most `wait`.
-async fn look<D: Desktop, T>(d: &D, wait: Duration, mut f: impl FnMut(&Frame) -> Option<T>) -> Option<T> {
+async fn look<D: Desktop, T>(d: &D, wait: Duration, mut f: impl FnMut(Frame) -> Option<T>) -> Result<Option<T>, RunBoxError> {
     let deadline = Instant::now() + wait;
     loop {
-        if let Some(t) = f(&d.frame()) {
-            return Some(t);
+        if let Some(t) = f(picture(d)?) {
+            return Ok(Some(t));
         }
         if Instant::now() >= deadline {
-            return None;
+            return Ok(None);
         }
         tokio::time::sleep(LOOK).await;
     }
@@ -199,13 +212,13 @@ async fn look<D: Desktop, T>(d: &D, wait: Duration, mut f: impl FnMut(&Frame) ->
 /// as it should.
 async fn open_run_box<D: Desktop>(d: &D) -> Result<Option<RunBox>, RunBoxError> {
     let send = |s| async move { d.send(s).await.map_err(RunBoxError::Session) };
-    let base = d.frame();
+    let base = picture(d)?;
     // What moves by itself proves nothing.
     let mut quiet = vec![true; pixels(&base)];
     let until = Instant::now() + WATCH;
     while Instant::now() < until {
         tokio::time::sleep(LOOK).await;
-        let f = d.frame();
+        let f = picture(d)?;
         if !same_size(&f, &base) {
             return Err(RunBoxError::ShellNotAnswering);
         }
@@ -215,17 +228,27 @@ async fn open_run_box<D: Desktop>(d: &D) -> Result<Option<RunBox>, RunBoxError> 
     }
 
     send(Stroke::Win).await?;
-    // Start open: enough of the picture changed, and it stopped changing.
+    // Start open: enough of the picture changed, and it stopped changing. Another size of the desktop ends this try: the
+    // pictures and what was learned from them can be compared at one size only.
     let mut before: Option<Frame> = None;
     let open = look(d, START_WAIT, |f| {
-        let still = before.as_ref().is_some_and(|b| same_size(b, f) && (0..pixels(f)).filter(|&i| quiet[i] && !same(f, b, i)).count() < START_PIXELS / 20);
-        let changed = same_size(f, &base) && (0..pixels(f)).filter(|&i| quiet[i] && !same(f, &base, i)).count() >= START_PIXELS;
-        before = Some(f.clone());
-        (still && changed).then(|| f.clone())
+        if !same_size(&f, &base) {
+            before = None;
+            return None;
+        }
+        let differs = |than: &Frame| (0..pixels(&f)).filter(|&i| quiet[i] && !same(&f, than, i)).count();
+        if differs(&base) >= START_PIXELS && before.as_ref().is_some_and(|b| differs(b) < START_PIXELS / 20) {
+            return Some(f);
+        }
+        before = Some(f);
+        None
     })
-    .await
+    .await?
     .ok_or(RunBoxError::ShellNotAnswering)?;
-    let start: Vec<usize> = (0..pixels(&open)).filter(|&i| quiet[i] && !same(&open, &base, i)).collect();
+    drop(before);
+    // The pixels Start changed.
+    let start: Vec<bool> = (0..pixels(&open)).map(|i| quiet[i] && !same(&open, &base, i)).collect();
+    drop(quiet);
     // A start that was cut off (a cancelled sign-in) can leave Start open, and it is still open at the next sign-in (win11). Then this
     // Win key closed it, and Win+R would be pressed without Start in front of the programs.
     if outline(&base, &start) > outline(&open, &start) * 3 / 2 {
@@ -238,7 +261,7 @@ async fn open_run_box<D: Desktop>(d: &D) -> Result<Option<RunBox>, RunBoxError> 
         }
         let w = usize::from(f.width);
         let (mut all, mut alike) = (0usize, 0usize);
-        for &i in &start {
+        for i in (0..start.len()).filter(|&i| start[i]) {
             if except.is_none_or(|a| !a.contains(i % w, i / w)) {
                 all += 1;
                 alike += usize::from(same(f, than, i));
@@ -248,28 +271,28 @@ async fn open_run_box<D: Desktop>(d: &D) -> Result<Option<RunBox>, RunBoxError> 
     };
 
     send(Stroke::Win).await?;
-    look(d, START_WAIT, |f| (looks(f, &base, None) >= 0.9).then_some(())).await.ok_or(RunBoxError::ShellNotAnswering)?;
+    look(d, START_WAIT, |f| (looks(&f, &base, None) >= 0.9).then_some(())).await?.ok_or(RunBoxError::ShellNotAnswering)?;
     send(Stroke::Win).await?;
     // Start's content may differ a little the second time (a highlight, a tile that loaded).
-    look(d, START_WAIT, |f| (looks(f, &open, None) >= 0.7).then_some(())).await.ok_or(RunBoxError::ShellNotAnswering)?;
+    look(d, START_WAIT, |f| (looks(&f, &open, None) >= 0.7).then_some(())).await?.ok_or(RunBoxError::ShellNotAnswering)?;
 
     send(Stroke::WinR).await?;
     let mut last: Option<RunBox> = None;
     let found = look(d, BOX_WAIT, |f| {
         // Start gone: Windows took Win+R.
-        let b = find_run_box(f).filter(|b| looks(f, &base, Some(b.dialog)) >= 0.8);
+        let b = find_run_box(&f).filter(|b| looks(&f, &base, Some(b.dialog)) >= 0.8);
         let stays = b.is_some() && b == last;
         last = b;
         if stays { b } else { None }
     })
-    .await;
+    .await?;
     match found {
         // The same box as before the first key: one left open, which Win+R brings to the front, or a picture of a box in
         // a program (a manual on a web page).
         Some(b) if find_run_box(&base).is_some_and(|old| old.dialog == b.dialog) && !is_real(d, &b).await? => Err(RunBoxError::RunBoxMissing),
         Some(b) => Ok(Some(b)),
         None => {
-            if looks(&d.frame(), &open, None) >= 0.7 {
+            if looks(&picture(d)?, &open, None) >= 0.7 {
                 send(Stroke::Win).await?;
             }
             Err(RunBoxError::RunBoxMissing)
@@ -277,32 +300,35 @@ async fn open_run_box<D: Desktop>(d: &D) -> Result<Option<RunBox>, RunBoxError> 
     }
 }
 
-/// How strongly the area that Start takes stands out from what is beside it, along its left and right side: Start covers what
-/// was there, so with Start the colours break at its sides, and without it a window or the wallpaper goes on there.
-/// `changed`: the pixels Start changed.
-fn outline(f: &Frame, changed: &[usize]) -> usize {
+/// How strongly the area that Start takes stands out from what is around it, along its four sides: Start covers what was
+/// there, so with Start the colours break at its sides, and without it a window or the wallpaper goes on there. A side at
+/// the edge of the picture says nothing (Start as wide as a narrow desktop). `changed`: the pixels Start changed.
+fn outline(f: &Frame, changed: &[bool]) -> usize {
     let (w, h) = (usize::from(f.width), usize::from(f.height));
-    let mut columns = vec![0usize; w];
-    changed.iter().for_each(|i| columns[i % w] += 1);
-    // Columns with only a few changed pixels are a button on the taskbar or a shadow.
-    let most = columns.iter().max().copied().unwrap_or(0);
-    let inside = |x: &usize| columns[*x] * 2 >= most;
-    let (Some(left), Some(right)) = ((0..w).find(inside), (0..w).rev().find(inside)) else { return 0 };
-    let rows: Vec<usize> = {
-        let mut rows = vec![0usize; h];
-        changed.iter().for_each(|i| rows[i / w] += 1);
-        let most = rows.iter().max().copied().unwrap_or(0);
-        (0..h).filter(|&y| rows[y] * 2 >= most).collect()
-    };
-    let breaks = |outer: usize, inner: usize| {
-        rows.iter().filter(|&&y| !near(colour(f, y * w + outer), colour(f, y * w + inner), SAME)).count()
-    };
-    let mut sum = 0;
-    if left >= 6 && left + 6 < w {
-        sum += breaks(left - 6, left + 6);
+    let (mut columns, mut rows) = (vec![0usize; w], vec![0usize; h]);
+    for i in (0..changed.len()).filter(|&i| changed[i]) {
+        columns[i % w] += 1;
+        rows[i / w] += 1;
     }
-    if right >= 6 && right + 6 < w {
-        sum += breaks(right + 6, right - 6);
+    // Lines with only a few changed pixels are a button on the taskbar or a shadow.
+    let inside = |lines: Vec<usize>| -> Vec<usize> {
+        let most = lines.iter().max().copied().unwrap_or(0);
+        (0..lines.len()).filter(|&n| lines[n] * 2 >= most).collect()
+    };
+    let (columns, rows) = (inside(columns), inside(rows));
+    let (Some(&left), Some(&right), Some(&top), Some(&bottom)) = (columns.first(), columns.last(), rows.first(), rows.last()) else { return 0 };
+    const BESIDE: usize = 6;
+    let breaks = |a: (usize, usize), b: (usize, usize)| usize::from(!near(colour(f, a.1 * w + a.0), colour(f, b.1 * w + b.0), SAME));
+    let mut sum = 0;
+    for x in [left, right] {
+        if x >= BESIDE && x + BESIDE < w {
+            sum += rows.iter().map(|&y| breaks((x - BESIDE, y), (x + BESIDE, y))).sum::<usize>();
+        }
+    }
+    for y in [top, bottom] {
+        if y >= BESIDE && y + BESIDE < h {
+            sum += columns.iter().map(|&x| breaks((x, y - BESIDE), (x, y + BESIDE))).sum::<usize>();
+        }
     }
     sum
 }
@@ -322,38 +348,72 @@ async fn is_real<D: Desktop>(d: &D, b: &RunBox) -> Result<bool, RunBoxError> {
 /// Step 3. The box opens with its last line selected, so the first character replaces it.
 async fn type_line<D: Desktop>(d: &D, line: &str, b: &RunBox) -> Result<(), RunBoxError> {
     let send = |s| async move { d.send(s).await.map_err(RunBoxError::Session) };
-    let mut chars = line.chars();
-    let mut before = d.frame();
-    if let Some(c) = chars.next() {
-        send(Stroke::Char(c)).await?;
-        before = look(d, TEXT_WAIT, |f| (b.field_there(f) && text_changed(f, &before, b.field, 4)).then(|| f.clone())).await.ok_or(RunBoxError::TextNotSeen)?;
-    }
-    let more = chars.clone().next().is_some();
-    for c in chars {
-        tokio::time::sleep(TYPE_DELAY).await;
-        send(Stroke::Char(c)).await?;
-    }
-    if more {
-        look(d, TEXT_WAIT, |f| (b.field_there(f) && text_changed(f, &before, b.field, 8)).then_some(())).await.ok_or(RunBoxError::TextNotSeen)?;
-    }
-    // The last characters are drawn a moment after they are sent.
-    tokio::time::sleep(LOOK).await;
-    if !b.field_there(&d.frame()) {
-        return Err(RunBoxError::TextNotSeen);
+    let chars: Vec<char> = line.chars().collect();
+    let mut shown = settled(d, b, None).await?;
+    let mut from = 0;
+    while from < chars.len() {
+        let to = if from == 0 { 1 } else { (from + PART).min(chars.len()) };
+        let (last, others) = chars[from..to].split_last().expect("a part has a character");
+        for c in others {
+            send(Stroke::Char(*c)).await?;
+            tokio::time::sleep(TYPE_DELAY).await;
+        }
+        if !others.is_empty() {
+            // The characters are drawn a moment after they are sent. Those before the last one must be there, or they
+            // would pass for it.
+            shown = settled(d, b, Some(&shown)).await?;
+        }
+        send(Stroke::Char(*last)).await?;
+        shown = look(d, TEXT_WAIT, |f| b.text(&f).filter(|t| t.differs(&shown))).await.map_err(unread)?.ok_or(RunBoxError::TextNotSeen)?;
+        from = to;
     }
     send(Stroke::Enter).await
 }
 
-/// Whether the text in `a` changed: over at least `columns` pixel columns, so a blinking caret alone does not count.
-fn text_changed(f: &Frame, before: &Frame, a: Area, columns: usize) -> bool {
-    if !same_size(f, before) {
-        return false;
+/// The field's text once two looks in a row show the same, and another one than `than`.
+async fn settled<D: Desktop>(d: &D, b: &RunBox, than: Option<&Text>) -> Result<Text, RunBoxError> {
+    let mut last: Option<Text> = None;
+    look(d, TEXT_WAIT, |f| {
+        let t = b.text(&f);
+        if let (Some(t), Some(l)) = (&t, &last) {
+            if !t.differs(l) && than.is_none_or(|than| t.differs(than)) {
+                return last.take();
+            }
+        }
+        last = t;
+        None
+    })
+    .await
+    .map_err(unread)?
+    .ok_or(RunBoxError::TextNotSeen)
+}
+
+/// A picture that cannot be read any more once typing began: [`RunBoxError::NoPicture`] would say that nothing was typed.
+fn unread(e: RunBoxError) -> RunBoxError {
+    match e {
+        RunBoxError::NoPicture(_) => RunBoxError::TextNotSeen,
+        e => e,
     }
-    let w = usize::from(f.width);
-    let mut hit = (a.left..=a.right).filter(|&x| (a.top + 1..a.bottom).any(|y| !same(f, before, y * w + x)));
-    match (hit.next(), hit.last()) {
-        (Some(first), Some(last)) => last - first + 1 >= columns,
-        _ => false,
+}
+
+/// The pixels where the field shows its text ([`RunBox::text`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Text {
+    width: usize,
+    pixels: Vec<[u8; 3]>,
+}
+
+impl Text {
+    /// Whether another text stands there: over at least three pixel columns, so a blinking caret alone does not count.
+    fn differs(&self, than: &Text) -> bool {
+        if self.width != than.width || self.pixels.len() != than.pixels.len() {
+            return false;
+        }
+        let changed = |x: &usize| (*x..self.pixels.len()).step_by(self.width).any(|i| !near(self.pixels[i], than.pixels[i], SAME));
+        match ((0..self.width).find(changed), (0..self.width).rev().find(changed)) {
+            (Some(first), Some(last)) => last - first >= 2,
+            _ => false,
+        }
     }
 }
 
@@ -395,6 +455,8 @@ impl Area {
 /// The Run box in a picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RunBox {
+    /// The size of the desktop it was found in; in a picture of another size it is not looked for.
+    size: (u16, u16),
     /// The text field from its upper to its lower edge, with a little beside its left end, where text begins.
     field: Area,
     /// A part of [`RunBox::field`] whose two edges are lines from end to end.
@@ -413,7 +475,26 @@ impl RunBox {
     fn field_there(&self, f: &Frame) -> bool {
         let p = Picture { f, mirrored: false };
         let a = &self.edges;
-        a.right < usize::from(f.width) && [a.top, a.bottom].iter().any(|&y| p.edge(y, a.left, a.right, self.thick))
+        (f.width, f.height) == self.size && [a.top, a.bottom].iter().any(|&y| p.edge(y, a.left, a.right, self.thick))
+    }
+}
+
+impl RunBox {
+    /// The field's text as the picture shows it; `None` when the field is not where it was, or the desktop has another size.
+    ///
+    /// Only the rows in the middle, which every letter crosses. A list of earlier lines covers or shades the outer rows, and
+    /// the field's border changes its colour with the focus: both change when another program takes the focus, and neither
+    /// is text.
+    fn text(&self, f: &Frame) -> Option<Text> {
+        if !self.field_there(f) {
+            return None;
+        }
+        let a = &self.field;
+        let high = a.bottom - a.top;
+        let width = a.right - a.left + 1;
+        let rows = a.top + high * 35 / 100..=a.top + high * 85 / 100;
+        let pixels = rows.flat_map(|y| (a.left..=a.right).map(move |x| y * usize::from(f.width) + x)).map(|i| colour(f, i)).collect();
+        Some(Text { width, pixels })
     }
 }
 
@@ -545,6 +626,7 @@ impl Picture<'_> {
             if self.mirrored { Area { left: w - right, top, right: w - left, bottom } } else { Area { left, top, right, bottom } }
         };
         Some(RunBox {
+            size: (self.f.width, self.f.height),
             field: area(end.saturating_sub(of(3.85)), above, right, below),
             edges: area(left, above, right, below),
             dialog: area(end.saturating_sub(of(4.7)), top.saturating_sub(of(2.1)), end + of(0.3), (bottom + of(0.4)).min(usize::from(self.f.height) - 1)),

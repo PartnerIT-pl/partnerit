@@ -217,9 +217,11 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
 /// How long the window waits for the person's answer to the UAC prompt: a little longer than the elevated job still
 /// installs after it appeared (`plan::UAC_DEADLINE_SECS`), so a Yes the window no longer waits for installs nothing.
 pub const UAC_WAIT: Duration = Duration::from_secs(UAC_DEADLINE_SECS + 30);
+/// Shown also where Windows is not expected to ask (`uac_prompt` `silent`), so it names both causes.
+///
 /// The run then disconnects, and Windows itself closes an unanswered prompt within a second of the disconnect (job-c03p,
 /// seen on Windows 11 with the prompt on the secure desktop); nothing here answers it.
-const UAC_TIMED_OUT: &str = "nobody answered the UAC prompt in time; nothing was installed, and a Yes after this time installs nothing";
+const UAC_TIMED_OUT: &str = "the elevated installation did not start in time (no answer to a UAC prompt, or Windows did not raise the rights); nothing was installed, and a Yes after this time installs nothing";
 
 /// How the wait for the `uac_install` job ended.
 enum UacWait {

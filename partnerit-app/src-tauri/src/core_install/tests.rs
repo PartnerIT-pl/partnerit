@@ -607,6 +607,88 @@ const WIN11_INVENTORY: &str = "'free GB ' + [math]::Round((Get-PSDrive C).Free /
     foreach ($p in 'C:\\build', (Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT'), (Join-Path $env:LOCALAPPDATA 'PartnerIT'), (Join-Path $env:ProgramFiles 'PartnerIT')) { if (Test-Path -LiteralPath $p) { 'present ' + $p + ' ' + [math]::Round(((Get-ChildItem -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) / 1MB, 1) + ' MB' } }\r\n\
     Get-ChildItem -LiteralPath $env:TEMP, (Join-Path $env:USERPROFILE 'Downloads') -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*partnerit*' -or $_.Name -like 'pit-*' } | ForEach-Object { 'present ' + $_.FullName }";
 
+/// The win11 VM, job-37qq: a check over RDP is cancelled while the certificate question is open, while the password question is
+/// open, at three moments of the worker's start (which leave Start or the Run box open in the session) and while its job
+/// runs. Each ends soon with `install_probe_cancelled` and leaves no directory of its connection, no open question and
+/// no kept connection, and a whole check right after it works.
+///
+/// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_a_cancelled -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the win11 VM"]
+async fn win11_a_cancelled_check_ends_soon_and_leaves_nothing() {
+    let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+    let session = format!("install:rdp:{host}");
+    let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
+    /// The directories of this process's connections.
+    fn dirs() -> std::collections::BTreeSet<PathBuf> {
+        let ours = format!("pit-rdp-{}-", std::process::id());
+        std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&ours))).collect()
+    }
+    let installs = |links: &Arc<RdpLinks>, dir: &Path| {
+        let ssh = SshLinks::new(Arc::new(|_, _| {}), dir.join("a"), dir.join("no-helper"));
+        let i = Installs::with(Arc::new(|_, _| {}), Arc::new(|l: &str| println!("PIT-37QQ log: {l}")), ssh, links.clone(), win11_core().0);
+        let target = SshTarget { host: host.clone(), user: None, port: None, options: Vec::new() };
+        lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: None, windows: None });
+        i
+    };
+    let (links, dir) = crate::rdp_link::tests::win11_links();
+    // Nobody answers their questions: the first knows no certificate, the second the one that `links` accepted.
+    let unanswered = RdpLinks::new(Arc::new(|_, _| {}), dir.join("no-certificates.json"));
+    let password_only = RdpLinks::new(Arc::new(|_, _| {}), dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
+    let answered = installs(&links, &dir);
+    let before = dirs();
+
+    let asks = |links: &Arc<RdpLinks>, kind: &'static str| {
+        let (links, session) = (links.clone(), session.clone());
+        Box::new(move || links.prompts().view(&session)["questions"].as_array().is_some_and(|q| q.iter().any(|q| q["kind"] == kind))) as Box<dyn Fn() -> bool>
+    };
+    // A file the window puts on the connection's drive.
+    let has = |file: &'static str| {
+        let before = before.clone();
+        Box::new(move || dirs().difference(&before).any(|d| d.join(file).exists())) as Box<dyn Fn() -> bool>
+    };
+    let cases = [
+        ("the certificate question", installs(&unanswered, &dir), unanswered.clone(), asks(&unanswered, "certificate_unknown"), 0),
+        ("the password question", installs(&password_only, &dir), password_only.clone(), asks(&password_only, "password"), 0),
+        ("the worker's start", answered.clone(), links.clone(), has("agent.gen"), 0),
+        ("the worker's start, 2 s later", answered.clone(), links.clone(), has("agent.gen"), 2000),
+        ("the worker's start, 5 s later", answered.clone(), links.clone(), has("agent.gen"), 5000),
+        ("the job", answered.clone(), links.clone(), has("queue.txt"), 0),
+    ];
+    for (what, i, links, ready, later) in cases {
+        let check = tokio::spawn({
+            let i = i.clone();
+            async move { i.probe_rdp_attempt(Some("a1"), "p1", "User").await }
+        });
+        let t = Instant::now();
+        while !ready() {
+            assert!(!check.is_finished() && t.elapsed() < Duration::from_secs(90), "{what} was not reached");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(later)).await;
+        let t = Instant::now();
+        assert!(i.cancel_probe("a1"), "{what}: the check runs");
+        let r = tokio::time::timeout(Duration::from_secs(5), check).await.unwrap_or_else(|_| panic!("{what}: the check does not end")).unwrap();
+        println!("PIT-37QQ {what}: {:?} after {} ms", r.as_ref().map_err(|e| &e.code), t.elapsed().as_millis());
+        assert_eq!(r.unwrap_err().code, "install_probe_cancelled", "{what}");
+        assert!(!links.prompts().has(&session), "{what}: no question stays open");
+        assert!(!links.has_kept(&target), "{what}: no connection is kept");
+        while dirs() != before {
+            assert!(t.elapsed() < Duration::from_secs(8), "{what}: left {:?}", dirs().difference(&before));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        println!("PIT-37QQ {what}: no directory after {} ms", t.elapsed().as_millis());
+
+        let t = Instant::now();
+        let r = answered.probe_rdp_attempt(Some("a2"), "p1", "User").await;
+        println!("PIT-37QQ {what}: the next check {:?} after {} ms", r.as_ref().map(|v| v["admin"].clone()).map_err(|e| (&e.code, &e.data)), t.elapsed().as_millis());
+        assert_eq!(r.unwrap()["admin"], "yes", "{what}: the next check works");
+        assert_eq!(answered.close("p1").await, 1, "the connection kept for the run");
+    }
+    assert_eq!(dirs(), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The win11 VM (the owner's RDP test machine, account `User`, the owner's test password): the RDP probe reads the
 /// logon's facts with `whoami`'s SIDs and the UAC policy; when the logon is not elevated (an administrator under UAC,
 /// or a standard account), an installation for all users stops at its first job, before anything is copied, with the

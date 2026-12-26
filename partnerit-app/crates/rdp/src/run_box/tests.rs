@@ -56,10 +56,14 @@ struct State {
     /// The program takes the focus back this many characters after the box opened.
     steal_after: Option<usize>,
     pointer: (u16, u16),
+    size: (u16, u16),
+    /// The desktop gets this size after this many strokes.
+    resize: Option<(usize, (u16, u16))>,
 }
 
 struct Drawn {
-    size: (u16, u16),
+    /// Its pictures are over the limit.
+    too_large: bool,
     scale: f64,
     theme: Theme,
     mirrored: bool,
@@ -73,8 +77,7 @@ struct Drawn {
 impl Drawn {
     fn new(shell: Shell) -> Drawn {
         Drawn {
-            // Small: the pictures are drawn and searched without optimisation.
-            size: (800, 600),
+            too_large: false,
             scale: 1.0,
             theme: LIGHT,
             mirrored: false,
@@ -93,6 +96,9 @@ impl Drawn {
                 looks: 0,
                 steal_after: None,
                 pointer: (0, 0),
+                // Small: the pictures are drawn and searched without optimisation.
+                size: (800, 600),
+                resize: None,
             }),
         }
     }
@@ -154,10 +160,13 @@ impl Canvas {
 }
 
 impl Desktop for Drawn {
-    fn frame(&self) -> Frame {
+    fn frame(&self) -> Option<Frame> {
+        if self.too_large {
+            return None;
+        }
         let mut st = self.state();
         st.looks += 1;
-        let ((w, h), s, t) = (self.size, self.scale, &self.theme);
+        let ((w, h), s, t) = (st.size, self.scale, &self.theme);
         let (fw, fh) = (f64::from(w), f64::from(h));
         let mut c = Canvas(Frame { width: w, height: h, rgba: vec![255; usize::from(w) * usize::from(h) * 4] });
         c.fill(0.0, 0.0, fw, fh, t.page);
@@ -186,7 +195,7 @@ impl Desktop for Drawn {
             let y = fh - (48.0 + 12.0 + 204.0) * s;
             c.run_box(16.0 * s, y, s, t, text, *selected);
             // The list of earlier lines, over the field's upper edge (win11).
-            if !text.is_empty() && !selected {
+            if st.focus == Focus::Run && !text.is_empty() && !selected {
                 c.fill(79.0 * s, y + 20.0 * s, 321.0 * s, 82.0 * s, t.line);
                 c.fill(80.0 * s, y + 21.0 * s, 319.0 * s, 80.0 * s, t.back);
                 c.text(85.0 * s, y + 30.0 * s, 280.0 * s, s, "powershell an earlier line", t.text);
@@ -199,13 +208,13 @@ impl Desktop for Drawn {
                 line.copy_from_slice(&flipped);
             }
         }
-        c.0
+        Some(c.0)
     }
 
     /// A text pointer over the field of a real box, an arrow elsewhere.
     fn pointer(&self) -> Option<PointerShape> {
         let st = self.state();
-        let (x, y) = (f64::from(st.pointer.0) / self.scale - 16.0, (f64::from(st.pointer.1) - f64::from(self.size.1)) / self.scale + 264.0);
+        let (x, y) = (f64::from(st.pointer.0) / self.scale - 16.0, (f64::from(st.pointer.1) - f64::from(st.size.1)) / self.scale + 264.0);
         let text = st.run.is_some() && (63.0..384.0).contains(&x) && (99.0..122.0).contains(&y);
         Some(PointerShape { width: if text { 3 } else { 12 }, height: 19, hotspot_x: 0, hotspot_y: 0, rgba: Vec::new() })
     }
@@ -213,6 +222,9 @@ impl Desktop for Drawn {
     async fn send(&self, s: Stroke) -> Result<(), SessionError> {
         let mut st = self.state();
         st.sent.push(s);
+        if let Some((_, size)) = st.resize.filter(|r| r.0 == st.sent.len()) {
+            st.size = size;
+        }
         if let Stroke::Point(x, y) = s {
             st.pointer = (x, y);
         }
@@ -353,15 +365,54 @@ async fn start_left_open_is_closed_first() {
     }
 }
 
-/// A program that takes the focus while the line is typed: Enter is not pressed there.
+/// A program that takes the focus while the line is typed, at the first character, in the middle and at the last one: the box
+/// stays visible, its list of earlier lines closes, and Enter is not pressed.
 #[tokio::test(start_paused = true)]
-async fn enter_stays_out_when_the_text_does_not_show_in_the_box() {
-    let d = Drawn::new(Shell::Works);
-    d.state().steal_after = Some(0);
-    assert_eq!(d.start(10).await, Err(RunBoxError::TextNotSeen));
-    let st = d.state();
-    assert_eq!(st.program, "p", "the one character sent before the check");
-    assert!(!st.sent.contains(&Stroke::Enter));
+async fn enter_stays_out_when_the_focus_moves_while_the_line_is_typed() {
+    let line: Vec<char> = LINE.chars().collect();
+    for after in [0, 1, 5, PART - 1, PART, PART + 1, line.len() - 2, line.len() - 1] {
+        let d = Drawn::new(Shell::Works);
+        d.state().steal_after = Some(after);
+        assert_eq!(d.start(10).await, Err(RunBoxError::TextNotSeen), "after {after}");
+        let st = d.state();
+        assert!(!st.sent.contains(&Stroke::Enter), "after {after}");
+        // The part of the line in which the focus moved is the most the program gets.
+        assert!((1..=PART).contains(&st.program.len()), "after {after}: {:?}", st.program);
+        assert!(LINE[after..].starts_with(&st.program), "after {after}: {:?}", st.program);
+        assert!(st.launched.is_empty());
+    }
+}
+
+/// Another size of the desktop at any moment of the start: never a panic and never a character in the program. A start
+/// that has not begun to type tries again at the new size; one that has ends without Enter.
+#[tokio::test(start_paused = true)]
+async fn a_desktop_that_changes_its_size_ends_the_try() {
+    // Three Win keys, Win+R, then the line.
+    const TYPED: usize = 4;
+    for size in [(1000, 700), (700, 500), (600, 800)] {
+        for after in [1, 2, 3, TYPED, TYPED + 1, TYPED + 10, TYPED + LINE.len() - 1, TYPED + LINE.len()] {
+            let d = Drawn::new(Shell::Works);
+            d.state().resize = Some((after, size));
+            let r = d.start(15).await;
+            let st = d.state();
+            let case = format!("{size:?} after {after}: {r:?} {:?}", st.sent);
+            assert_eq!(st.program, "", "{case}");
+            if after > TYPED {
+                assert_eq!(r, Err(RunBoxError::TextNotSeen), "{case}");
+                assert!(!st.sent.contains(&Stroke::Enter), "{case}");
+            } else {
+                assert_eq!(r, Ok(()), "{case}");
+                assert_eq!(st.launched, [LINE], "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_over_the_limit_is_not_looked_at() {
+    let d = Drawn { too_large: true, ..Drawn::new(Shell::Works) };
+    assert!(matches!(d.start(10).await, Err(RunBoxError::NoPicture(_))));
+    assert!(d.state().sent.is_empty());
 }
 
 #[test]
@@ -371,23 +422,25 @@ fn the_box_is_found_at_every_scaling_and_in_every_theme() {
             for mirrored in [false, true] {
                 for (text, selected) in [("", false), ("a much longer line than the field of the box can show at once, cut", true)] {
                     let size = ((440.0 * scale) as u16 + 60, (290.0 * scale) as u16 + 30);
-                    let d = Drawn { scale, theme, mirrored, size, ..Drawn::new(Shell::Works) };
+                    let d = Drawn { scale, theme, mirrored, ..Drawn::new(Shell::Works) };
+                    d.state().size = size;
+                    let frame = || d.frame().unwrap();
                     let case = format!("{scale} {theme:?} mirrored {mirrored} text {text:?}");
-                    assert_eq!(find_run_box(&d.frame()), None, "no box: {case}");
+                    assert_eq!(find_run_box(&frame()), None, "no box: {case}");
                     d.state().start = true;
-                    assert_eq!(find_run_box(&d.frame()), None, "Start: {case}");
+                    assert_eq!(find_run_box(&frame()), None, "Start: {case}");
                     d.state().start = false;
                     d.state().run = Some((text.into(), selected));
-                    let f = d.frame();
+                    let f = frame();
                     let b = find_run_box(&f).unwrap_or_else(|| panic!("not found: {case}"));
                     let height = f64::from(size.1);
                     let (top, bottom) = (height - 264.0 * scale + 99.0 * scale, height - 264.0 * scale + 121.0 * scale);
                     assert!((b.field.top as f64 - top).abs() <= 2.0 * scale && (b.field.bottom as f64 - bottom).abs() <= 2.0 * scale, "{b:?}: {case}");
                     assert!(b.field_there(&f), "{case}");
                     // Another text shows as a change, the same text does not.
-                    assert!(!text_changed(&d.frame(), &f, b.field, 4), "{case}");
+                    assert!(!b.text(&frame()).unwrap().differs(&b.text(&f).unwrap()), "{case}");
                     d.state().run = Some(("x".into(), false));
-                    assert!(text_changed(&d.frame(), &f, b.field, 4), "{case}");
+                    assert!(b.text(&frame()).unwrap().differs(&b.text(&f).unwrap()), "{case}");
                 }
             }
         }
