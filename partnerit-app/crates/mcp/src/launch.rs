@@ -143,17 +143,27 @@ impl GuardState {
 
     /// Why the launch is not guarded (empty when it is), in English.
     pub fn missing(&self) -> Vec<&'static str> {
+        self.lacks().into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// The same as codes, for the page, which says them in its own language (job-y6ir): `no_session_start`, `tools_lost`, `tools_not_connected`,
+    /// `prompts_not_checked`.
+    pub fn missing_codes(&self) -> Vec<&'static str> {
+        self.lacks().into_iter().map(|(code, _)| code).collect()
+    }
+
+    fn lacks(&self) -> Vec<(&'static str, &'static str)> {
         let mut v = Vec::new();
         if !self.session_start {
-            v.push("the session-start hook did not report to the application");
+            v.push(("no_session_start", "the session-start hook did not report to the application"));
         }
         if self.tools_lost {
-            v.push("the agent's connection to the application's MCP server ended, and a new one was refused because this launch's token works once");
+            v.push(("tools_lost", "the agent's connection to the application's MCP server ended, and a new one was refused because this launch's token works once"));
         } else if !self.mcp_initialized {
-            v.push("the MCP server of the application was not initialised with this launch's token");
+            v.push(("tools_not_connected", "the MCP server of the application was not initialised with this launch's token"));
         }
         if !self.prompt_hook {
-            v.push("the prompt hook did not report before the agent's first model call");
+            v.push(("prompts_not_checked", "the prompt hook did not report before the agent's first model call"));
         }
         v
     }
@@ -647,6 +657,9 @@ mod tests {
         let a = t.mark_initialized(&c).unwrap();
         assert!(!a.state.guarded() && !a.became_guarded);
         assert_eq!(a.state.missing(), ["the prompt hook did not report before the agent's first model call"]);
+        assert_eq!(a.state.missing_codes(), ["prompts_not_checked"]);
+        assert_eq!(GuardState::of(CliKind::Claude).missing_codes(), ["no_session_start", "tools_not_connected"]);
+        assert_eq!(GuardState { session_start: true, tools_lost: true, ..GuardState::of(CliKind::Claude) }.missing_codes(), ["tools_lost"]);
         assert!(t.mark_prompt(&c).unwrap().became_guarded);
         for cli in CliKind::ALL {
             assert_eq!((CliKind::parse(cli.as_str()), GuardState::of(cli).prompt_hook), (Some(cli), cli != CliKind::Antigravity));

@@ -812,7 +812,18 @@ export interface AgentCliState {
   method: string | null
   detail: string | null
   login_command: string
+  /**
+   * Why this core cannot start the CLI at all, installed or not: the English text with which a start is refused, known to
+   * `refusalTexts` (launch-texts.ts). Null when nothing speaks against it; absent from an older core.
+   */
+  unavailable?: string | null
 }
+
+/**
+ * Why an agent is not guarded: the start of its session was not reported (its hooks do not run); its connection to the
+ * application's tools ended for good; it never connected to them; the hook that checks prompts did not report (Antigravity CLI).
+ */
+export type NotGuardedBecause = 'no_session_start' | 'tools_lost' | 'tools_not_connected' | 'prompts_not_checked'
 
 /** One agent launch (src-tauri/src/agents.rs). Never a credential or text of the agent's conversation. */
 export interface AgentView {
@@ -832,6 +843,8 @@ export interface AgentView {
   current_directory: string
   /** `checking` until the deadline; `not_guarded` is shown plainly. */
   guard: 'checking' | 'guarded' | 'not_guarded'
+  /** Every reason of `not_guarded`; empty in the other states. Absent from an older core. */
+  not_guarded_because?: NotGuardedBecause[]
   /**
    * The guard check waits for the user's first prompt before its deadline counts (an interactive Copilot CLI launch,
    * whose session-start hook runs only with the first prompt); `guard` is `checking` meanwhile.

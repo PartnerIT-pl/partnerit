@@ -141,6 +141,14 @@ pub struct AgentCli {
     pub method: Option<String>,
     pub detail: Option<String>,
     pub login_command: &'static str,
+    /// Why this core cannot start the CLI at all, whether it is installed or not: the text with which a start is refused
+    /// (`agent_start_failed`'s `detail`), so that the start dialog can say it before (job-y6ir). `None`: nothing speaks against it.
+    pub unavailable: Option<String>,
+}
+
+/// The reason against a start that is known before one, from this system and the variable `AGY_ADC_AUTH`. Only Antigravity CLI has any.
+fn unavailable(cli: CliKind, windows: bool, adc: Option<&std::ffi::OsStr>) -> Option<String> {
+    (cli == CliKind::Antigravity).then(|| partnerit_agents::antigravity::check_system(windows, adc).err()).flatten()
 }
 
 impl AgentCli {
@@ -157,6 +165,8 @@ impl AgentCli {
             method: s.method.clone(),
             detail: s.detail.clone(),
             login_command: s.login_command(),
+            // The same two values as at the launch.
+            unavailable: unavailable(s.cli, cfg!(windows), std::env::var_os("AGY_ADC_AUTH").as_deref()),
         }
     }
 }
@@ -505,6 +515,8 @@ pub struct AgentView {
     /// The directory the CLI reported last with a hook event; the start directory until it reports another one.
     pub current_directory: String,
     pub guard: Guard,
+    /// With `guard` `not_guarded`: why, as the codes of [`GuardState::missing_codes`]; otherwise empty.
+    pub not_guarded_because: Vec<&'static str>,
     /// The guard check waits for the user's first prompt before its deadline counts (an interactive Copilot CLI
     /// launch, whose session-start hook runs only with the first prompt); `guard` is `checking` meanwhile.
     pub waiting_for_prompt: bool,
@@ -830,6 +842,7 @@ impl Agents {
             directory: l.directory.display().to_string(),
             current_directory: lock(&l.current).clone(),
             guard,
+            not_guarded_because: if guard == Guard::NotGuarded { state.missing_codes() } else { Vec::new() },
             waiting_for_prompt: !ended && deadline_from.is_none() && !state.guarded() && !state.tools_lost,
             hooks: state.session_start,
             tools: state.mcp_initialized,
@@ -1680,6 +1693,18 @@ mod tests {
         assert_eq!(kept.last().unwrap().conversation, format!("c{}", ENDED_KEPT + 3));
     }
 
+    /// job-y6ir: the start dialog hears that a core on Windows cannot start Antigravity CLI, in the words of the refusal.
+    #[test]
+    fn a_cli_that_this_core_cannot_start_says_why_before_the_start() {
+        let adc = Some(std::ffi::OsStr::new("true"));
+        for cli in CliKind::ALL {
+            let agy = cli == CliKind::Antigravity;
+            assert_eq!(unavailable(cli, true, None).is_some_and(|t| t.contains("on Windows")), agy, "{cli}");
+            assert_eq!(unavailable(cli, false, adc).is_some_and(|t| t.contains("AGY_ADC_AUTH")), agy, "{cli}");
+            assert_eq!(unavailable(cli, false, None), None, "{cli}");
+        }
+    }
+
     /// The page's contract: both directories in the view, and the payload of `agent_ended`.
     #[test]
     fn the_page_gets_both_directories_and_the_end_of_a_program() {
@@ -1689,7 +1714,8 @@ mod tests {
             cli: "copilot",
             directory: "/w".into(),
             current_directory: "/w/other".into(),
-            guard: Guard::Guarded,
+            guard: Guard::NotGuarded,
+            not_guarded_because: vec!["tools_lost"],
             waiting_for_prompt: false,
             hooks: true,
             tools: true,
@@ -1704,6 +1730,7 @@ mod tests {
         assert_eq!((v["directory"].as_str(), v["current_directory"].as_str()), (Some("/w"), Some("/w/other")));
         assert_eq!(v["waiting_for_prompt"], json!(false));
         assert_eq!(v["prompts"], json!(true));
+        assert_eq!((&v["guard"], &v["not_guarded_because"]), (&json!("not_guarded"), &json!(["tools_lost"])));
         let e = serde_json::to_value(AgentEnded {
             terminal: "t1".into(),
             conversation: "c1".into(),
@@ -1770,6 +1797,7 @@ else echo 'You are not authenticated.'; fi
             let page: Vec<serde_json::Value> = states.iter().map(|s| serde_json::to_value(AgentCli::of(s)).unwrap()).collect();
             assert_eq!(page[0]["cli"], "claude");
             assert_eq!(page[0]["installed"], true);
+            assert_eq!(page[0].get("unavailable"), Some(&serde_json::Value::Null));
             assert_eq!(page[0]["login"], "not_logged_in");
             assert_eq!(page[1]["login"], "not_logged_in");
             assert_eq!(page[1]["login_command"], "copilot login");
