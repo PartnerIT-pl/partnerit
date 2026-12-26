@@ -10,7 +10,8 @@
 //!   dependencies among the moved issues. It gets a new identifier with B's prefix; the old one leads to it (see
 //!   `partnerit_beads`, former identifiers). An issue that names a host that stays remains in A; so does an issue that names
 //!   no host (it is about the system as a whole). A dependency between a moved issue and one that stays is not carried
-//!   over: both issues get a comment that says so, with the identifier on the other side.
+//!   over: both issues get a comment that says so. The one that stays names the moved issue by its old identifier; the moved
+//!   one names nothing, because who reads B may not be allowed to see A. The window shows the person both identifiers.
 //!
 //! What stays with the host: its facts and runs (they are the host's own), the agents' facts, and its placement in any other
 //! system. Nothing is migrated for databases that already exist: the move works on them as they are.

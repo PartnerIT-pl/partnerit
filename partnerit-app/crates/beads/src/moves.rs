@@ -432,7 +432,10 @@ impl Beads {
                     None => outcome.lost_links.push((new.to_string(), on)),
                 }
             }
-            if v.get("dependencies").is_some() {
+            // `bd` exports no such field for an issue without links, and the copy is compared field by field ([`verify`]).
+            if kept.is_empty() {
+                v.as_object_mut().expect("an issue is an object").remove("dependencies");
+            } else {
                 v["dependencies"] = Value::Array(kept);
             }
             for key in ["parent", "parent_id"] {

@@ -833,6 +833,22 @@ fn a_move_leaves_what_it_was_not_given_and_says_what_was_linked() {
     assert!(out.lost_links.is_empty(), "the link was removed with the first move: {out:?}");
 }
 
+/// job-w7zp: `bd` exports no list of links for the copy then.
+#[test]
+fn an_issue_moves_although_all_its_links_stay_behind() {
+    let Some(fx) = Fixture::new() else { return };
+    let (a, _, [one, two, three]) = moved_pair(&fx);
+    let out = fx.beads.move_issues(&plan(&[&two], None), &Steps::default()).unwrap();
+    let new = out.pairs[0].1.clone();
+    assert_eq!((out.lost_links, out.left_links), (vec![(new.clone(), one.clone())], vec![]));
+    let mut left = vec![one, three];
+    left.sort();
+    assert_eq!(ids_of(&a), left);
+    let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap().unwrap();
+    let line = b.issue_lines().unwrap().into_iter().find(|v| v["id"] == new.as_str()).unwrap();
+    assert_eq!((&line["title"], line.get("dependencies")), (&serde_json::json!("two"), None));
+}
+
 /// The other database may be read by who does not see the one the issue left.
 #[test]
 fn a_moved_issue_does_not_name_the_issue_that_stayed() {
