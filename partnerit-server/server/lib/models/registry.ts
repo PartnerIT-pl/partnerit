@@ -27,6 +27,9 @@
 // and `purgeHosts` removes what the models hold of the record. The rule for stations that were offline (the same as in
 // crates/systems/src/person.rs): the deletion of an identifier wins over every other item about it, earlier or later by
 // the clock and in any order of arrival; another station's record of the same machine has another identifier and stays.
+// A record that was merged into the deleted one goes with it: a merge says the two are one machine, the core moved what the
+// absorbed record knew onto the kept one and removed it (crates/kb/src/merge.rs), and the person who deletes the machine
+// means all of it. The server knows the merge from the audit record `kb_host_merged` of the core (`mergesOf`).
 //
 // Workspaces (docs/design/workspaces.md, kept private): `workspace_created`, `workspace_renamed`, `workspace_moved` and
 // `workspace_deleted` fold into registry_workspace and registry_workspace_deleted, `system_workspace_set` and
@@ -742,6 +745,39 @@ export interface DeletionScope {
 
 const MANAGER_ROLES = ['manager', 'admin']
 
+/** The audit record of a merge of two host records (crates/kb-tools/src/add.rs and collect.rs). */
+export const HOSTS_MERGED = 'kb_host_merged'
+
+/** One stored merge: the record `absorbed` was joined into `kept`, by the word of `userId`. */
+interface Merge {
+  kept: string
+  absorbed: string
+  userId: string
+}
+
+/** The stored merges that lead from `ids`, through any number of merges: down to what they absorbed, or up to what absorbed them. */
+async function mergesOf(conn: Conn, ids: string[], towards: 'absorbed' | 'kept'): Promise<Merge[]> {
+  const out: Merge[] = []
+  const seen = new Set(ids)
+  let next = [...seen]
+  while (next.length > 0) {
+    // The index of the items: `subject` is the absorbed record, `object` the kept one (`indexOf` in server/lib/sync.ts).
+    const rows = await conn
+      .selectDistinct({ kept: syncItem.object, absorbed: syncItem.subject, userId: syncItem.userId })
+      .from(syncItem)
+      .where(and(eq(syncItem.stream, 'audit'), eq(syncItem.kind, HOSTS_MERGED), isNull(syncItem.rejectedRule), inArray(towards === 'absorbed' ? syncItem.object : syncItem.subject, next)))
+    next = []
+    for (const r of rows) {
+      if (r.kept === null || r.absorbed === null || r.kept === r.absorbed) continue
+      out.push({ kept: r.kept, absorbed: r.absorbed, userId: r.userId })
+      const found = r[towards]!
+      if (!seen.has(found)) next.push(found)
+      seen.add(found)
+    }
+  }
+  return out
+}
+
 /**
  * Who deleted each of `ids` and with what right. `system_deleted` and `host_deleted` items are looked for among the stored
  * items of the registry stream (the indexed `subject` is the record). The creator is the user of the earliest stored item that
@@ -754,23 +790,33 @@ export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_
   const accepted = new Set(
     (await conn.select({ id: deletionAccepted.recordId }).from(deletionAccepted).where(and(eq(deletionAccepted.kind, kind === 'system_deleted' ? 'system' : 'host'), inArray(deletionAccepted.recordId, ids)))).map((r) => r.id),
   )
+  // A host record that was merged into a deleted one is deleted by those who deleted that one (see the top of the file).
+  const merges = kind === 'host_deleted' ? await mergesOf(conn, ids, 'kept') : []
+  const about = [...new Set([...ids, ...merges.map((m) => m.kept)])]
   const sent = await conn
     .selectDistinct({ id: syncItem.subject, userId: syncItem.userId })
     .from(syncItem)
-    .where(and(eq(syncItem.stream, 'registry'), eq(syncItem.kind, kind), inArray(syncItem.subject, ids), isNull(syncItem.rejectedRule)))
+    .where(and(eq(syncItem.stream, 'registry'), eq(syncItem.kind, kind), inArray(syncItem.subject, about), isNull(syncItem.rejectedRule)))
   const creators = await conn
     .selectDistinctOn([syncItem.subject], { id: syncItem.subject, userId: syncItem.userId })
     .from(syncItem)
-    .where(and(eq(syncItem.stream, 'registry'), inArray(syncItem.subject, ids), isNull(syncItem.rejectedRule), eq(syncItem.kind, kind === 'system_deleted' ? 'system_created' : 'host_created')))
+    .where(and(eq(syncItem.stream, 'registry'), inArray(syncItem.subject, about), isNull(syncItem.rejectedRule), eq(syncItem.kind, kind === 'system_deleted' ? 'system_created' : 'host_created')))
     .orderBy(syncItem.subject, syncItem.id)
-  const owners = await firstReporters(conn, kind === 'system_deleted' ? 'system' : 'host', ids)
+  const owners = await firstReporters(conn, kind === 'system_deleted' ? 'system' : 'host', about)
   const creatorOf = new Map(creators.filter((r) => owners.get(r.id!) === r.userId).map((r) => [r.id, r.userId]))
-  const senders = [...new Set(sent.map((r) => r.userId))]
+  const senders = [...new Set([...sent.map((r) => r.userId), ...merges.map((m) => m.userId)])]
   const roles = senders.length ? await conn.select({ id: user.id, role: user.role }).from(user).where(inArray(user.id, senders)) : []
   const managers = new Set(roles.filter((r) => String(r.role ?? '').split(',').some((x) => MANAGER_ROLES.includes(x.trim()))).map((r) => r.id))
+  const mayDelete = (userId: string, id: string) => managers.has(userId) || creatorOf.get(id) === userId
+  // A merge counts for a deletion only when its sender may delete the absorbed record for everybody, or is the one who deletes:
+  // otherwise anybody could say that another's record was merged into one of their own and have a manager's deletion take it.
+  const deleters = (id: string, path: Set<string>): string[] => [
+    ...sent.filter((r) => r.id === id).map((r) => r.userId),
+    ...merges.filter((m) => m.absorbed === id && !path.has(m.kept)).flatMap((m) => deleters(m.kept, new Set([...path, id])).filter((d) => d === m.userId || mayDelete(m.userId, id))),
+  ]
   for (const id of ids) {
-    const users = [...new Set(sent.filter((r) => r.id === id).map((r) => r.userId))]
-    const everyone = accepted.has(id) || users.some((u) => managers.has(u) || creatorOf.get(id) === u)
+    const users = [...new Set(deleters(id, new Set()))]
+    const everyone = accepted.has(id) || users.some((u) => mayDelete(u, id))
     if (users.length > 0 || everyone) out.set(id, { everyone, users })
   }
   return out
@@ -923,11 +969,22 @@ export function hostOf(p: Record<string, unknown>): string | null {
  * systems' times and users were folded from it and a rebuild has to give them again. Issues stay: the station takes its
  * label off them, and that arrives in the `beads` stream. Audit records and incidents stay, as for a system.
  *
+ * Records merged into one of `deleted` go with it (see the top of the file).
+ *
  * `items`: the stored items that may be about the hosts; null reads the whole of both streams (once, for the deletion).
  */
-export async function purgeHosts(conn: Conn, hostIds: string[], items: number[] | null): Promise<void> {
-  if (hostIds.length === 0) return
+export async function purgeHosts(conn: Conn, deleted: string[], items: number[] | null): Promise<void> {
+  if (deleted.length === 0) return
+  // With what was merged into them. An absorbed record gets the tombstone of the one that kept it, so that what arrives about
+  // it later goes too.
+  const merges = await mergesOf(conn, deleted, 'absorbed')
+  const hostIds = [...new Set([...deleted, ...merges.map((m) => m.absorbed)])]
   const scopes = await deletionScopes(conn, 'host_deleted', hostIds)
+  for (const merge of merges) {
+    if (!scopes.has(merge.absorbed)) continue
+    const [kept] = await conn.select().from(registryHostDeleted).where(eq(registryHostDeleted.hostId, merge.kept))
+    if (kept) await conn.insert(registryHostDeleted).values({ ...kept, hostId: merge.absorbed, purgedEveryone: false }).onConflictDoNothing()
+  }
   const everyone = hostIds.filter((id) => scopes.get(id)?.everyone)
   await keepAccepted(conn, 'host', everyone)
   // A record that is deleted for everybody has every stored item about it emptied once (the whole streams are read); after

@@ -40,7 +40,7 @@ async function inRollback<T>(fn: (tx: any) => Promise<T>): Promise<T> {
   return out!
 }
 
-interface Draft { device: string; stream: 'registry' | 'kb' | 'beads'; kind: string; payload: Record<string, unknown> }
+interface Draft { device: string; stream: 'registry' | 'kb' | 'beads' | 'audit'; kind: string; payload: Record<string, unknown> }
 const counters = new Map<string, number>()
 async function store(tx: any, list: Draft[]): Promise<ModelItem[]> {
   const out: ModelItem[] = []
@@ -190,5 +190,40 @@ try {
 } catch (error) {
   if (!(error instanceof Rollback)) throw error
 }
+// ---- what was merged into a deleted host record goes with it
+const OLD = 'f2000000-0000-4000-8000-0000000000b1'
+const merged = (device: string, kept: string, absorbed: string, seq: number): Draft => ({ device, stream: 'audit', kind: 'kb_host_merged', payload: { ts: '2026-12-20T10:30:00Z', seq, data: { kept, absorbed } } })
+/** The record OLD, made by `maker`, with a fact of its own and one of b's. */
+const old = (maker: string): Draft[] => [
+  reg(maker, 'host_created', '2026-12-20T10:00:30Z', { host_id: OLD, machine_name: 'web01', address: '10.0.0.7:22' }),
+  kb(maker, 'fact_added', '2026-12-20T10:03:10Z', { system_id: NIL, fact_id: 'da-old', host_id: OLD, fact: factOf('da-old', OLD, maker) }),
+  kb(DEVICES.b, 'fact_added', '2026-12-20T10:03:11Z', { system_id: NIL, fact_id: 'da-old-b', host_id: OLD, fact: factOf('da-old-b', OLD, DEVICES.b) }),
+]
+const oldOf = async (tx: any) => ({
+  record: (await tx.select().from(registryHost).where(eq(registryHost.hostId, OLD))).length,
+  facts: (await tx.select().from(kbFact).where(eq(kbFact.hostId, OLD))).map((r: any) => r.userId.slice('user-of-dev-da-'.length)).sort().join(),
+})
+async function merge(order: Draft[][], rebuilt = false) {
+  return inRollback(async (tx) => {
+    await tx.insert(user).values({ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' })
+    for (const part of order) await applyItems(tx, await store(tx, part))
+    if (rebuilt) await rebuildModels(tx as unknown as Db)
+    return JSON.stringify(await oldOf(tx))
+  })
+}
+const gone = JSON.stringify({ record: 0, facts: '' })
+const whole = JSON.stringify({ record: 1, facts: 'a,b' })
+const made = [...content(), ...old(DEVICES.a)]
+const link = merged(DEVICES.a, HOST, OLD, 1)
+const deletion = [unassign(DEVICES.a), deleteHost(DEVICES.a)]
+check(await merge([made, [link], deletion]) === gone, 'the deletion of a host takes the records that were merged into it, with what everybody uploaded about them', await merge([made, [link], deletion]))
+check(await merge([made, deletion, [link]]) === gone, 'also when the record of the merge arrives after the deletion', await merge([made, deletion, [link]]))
+check(await merge([made, [link], deletion], true) === gone, 'and after a rebuild')
+check(await merge([made, [link], deletion, [kb(DEVICES.b, 'fact_added', '2026-12-20T12:00:00Z', { system_id: NIL, fact_id: 'da-late', host_id: OLD, fact: factOf('da-late', OLD, DEVICES.b) })]]) === gone, 'and nothing about the absorbed record comes back')
+check(await merge([made, deletion]) === whole, 'a record that was not merged stays')
+check(await merge([[...content(), ...old(DEVICES.b)], [merged(DEVICES.b, HOST, OLD, 1)], [unassign(DEVICES.m), deleteHost(DEVICES.m)]]) === gone, 'a merge sent by the creator of the absorbed record counts for a manager\'s deletion')
+check(await merge([made, [merged(DEVICES.b, HOST, OLD, 1)], [unassign(DEVICES.m), deleteHost(DEVICES.m)]]) === whole, 'a merge that someone without a right to the absorbed record reports takes nothing when another deletes the kept one')
+check(await merge([made, [merged(DEVICES.b, HOST, OLD, 1)], [deleteHost(DEVICES.b)]]) === JSON.stringify({ record: 1, facts: 'a' }), 'and their own deletion takes only what they uploaded')
+
 await pool.end()
 process.exit(fails ? 1 : 0)

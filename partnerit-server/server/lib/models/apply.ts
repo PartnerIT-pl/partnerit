@@ -19,7 +19,7 @@ import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, t
 import { foldIncident, type IncidentRow } from './incidents'
 import { authorOf, checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
-import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, instanceOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
+import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, HOSTS_MERGED, instanceOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, factValue, int, int4, isRecord, payloadOf, whenBy, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
@@ -50,6 +50,9 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
   await purgeSystems(conn, await deletedAmong(conn, systemsMentioned(items)))
   // A deleted host record likewise. What was stored before the deletion is looked for when the deletion itself arrives;
   // after that only the items of the batch can be new.
+  // The record of a merge may arrive after the deletion of the record that was kept.
+  const kept = items.filter((item) => !item.rejectedRule && item.stream === 'audit' && item.kind === HOSTS_MERGED && item.object !== null).map((item) => item.object!)
+  await purgeHosts(conn, await deletedHostsAmong(conn, [...new Set(kept)]), [])
   const about = items.filter((item) => !item.rejectedRule && (item.stream === 'kb' || item.stream === 'registry'))
   const hosts = new Map(about.map((item) => [item.id, hostOf(payloadOf(item))]))
   const gone = new Set(await deletedHostsAmong(conn, [...new Set([...hosts.values()].filter((id) => id !== null))]))

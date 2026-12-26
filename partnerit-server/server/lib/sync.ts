@@ -125,8 +125,13 @@ export function indexOf(stream: SyncStream, item: BatchItem): Indexed {
     return value
   }
   switch (stream) {
-    case 'audit':
-      return { kind: text(p.kind), subject: null, object: text(p.seq) }
+    case 'audit': {
+      // A merge of two host records is looked up by both of them when one is deleted (server/lib/models/registry.ts `mergesOf`).
+      const data = text(p.kind) === HOSTS_MERGED && isRecord(p.data) ? p.data : null
+      const absorbed = text(data?.absorbed)?.toLowerCase()
+      const kept = text(data?.kept)?.toLowerCase()
+      return absorbed && kept ? { kind: HOSTS_MERGED, subject: absorbed, object: kept } : { kind: text(p.kind), subject: null, object: text(p.seq) }
+    }
     case 'beads': // one item per journal event of one Beads database; kind "snapshot" restarts the server's copy of it
       return { kind: text(p.kind) ?? 'event', subject: need(text(p.database_id), 'database_id'), object: text(p.seq) }
     case 'incidents':

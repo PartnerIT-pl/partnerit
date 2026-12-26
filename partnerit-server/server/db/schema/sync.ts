@@ -21,7 +21,7 @@ export const syncStream = pgTable(
  * One uploaded item. `payload` is empty only for an item the secret check refused (`rejected_rule` names the rule); the
  * row keeps the number so the stream stays gapless. `subject` and `object` are the identifiers the stream is indexed by:
  * beads: database id and journal sequence; incidents: incident id; kb: system id and fact or document id; audit: none and
- * the record's `seq`.
+ * the record's `seq`, except for a merge of two host records (`kb_host_merged`): the absorbed record and the kept one.
  */
 export const syncItem = pgTable(
   'sync_item',
