@@ -3088,7 +3088,8 @@ async function keyChecks(mode, extra) {
     await sleep(300)
     const page = await box('.kb-detail')
     const answers = await box('.host-question[data-place=page] .actions')
-    ok(Math.abs(page.bottom - answers.bottom) <= 1, 'nothing of a question shows under its docked answers', JSON.stringify({ page, answers }))
+    const under = await evaluate(`(() => { const row = document.querySelector('.host-question[data-place=page] .actions'), r = row.getBoundingClientRect(), y = (r.bottom + ${page.bottom}) / 2; return [0.05, 0.3, 0.6, 0.9].every((x) => row.contains(document.elementFromPoint(r.left + r.width * x, y))) })()`)
+    ok(under, 'nothing of a question shows under its docked answers', JSON.stringify({ page, answers }))
     await setup({})
   })
 
@@ -7209,6 +7210,7 @@ async function keyChecks(mode, extra) {
       await evaluate(`${tunnel}.querySelector('[data-testid=session-menu]')?.focus()`)
       await key('Enter')
       ok((await items(tunnel)) === 'session-audit,session-stop-opening', 'the SSH tunnel, open at once, offers to stop the opening of its session too', await items(tunnel))
+      ok((await text(tunnel, 'session-state')) === 'Tunnel open, the page is being opened', 'and says that a page is waited for, not a desktop', await text(tunnel, 'session-state'))
       await key('End')
       await key('Enter')
       await waitFor(`!${tunnel}`, 3000)

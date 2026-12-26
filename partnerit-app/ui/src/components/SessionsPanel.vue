@@ -177,7 +177,7 @@ const endsText = (e: TunnelEnds) =>
       ? t('vnc.tunnel.endsSocket', { remote: e.remote })
       : t('vnc.tunnel.ends', { local: e.local, remote: e.remote })
 /** A tunnel row of its own as a web session's tunnel (the core's forwards, or an SSH forward named after a web session). */
-const webTunnelRow = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel && ((s.tunnel.kind && s.tunnel.kind !== 'ssh') || /(^|-)web-/.test(s.name)))
+const webTunnelRow = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel && (s.tunnel.session_opening || (s.tunnel.kind && s.tunnel.kind !== 'ssh') || /(^|-)web-/.test(s.name)))
 /** A forward the core runs itself (kubectl, aws, gcloud, az): its own row can be stopped, also while it is being opened. */
 const coreForward = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel?.kind && s.tunnel.kind !== 'ssh')
 const opening = (s: SessionRow) => s.kind === 'tunnel' && s.state === 'CONNECTING'
