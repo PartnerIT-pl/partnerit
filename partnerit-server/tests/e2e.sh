@@ -185,6 +185,9 @@ fg_run "${LIM[@]}" npx tsx tests/author-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/record-owner-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# Deleting an account folds again only what it owned, with the rows of a full rebuild.
+fg_run "${LIM[@]}" npx tsx tests/release-records-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/first-reporter-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/fact-value-unit.ts

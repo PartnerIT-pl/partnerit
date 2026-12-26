@@ -1,13 +1,13 @@
 // Keeping the read models: at intake (`applyToModels`, called by storeBatch in its transaction) and by replaying every
 // stored item (`rebuildModels`). `ensureModels` rebuilds when the models were built by other folding rules or never
 // (migration step, `npm run rebuild-models`).
-import { asc, gt, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm'
 import type { Db } from '../db'
 import {
   auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, readModelState, recordOwner, registryAddress,
   registryAuthority, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryProduction, registryReach, registryScope, registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, registryLaunchWorkspace, syncItem,
 } from '../../db/schema'
-import { applyItems, type Conn } from './apply'
+import { applyItems, applyOwners, type Conn } from './apply'
 import type { ModelItem } from './util'
 
 /** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. 23: a number beyond the `integer` columns is held at their ends and a time outside the years 1970 to 9999 is no time. 24: an agent's fact is kept per user, and it is the person's only when its author names the sender's account. 25: a deletion of a system or a host record by a user who did not create it and is neither manager nor administrator takes away only that user's rows. 26: no more than 5000 workspaces and tombstones are stored, and no parent that would make a chain of more than 64 workspaces. 27: no more than 500 workspaces of one user count against the limit, deleted ones are not counted, a chain that is a cycle ends where it comes round, a stranger's deletion leaves the placements as they were, and a deletion accepted for everybody stays so. 28: a text is cut at whole characters, so a label cut inside a surrogate pair is kept (an item with one was skipped). 29: a note or an agent's fact whose author names another account is stored as relayed by its sender. 30: the first reporter of a system or a host record (`record_owner`) is the only one who gets the right to read it (`kb_system_user`) and who places a host in a system or takes it out; the latest fact of a host that a download describes is the latest of the host's or the system's first reporter. 31: the value of a fact is text, a number, yes or no, a list of texts or nothing, as the application writes it; a fact with an object or another list is not stored. 32: an incident's tool name with a control, direction or other invisible character is left out of its context. 33: the first reporter of a record is the first among the accounts that still exist (a deleted account owns nothing). 34: a host record is written, and a core's connections are reported, only by the user who reported the record or the core first. 35: an identifier has one spelling (lower case), a report that a fact is gone counts for the sender's own facts, a system's creation is its first reporter's word and a deletion is for everybody only from a creator who is that, and a conversation's workspace is kept per user. */
@@ -114,6 +114,65 @@ export interface RebuildReport {
   replayed: number
   /** Items that could not be folded and were left out of the models. */
   skipped: number
+}
+
+/** The system id of "no system": every user's own bucket of unplaced facts, not a record with a first reporter. */
+const NIL = '00000000-0000-0000-0000-000000000000'
+
+/**
+ * Gives the records a deleted account reported first to the first reporter among the accounts that remain, with the rows a
+ * full rebuild would give but without emptying the models. Call it after the account's row is gone.
+ *
+ * Only the first reporter's word writes a host record (with its placements and a core's connections) and the values a
+ * system was created with (`applyOwners`, server/lib/models/registry.ts), so only the rows of the records the account owned
+ * can differ: they are removed and folded again from the stored items about them. A system's owner rows are also decided by
+ * the `kb` items that name it; those are read for their offer only, because folding a part of a host's moves would undo
+ * the later ones. Blocks the intake while it runs. Returns the number of items read.
+ */
+export async function releaseRecordsOf(db: Db, userId: string): Promise<number> {
+  return db.transaction(async (tx) => {
+    await tx.execute(lock(false))
+    await tx.delete(kbSystemUser).where(and(eq(kbSystemUser.userId, userId), ne(kbSystemUser.systemId, NIL)))
+    const owned = await tx.delete(recordOwner).where(eq(recordOwner.userId, userId)).returning()
+    const of = (kind: string) => owned.filter((r) => r.kind === kind).map((r) => r.recordId)
+    const [systems, hosts, cores] = [of('system'), of('host'), of('core')]
+    if (systems.length + hosts.length + cores.length === 0) return 0
+
+    if (systems.length) await tx.delete(registrySystem).where(inArray(registrySystem.systemId, systems))
+    if (hosts.length) for (const table of [registryPlacement, registryScope, registryProduction, registryAuthority, registryReach, registryAddress, registryFingerprint, registryHost]) await tx.delete(table).where(inArray(table.hostId, hosts))
+    // A core's connections are stored only for hosts of the same first reporter, so they went with the hosts.
+
+    // As the folds read an identifier: cut to 200 characters, and in any spelling of its letters' case (reading more is harmless).
+    const named = (value: SQL, ids: string[]): SQL => sql`lower(left(${value}, 200)) = any(${sql.param(ids.map((id) => id.toLowerCase()))}::text[])`
+    const p = syncItem.payload
+    const documents = hosts.map((id) => `host:${id}`)
+    const registry = and(eq(syncItem.stream, 'registry'), or(
+      and(named(sql`${p}->>'system_id'`, systems), sql`coalesce(${syncItem.kind}, '') not like 'workspace\\_%'`),
+      named(sql`${p}->>'host_id'`, hosts),
+      and(eq(syncItem.kind, 'host_reached'), sql`${p}->>'instance' = any(${sql.param(cores)}::text[])`),
+    ))!
+    const ofHosts = and(eq(syncItem.stream, 'kb'), or(
+      named(sql`${p}->>'host_id'`, hosts), named(sql`${p}->'fact'->>'host_id'`, hosts),
+      named(sql`${p}->>'document_id'`, documents), named(sql`${p}->'note'->>'document_id'`, documents),
+    ))!
+    const ofSystems = and(eq(syncItem.stream, 'kb'), named(sql`${p}->>'system_id'`, systems))!
+
+    let read = 0
+    const pages = async (where: SQL, fold: (page: ModelItem[]) => Promise<unknown>) => {
+      let after = 0
+      for (;;) {
+        const page = await tx.select().from(syncItem).where(and(gt(syncItem.id, after), isNull(syncItem.rejectedRule), where)).orderBy(asc(syncItem.id)).limit(PAGE)
+        if (page.length === 0) return
+        await fold(page)
+        after = page[page.length - 1]!.id
+        read += page.length
+      }
+    }
+    // The owners first: what a fold writes depends on who is first among all the items, not only among those folded so far.
+    await pages(or(registry, ofHosts, ofSystems)!, (page) => applyOwners(tx, page))
+    await pages(or(registry, ofHosts)!, (page) => foldIsolated(tx, page))
+    return read
+  })
 }
 
 /** Empties the models and replays every stored item. Blocks the intake for its duration (one transaction). An item that cannot be folded is skipped and counted. */

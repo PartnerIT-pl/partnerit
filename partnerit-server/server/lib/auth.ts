@@ -33,7 +33,7 @@ import { deviceKeyOf, deviceProofMessage, provedKey, registerDeviceKey, type Pro
 import { retireTokensEndpoint } from './retire-tokens'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { endLogins, issuedBeforeFloor, revokeRefreshTokens } from './revocation'
-import { rebuildModels } from './models/rebuild'
+import { releaseRecordsOf } from './models/rebuild'
 import { deleteWindowKeysOfUser, isWindowKey, registerWindowKey } from './window-keys'
 import { and, eq, ne } from 'drizzle-orm'
 
@@ -472,10 +472,10 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
             await revokeRefreshTokens(db, { userId: deleted.id })
             await deleteWindowKeysOfUser(db, deleted.id)
           },
-          // The records the account reported first pass to the first reporter among the accounts that remain; the models are
-          // rebuilt so that the owners are those a rebuild gives (the intake also lets a remaining account take over a row).
-          after: async () => {
-            await rebuildModels(db)
+          // The records the account reported first pass to the first reporter among the accounts that remain, with the rows
+          // a rebuild would give (the intake also lets a remaining account take over a row).
+          after: async (deleted) => {
+            await releaseRecordsOf(db, deleted.id)
           },
         },
       },
