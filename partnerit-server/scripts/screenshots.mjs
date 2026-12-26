@@ -9,10 +9,11 @@
 //   node scripts/screenshots.mjs                         every shot of the manifest in every variant
 //   node scripts/screenshots.mjs --only incidents        shots whose name contains the text (repeatable: a,b)
 //   node scripts/screenshots.mjs --variants light,dark   only these variants
+//   node scripts/screenshots.mjs --variants hd --all-variants   the chosen variants also for shots that do not list them
 //   node scripts/screenshots.mjs --keyboard              also walk each view with Tab and record the focus order
 //   node scripts/screenshots.mjs --strict                exit 1 when a page check found a problem
 //
-// Variants: light and dark at 1280x800, small (390x844), narrow (800x600), wide (1440x900), scale (default font size 32 px: text at 200 %), forced
+// Variants: light and dark at 1280x800, hd and hd-pl-dark (1920x1080 at a system scale of 135 %: 1422 CSS px wide), small and small-pl-dark (390x844), narrow (800x600), wide (1440x900), scale (default font size 32 px: text at 200 %), forced
 // (forced colours), pl (the Polish server), pl-dark (the Polish server, dark; only shots that ask for it), print (print media at A4 width; only shots that ask for it).
 //
 // Output, under tmp/shots/ (ignored by git): <variant>/<name>.png, sheet-<variant>-<n>.png (contact sheets),
@@ -42,6 +43,10 @@ const VARIANTS = {
   forced: { width: 1280, height: 800, scheme: 'dark', forced: true },
   pl: { width: 1280, height: 800, scheme: 'light', polish: true },
   'pl-dark': { width: 1280, height: 800, scheme: 'dark', polish: true },
+  // A window of 1920x1080 with the system's scale at 135 %: the tables are just wide enough to be tables.
+  hd: { width: 1422, height: 800, scheme: 'light', density: 1.35 },
+  'hd-pl-dark': { width: 1422, height: 800, scheme: 'dark', density: 1.35, polish: true },
+  'small-pl-dark': { width: 390, height: 844, scheme: 'dark', polish: true },
   print: { width: 794, height: 1123, scheme: 'light', media: 'print' },
 }
 const DEFAULT_VARIANTS = ['light', 'dark', 'small', 'scale', 'forced', 'pl']
@@ -183,7 +188,7 @@ async function openPage(cdp, { cookies, base, variant, ip }) {
   await send('Page.enable')
   await send('Runtime.enable')
   await send('Network.enable')
-  await send('Emulation.setDeviceMetricsOverride', { width: variant.width, height: variant.height, deviceScaleFactor: 1, mobile: false })
+  await send('Emulation.setDeviceMetricsOverride', { width: variant.width, height: variant.height, deviceScaleFactor: variant.density ?? 1, mobile: false })
   await send('Emulation.setEmulatedMedia', {
     media: variant.media ?? '',
     features: [
@@ -315,9 +320,9 @@ function pageChecks(keys) {
     for (const th of el.querySelectorAll('th')) if (!th.getAttribute('scope')) problems.push(`header cell without a scope: ${say(th)}`)
   }
 
-  // The cells of the list of incidents, while it is a table: no text runs into the next column, and no word (a tool, an option of
+  // The cells of every table, while it is one: no text runs into the next column, and no word (a tool, an option of
   // a command, a device) that has room on a line of its own is broken in two.
-  const cells = [...document.querySelectorAll('.incident-table tbody :is(td, th)')].filter((el) => shown(el) && getComputedStyle(el).display === 'table-cell')
+  const cells = [...document.querySelectorAll('.data-table tbody :is(td, th)')].filter((el) => shown(el) && getComputedStyle(el).display === 'table-cell')
   const inCells = new Set()
   for (const cell of cells) {
     const edge = cell.getBoundingClientRect().right
@@ -463,7 +468,8 @@ if (selected.length === 0) {
 }
 const plan = []
 for (const shot of selected) {
-  for (const name of shot.variants ?? DEFAULT_VARIANTS) {
+  // `--all-variants` takes the chosen variants of every selected shot, also those the manifest does not list for it.
+  for (const name of args.includes('--all-variants') && chosen.length ? chosen : (shot.variants ?? DEFAULT_VARIANTS)) {
     if (chosen.length && !chosen.includes(name)) continue
     plan.push({ shot, name, variant: VARIANTS[name] })
   }

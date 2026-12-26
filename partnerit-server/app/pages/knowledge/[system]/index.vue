@@ -281,10 +281,10 @@ function otherSystems(hostId: string): AlsoIn[] {
                     <template v-else><FactValue :value="fact.value" /><FactSender :facts="[fact]" /></template>
                   </td>
                   <td :data-label="whereLabel"><HostRef :id="fact.host_id" :name="fact.host_name ?? nameOf(fact.host_id)" :kind="recordOf(fact.host_id)?.kind" :with-id="false" /></td>
-                  <td :data-label="t('knowledge.source')" :data-source="fact.source ?? 'collected'">
+                  <td class="col-sources" :data-label="t('knowledge.source')" :data-source="fact.source ?? 'collected'">
                     <AgentSource v-if="fact.source === 'agent' && fact.agent" :agent="fact.agent" />
                     <template v-else>
-                      <code v-if="fact.command" class="command">{{ fact.command }}</code>
+                      <CommandText v-if="fact.command" :text="fact.command" />
                       <NoValue v-else />
                       <span v-if="fact.collector" class="cell-sub">{{ t('knowledge.collector') }}: <code>{{ fact.collector }}</code></span>
                       <AgentSource v-if="fact.agent" :agent="fact.agent" also />

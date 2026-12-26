@@ -538,6 +538,22 @@
     max-inline-size: 100%;
   }
 
+  /*
+   * While the table is a table, its column is at least as wide as the widest part that stays on one line (a badge, a name of a
+   * device): a part that asks for no room is drawn over the next column.
+   */
+  @container table (inline-size >= 46rem) {
+    .data-table:not(.wide) .cell-lines {
+      grid-template-columns: minmax(min-content, 1fr);
+    }
+  }
+
+  @container table (inline-size >= 62rem) {
+    .data-table.wide .cell-lines {
+      grid-template-columns: minmax(min-content, 1fr);
+    }
+  }
+
   /* The widest column of a table of values: it is given its share, so the other columns cannot squeeze it. */
   .data-table .col-main {
     inline-size: 22%;
@@ -650,6 +666,12 @@
   .command {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  .command .word {
+    display: inline-block;
+    max-inline-size: 100%;
+    overflow-wrap: break-word;
   }
 
   /* A fact whose agent's value differs from the collector's: the mark, then both values, each named by its source. */
@@ -1359,6 +1381,10 @@
 
   /* The namespaces of a part: each name whole, a space between them. */
   .record-part > code {
+    display: inline-block;
+    inline-size: max-content;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
     margin-inline-end: var(--space-2);
   }
 
@@ -1516,6 +1542,7 @@
     align-items: center;
     gap: var(--space-2);
     min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   .breadcrumbs li + li::before {

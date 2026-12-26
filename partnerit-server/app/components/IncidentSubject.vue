@@ -24,9 +24,8 @@ const said = computed(() => {
 })
 /** Not when the excerpt under the sentence is the command itself. */
 const repeated = computed(() => props.incident.route === 'command' && subject.value?.kind === 'command' && Boolean(props.incident.excerpt))
-/** For a row of the list: the words of a command, so that a short one (an option, a name) goes to the next line whole. Only a
- *  longer one, a path or an address, breaks inside. */
-const words = computed(() => (subject.value?.text ?? '').split(/(\s+)/).filter(Boolean).map((text) => ({ text, short: text.length <= 22 && text.trim() !== '' })))
+/** For a row of the list: the words of a command, the short ones whole. */
+const words = computed(() => wordsOf(subject.value?.text ?? ''))
 </script>
 
 <template>
