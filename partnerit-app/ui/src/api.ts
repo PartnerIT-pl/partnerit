@@ -1647,6 +1647,22 @@ export interface AgentStartRequest {
 export type ToolsFailureCode = 'audit_locked' | 'audit_unwritable' | 'store_locked' | 'other'
 
 /**
+ * Why the audit log of the running tools cannot be written now (crates/audit/src/error.rs, `LogFailure`): until it can, every tool
+ * call and every guarded action of an agent is refused. `tools.audit.reason.<code>`, `tools.audit.step.<operation>`.
+ */
+export interface AuditFailure {
+  code: 'disk_full' | 'read_only' | 'io_error' | 'log_changed'
+  /** What failed last. */
+  operation: 'write' | 'sync' | 'check'
+  /** English, or the system's own words. */
+  reason: string
+  /** When it began, RFC 3339. */
+  since: string
+  /** The core tries again by itself; not for `log_changed`, where a try does nothing. */
+  retrying: boolean
+}
+
+/**
  * The state of the window's tools (the audit writer, the MCP host, the SSH, RDP, VNC and web layers, the stores):
  * the command `tools_status`, the event `tools-status` and the answer of `tools_retry`. `reason` only when `failed`;
  * its `detail` is English and may name paths.
@@ -1654,6 +1670,8 @@ export type ToolsFailureCode = 'audit_locked' | 'audit_unwritable' | 'store_lock
 export interface ToolsStatus {
   state: 'starting' | 'ready' | 'failed' | 'signed_out'
   reason?: { code: ToolsFailureCode; detail: string }
+  /** Only when `ready`, while the audit log cannot be written. */
+  audit?: AuditFailure
 }
 
 /** The release notes of one version (src-tauri/src/updates.rs, `release_notes`): GitHub's release `v<version>`. */

@@ -3,7 +3,7 @@
 // `PREVIEW-ONLY` or these values reach dist/.
 import { SHOP as SHOP_ID, WEB01 } from './kb-fixtures'
 import { SU_USED } from '../core-sentences'
-import type { DisplayView,
+import type { AuditFailure, DisplayView,
   PersonView,
   InstallKind,
   InstallPlan,
@@ -914,6 +914,14 @@ export async function elementPicture(): Promise<ArrayBuffer> {
 }
 
 /** Why the application's tools did not start, by code, as src-tauri/src/tools_status.rs words the detail (fake paths). */
+/** The audit log of running tools that cannot be written (`auditlog=`). */
+export const auditFailures: Record<string, AuditFailure> = {
+  disk_full: { code: 'disk_full', operation: 'write', reason: 'No space left on device (os error 28)', since: iso(6 * 60_000), retrying: true },
+  read_only: { code: 'read_only', operation: 'sync', reason: 'Read-only file system (os error 30)', since: iso(6 * 60_000), retrying: true },
+  io_error: { code: 'io_error', operation: 'sync', reason: 'Input/output error (os error 5)', since: iso(6 * 60_000), retrying: true },
+  log_changed: { code: 'log_changed', operation: 'check', reason: 'the audit log is shorter than what was written to it (48213 of 51877 bytes)', since: iso(6 * 60_000), retrying: false },
+}
+
 export const toolsFailures: Record<string, { code: 'audit_locked' | 'audit_unwritable' | 'store_locked' | 'other'; detail: string }> = {
   audit_locked: {
     code: 'audit_locked',

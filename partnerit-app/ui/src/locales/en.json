@@ -3103,6 +3103,28 @@
     }
   },
   "tools": {
+    "audit": {
+      "title": "The audit log cannot be written.",
+      "effect": "Until it can, agents' tool calls and their commands that need your approval are refused. Your own terminals still work.",
+      "again": "PartnerIT tries again by itself.",
+      "reason": {
+        "disk_full": "The disk with the log is full, or its quota is used up. Free some space on it.",
+        "read_only": "The file system with the log is read-only. Make it writable again.",
+        "io_error": "The system reports an error when the log is written or read. Check the disk and the permissions of the log's folder.",
+        "log_changed": "The log's file was replaced, shortened or damaged, and PartnerIT does not continue such a file. Look at the log, then restart the core: in Settings choose “End all and stop…” for it, then “Try again”.",
+        "other": "The technical details say what failed."
+      },
+      "since": "Since {time}. What failed last: {step}.",
+      "step": {
+        "write": "writing the log",
+        "sync": "saving the log to the disk",
+        "check": "reading the log back"
+      },
+      "announce": "The audit log cannot be written. Agents' tool calls are refused. {reason}",
+      "stillFailing": "The audit log still cannot be written.",
+      "ended": "The audit log can be written again. Agents' tool calls work.",
+      "show": "Show the audit"
+    },
     "failed": {
       "title": "The application's tools did not start.",
       "effect": "Agents cannot be started, the SSH, RDP, VNC and web tools do not work, and nothing is written to the audit log.",

@@ -1574,6 +1574,10 @@
   cursor: pointer;
 }
 
+.tools-failed-since {
+  margin: 0;
+}
+
 .tools-failed-detail {
   display: block;
   /* Six lines; `lh` where the WebView knows it. */

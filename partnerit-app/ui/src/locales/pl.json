@@ -3103,6 +3103,28 @@
     }
   },
   "tools": {
+    "audit": {
+      "title": "Nie da się zapisywać dziennika audytu.",
+      "effect": "Do tego czasu wywołania narzędzi agentów i ich polecenia wymagające Twojej zgody są odrzucane. Twoje własne terminale działają.",
+      "again": "PartnerIT sam ponawia próby.",
+      "reason": {
+        "disk_full": "Dysk z dziennikiem jest pełny albo wyczerpał się limit miejsca. Zwolnij na nim trochę miejsca.",
+        "read_only": "System plików z dziennikiem jest tylko do odczytu. Przywróć możliwość zapisu.",
+        "io_error": "System zgłasza błąd przy zapisie lub odczycie dziennika. Sprawdź dysk i uprawnienia do folderu dziennika.",
+        "log_changed": "Plik dziennika został podmieniony, skrócony lub uszkodzony, a takiego pliku PartnerIT nie kontynuuje. Obejrzyj dziennik, a potem uruchom rdzeń od nowa: w Ustawieniach wybierz przy nim „Zakończ wszystko i zatrzymaj…”, a potem „Spróbuj ponownie”.",
+        "other": "Co zawiodło, mówią szczegóły techniczne."
+      },
+      "since": "Od {time}. Ostatnio nie udało się: {step}.",
+      "step": {
+        "write": "zapisać dziennika",
+        "sync": "utrwalić dziennika na dysku",
+        "check": "odczytać dziennika"
+      },
+      "announce": "Nie da się zapisywać dziennika audytu. Wywołania narzędzi agentów są odrzucane. {reason}",
+      "stillFailing": "Dziennika audytu nadal nie da się zapisywać.",
+      "ended": "Dziennik audytu znów się zapisuje. Wywołania narzędzi agentów działają.",
+      "show": "Pokaż audyt"
+    },
     "failed": {
       "title": "Narzędzia aplikacji nie wystartowały.",
       "effect": "Nie da się uruchomić agentów, narzędzia SSH, RDP, VNC i przeglądarki nie działają, a dziennik audytu niczego nie zapisuje.",

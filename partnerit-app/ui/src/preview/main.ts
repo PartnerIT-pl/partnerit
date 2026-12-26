@@ -174,6 +174,8 @@
 //   toolsretry=busy|fail|refused|ok  with tools=<reason>: Try again pressed; it runs on, fails again, is refused (no
 //                         login) or starts the tools (the band goes away)
 //   toolsdetail=open      with tools=<reason>: the technical details unfolded
+//   auditlog=disk_full|read_only|io_error|log_changed  the tools run and their audit log cannot be written (with toolsretry
+//                         and toolsdetail as above)
 //   agenterror=tools      the Copilot tab (tab=3) is refused because the tools did not start
 //   theme=<slug>          the window runs on an Omarchy desktop whose theme is <slug>, one of omarchy-themes.json
 //                         (tokyo-night, catppuccin-latte, gruvbox, rose-pine, legacy-ansi), and follows it
@@ -813,7 +815,8 @@ const toolsRetry = q.get('toolsretry')
 const toolsStatus = (): ToolsStatus =>
   toolsParam && toolsParam in F.toolsFailures
     ? { state: 'failed', reason: F.toolsFailures[toolsParam] }
-    : { state: toolsParam === 'starting' ? 'starting' : 'ready' }
+    : { state: toolsParam === 'starting' ? 'starting' : 'ready', ...(auditLog ? { audit: F.auditFailures[auditLog] } : {}) }
+let auditLog = q.get('auditlog')
 let terminals = 0
 
 const counts = () => ({ open: incidents.filter((i) => i.state.state === 'open').length, total: incidents.length, revision: incidents.length })
@@ -1556,6 +1559,14 @@ mockIPC(
       case 'tools_retry':
         // Without a login the application refuses before it starts anything (no `starting`).
         if (toolsRetry === 'refused') throw { code: 'login_required' }
+        // The tools run and their log cannot be written: the state stays `ready` while it is tried.
+        if (auditLog) {
+          if (toolsRetry === 'busy') return await new Promise(() => {})
+          await new Promise((r) => setTimeout(r, 300))
+          if (toolsRetry === 'ok') auditLog = null
+          void emit('tools-status', toolsStatus())
+          return toolsStatus()
+        }
         // While it runs the application says `starting`; the answer is the new state.
         void emit('tools-status', { state: 'starting' })
         if (toolsRetry === 'busy') return await new Promise(() => {})
@@ -1986,7 +1997,7 @@ async function workspaceScenario(): Promise<void> {
     if (dialog === 'takeover' || dialog === 'takeover-vnc') pressInRowMenu(row, 'session-takeover')
     if (dialog === 'disconnect-rdp' || dialog === 'disconnect-vnc' || dialog === 'disconnect-web') pressInRowMenu(row, 'session-disconnect')
   }
-  if (toolsParam && toolsParam in F.toolsFailures) {
+  if (auditLog || (toolsParam && toolsParam in F.toolsFailures)) {
     await until(() => document.querySelector('[data-testid=tools-failed]'))
     if (q.get('toolsdetail') === 'open') document.querySelector<HTMLDetailsElement>('.tools-failed-details')!.open = true
     if (toolsRetry) {
@@ -2419,17 +2430,6 @@ async function scenario(): Promise<void> {
     endHoldUnseen,
     /** The oldest hold ends without a decision here: nobody answered, its agent ended, another window decided, ... */
     endHold: (state: EndedHoldView['state'] = 'timed_out', reason: EndedHoldView['reason'] = 'no_answer') => endHold(holds[0]?.id, state, reason),
-    ask: (kind: string, again = 0, asker: string | null = null) => {
-      askAgain = again
-      prompts = placed(F.prompts(kind), asker)
-      void emit('ssh-prompts', prompts, askCore ?? undefined)
-    },
-    /** ssh asks while the window links the SSH core (a key of F.linkQuestions); each call is a new question. */
-    askLink: (kind: string) => {
-      const question = { ...F.linkQuestions[kind], id: F.linkQuestions[kind].id + calls.length * 100 }
-      linkPrompts = [...linkPrompts, question]
-      void emit('ssh-link-prompt', question)
-    },
     /** The agent's call of the hold `id` is held again: the core sends the new question, then the end of the old one. */
     holdAgain: async (id: string) => {
       const old = holds.find((h) => h.id === id)!
@@ -2448,6 +2448,17 @@ async function scenario(): Promise<void> {
     auditLog: (code: string | null) => {
       auditLog = code
       void emit('tools-status', toolsStatus())
+    },
+    ask: (kind: string, again = 0, asker: string | null = null) => {
+      askAgain = again
+      prompts = placed(F.prompts(kind), asker)
+      void emit('ssh-prompts', prompts, askCore ?? undefined)
+    },
+    /** ssh asks while the window links the SSH core (a key of F.linkQuestions); each call is a new question. */
+    askLink: (kind: string) => {
+      const question = { ...F.linkQuestions[kind], id: F.linkQuestions[kind].id + calls.length * 100 }
+      linkPrompts = [...linkPrompts, question]
+      void emit('ssh-link-prompt', question)
     },
     /** The CLI of every agent in a tab prints this. */
     agentPrints: (text: string) => {
