@@ -18,6 +18,11 @@ const kindIcon = (kind: string) => KIND_ICON[kind as keyof typeof KIND_ICON] ?? 
 /** Who gave the address; an agent's word that a device passed on for somebody else is not called an agent's. */
 const winnerWords = (entry: AccessEntry) =>
   entry.winner === 'agent' && authorOf(entry.sources.find((source) => source.kind === 'agent')?.author ?? '').kind === 'relayed' ? t('knowledge.recordedBy.relayed') : t(`knowledge.access.kind.${entry.winner}`)
+/** "Through Kubernetes: service grafana in monitoring, port 3000"; empty without a forward. */
+function routeLine(entry: AccessEntry): string {
+  const route = accessRoute(entry)
+  return route ? t('knowledge.access.route.line', { how: t(`knowledge.access.route.through.${route.kind}`), what: t(`knowledge.access.route.remote.${route.what}`, route.params) }) : ''
+}
 </script>
 
 <template>
@@ -50,6 +55,7 @@ const winnerWords = (entry: AccessEntry) =>
               <code v-if="accessTarget(entry)" class="fact-value">{{ accessTarget(entry) }}</code>
               <span v-else class="muted">{{ t('knowledge.access.hostAddress') }}</span>
               <span v-if="entry.via" class="cell-sub">{{ t('knowledge.access.via') }} <code>{{ entry.via }}</code></span>
+              <span v-if="routeLine(entry)" class="cell-sub" data-access-route>{{ routeLine(entry) }}</span>
               <span v-if="entry.domain" class="cell-sub">{{ t('knowledge.access.domain') }} <code>{{ entry.domain }}</code></span>
             </td>
             <td :data-label="t('knowledge.access.about')">

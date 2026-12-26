@@ -416,6 +416,29 @@ for (const locale of ['en', 'pl'] as const) {
   }
 }
 
+// ---- the forward of a web panel and the states of a core's login ----
+provide({ useLabel: (await import('../app/composables/useLabel')).useLabel })
+for (const locale of ['en', 'pl'] as const) {
+  const { access } = messages[locale].knowledge
+  const entry = (more: object) => ({ protocol: 'web', id: 'p', address: null, port: null, display: null, url: 'http://grafana:3000', via: null, reached_from: [], needs_confirmation: false, winner: 'person', sources: [], ...more })
+  const show = async (more: object) => textOf(await render('HostAccess', { hosts: [{ host_id: 'h', machine_name: 'web1', entries: [entry(more)] }] }, locale))
+  for (const [field, value, parts] of [
+    ['kubernetes', 'monitoring/pod/grafana:3000', ['grafana', 'monitoring', '3000']],
+    ['aws_ssm', 'i-01234567/db.example:5432', ['i-01234567', 'db.example', '5432']],
+    ['gcp_iap', 'europe-west1-b/panel:8443', ['europe-west1-b', 'panel', '8443']],
+    ['azure_bastion', 'net-rg/shop-bastion/vm-rg/shop-vm:443', ['shop-bastion', 'shop-vm', '443']],
+  ] as const) {
+    const text = await show({ [field]: value })
+    check(text.includes(access.route.through[field]) && parts.every((part) => text.includes(part)) && !text.includes('{'), `a way through ${field} says what it goes through and reaches (${locale})`, text)
+  }
+  const plain = await show({})
+  check(!Object.values(access.route.through).some((words) => plain.includes(words as string)), `and an entry without a forward says none (${locale})`, plain)
+  for (const state of ['needs_person', 'tool_missing', 'failed'] as const) {
+    const text = textOf(await render('StateBadge', { group: 'bindingState', value: state }, locale))
+    check(text.includes(messages[locale].bindingState[state]), `the state ${state} has its words (${locale})`, text)
+  }
+}
+
 // ---- incidents that are not one secret ----
 for (const locale of ['en', 'pl'] as const) {
   const { incidents } = messages[locale]

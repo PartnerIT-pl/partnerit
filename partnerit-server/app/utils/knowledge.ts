@@ -10,9 +10,28 @@ export function accessTarget(entry: Pick<AccessEntry, 'address' | 'port' | 'disp
   return `${address}${where}`.trim() || null
 }
 
+/**
+ * The forward a web panel is reached through, as the words of its line (`knowledge.access.route.<kind>`, `.remote.<what>`); the
+ * window's words for a recorded way (partnerit-app/ui/src/web-ways.ts `entryTunnel` and `remoteText`). The entry does not name the
+ * context, profile or project: that is the binding of the core that connects. Null when the entry has no forward.
+ */
+export function accessRoute(entry: Pick<AccessEntry, 'kubernetes' | 'aws_ssm' | 'gcp_iap' | 'azure_bastion'>): { kind: 'kubernetes' | 'aws_ssm' | 'gcp_iap' | 'azure_bastion'; what: string; params: Record<string, string> } | null {
+  const kind = (['kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion'] as const).find((one) => entry[one])
+  if (!kind) return null
+  const value = entry[kind]!
+  const at = value.lastIndexOf(':')
+  const parts = value.slice(0, at).split('/')
+  const port = value.slice(at + 1)
+  const [a = '', b = '', , d = ''] = parts
+  if (kind === 'kubernetes') return { kind, what: b === 'pod' ? 'pod' : 'service', params: { name: parts.slice(2).join('/'), namespace: a, port } }
+  if (kind === 'aws_ssm') return b ? { kind, what: 'ssmHost', params: { instance: a, host: parts.slice(1).join('/'), port } } : { kind, what: 'ssm', params: { instance: a, port } }
+  if (kind === 'gcp_iap') return { kind, what: 'iap', params: { instance: b, zone: a, port } }
+  return { kind, what: 'bastion', params: { vm: d, bastion: b, port } }
+}
+
 /** What a connection goes through, as opposed to where it goes. */
 const ROUTE_FIELDS = ['via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']
-const ADDRESS_FIELDS = ['address', 'port', 'display', 'url', 'context', 'profile', 'config', 'server', 'region', 'core']
+const ADDRESS_FIELDS = ['address', 'port', 'display', 'url', 'context', 'profile', 'config', 'region', 'core']
 
 /**
  * What of an entry waits for a person's confirmation: the way itself, or only the route it goes through (then the address is
@@ -23,7 +42,7 @@ export function waitsFor(entry: Pick<AccessEntry, 'needs_confirmation' | 'source
   if (!entry.needs_confirmation) return null
   const waits = (field: string) => {
     const source = entry.sources.find((one) => one.field === field)
-    return source !== undefined && (source.kind === 'agent' || (source.kind !== 'person' && source.confidence === 'to_confirm' && !source.gone_at))
+    return source !== undefined && (source.kind === 'agent' || (source.kind !== 'person' && source.confidence !== 'read'))
   }
   return ROUTE_FIELDS.some(waits) && !ADDRESS_FIELDS.some(waits) ? 'route' : 'entry'
 }

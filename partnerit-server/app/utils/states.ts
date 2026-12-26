@@ -72,6 +72,9 @@ const LOOKS: Record<string, Record<string, Look>> = {
     unreachable: look('warning', 'x-circle'),
     moved: look('danger', 'alert'),
     ambiguous: look('warning', 'question'),
+    needs_person: look('warning', 'user'),
+    tool_missing: look('warning', 'minus-circle'),
+    failed: look('warning', 'alert'),
   },
   recordIdentity: {
     confirmed: look('success', 'check-circle'),

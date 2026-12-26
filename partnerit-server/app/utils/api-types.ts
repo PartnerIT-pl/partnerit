@@ -355,6 +355,11 @@ export interface AccessEntry {
   account: string | null
   domain: string | null
   via: string | null
+  /** The forward of a web panel: the path and port behind the tunnel; absent from an older server. */
+  kubernetes?: string | null
+  aws_ssm?: string | null
+  gcp_iap?: string | null
+  azure_bastion?: string | null
   reached_from: string[]
   last_used: string | null
   retired: boolean

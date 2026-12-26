@@ -1146,7 +1146,24 @@
         "agent": "Zasugerował agent"
       },
       "routeToConfirm": "Trasa do potwierdzenia",
-      "webPage": "Strona WWW"
+      "webPage": "Strona WWW",
+      "route": {
+        "through": {
+          "kubernetes": "Przez Kubernetes",
+          "aws_ssm": "Przez AWS Session Manager",
+          "gcp_iap": "Przez Google Cloud IAP",
+          "azure_bastion": "Przez Azure Bastion"
+        },
+        "remote": {
+          "service": "usługa {name} w {namespace}, port {port}",
+          "pod": "pod {name} w {namespace}, port {port}",
+          "ssm": "instancja {instance}, port {port}",
+          "ssmHost": "{host}, port {port}, przez instancję {instance}",
+          "iap": "instancja {instance} w {zone}, port {port}",
+          "bastion": "maszyna {vm} przez {bastion}, port {port}"
+        },
+        "line": "{how}: {what}"
+      }
     },
     "agentChannel": "przez {channel}",
     "agentSession": "sesja",
@@ -1538,7 +1555,10 @@
     "login_expired": "Logowanie wygasło",
     "unreachable": "Brak odpowiedzi",
     "moved": "Prowadzi teraz gdzie indziej",
-    "ambiguous": "Może prowadzić do kopii"
+    "ambiguous": "Może prowadzić do kopii",
+    "needs_person": "Czeka na logowanie",
+    "tool_missing": "Brak programu",
+    "failed": "Sprawdzenie się nie udało"
   },
   "recordIdentity": {
     "confirmed": "Potwierdzona",
