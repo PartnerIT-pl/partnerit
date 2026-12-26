@@ -16,7 +16,7 @@ const wrong = []
 // Whole failures as the page gets them: the key, and what the sentence names in both languages.
 const WHOLE = [
   ['VNC connection to 127.0.0.1:5901 failed: refused: another account of this computer listens on that port (bob, user id 1001); nothing was sent to it and no password was asked for. Tell the user which account it is.', 'foreignListener', { account: 'bob, user id 1001' }],
-  ['VNC connection to 192.0.2.60:5900 failed: protocol error: the server announced a desktop size this VNC client does not open: it opens up to 8,294,400 pixels (3840x2160), each side up to 8192', 'desktopSizeVnc', {}],
+  ['VNC connection to 192.0.2.60:5900 failed: protocol error: the server announced a desktop size this VNC client does not open: it opens up to 8192x8192 pixels', 'desktopSizeVnc', {}],
   ['RDP connection to 192.0.2.60:3389 failed: protocol error: the server set a desktop of 16384x8192 pixels; this client opens one of at most 67108864 pixels', 'desktopTooLarge', { size: '16384x8192' }],
 ]
 for (const [detail, key, named] of WHOLE) {

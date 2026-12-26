@@ -725,7 +725,7 @@
       "notGuarded": "Not guarded.",
       "notGuardedShort": "not guarded",
       "noHooks": "The agent's hooks did not report to the application.",
-      "noTools": "The agent did not connect to the application's tools.",
+      "noTools": "The agent is not connected to the application's tools.",
       "noPrompts": "Your prompts are not checked, so the application stops the agent's replies. Start the agent again.",
       "waiting": "Waiting for your first message. {cli} reports to the application only once you send it, so the guard is checked then.",
       "waitingBadge": "Waiting for your first message",
@@ -4469,7 +4469,7 @@
       "noRight": "The host refused the login: this account has no right to log on remotely. Use another account or have the right granted.",
       "busy": "Another person is signed in on this computer, and Windows did not let the session go. Try again when they have signed out.",
       "foreignListener": "Another account of the core's computer listens on this port ({account}), so nothing was sent to it and no password was asked for. Check the port. If you mean that account's VNC server, enter that account with the computer's address in “Through SSH” and connect again.",
-      "desktopSizeVnc": "A VNC session cannot show a desktop of this size: it is empty, or larger than 8,294,400 pixels (3840x2160) or 8192 on a side. Check that the host has an active screen, set a resolution within these limits, then connect again.",
+      "desktopSizeVnc": "A VNC session cannot show a desktop of this size: it is empty, or larger than 8192x8192 pixels. Check that the host has an active screen, set a smaller resolution if needed, then connect again.",
       "desktopTooLarge": "The host's desktop has {size} pixels, more than a session can show. Set a lower resolution on the host, then connect again."
     }
   },

@@ -725,7 +725,7 @@
       "notGuarded": "Niechroniony.",
       "notGuardedShort": "niechroniony",
       "noHooks": "Hooki agenta nie zgłosiły się do aplikacji.",
-      "noTools": "Agent nie połączył się z narzędziami aplikacji.",
+      "noTools": "Agent nie jest połączony z narzędziami aplikacji.",
       "noPrompts": "Twoje prompty nie są sprawdzane, więc aplikacja przerywa odpowiedzi agenta. Uruchom go ponownie.",
       "waiting": "Czeka na Twoją pierwszą wiadomość. {cli} zgłasza się do aplikacji dopiero po jej wysłaniu, więc dopiero wtedy będzie wiadomo, czy ochrona działa.",
       "waitingBadge": "Czeka na Twoją pierwszą wiadomość",
@@ -4469,7 +4469,7 @@
       "noRight": "Host odrzucił logowanie: to konto nie ma prawa do logowania zdalnego. Użyj innego konta albo poproś o nadanie tego prawa.",
       "busy": "Na tym komputerze jest zalogowana inna osoba, a Windows nie zwolnił sesji. Spróbuj ponownie, gdy się wyloguje.",
       "foreignListener": "Na tym porcie nasłuchuje inne konto na komputerze rdzenia ({account}), więc nic do niego nie wysłano i nie zapytano o hasło. Sprawdź port. Jeśli chodzi o serwer VNC tego konta, wpisz to konto i adres komputera w polu „Przez SSH” i połącz się ponownie.",
-      "desktopSizeVnc": "Sesja VNC nie pokaże pulpitu o takim rozmiarze: jest pusty albo większy niż 8 294 400 pikseli (3840x2160) lub 8192 na jednym z boków. Sprawdź, czy host ma włączony ekran, ustaw rozdzielczość w tych granicach i połącz się ponownie.",
+      "desktopSizeVnc": "Sesja VNC nie pokaże pulpitu o takim rozmiarze: jest pusty albo większy niż 8192x8192 pikseli. Sprawdź, czy host ma włączony ekran, w razie potrzeby ustaw mniejszą rozdzielczość i połącz się ponownie.",
       "desktopTooLarge": "Pulpit hosta ma {size} pikseli, więcej, niż sesja może pokazać. Ustaw na hoście mniejszą rozdzielczość i połącz się ponownie."
     }
   },
