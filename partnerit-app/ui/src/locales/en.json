@@ -3187,7 +3187,11 @@
       "rdp_cancelled": "The sign-in to Windows was cancelled.",
       "rdp_nla_unavailable": "The Windows computer does not offer Network Level Authentication, which the window requires.",
       "rdp_failed": "The RDP connection to the Windows computer failed.",
-      "rdp_worker_unavailable": "The window could not start the PartnerIT core in the account's Windows session.",
+      "rdp_worker_unavailable": "PowerShell in the account's Windows session did not report back to this window.",
+      "rdp_shell_not_answering": "The desktop of the account's Windows session does not answer: Start does not open. Nothing was typed there.",
+      "rdp_run_box_missing": "Start opens in the account's Windows session, but Win+R brings no Run box. Nothing was typed there.",
+      "rdp_input_not_seen": "The typed text did not show in the Run box of the account's Windows session, so Enter was not pressed.",
+      "rdp_no_picture": "Windows sent no picture of the account's session, so nothing was typed there.",
       "output_too_large": "The Windows session answered with more data than the window accepts, so the connection was ended.",
       "rdp_logon_ended": "Windows ended the new session right after the sign-in. This happens just after another account's session on the computer has ended.",
       "ssh_client_missing": "The window did not find the OpenSSH client (ssh) on this computer, so it could not link the core over SSH.",
@@ -3440,7 +3444,11 @@
         "rdp_auth_failed": "Check the account, and its domain if it has one, then try again: the password is asked anew.",
         "rdp_unreachable": "Check that the computer is on, that Remote Desktop is enabled there and that its port can be reached, then try again.",
         "rdp_certificate_changed": "If the computer's certificate was replaced for a reason you know, try again and trust the new one. Otherwise ask the computer's administrator first.",
-        "rdp_worker_unavailable": "Install partnerit-core on the Windows computer for this account, then try again.",
+        "rdp_worker_unavailable": "Try again. If it happens again, ask the computer's administrator whether a policy blocks redirected drives in Remote Desktop, or scripts started from \\\\\\\\tsclient.",
+        "rdp_shell_not_answering": "Open the session with a Remote Desktop client and see what is on its desktop, or sign out of Windows there. Then try again. If the account is new, sign in once and finish Windows' first-run pages.",
+        "rdp_run_box_missing": "A policy may turn off Win+R. If this window has used the core before, start partnerit-core in that session yourself, then try again. Otherwise ask the computer's administrator to allow the Run box.",
+        "rdp_input_not_seen": "Try again, and do not use that session meanwhile.",
+        "rdp_no_picture": "Try again.",
         "rdp_logon_held": "Ask the person signed in at the computer to sign out or to let the session go, then try again.",
         "rdp_logon_ended": "Signing in again usually works.",
         "ssh_client_missing": "Install the OpenSSH client, version 8.4 or later (on Windows: the optional feature “OpenSSH Client” in Settings, Optional features; on Linux: your distribution's openssh-client package), then try again. You can also link the core over the web (WSS) or RDP.",
@@ -3922,8 +3930,8 @@
           "other": "The installation failed ({code}).",
           "windows_uac_declined": "The UAC prompt was answered No or closed. Nothing was installed.",
           "windows_uac_declined_silent": "Windows did not raise the rights of {account}, or a UAC prompt was answered No or closed. Nothing was installed.",
-          "windows_uac_timeout": "Nobody answered the UAC prompt in time. Nothing was installed. The prompt may still be open in the Windows session; a Yes there now installs nothing.",
-          "windows_uac_timeout_silent": "Windows did not start the installation in time. Nothing was installed. If a UAC prompt is open in the Windows session, a Yes there now installs nothing.",
+          "windows_uac_timeout": "Nobody answered the UAC prompt in time. Nothing was installed.",
+          "windows_uac_timeout_silent": "Windows did not start the installation in time. Nothing was installed.",
           "windows_uac_unavailable": "Windows did not start the elevated installation. Nothing was installed."
         },
         "next": {
@@ -3948,7 +3956,8 @@
           "windows_uac_timeout_silent": "Try again and click Yes if a UAC prompt appears, or install for this account only.",
           "windows_uac_unavailable": "Install for this account only, or ask an administrator of {host} whether a policy prevents the UAC prompt. What Windows said is above.",
           "windows_uac_unavailable_silent": "Install for this account only, or ask an administrator of {host} whether a policy blocks programs that need administrator’s rights. What Windows said is above.",
-          "rdp_logon_ended": "Try again: the next sign-in usually works."
+          "rdp_logon_ended": "Try again: the next sign-in usually works.",
+          "rdp_run_box_missing": "A policy may turn off Win+R. Ask an administrator of {host} to allow the Run box, or install partnerit-core there yourself."
         },
         "shadowed": {
           "title": "partnerit-core {version} is installed on {host}, but another core comes first"

@@ -30,6 +30,7 @@ import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
 import BrandLockup from './ui/BrandLockup.vue'
 import Icon from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 import { focusHeir } from '../focus-heir'
 import { offerOf, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, updates, windowState } from '../update-state'
 import { checkedText, checkOffered } from '../updates'
@@ -146,7 +147,7 @@ function openCores(): void {
         <Icon name="alert" />
         <div class="stack">
           <p data-testid="core-failed-why">{{ linkReasonOf(t, te, failed, core?.transport) }}</p>
-          <p v-if="advice">{{ advice }}</p>
+          <p v-if="advice"><PlainText :text="advice" /></p>
         </div>
       </div>
       <dl v-if="mismatch && updates.status" class="facts core-failed-facts" data-testid="core-failed-versions">

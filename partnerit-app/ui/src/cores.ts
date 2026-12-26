@@ -246,6 +246,14 @@ export function coreErrorText(t: T, te: Te, e: ApiError): string {
   return t('errors.unknown', { detail: e.code })
 }
 
+/** Why PowerShell did not start in a Windows session, for a link, a check and an installation alike (`rdp_link.rs`). */
+export const RDP_START_CODES = new Set(['rdp_worker_unavailable', 'rdp_shell_not_answering', 'rdp_run_box_missing', 'rdp_input_not_seen', 'rdp_no_picture'])
+
+/** What to do about a failed sign-in to a Windows session that no field of the form can put right; null for other codes. */
+export function rdpAdvice(t: T, code: string): string | null {
+  return code === 'rdp_logon_ended' || RDP_START_CODES.has(code) ? t(`cores.failed.advice.${code}`) : null
+}
+
 // ---- the login of a core
 
 /**

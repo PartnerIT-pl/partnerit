@@ -44,7 +44,7 @@ import { sshTarget } from '../core-install'
 import { dialogVoice } from '../dialog-voice'
 import { showRunning, useInstallCheck } from '../install-check'
 import CoreInstall from './CoreInstall.vue'
-import { codeChars, codeComplete, codeGroups, coreErrorText, cores, localListed } from '../cores'
+import { codeChars, codeComplete, codeGroups, coreErrorText, cores, localListed, rdpAdvice } from '../cores'
 import { clearSshLinkNotice, sshLink } from '../ssh-link'
 import CoreForwardingFields, { type X11Choice } from './CoreForwardingFields.vue'
 import SshLinkNotice from './SshLinkNotice.vue'
@@ -340,7 +340,8 @@ async function refused(e: ApiError, form: 'wss' | 'ssh' | 'rdp'): Promise<void> 
     errors[field] = field === 'rdpAccount' ? t('cores.register.rdp.accountInvalid') : coreErrorText(t, te, e)
     await focusField(field)
   } else {
-    await showProblem(coreErrorText(t, te, e))
+    const next = form === 'rdp' ? rdpAdvice(t, e.code) : null
+    await showProblem(next ? `${coreErrorText(t, te, e)} ${next}` : coreErrorText(t, te, e))
   }
 }
 
@@ -950,7 +951,7 @@ const trail = computed(() => (props.start !== 'choose' || step.value === 'choose
     </template>
 
     <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" tabindex="-1" data-testid="core-register-problem">
-      <Icon name="alert" /><span>{{ problem }}</span>
+      <Icon name="alert" /><span><PlainText :text="problem" /></span>
     </p>
     <div v-if="busy" ref="busyEl" class="core-register-busy" tabindex="-1" data-testid="core-register-busy" :data-busy="busy">
       <LoadingState :label="busyText" />

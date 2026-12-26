@@ -252,7 +252,9 @@
 //                         rdp-question (an account without rights; an administrator's account typed), rdp-plan,
 //                         rdp-consent (an administrator's session that UAC does not elevate), rdp-done (installed for
 //                         the account, "Add the core" offered), rdp-logon-ended (Windows ends the first sign-in's
-//                         session at once; Sign in again works). Without such a scenario the
+//                         session at once; Sign in again works), rdp-start-failed and
+//                         rdp-run-start-failed (PowerShell does not start in the session, at the check and in the run;
+//                         startcode=<code>, rdp_shell_not_answering by default). Without such a scenario the
 //                         quiet check finds the right core and the core is added as before
 //   dialog=core-stop      with cores=many or rdp: the question before "End all and stop" of the WSS core;
 //                         stop=refused: the core refuses it (another window is linked to it); stop=done: it is
@@ -714,7 +716,7 @@ function runUacInstall(plan: string, uac: string, at: number, step: (id: number,
     await step(at, 'running')
     await tell('waiting')
     if (uac === 'declined') return end('declined', 'windows_uac_declined', 'the UAC prompt was answered No or closed: nothing was installed')
-    if (uac === 'timeout') return end('timed_out', 'windows_uac_timeout', 'nobody answered the UAC prompt in time; it may stay open in the disconnected Windows session, and a Yes there now installs nothing')
+    if (uac === 'timeout') return end('timed_out', 'windows_uac_timeout', 'nobody answered the UAC prompt in time; nothing was installed, and a Yes after this time installs nothing')
     if (uac === 'unavailable') return end('failed', 'windows_uac_unavailable', 'Windows did not start the elevated installation: The operation was canceled by the user policy.')
     if (uac === 'accepted') return tell('accepted')
     installUacAnswered = async () => {
@@ -760,7 +762,7 @@ function runInstall(plan: string): Promise<InstallOutcome> {
     const installed: InstallOutcome = { state: 'installed', version: F.INSTALL_VERSION, core_reports: F.INSTALL_VERSION, path }
     void (async () => {
       const uac = F.uacScenario(s)
-      const stopAt = s === 'install-untrusted' ? 0 : s === 'install-running' || s.startsWith('install-failed') ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
+      const stopAt = s === 'install-untrusted' || s === 'install-rdp-run-start-failed' ? 0 : s === 'install-running' || s.startsWith('install-failed') ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
       for (const st of steps) if (st.id < stopAt) await doStep(st.id, st.kind)
       const at = steps.find((x) => x.id === stopAt)
       if (uac && at) return runUacInstall(plan, uac, at.id, step, (o) => installFinish?.(o), installed)
@@ -790,6 +792,7 @@ function runInstall(plan: string): Promise<InstallOutcome> {
         await step(at.id, 'failed', 100)
         return installFinish?.({ state: 'failed', code: 'step_failed', step: at.id, detail: `E: Version '${F.INSTALL_VERSION}' for 'partnerit-core' was not found`, version: null })
       }
+      if (s === 'install-rdp-run-start-failed') return installFinish?.({ state: 'failed', code: q.get('startcode') ?? 'rdp_shell_not_answering', step: null, detail: 'the Run box did not appear after Win+R, so nothing was typed; Start does open in this session', version: null })
       if (s === 'install-rdp-consent' && at) {
         await step(at.id, 'running')
         await out(at.id, 'partnerit-install: failed not_elevated')
@@ -983,6 +986,8 @@ mockIPC(
           installLogonEnded = true
           throw { code: 'rdp_logon_ended', data: { detail: 'the session ended right after the logon' } }
         }
+        // `install-rdp-start-failed`: PowerShell does not start in the session, for the reason of `startcode`.
+        if (q.get('setup') === 'install-rdp-start-failed') throw { code: q.get('startcode') ?? 'rdp_shell_not_answering', data: { detail: 'the worker did not start' } }
         return F.installRdpProbe(String(args.probe), String(args.account), q.get('setup'))
       case 'core_install_probe_cancel': {
         const end = installWaiting.get(String(args.attempt))
@@ -2229,6 +2234,7 @@ async function installScenario(setup: string): Promise<void> {
       await primary()
       return void (await installAt('plan'))
     case 'install-rdp-logon-ended':
+    case 'install-rdp-start-failed':
       await primary()
       return void (await installAt('probe', '[data-reason=rdp_failed]'))
   }
@@ -2248,7 +2254,7 @@ async function installScenario(setup: string): Promise<void> {
     return void (await installAt('outcome'))
   }
   // The runs: from the plan, Install.
-  if (setup === 'install-rdp-consent' || setup === 'install-rdp-done') await primary()
+  if (['install-rdp-consent', 'install-rdp-done', 'install-rdp-run-start-failed'].includes(setup)) await primary()
   await installAt('plan')
   await primary()
   if (setup === 'install-running') return void (await until(() => document.querySelector('[data-testid=core-install-step][data-state=running]')))

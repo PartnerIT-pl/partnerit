@@ -3187,7 +3187,11 @@
       "rdp_cancelled": "Logowanie do Windows zostało anulowane.",
       "rdp_nla_unavailable": "Komputer z Windows nie oferuje uwierzytelniania na poziomie sieci (NLA), którego wymaga okno.",
       "rdp_failed": "Połączenie RDP z komputerem z Windows nie powiodło się.",
-      "rdp_worker_unavailable": "Okno nie zdołało uruchomić rdzenia PartnerIT w sesji Windows tego konta.",
+      "rdp_worker_unavailable": "PowerShell w sesji Windows tego konta nie zgłosił się do okna PartnerIT.",
+      "rdp_shell_not_answering": "Pulpit w sesji Windows tego konta nie odpowiada: menu Start się nie otwiera. Niczego tam nie wpisano.",
+      "rdp_run_box_missing": "W sesji Windows tego konta menu Start się otwiera, ale Win+R nie wywołuje okna Uruchamianie. Niczego tam nie wpisano.",
+      "rdp_input_not_seen": "Wpisany tekst nie pojawił się w oknie Uruchamianie w sesji Windows tego konta, więc nie naciśnięto Enter.",
+      "rdp_no_picture": "Windows nie przysłał obrazu sesji tego konta, więc niczego tam nie wpisano.",
       "output_too_large": "Sesja Windows odpowiedziała większą ilością danych, niż okno przyjmuje, więc połączenie zakończono.",
       "rdp_logon_ended": "Windows zakończył nową sesję zaraz po zalogowaniu. Zdarza się to tuż po tym, jak na komputerze skończyła się sesja innego konta.",
       "ssh_client_missing": "Okno nie znalazło na tym komputerze klienta OpenSSH (ssh), więc nie mogło połączyć się z rdzeniem przez SSH.",
@@ -3440,7 +3444,11 @@
         "rdp_auth_failed": "Sprawdź konto, a także domenę, jeśli ją ma, i spróbuj ponownie: hasło zostanie zapytane od nowa.",
         "rdp_unreachable": "Sprawdź, czy komputer jest włączony, czy ma włączony Pulpit zdalny i czy jego port jest osiągalny, a potem spróbuj ponownie.",
         "rdp_certificate_changed": "Jeśli certyfikat komputera wymieniono z powodu, który znasz, spróbuj ponownie i zaufaj nowemu. W przeciwnym razie najpierw zapytaj administratora tego komputera.",
-        "rdp_worker_unavailable": "Zainstaluj partnerit-core na komputerze z Windows dla tego konta, a potem spróbuj ponownie.",
+        "rdp_worker_unavailable": "Spróbuj ponownie. Jeśli to się powtórzy, zapytaj administratora komputera, czy zasady nie blokują przekierowania dysków w Pulpicie zdalnym albo skryptów uruchamianych z \\\\\\\\tsclient.",
+        "rdp_shell_not_answering": "Otwórz tę sesję klientem Pulpitu zdalnego i zobacz, co jest na pulpicie, albo wyloguj się tam z Windows. Potem spróbuj ponownie. Jeśli konto jest nowe, zaloguj się na nie raz i przejdź ekrany pierwszego uruchomienia Windows.",
+        "rdp_run_box_missing": "Win+R mogą wyłączać zasady. Jeśli to okno używało już tego rdzenia, uruchom partnerit-core w tamtej sesji samodzielnie i spróbuj ponownie. W przeciwnym razie poproś administratora komputera o włączenie okna Uruchamianie.",
+        "rdp_input_not_seen": "Spróbuj ponownie i nie korzystaj w tym czasie z tamtej sesji.",
+        "rdp_no_picture": "Spróbuj ponownie.",
         "rdp_logon_held": "Poproś osobę zalogowaną przy komputerze, żeby się wylogowała albo zwolniła sesję, a potem spróbuj ponownie.",
         "rdp_logon_ended": "Zwykle wystarczy zalogować się ponownie.",
         "ssh_client_missing": "Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej (w Windows: funkcja opcjonalna „Klient OpenSSH” w Ustawieniach, w części Funkcje opcjonalne; w Linuksie: pakiet openssh-client z repozytorium dystrybucji) i spróbuj ponownie. Możesz też połączyć się z rdzeniem przez sieć (WSS) albo RDP.",
@@ -3922,8 +3930,8 @@
           "other": "Instalacja się nie powiodła ({code}).",
           "windows_uac_declined": "W oknie UAC wybrano Nie albo okno zostało zamknięte. Nic nie zostało zainstalowane.",
           "windows_uac_declined_silent": "Windows nie podwyższył uprawnień konta {account} albo w oknie UAC wybrano Nie lub je zamknięto. Nic nie zostało zainstalowane.",
-          "windows_uac_timeout": "Nikt nie odpowiedział na okno UAC na czas. Nic nie zostało zainstalowane. Okno może nadal być otwarte w sesji Windows; kliknięcie w nim „Tak” niczego już nie zainstaluje.",
-          "windows_uac_timeout_silent": "Windows nie rozpoczął instalacji na czas. Nic nie zostało zainstalowane. Jeśli w sesji Windows jest otwarte okno UAC, kliknięcie w nim „Tak” niczego już nie zainstaluje.",
+          "windows_uac_timeout": "Nikt nie odpowiedział na okno UAC na czas. Nic nie zostało zainstalowane.",
+          "windows_uac_timeout_silent": "Windows nie rozpoczął instalacji na czas. Nic nie zostało zainstalowane.",
           "windows_uac_unavailable": "Windows nie uruchomił instalacji z podwyższonymi uprawnieniami. Nic nie zostało zainstalowane."
         },
         "next": {
@@ -3948,7 +3956,8 @@
           "windows_uac_timeout_silent": "Spróbuj ponownie i kliknij Tak, jeśli pojawi się okno UAC, albo zainstaluj tylko dla tego konta.",
           "windows_uac_unavailable": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy okna UAC nie blokują zasady. Komunikat Windows jest powyżej.",
           "windows_uac_unavailable_silent": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy zasady nie blokują programów wymagających uprawnień administratora. Komunikat Windows jest powyżej.",
-          "rdp_logon_ended": "Spróbuj ponownie: kolejne logowanie zwykle się udaje."
+          "rdp_logon_ended": "Spróbuj ponownie: kolejne logowanie zwykle się udaje.",
+          "rdp_run_box_missing": "Win+R mogą wyłączać zasady. Poproś administratora komputera {host} o włączenie okna Uruchamianie albo zainstaluj tam partnerit-core samodzielnie."
         },
         "shadowed": {
           "title": "partnerit-core {version} jest zainstalowany na {host}, ale pierwszeństwo ma inny rdzeń"

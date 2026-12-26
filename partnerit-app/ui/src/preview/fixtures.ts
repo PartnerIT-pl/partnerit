@@ -1459,7 +1459,7 @@ export function installPlan(scenario: string, probe: InstallProbe, args: { trans
   if (!rdp && scenario === 'install-instructions')
     return { ...base, state: 'instructions', question: null, install: null, installs: [], route: 'instructions', routes: [], steps: [], file: fileView(LINUX_FILE, 'deb', null), instructions: { reason: 'glibc_too_old', file: LINUX_FILE } }
   const installs: InstallKind[] = rdp ? (uac ? ['elevated_uac', 'user', 'elevated_login'] : ['user', 'elevated_login']) : probe.installs
-  const rdpDefault: InstallKind | null = scenario === 'install-rdp-plan' || scenario === 'install-rdp-done' ? 'user' : scenario === 'install-rdp-consent' ? 'elevated_login' : null
+  const rdpDefault: InstallKind | null = ['install-rdp-plan', 'install-rdp-done', 'install-rdp-run-start-failed'].includes(scenario) ? 'user' : scenario === 'install-rdp-consent' ? 'elevated_login' : null
   const install = (args.install as InstallKind | undefined) ?? (rdp ? rdpDefault : probe.install)
   const file = rdp ? fileView(WINDOWS_FILE, 'zip', null) : fileView(LINUX_FILE, 'deb', null)
   if (!install) {

@@ -64,7 +64,7 @@ import {
   type PromptChoice,
   type Question,
 } from '../api'
-import { coreErrorText } from '../cores'
+import { coreErrorText, RDP_START_CODES, rdpAdvice } from '../cores'
 import { showRunning, useInstallCheck } from '../install-check'
 import { forgetRun, installRun, listenInstall, watchRun, type StepState } from '../core-install'
 import { SILENT_WAIT_MS, uacPromptKind, uacText, uacWords } from '../uac-prompt'
@@ -752,15 +752,18 @@ const title = computed(() => {
   return ''
 })
 
+/** The installation's own words for a Windows session without a Run box: there is no core to start there yet. */
+const nextStep = (code: string) => (code === 'rdp_run_box_missing' ? t('cores.install.outcome.next.rdp_run_box_missing', { host: host.value }) : null)
+
 /** The reason a check failed, as the link's words say it (or the error's). */
 const checkError = computed(() => {
   const p = probed.value
   if (reason.value === 'rdp_failed') {
     const e = reasonError.value
     if (!e) return ''
-    // Windows ended the session right after the sign-in (another account's session had just ended there): the
-    // primary action, Sign in again, is what usually works.
-    return e.code === 'rdp_logon_ended' ? `${errorText(e)} ${t('cores.failed.advice.rdp_logon_ended')}` : errorText(e)
+    // Windows ended the session right after the sign-in, or PowerShell did not start in it: what to do is said too.
+    const next = nextStep(e.code) ?? rdpAdvice(t, e.code)
+    return next ? `${errorText(e)} ${next}` : errorText(e)
   }
   const code = p.ssh.code ?? 'ssh_failed'
   if (te(`cores.install.probe.code.${code}`)) return t(`cores.install.probe.code.${code}`, { host: host.value })
@@ -815,10 +818,10 @@ const failure = computed(() => {
   else if (te(`cores.link.${o.code}`)) text = t(`cores.link.${o.code}`)
   else text = t('cores.install.outcome.code.other', { code: o.code })
   const nextKey = o.code === 'windows_uac_declined' ? uacText('outcome.next.windows_uac_declined.', uacPrompt.value) : variant(`cores.install.outcome.next.${o.code}`)
-  const next = te(nextKey) ? t(nextKey, n) : null
+  const next = te(nextKey) ? t(nextKey, n) : rdpAdvice(t, o.code)
   // `core_shadowed` names the other core in its detail, `root_program_untrusted` has the window's own English reason (for
-  // the technical details); elsewhere the detail is the last thing the computer said.
-  const own = o.code === 'root_program_untrusted'
+  // the technical details), and so has a Windows session PowerShell did not start in; elsewhere the detail is the last thing the computer said.
+  const own = o.code === 'root_program_untrusted' || RDP_START_CODES.has(o.code)
   return { text, next, detail: own || o.code === 'core_shadowed' ? null : o.detail, technical: own ? o.detail : null }
 })
 const userOffered = computed(() => plan.value?.installs.includes('user') ?? false)
@@ -926,7 +929,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     <!-- What stopped the check: said under the intro, with the hint for a Windows computer. -->
     <template v-if="stage === 'probe'">
       <p v-if="reason === 'rdp_failed' || reason === 'other'" class="message" data-tone="danger" data-testid="core-install-check-error">
-        <Icon name="alert" /><span>{{ checkError }}</span>
+        <Icon name="alert" /><span><PlainText :text="checkError" /></span>
       </p>
       <p v-if="rdpAnswers || reason === 'shell'" class="message" data-tone="info" data-testid="core-install-rdp-hint">
         <Icon name="info" /><span>{{ t('cores.install.probe.rdpHint', { host }) }}</span>
@@ -1158,7 +1161,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           <Icon name="alert" /><span><PlainText :text="failure.text" /></span>
         </p>
         <p v-if="failure.detail" class="install-detail"><span class="quoted-label">{{ t('cores.install.outcome.said') }}</span> <code class="core-literal">{{ failure.detail }}</code></p>
-        <p v-if="failure.next" class="field-hint" data-testid="core-install-next">{{ failure.next }}</p>
+        <p v-if="failure.next" class="field-hint" data-testid="core-install-next"><PlainText :text="failure.next" /></p>
         <details v-if="failure.technical" class="tools-failed-details" data-testid="core-install-technical">
           <summary>{{ t('cores.install.outcome.details') }}</summary>
           <code class="tools-failed-detail">{{ failure.technical }}</code>

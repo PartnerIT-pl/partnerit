@@ -1243,6 +1243,12 @@ const VIEWS = [
   ['sshlink-failed-askpass', 'screen=core-failed&cores=ssh&link=ssh_askpass_unavailable'],
   ['sshlink-failed-transport-off', 'screen=core-failed&cores=ssh&link=transport_off'],
   ['sshlink-cores-list', 'dialog=cores&cores=ssh'],
+  // PowerShell did not start in the core's Windows session (job-28ir): a link, a check, an installation.
+  ['rdplink-failed-shell', 'screen=core-failed&cores=rdp&link=rdp_shell_not_answering'],
+  ['rdplink-failed-runbox', 'screen=core-failed&cores=rdp&link=rdp_run_box_missing'],
+  ['rdplink-failed-worker', 'screen=core-failed&cores=rdp&link=rdp_worker_unavailable'],
+  ['install-rdp-start-failed', 'screen=core-setup&setup=install-rdp-start-failed'],
+  ['install-rdp-run-start-failed', 'screen=core-setup&setup=install-rdp-run-start-failed&startcode=rdp_run_box_missing'],
   // X11 forwarding of an SSH core (job-4lj.111): the three choices in the registration, the row with X11 forwarded or
   // without a display, the dialog that changes it (trusted chosen), the offer to link again, the workspace's notice.
   ['x11-register', 'screen=core-setup&setup=ssh-warn'],
@@ -5031,6 +5037,25 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-install][data-stage=question]')`, 3000)
     ok((await count('core_install_probe_rdp')) === 2, 'Enter signs in again, and the check goes on', String(await count('core_install_probe_rdp')))
+
+    // PowerShell did not start in the session (job-28ir): each code is said with what to do, at the check and in the run.
+    const ADVICE = {
+      rdp_shell_not_answering: /Start does not open.*Remote Desktop client/,
+      rdp_run_box_missing: /no Run box.*install partnerit-core there yourself/,
+      rdp_input_not_seen: /Enter was not pressed.*do not use that session/,
+      rdp_no_picture: /no picture.*Try again/,
+      rdp_worker_unavailable: /did not report back.*scripts started from \\\\tsclient\./,
+    }
+    for (const [code, words] of Object.entries(ADVICE)) {
+      await open(`screen=core-setup&setup=install-rdp-start-failed&startcode=${code}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=core-install-check-error]')`, 3000)
+      const check = await evaluate(`document.querySelector('[data-testid=core-install-check-error]')?.textContent ?? ''`)
+      ok(words.test(check), `the check says ${code} with its advice`, check)
+      await open(`screen=core-setup&setup=install-rdp-run-start-failed&startcode=${code}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=core-install-next]')`, 3000)
+      const run = await evaluate(`document.querySelector('[data-testid=core-install]')?.textContent.replace(/\\s+/g, ' ') ?? ''`)
+      ok(words.test(run) && !/The computer said/.test(run), `a failed installation says ${code} with its advice, and does not quote the window's reason as the computer's`, run)
+    }
   })
 
   // A check that waits can be stopped (install-check.ts, job-37qq): by Cancel, Escape and Back, in the settings' dialog and
