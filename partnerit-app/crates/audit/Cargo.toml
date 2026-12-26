@@ -7,7 +7,7 @@ publish.workspace = true
 description = "Append-only audit log with a SHA-256 hash chain"
 
 [features]
-# Only for tests with a slow or a failing disk: `Writer::set_sync`. Named in [dev-dependencies] alone.
+# Only for tests with a slow or a failing disk (`Writer::set_sync`, `set_write`, `set_retry`). Named in [dev-dependencies] alone.
 test-sync = []
 
 [dependencies]

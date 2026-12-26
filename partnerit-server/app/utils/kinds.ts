@@ -32,6 +32,7 @@ export const AUDIT_KINDS = [
   'ticket_renewal_failed',
   'secret_detected',
   'log_recovered',
+  'log_resumed',
   'ssh_connect',
   'ssh_connect_waiting',
   'ssh_connected',

@@ -5,12 +5,12 @@ use crate::lines::{read_line, LineRead, MAX_LINE_LEN};
 use crate::model::{Event, Record};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// The state of a log after its last valid record. The server keeps the last one it saw, so that it can tell when
 /// records were removed from the end.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head {
     /// Number of valid records (equals `last_seq`, because sequence numbers start at 1 and have no gaps).
     pub count: u64,
@@ -118,6 +118,18 @@ pub(crate) struct Walk {
     pub problem: Option<Problem>,
     /// Set when the problem is only that the file ends with bytes outside the chain.
     pub trailing: Option<Trailing>,
+    /// Length of what was read, from the start of the file; meaningful when `problem` is absent or `trailing` is set.
+    pub len: u64,
+    /// The expected head is in the file (also said when the file ends with bytes outside the chain).
+    pub expected_met: bool,
+}
+
+/// Where a walk begins: after a record that is known, or at the start of the file (the default).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Start {
+    pub head: Head,
+    pub offset: u64,
+    pub device: Option<String>,
 }
 
 struct Line {
@@ -191,20 +203,28 @@ struct Pending {
 }
 
 pub(crate) fn walk(path: &Path, expected: Option<&Head>) -> io::Result<Walk> {
-    let mut lines = Lines { r: BufReader::new(File::open(path)?), offset: 0, no: 0, peeked: None };
-    let mut head = Head { count: 0, last_seq: 0, last_hash: String::new() };
-    let mut device: Option<String> = None;
+    walk_from(File::open(path)?, Start::default(), expected)
+}
+
+/// [`walk`] over a file that is open already, from `start` on. Line numbers count from there.
+pub(crate) fn walk_from(mut file: impl Read + Seek, start: Start, expected: Option<&Head>) -> io::Result<Walk> {
+    file.seek(SeekFrom::Start(start.offset))?;
+    let mut lines = Lines { r: BufReader::new(file), offset: start.offset, no: 0, peeked: None };
+    let mut head = start.head;
+    let mut device: Option<String> = start.device;
     let mut pending: Option<Pending> = None;
-    let mut hash_at_expected: Option<String> = None;
+    let mut hash_at_expected: Option<String> = expected.filter(|e| e.last_seq == head.last_seq).map(|_| head.last_hash.clone());
     let mut ends_with_newline = true;
     let mut total_lines = 0u64;
-    let mut total_len = 0u64;
+    let mut total_len = start.offset;
 
     let fail = |head: Head, device: Option<String>, line: u64, offset: u64, kind: ProblemKind| Walk {
         head,
         device,
         problem: Some(Problem { line, offset, kind }),
         trailing: None,
+        len: offset,
+        expected_met: false,
     };
 
     while let Some(line) = lines.next()? {
@@ -289,6 +309,7 @@ pub(crate) fn walk(path: &Path, expected: Option<&Head>) -> io::Result<Walk> {
         }
     }
 
+    let expected_met = expected.is_none_or(|e| hash_at_expected.as_deref() == Some(e.last_hash.as_str()));
     if let Some(p) = pending {
         let kind = if ends_with_newline { p.kind } else { ProblemKind::TornTail };
         // Everything from the first bad byte to the end of the file is outside the chain.
@@ -297,6 +318,8 @@ pub(crate) fn walk(path: &Path, expected: Option<&Head>) -> io::Result<Walk> {
             device,
             problem: Some(Problem { line: p.no, offset: p.offset, kind }),
             trailing: Some(Trailing { offset: p.offset, bytes: p.bytes }),
+            len: total_len,
+            expected_met,
         });
     }
 
@@ -305,9 +328,9 @@ pub(crate) fn walk(path: &Path, expected: Option<&Head>) -> io::Result<Walk> {
         let line = total_lines + 1;
         if head.last_seq < e.last_seq {
             problem = Some(Problem { line, offset: total_len, kind: ProblemKind::Truncated });
-        } else if e.last_seq > 0 && hash_at_expected.as_deref() != Some(e.last_hash.as_str()) {
+        } else if e.last_seq > 0 && !expected_met {
             problem = Some(Problem { line, offset: total_len, kind: ProblemKind::HeadMismatch });
         }
     }
-    Ok(Walk { head, device, problem, trailing: None })
+    Ok(Walk { head, device, problem, trailing: None, len: total_len, expected_met })
 }

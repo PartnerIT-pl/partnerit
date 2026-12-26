@@ -307,6 +307,25 @@ pub enum Event {
         /// Lowercase hex SHA-256 of the fragment.
         sha256: String,
     },
+    /// The log could not be written for a time and is written again: the first record after it (after the
+    /// [`Event::LogRecovered`] of a torn line, when there is one). The time of the record is the end of that time.
+    LogResumed {
+        /// When the first write or sync failed, UTC, RFC 3339.
+        failed_at: String,
+        /// What failed last: `write`, `sync` or `check`.
+        operation: String,
+        /// The last error (free text, redacted).
+        reason: String,
+        /// How many calls to record something were refused meanwhile, the one whose write failed included.
+        refused: u64,
+        /// Sequence numbers of the first and the last record whose place on the disk is not known: a sync failed after
+        /// they were written, and the system may have dropped them although they still read back. Absent when no sync failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unconfirmed_from: Option<u64>,
+        /// See `unconfirmed_from`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unconfirmed_to: Option<u64>,
+    },
     /// A hook event reported by an agent CLI. The fields are the application's own set of keys (`hook`, `tool`,
     /// `gate`, `basis`, ...) and vary with the hook, so they stay an open map. Every string in it is redacted.
     AgentHook {
@@ -417,7 +436,7 @@ impl Event {
             Event::ApprovalApproved { impact_summary, .. }
             | Event::ApprovalCancelled { impact_summary, .. }
             | Event::ApprovalTimedOut { impact_summary, .. } => apply("impact_summary", impact_summary),
-            Event::SessionClosed { reason } | Event::TicketRenewalFailed { reason } => apply("reason", reason),
+            Event::SessionClosed { reason } | Event::TicketRenewalFailed { reason } | Event::LogResumed { reason, .. } => apply("reason", reason),
             Event::Unknown { data, .. } => redact_value(data, f),
             Event::AgentHook { fields } => fields.values_mut().for_each(|v| redact_value(v, f)),
             Event::AppConnectionRefused { role, reason } => {

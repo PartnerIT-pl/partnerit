@@ -686,6 +686,7 @@
     "ticket_renewal_failed": "Nieudane odnowienie logowania",
     "secret_detected": "Wykryto sekret",
     "log_recovered": "Odzyskany koniec dziennika",
+    "log_resumed": "Dziennik zapisywany znowu po awarii",
     "ssh_connect": "Połączenie SSH",
     "ssh_connect_waiting": "Połączenie SSH czeka",
     "ssh_connected": "Połączono przez SSH",

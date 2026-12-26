@@ -1913,6 +1913,19 @@ async fn a_hook_is_answered_while_the_disk_is_busy() {
         assert!(Instant::now() < until + LOAD_MARGIN, "the failed sync was swallowed");
     };
     assert!(is_claude_deny(&refused) && refused.contains("audit log could not be written"), "{refused}");
+    assert!(refused.contains("fake disk error") && refused.contains("tries again by itself"), "{refused}");
+    // job-r8jq: when the disk works again, so do the hooks, without a restart.
+    disk.store(WORKS, Ordering::SeqCst);
+    app.host.audit().set_retry(Duration::from_millis(50));
+    let until = Instant::now() + LOAD_MARGIN;
+    loop {
+        let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("ls"), 5000).await;
+        if out.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < until, "the hooks stay refused: {out}");
+    }
+    assert!(app.records().iter().any(|r| r.event.kind() == "log_resumed"));
     assert!(partnerit_audit::verify(app.dir.path().join("audit.jsonl")).is_ok());
 }
 

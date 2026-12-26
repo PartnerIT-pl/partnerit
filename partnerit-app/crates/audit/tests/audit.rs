@@ -49,20 +49,9 @@ fn cfg() -> WriterConfig {
     WriterConfig { device_id: "device-fake-1".into() }
 }
 
-/// Retries for a short time on `Locked`: the node test forks a child, and between `fork` and `exec` the child holds a
-/// copy of every open descriptor of the test process, including the one that carries the lock of a writer that was
-/// just dropped. The refusal tests still see `Locked` after the retries run out.
+/// No retry on `Locked`: a writer that was just dropped has released its lock, also while another test starts a child process.
 fn open(path: &Path) -> Result<Writer, AuditError> {
-    let mut tries = 0;
-    loop {
-        match Writer::open(path, cfg(), Arc::new(FakeRedactor), clock()) {
-            Err(AuditError::Locked(_)) if tries < 20 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            r => return r,
-        }
-    }
+    Writer::open(path, cfg(), Arc::new(FakeRedactor), clock())
 }
 
 fn ctx(conv: &str, session: &str) -> Context {

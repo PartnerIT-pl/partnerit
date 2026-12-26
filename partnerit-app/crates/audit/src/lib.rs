@@ -77,16 +77,39 @@
 //! had not ended, although the agent already had its answer. They are at the end of the file, so the rest stays a valid
 //! chain; the loss itself leaves no trace here. A crash of the process alone loses nothing written, and a record that is on disk has all
 //! the ones before it on disk. A write that fails is an error for both, so nothing is allowed without its record. A sync that fails
-//! is reported on stderr and to every `append` that waits for it, and closes the writer: all later calls get
-//! [`AuditError::Poisoned`]. On Windows the system lets a write to the file wait for a sync of it that is running, so there only the time
+//! is an error for every `append` that waits for it, and closes the log for later calls like a failed write (next section). On Windows the system lets a write to the file wait for a sync of it that is running, so there only the time
 //! after the write is saved.
 //!
 //! The file is created with mode 0600 on Unix. On Windows no ACL is set: the file inherits the ACL of its directory, which
 //! the application places in the per-user data directory. One writer per file: appends are serialised by a mutex, and a
-//! second writer gets [`AuditError::Locked`]. On Unix the file carries an exclusive advisory lock (`flock`), also held,
-//! briefly, by a child process between `fork` and `exec`. On Windows the writer's handle shares the file for reading
+//! second writer gets [`AuditError::Locked`]. On Unix the file carries an exclusive advisory lock (`flock`). A child process that is being started has a copy of the
+//! descriptor between `fork` and `exec`, so the end of the writer (and an open that fails) unlocks explicitly, which ends the lock for every copy: the
+//! next writer can open the file at once. On Windows the writer's handle shares the file for reading
 //! only, so any other open for writing fails, while readers (the verification at the open, the audit view) still read
 //! it: a byte-range lock there is mandatory and would refuse those reads too.
+//!
+//! # After a failed write or sync
+//!
+//! From the first failure on every call is refused with [`AuditError::Failed`], and the writer tries to go on (since 2026-12-26,
+//! job-r8jq; before, only a restart helped). The thread that syncs does it, so no caller waits for the reading: some seconds
+//! after the failure, then at growing intervals up to half a minute, and sooner when a record is to be written ([`Writer::append`] waits
+//! up to a second for that attempt). One attempt does what opening does, on the file that is open, so its lock is never given up:
+//!
+//! 1. The path must still name this file, and the file must not be shorter than what was written.
+//! 2. The chain is verified and must hold every record written before the failure. The first attempt after a failure reads the whole file. When that was
+//!    well, the later ones read only what follows the last record known to be on disk, so a disk that stays full does not make a
+//!    large log be read again and again.
+//! 3. The file is synced.
+//! 4. A torn line is described by `log_recovered` as at the open, and `log_resumed` ([`Event::LogResumed`]) says since when, why and
+//!    how many calls were refused. Both must be written and synced; then calls are accepted again.
+//!
+//! A file that fails 1 or 2 is not continued: the calls stay refused ([`LogFailure::retrying`] is false) until the log is opened again, which
+//! judges the file anew. After a failed sync a later one that succeeds says nothing about the earlier data (the system
+//! reports such an error once and may drop what it could not write, while it still reads back). So `log_resumed` names those records
+//! as unconfirmed, and an `append` that waited for one of them fails.
+//!
+//! A write that fails half way can leave whole records of a call that was refused: a record right before `log_resumed` (or its `log_recovered`)
+//! does not prove that its action happened.
 //!
 //! # Secrets
 //!
@@ -119,7 +142,7 @@ pub mod server;
 mod verify;
 mod writer;
 
-pub use error::AuditError;
+pub use error::{AuditError, LogFailure};
 pub use lines::MAX_LINE_LEN;
 pub use model::{new_session_uid, ConversationId, Context, CoreContext, Event, Outcome, Reach, Reached, Record, SecretFormat, SecretRoute};
 pub use reader::{Filter, ReadError, ReadErrorKind, RecordReader};

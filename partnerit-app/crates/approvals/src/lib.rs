@@ -65,7 +65,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use partnerit_audit::{Context, Event, Redactor, Writer};
+use partnerit_audit::{AuditError, Context, Event, Redactor, Writer};
 use partnerit_classify::cloud::CloudRisk;
 use partnerit_classify::posix::PosixRisk;
 use partnerit_gate::hold::{DecideError, RedeemError};
@@ -187,11 +187,16 @@ impl DecisionSource {
 
 /// The audit log could not be written, so the service refused to go on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditFailed(pub String);
+pub struct AuditFailed {
+    /// Why, for a sentence of a message.
+    pub reason: String,
+    /// The log itself cannot be written now (and is tried again), unlike a record that did not fit into a line.
+    log_down: bool,
+}
 
 impl std::fmt::Display for AuditFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the audit log could not be written: {}", self.0)
+        write!(f, "the audit log could not be written: {}", self.reason)
     }
 }
 
@@ -288,6 +293,10 @@ pub struct Approvals {
     /// The holds whose `approval_requested` or `approval_used` record could not be written, until the call that caused
     /// it asks ([`Approvals::flush_of`]).
     unwritten: Mutex<HashMap<ApprovalId, AuditFailed>>,
+    /// The decisions (approved, cancelled) whose records could not be written because the log was down. The log goes on by itself
+    /// (`partnerit-audit`), so they are written when it does, and an approval at the latest before its use
+    /// ([`Approvals::decision_recorded`]): a use alone would not say who approved. Changed under `flushing`.
+    unrecorded: Mutex<Vec<GateEvent>>,
     /// Bumped after every flush that wrote something: the panel's notification.
     changed: watch::Sender<u64>,
 }
@@ -330,6 +339,7 @@ impl Approvals {
             deciding: Mutex::new(()),
             flushing: Mutex::new(()),
             unwritten: Mutex::new(HashMap::new()),
+            unrecorded: Mutex::default(),
             changed: watch::Sender::new(0),
         });
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -416,6 +426,11 @@ impl Approvals {
 
     /// The work of [`Approvals::flush`]; the caller holds `flushing`.
     fn write_queued(&self) -> Result<(), AuditFailed> {
+        if self.audit.failure().is_none() {
+            let late = std::mem::take(&mut *self.unrecorded.lock().unwrap_or_else(|p| p.into_inner()));
+            let left: Vec<GateEvent> = late.into_iter().filter(|e| self.write_event_as(e, true).is_err_and(|e| e.log_down)).collect();
+            self.unrecorded.lock().unwrap_or_else(|p| p.into_inner()).extend(left);
+        }
         let events: Vec<GateEvent> = std::mem::take(&mut *self.queue.0.lock().unwrap_or_else(|p| p.into_inner()));
         if events.is_empty() {
             return Ok(());
@@ -432,6 +447,9 @@ impl Approvals {
                 if matches!(e.kind, GateEventKind::Requested | GateEventKind::Used) {
                     self.unwritten.lock().unwrap_or_else(|p| p.into_inner()).insert(e.id.clone(), err.clone());
                 }
+                if matches!(e.kind, GateEventKind::Approved | GateEventKind::Cancelled) && err.log_down {
+                    self.unrecorded.lock().unwrap_or_else(|p| p.into_inner()).push(e.clone());
+                }
                 failed.get_or_insert(err);
             }
         }
@@ -443,7 +461,36 @@ impl Approvals {
     }
 
     fn append(&self, ctx: &Context, event: Event) -> Result<(), AuditFailed> {
-        self.audit.append(ctx, event).map(|_| ()).map_err(|e| AuditFailed(e.to_string()))
+        self.audit.append(ctx, event).map(|_| ()).map_err(|e| match e {
+            AuditError::Failed(why) => AuditFailed { reason: why.to_string(), log_down: true },
+            e => AuditFailed { reason: e.to_string(), log_down: false },
+        })
+    }
+
+    /// Before the approval `id` is used: the record of its decision is written now when it could not be written then, with the time
+    /// of the decision (`decided_ms`). An error leaves the approval as it is, for another try.
+    fn decision_recorded(&self, id: &ApprovalId) -> Result<(), AuditFailed> {
+        // The usual case waits for nobody's flush.
+        if self.unrecorded_of(id).is_none() {
+            return Ok(());
+        }
+        partnerit_audit::blocking(|| {
+            let _order = self.flushing.lock().unwrap_or_else(|p| p.into_inner());
+            self.write_missing_decision(id)
+        })
+    }
+
+    fn unrecorded_of(&self, id: &ApprovalId) -> Option<GateEvent> {
+        self.unrecorded.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|e| e.id == *id).cloned()
+    }
+
+    /// The caller holds `flushing`.
+    fn write_missing_decision(&self, id: &ApprovalId) -> Result<(), AuditFailed> {
+        if let Some(e) = self.unrecorded_of(id) {
+            self.write_event_as(&e, true)?;
+            self.unrecorded.lock().unwrap_or_else(|p| p.into_inner()).retain(|e| e.id != *id);
+        }
+        Ok(())
     }
 
     fn custom(&self, ctx: &Context, kind: &str, data: Value) -> Result<(), AuditFailed> {
@@ -451,6 +498,11 @@ impl Approvals {
     }
 
     fn write_event(&self, e: &GateEvent) -> Result<(), AuditFailed> {
+        self.write_event_as(e, false)
+    }
+
+    /// `late`: the record of a decision made while the log was down.
+    fn write_event_as(&self, e: &GateEvent, late: bool) -> Result<(), AuditFailed> {
         let ctx = self.ctx(&e.conversation, e.session.as_deref());
         let id = e.id.as_str().to_string();
         let meta = self.meta_of(&e.id);
@@ -468,13 +520,22 @@ impl Approvals {
                     (Event::ApprovalCancelled { approval_id: id.clone(), impact_summary: e.summary.clone() }, "cancel")
                 };
                 self.append(&ctx, event)?;
+                let decided_ms = meta.as_ref().and_then(|m| m.ended_ms).filter(|_| late);
                 let via = meta.and_then(|m| m.via);
                 let by = if matches!(via, Some(DecisionSource::EndOfLogin | DecisionSource::NoOperatorWindow | DecisionSource::AgentEnded)) { "application" } else { "user" };
                 let via = via.map(DecisionSource::as_str).unwrap_or("unknown");
-                self.custom(&ctx, "approval_decision", json!({"approval_id": id, "decision": decision, "decided_by": by, "via": via}))
+                let mut data = json!({"approval_id": id, "decision": decision, "decided_by": by, "via": via});
+                if let Some(ms) = decided_ms {
+                    data["decided_ms"] = json!(ms);
+                }
+                self.custom(&ctx, "approval_decision", data)
             }
             GateEventKind::TimedOut => self.append(&ctx, Event::ApprovalTimedOut { approval_id: id, impact_summary: e.summary.clone() }),
-            GateEventKind::Used => self.custom(&ctx, "approval_used", json!({"approval_id": id, "command": e.command})),
+            GateEventKind::Used => {
+                // The decision may have failed a moment ago, in this same flush.
+                self.write_missing_decision(&e.id)?;
+                self.custom(&ctx, "approval_used", json!({"approval_id": id, "command": e.command}))
+            }
             // Ended because the session changed: recorded as the refused redemption it ends.
             GateEventKind::Withdrawn => self.custom(&ctx, "approval_redeem_refused", json!({"approval_id": id, "reason": "session_changed"})),
         }
@@ -593,6 +654,10 @@ impl Approvals {
     /// with the text for the agent, and the refusal is recorded. `Ok` only after the record of the use is written.
     pub fn redeem(&self, id: &str, exact: &str, conversation: &str, session: Option<&str>) -> Result<(), String> {
         let aid = ApprovalId::from(id);
+        // Checked first: an approval that this call may not use is refused below as such, whatever the log does.
+        if self.gate.check_redeem(&aid, exact, conversation, session).is_ok() {
+            self.decision_recorded(&aid).map_err(|e| format!("Approval {id} could not be used: {e}. The command was NOT run; the approval is still valid."))?;
+        }
         match self.gate.redeem(&aid, exact, conversation, session) {
             Ok(()) => self.flush_of(&aid).map_err(|e| format!("Approval {id} could not be used: {e}. The command was NOT run.")),
             Err(err) => {
@@ -640,6 +705,9 @@ impl Approvals {
     pub fn redeem_matching(&self, exact: &str, conversation: &str, session: Option<&str>) -> Option<ApprovalId> {
         let candidates = self.gate.matching(exact, conversation, session);
         for s in candidates.into_iter().filter(|s| s.state == State::Approved && !s.used) {
+            if self.decision_recorded(&s.id).is_err() {
+                return None;
+            }
             if self.gate.redeem(&s.id, exact, conversation, session).is_ok() {
                 // No record, no run.
                 return self.flush_of(&s.id).ok().map(|_| s.id);
@@ -916,6 +984,39 @@ mod tests {
         approved(&svc, &panel, "two");
         assert_eq!(flushed_by_another(&svc, |s| s.redeem_matching("two", "conv", None)), None);
         assert!(svc.unwritten.lock().unwrap().is_empty(), "a failure nobody collects stays");
+    }
+
+    /// job-r8jq: the person approves while the disk is full. The approval is not used without the record of the decision, and works
+    /// once the log does; a decision nobody uses gets its record too.
+    #[test]
+    fn a_decision_made_while_the_log_is_down_is_recorded_before_its_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, panel) = service(dir.path());
+        let hold = |cmd: &str| svc.hold(&HoldSpec { display: cmd.into(), ..unwritable(cmd) }, Report::default()).unwrap().id;
+        let (used, matched, cancelled) = (hold("one"), hold("two"), hold("three"));
+        svc.audit.set_retry(Duration::from_secs(3600));
+        svc.audit.set_write(|_, _| Err(std::io::ErrorKind::StorageFull.into()));
+        panel.decide(&used, PanelDecision::Approve).unwrap();
+        panel.decide(&matched, PanelDecision::Approve).unwrap();
+        panel.decide(&cancelled, PanelDecision::Cancel).unwrap();
+        let e = svc.redeem(used.as_str(), "one", "conv", None).unwrap_err();
+        assert!(e.contains("audit log") && e.contains("NOT run") && e.contains("tries again by itself"), "{e}");
+        assert_eq!(svc.redeem_matching("two", "conv", None), None);
+
+        svc.audit.set_write(|mut f, bytes| std::io::Write::write_all(&mut f, bytes));
+        assert_eq!(svc.audit.retry_now(Duration::from_secs(20)), None);
+        svc.redeem(used.as_str(), "one", "conv", None).unwrap();
+        assert_eq!(svc.redeem_matching("two", "conv", None), Some(matched.clone()));
+        let path = dir.path().join("audit.jsonl");
+        partnerit_audit::verify(&path).unwrap();
+        let records = partnerit_audit::RecordReader::collect_records(&path, Default::default()).unwrap();
+        let at = |kind: &str, id: &ApprovalId| records.iter().position(|r| r.event.kind() == kind && r.event.data()["approval_id"] == id.as_str()).unwrap_or_else(|| panic!("no {kind} of {id:?}"));
+        for id in [&used, &matched] {
+            assert!(at("approval_approved", id) < at("approval_decision", id) && at("approval_decision", id) < at("approval_used", id));
+            assert!(records[at("approval_decision", id)].event.data()["decided_ms"].as_u64().is_some());
+        }
+        at("approval_cancelled", &cancelled);
+        assert!(svc.unrecorded.lock().unwrap().is_empty());
     }
 
     #[test]

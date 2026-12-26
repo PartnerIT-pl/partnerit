@@ -72,6 +72,8 @@ tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "m
 libc = "0.2"
 
 [dev-dependencies]
+# A disk that is full (src/tools_status.rs); test builds only.
+partnerit-audit = { path = "../audit", features = ["test-sync"] }
 # `call_tool_direct`: the tunnelled web session's test calls `tmux_web_open` as an agent does (src/web_tunnel.rs). Test
 # builds only; the release graph has no `test-driver` (scripts/check-release-has-no-test-driver.sh).
 partnerit-mcp = { path = "../mcp", features = ["test-driver"] }

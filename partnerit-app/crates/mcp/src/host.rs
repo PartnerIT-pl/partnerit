@@ -12,7 +12,7 @@ use crate::hooks::{
 use crate::launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterError};
 use crate::registry::{CallContext, Reach, Registry, ToolOutput, ToolSpec};
 use crate::secret_hooks::{audit_fields, SecretHooks};
-use partnerit_audit::{Context, Event, Outcome, Writer};
+use partnerit_audit::{AuditError, Context, Event, Outcome, Writer};
 use partnerit_secrets::{Detected, IncidentSink};
 use partnerit_identity::ConversationId;
 use serde_json::{json, Map, Value};
@@ -532,12 +532,8 @@ impl Host {
             Err(crate::registry::Rejection::UnknownTool { .. }) => ("(unknown)".to_string(), format!("requested tool name: {name}")),
             Err(crate::registry::Rejection::BadArguments { tool, .. }) => (tool.clone(), "arguments rejected".to_string()),
         };
-        if self
-            .audit
-            .append(&ctx, Event::ToolCallStarted { tool: tool_field.clone(), call_id: call_id.clone(), arguments_summary: summary })
-            .is_err()
-        {
-            return ("The application could not write its audit log, and every tool call is recorded before it runs, so the tool did not run and nothing was done. Try again in a moment; if it repeats, tell the user (the disk may be full or the log unreachable).".into(), true);
+        if let Err(e) = self.audit.append(&ctx, Event::ToolCallStarted { tool: tool_field.clone(), call_id: call_id.clone(), arguments_summary: summary }) {
+            return (format!("The application could not write its audit log, and every tool call is recorded before it runs, so the tool did not run and nothing was done. {}", not_recorded(&e)), true);
         }
         self.emit(HostEvent::ToolCall {
             conversation: conversation.clone(),
@@ -852,10 +848,15 @@ impl Host {
         // disk already: the approval gate syncs its records before it answers.
         let recorded = self.audit.append_written(&ctx, Event::AgentHook { fields: data });
         // Every decision is an audit record: when the record cannot be written, events that fail closed are refused.
-        let decision = if recorded.is_err() && kind.fails_closed() {
-            Decision::refuse(kind, "Denied by the PartnerIT application: its audit log could not be written, and every decision is recorded before it takes effect, so an action that cannot be recorded is refused. The action did not run. Try again in a moment; if it repeats, tell the user (the disk may be full or the log unreachable).")
-        } else {
-            decision
+        let decision = match recorded {
+            Err(e) if kind.fails_closed() => Decision::refuse(
+                kind,
+                format!(
+                    "Denied by the PartnerIT application: its audit log could not be written, and every decision is recorded before it takes effect, so an action that cannot be recorded is refused. The action did not run. {}",
+                    not_recorded(&e)
+                ),
+            ),
+            _ => decision,
         };
         let decision = match command_secret {
             Some(found) => self.command_with_secret(found, reported, held, decision),
@@ -1102,6 +1103,15 @@ impl Host {
 /// The tools whose successful result carries `operator_window`: the connects and the sessions lists.
 fn reports_operator_window(tool: &str) -> bool {
     tool.starts_with("tmux_") && (tool.ends_with("_connect") || tool.ends_with("_sessions") || tool == "tmux_web_open" || tool == "tmux_display_open")
+}
+
+/// Why a record could not be written and what to do, for the agent whose action is refused.
+fn not_recorded(e: &AuditError) -> String {
+    match e {
+        AuditError::Failed(f) if f.retrying => format!("The reason: {f}. Tell the user the reason, wait a little and try again."),
+        AuditError::Failed(f) => format!("The reason: {f}. Trying again does not help; tell the user."),
+        e => format!("The reason: {e}. If it repeats, tell the user."),
+    }
 }
 
 /// Short summary of tool arguments for the audit log. Redacted here, before it is shortened: the writer redacts too, but does not know a secret of which only the

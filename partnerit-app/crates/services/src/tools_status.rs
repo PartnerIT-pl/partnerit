@@ -8,7 +8,7 @@
 
 use crate::error::ApiError;
 use crate::services::Services;
-use partnerit_audit::AuditError;
+use partnerit_audit::{AuditError, LogFailure};
 use serde::Serialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -35,13 +35,24 @@ pub struct Reason {
 }
 
 /// The payload of the command `tools_status` and of the event `tools-status`:
-/// `{ "state": "starting" | "ready" | "failed" | "signed_out", "reason"?: { "code", "detail" } }`.
-/// `reason` is present only in the state `failed`.
+/// `{ "state": "starting" | "ready" | "failed" | "signed_out", "reason"?: { "code", "detail" }, "audit"?: { "code", "operation",
+/// "reason", "since", "retrying" } }`.
+/// `reason` is present only in the state `failed`. `audit` is present only in the state `ready`, while the audit log of the running tools
+/// cannot be written: they run, but every tool call and every guarded action of an agent is refused until it can be written again
+/// ([`LogFailure`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolsStatus {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<Reason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit: Option<LogFailure>,
+}
+
+impl ToolsStatus {
+    fn new(state: &'static str) -> Self {
+        ToolsStatus { state, reason: None, audit: None }
+    }
 }
 
 /// A failed start of the tools.
@@ -91,15 +102,15 @@ impl std::fmt::Display for StartFailure {
 /// The state from what the services know: whether they run, the last failure and whether a login wants them.
 pub fn status_of(running: bool, starting: bool, failure: Option<&StartFailure>, wanted: bool) -> ToolsStatus {
     if running {
-        ToolsStatus { state: "ready", reason: None }
+        ToolsStatus::new("ready")
     } else if starting {
-        ToolsStatus { state: "starting", reason: None }
+        ToolsStatus::new("starting")
     } else if let Some(f) = failure {
-        ToolsStatus { state: "failed", reason: Some(f.reason()) }
+        ToolsStatus { reason: Some(f.reason()), ..ToolsStatus::new("failed") }
     } else if wanted {
-        ToolsStatus { state: "starting", reason: None }
+        ToolsStatus::new("starting")
     } else {
-        ToolsStatus { state: "signed_out", reason: None }
+        ToolsStatus::new("signed_out")
     }
 }
 
@@ -116,7 +127,8 @@ pub fn tools_status(services: &Arc<Services>) -> ToolsStatus {
     services.tools_status()
 }
 
-/// Starts the tools again (after the other process released what it held) and returns the new state.
+/// Starts the tools again (after the other process released what it held) and returns the new state. When they run and their audit log
+/// cannot be written, the log is tried at once.
 pub async fn tools_retry(services: &Arc<Services>) -> Result<ToolsStatus, ApiError> {
     services.gate_may_start_work()?;
     Ok(services.retry_tools().await)
@@ -143,6 +155,73 @@ mod tests {
         assert_eq!(v, json!({"state": "failed", "reason": {"code": "store_locked", "detail": "the registry is held"}}));
         let v = serde_json::to_value(status_of(true, false, None, true)).unwrap();
         assert_eq!(v, json!({"state": "ready"}));
+    }
+
+    /// job-r8jq: the disk is full while the tools run. The page hears of it, may ask for a try, and hears of the end.
+    #[test]
+    fn a_log_that_cannot_be_written_is_told_to_the_page_until_it_can() {
+        use crate::services::{Services, ServicesConfig};
+        use std::sync::{Mutex, atomic::{AtomicBool, Ordering::SeqCst}};
+        use std::time::{Duration, Instant};
+        #[derive(Default)]
+        struct Page(Mutex<Vec<serde_json::Value>>);
+        impl crate::ui::UiPort for Page {
+            fn emit(&self, event: &str, payload: &serde_json::value::RawValue) {
+                if event == EVENT {
+                    self.0.lock().unwrap().push(serde_json::from_str(payload.get()).unwrap());
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let page = Arc::new(Page::default());
+        let manager = Arc::new(crate::pty_host::Manager::new(Vec::new(), std::path::PathBuf::from("/")));
+        crate::rt::handle().block_on(manager.start()).map_err(|e| e.code).unwrap();
+        let services = Services::new(ServicesConfig {
+            ui: page.clone(),
+            gate: crate::gate::Gate::new(true),
+            manager,
+            data_dir: dir.path().join("data"),
+            runtime_dir: dir.path().join("run"),
+            resource_dir: None,
+            program: dir.path().join("bin/partnerit-core"),
+            core: partnerit_audit::CoreContext { instance: "core-fake".into(), host: "host-fake".into(), account: "account-fake".into() },
+            standalone: true,
+            hooks: Default::default(),
+            kube: None,
+        });
+        services.want();
+        crate::rt::handle().block_on(services.start());
+        let running = services.running().expect("the services run");
+        let last = || page.0.lock().unwrap().last().cloned().unwrap();
+        let heard = |what: &str, f: &dyn Fn(&serde_json::Value) -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !f(&last()) {
+                assert!(Instant::now() < until, "{what}: {}", last());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(last(), json!({"state": "ready"}));
+
+        let full = Arc::new(AtomicBool::new(true));
+        let f = full.clone();
+        running.audit().set_retry(Duration::from_secs(3600));
+        running.audit().set_write(move |mut file, bytes| if f.load(SeqCst) { Err(std::io::ErrorKind::StorageFull.into()) } else { std::io::Write::write_all(&mut file, bytes) });
+        let event = || partnerit_audit::Event::Unknown { kind: "x".into(), data: json!({}) };
+        assert!(running.audit().append(&Default::default(), event()).is_err());
+        heard("the failure", &|s| s["audit"]["code"] == "disk_full");
+        let told = last();
+        assert_eq!((&told["state"], &told["audit"]["operation"], &told["audit"]["retrying"]), (&json!("ready"), &json!("write"), &json!(true)), "{told}");
+        assert!(told["audit"]["since"].is_string() && told["audit"]["reason"].is_string() && told.get("reason").is_none(), "{told}");
+        // "Try again" of the person, first in vain.
+        let retry = || crate::rt::handle().block_on(tools_retry(&services)).unwrap();
+        assert!(retry().audit.is_some());
+        full.store(false, SeqCst);
+        assert_eq!(retry(), ToolsStatus::new("ready"));
+        heard("the end", &|s| *s == json!({"state": "ready"}));
+        running.audit().append(&Default::default(), event()).unwrap();
+        partnerit_audit::verify(running.audit().path()).unwrap();
+        drop(running);
+        services.stop_blocking("the test ended", "test");
     }
 
     #[test]

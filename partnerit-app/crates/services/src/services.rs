@@ -388,6 +388,9 @@ enum OpenError {
     Other(String),
 }
 
+/// How long the person's "try again" waits for the audit log's answer; the event `tools-status` brings a later one.
+const AUDIT_RETRY_WAIT: Duration = Duration::from_secs(5);
+
 /// Opens the audit log of `device` below `data_dir`. A log another process holds is `audit_locked`; every other
 /// failure is `audit_unwritable`.
 fn open_audit(data_dir: &Path, device: &str, core: &CoreContext) -> Result<Writer, StartFailure> {
@@ -708,22 +711,24 @@ impl Services {
 
     /// The state of the tools (`tools_status.rs`).
     pub fn tools_status(&self) -> ToolsStatus {
-        tools_status::status_of(
-            self.running().is_some(),
+        let running = self.running();
+        let status = tools_status::status_of(
+            running.is_some(),
             self.starting.load(Ordering::SeqCst),
             lock(&self.failure).as_ref(),
             self.wanted.load(Ordering::SeqCst),
-        )
+        );
+        ToolsStatus { audit: running.and_then(|r| r.audit.failure()), ..status }
     }
 
     /// Sends the state of the tools to the page when it differs from the one sent last.
     fn publish_tools_status(&self) {
-        let status = self.tools_status();
+        // Read and sent under the lock: the audit writer's thread publishes too, and an older state must not be the last one sent.
         let mut last = lock(&self.last_status);
+        let status = self.tools_status();
         if last.as_ref() != Some(&status) {
-            *last = Some(status.clone());
-            drop(last);
-            ui::emit(&*self.ui, tools_status::EVENT, status);
+            ui::emit(&*self.ui, tools_status::EVENT, &status);
+            *last = Some(status);
         }
     }
 
@@ -734,9 +739,12 @@ impl Services {
     }
 
     /// Starts the tools again at the user's request (the other process may have exited) and returns the new state.
-    /// When they run already, nothing changes.
+    /// When they run already, only an audit log that cannot be written is tried again.
     pub async fn retry_tools(&self) -> ToolsStatus {
         self.start_attempt(true).await;
+        if let Some(r) = self.running() {
+            partnerit_audit::blocking(|| r.audit.retry_now(AUDIT_RETRY_WAIT));
+        }
         self.tools_status()
     }
 
@@ -921,6 +929,12 @@ impl Services {
             }
         }
         let writer = Arc::new(open_audit(&self.data_dir, device, &self.core)?);
+        let me = self.me.clone();
+        writer.on_failure_change(move || {
+            if let Some(services) = me.upgrade() {
+                services.publish_tools_status();
+            }
+        });
         *slot = Some((device.to_string(), writer.clone()));
         Ok(writer)
     }

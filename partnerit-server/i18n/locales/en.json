@@ -686,6 +686,7 @@
     "ticket_renewal_failed": "Login renewal failed",
     "secret_detected": "Secret detected",
     "log_recovered": "Log tail recovered",
+    "log_resumed": "Log written again after a failure",
     "ssh_connect": "SSH connect",
     "ssh_connect_waiting": "SSH connect waiting",
     "ssh_connected": "SSH connected",
