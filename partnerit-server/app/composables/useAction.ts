@@ -1,13 +1,14 @@
 // One change sent to the server from a page of the administration (a new user, new roles, a revoked device, a saved
 // setting). The outcome is either the server's answer or a failure the page shows next to the control: the server
-// refused the role (403), the record is gone (404), it did not accept a value (400, with its own short message), or it
-// did not answer (none within the limit below; the change may still have been made). A 401 means the session ended: the page leaves for the sign-in page. Nothing is retried by itself.
+// refused the role (403), the record is gone (404), it did not accept a value (400, with its own short message), it
+// reported an error, or it did not answer (none within the limit below). After the last two the change may still have been made,
+// and the page says so. A 401 means the session ended: the page leaves for the sign-in page. Nothing is retried by itself.
 
 import type { ServerRefusal } from '~/utils/server-answer'
 
 export interface ActionFailure {
   /** What happened; the catalogue group `action` has the sentence for each. */
-  kind: 'refused' | 'missing' | 'invalid' | 'failed'
+  kind: 'refused' | 'missing' | 'invalid' | 'failed' | 'unanswered'
   /** The server's refusal of a value it did not accept: its code and short English message (components/ServerAnswer.vue shows them); null when there was none. */
   detail: ServerRefusal | null
 }
@@ -40,7 +41,7 @@ export function useAction() {
         return null
       }
       failure.value = {
-        kind: status === 403 ? 'refused' : status === 404 ? 'missing' : status === 400 || status === 422 ? 'invalid' : 'failed',
+        kind: status === 403 ? 'refused' : status === 404 ? 'missing' : status === 400 || status === 422 ? 'invalid' : status === 0 ? 'unanswered' : 'failed',
         detail: status === 400 || status === 422 ? refusalOfError(error) : null,
       }
       // A screen reader hears the server's reason too, in the visitor's language when the catalogue knows it.

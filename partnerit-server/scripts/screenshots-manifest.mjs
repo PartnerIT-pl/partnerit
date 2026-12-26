@@ -191,6 +191,21 @@ export const shots = [
     },
   },
   {
+    // The page loaded again after the link set the password: it goes on with the second factor.
+    name: 'setup-reloaded',
+    path: (context) => context.invite('invited'),
+    role: null,
+    variants: STATE,
+    async steps(page, context) {
+      await page.fill('#setup-new', password(context, 'manager'))
+      await page.fill('#setup-repeat', password(context, 'manager'))
+      await page.press('Enter')
+      await page.waitFor(`document.querySelector('[data-totp-key]')`, 'the key')
+      await page.evaluate('location.reload()')
+      await page.waitFor(`document.querySelector('[data-form="enrol"]')`, 'the form that asks for the password that is set')
+    },
+  },
+  {
     name: 'setup-key',
     path: (context) => context.invite('invited'),
     role: null,
@@ -305,6 +320,17 @@ export const shots = [
   { name: 'incidents-filtered', path: '/incidents?state=open&reached_model=yes&from=2026-11-01', role: 'manager', variants: MAIN },
   { name: 'incidents-no-match', path: '/incidents?user=nobody-here', role: 'manager', variants: STATE },
   { name: 'incidents-invalid', path: '/incidents?from=yesterday', role: 'manager', variants: STATE },
+  // Incidents in a system the reader may not read: neither its name nor whether it exists is said.
+  { name: 'incidents-hidden-system', path: '/incidents?system=66666666-6666-4666-8666-666666666666', role: 'operatorB', variants: STATE },
+  {
+    name: 'incident-hidden-system',
+    path: async (context) => {
+      const [row] = (await context.api('operatorB', '/api/manager/incidents?system=66666666-6666-4666-8666-666666666666')).items
+      return `/incidents/${encodeURIComponent(row.device.id)}/${encodeURIComponent(row.incident_id)}`
+    },
+    role: 'operatorB',
+    variants: STATE,
+  },
   { name: 'incidents-error', path: '/incidents', role: 'manager', variants: STATE, block: ['*/api/manager/incidents*'], allow: ['Failed to load resource', 'net::ERR'] },
   // What became of a command with a secret, from the incident's `command`.
   ...['ran', 'held', 'refused'].map((command) => ({ name: `incident-command-${command}`, path: incident('conversation=conv-a-05', (row) => row.incident_id === `inc-a-command-${command}`), role: 'manager', variants: command === 'ran' ? MAIN : ['light', 'pl'] })),
@@ -378,6 +404,7 @@ export const shots = [
   { name: 'registry-collisions', path: '/knowledge/registry?collisions=1', role: 'manager', variants: STATE },
   // An operator sees a clone they may not read only counted (job-7t6): mail1 shares its key with build7 of station A. A system
   // with the prefix of theirs, and one that holds the same cluster, are said to exist and not named.
+  { name: 'registry-filtered', path: '/knowledge/registry?q=bil', role: 'manager', variants: STATE },
   { name: 'registry-operator', path: '/knowledge/registry', role: 'operatorB', variants: ['light', 'small', 'pl', 'pl-dark'] },
   { name: 'downloads', path: '/knowledge/downloads', role: 'manager', variants: MAIN },
   { name: 'downloads-operator', path: '/knowledge/downloads', role: 'operatorB', variants: ['light', 'small', 'pl'] },
@@ -492,6 +519,36 @@ export const shots = [
       await page.click('[data-form="roles"] input[value="operator"]')
       await page.click('[data-form="roles"] button[type="submit"]')
       await page.waitFor(`document.querySelector('[data-form="roles"] .field-error')`, 'the message of the roles')
+    },
+  },
+  // A change the server did not answer: it may have been made, so the page says so and offers to read the current state.
+  {
+    name: 'users-new-unanswered',
+    path: '/admin/users',
+    role: 'admin',
+    variants: STATE,
+    block: ['*/api/admin/users'],
+    allow: ['Failed to load resource', 'net::ERR'],
+    async steps(page) {
+      await page.click('[data-action="new-user"]')
+      await page.fill('#new-user-email', 'preview-new-user@example.invalid')
+      await page.click('[data-form="new-user"] button[type="submit"]')
+      await page.waitFor(`document.querySelector('[data-failure][data-kind="unanswered"]')`, 'the notice')
+    },
+  },
+  {
+    name: 'user-invite-unanswered',
+    path: user('operatorB'),
+    role: 'admin',
+    variants: STATE,
+    block: ['*/invitation'],
+    allow: ['Failed to load resource', 'net::ERR'],
+    async steps(page) {
+      await page.click('[data-action="invite"]')
+      await page.waitFor(dialogOpen, 'the question')
+      await page.click('dialog[open] button[value="confirm"]')
+      await page.waitFor(`document.querySelector('[data-failure][data-kind="unanswered"]')`, 'the notice')
+      await page.evaluate("document.querySelector('[data-failure]').scrollIntoView({ block: 'center' })")
     },
   },
   {

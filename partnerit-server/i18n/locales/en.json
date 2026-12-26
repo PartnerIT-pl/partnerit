@@ -60,7 +60,7 @@
     "autoHint": "Automatic follows the browser, now {language}.",
     "saved": "Language saved.",
     "failed": "The language was not saved. Try again.",
-    "offline": "The server did not answer. The language was not saved.",
+    "offline": "The server did not answer. The language may have been saved all the same: reload the page to see it.",
     "name": {
       "en": "English",
       "pl": "Polish"
@@ -274,7 +274,10 @@
     "noBanReason": "none given",
     "banEnds": "Ban ends",
     "banNoEnd": "when an administrator lifts it",
-    "banReasonField": "Reason (optional)"
+    "banReasonField": "Reason (optional)",
+    "createUnanswered": "If the address is on the list, the account was made. The invitation link was lost with the answer: open the account and invite the person again.",
+    "inviteUnanswered": "You can invite again: a new link takes the place of one that was lost with the answer.",
+    "revokeUnanswered": "Ending the sessions again does no harm. This page does not show sessions."
   },
   "userState": {
     "active": "Active",
@@ -1461,8 +1464,11 @@
     "refused": "The server refused: your role may not do that. Nothing was changed.",
     "missing": "The server did not find the record: it may have been removed in the meantime. Nothing was changed.",
     "invalid": "The server did not accept the request. Nothing was changed. Its answer:",
-    "failed": "The request did not go through: the server did not answer or reported an error. Check whether the change was made before you try again.",
-    "invalidPlain": "The server did not accept the request. Nothing was changed."
+    "failed": "The server reported an error. The change may have been made all the same, in whole or in part. Check before you repeat it.",
+    "invalidPlain": "The server did not accept the request. Nothing was changed.",
+    "unanswered": "The server did not answer in time or could not be reached. The change may have been made all the same. Check before you repeat it.",
+    "check": "Show the current state",
+    "checking": "Reading the current state"
   },
   "chain": {
     "intact": "Continuous",

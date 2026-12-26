@@ -41,6 +41,13 @@ function close() {
   opener.value?.focus()
 }
 
+/** Whether the account was made: the list with this address as its filter, under the form that keeps what was typed. */
+async function checkAgain() {
+  create.clear()
+  await list.apply({ q: form.email })
+  await reload()
+}
+
 async function submit() {
   const email = form.email.trim()
   errors.email = EMAIL_SHAPE.test(email) ? '' : t('users.emailInvalid')
@@ -76,7 +83,7 @@ async function submit() {
       <section v-show="adding" id="new-user" class="panel stack" aria-labelledby="new-user-title">
         <h2 id="new-user-title">{{ t('users.create') }}</h2>
         <p class="muted">{{ t('users.createText') }}</p>
-        <ActionFailure :failure="create.failure.value" />
+        <ActionFailure :failure="create.failure.value" :hint="t('users.createUnanswered')" @check="checkAgain" />
         <form class="form form-narrow" method="post" novalidate data-form="new-user" @submit.prevent="submit">
           <div class="field">
             <label for="new-user-email">{{ t('login.email') }}</label>

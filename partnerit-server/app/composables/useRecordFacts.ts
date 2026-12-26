@@ -22,7 +22,7 @@ export function useRecordFacts(system: () => string, record: () => string) {
     try {
       const found: Fact[] = []
       for (let page = 1; page <= MAX_PAGES; page++) {
-        const answer = await $fetch<Page<Fact>>(`/api/manager/knowledge/systems/${segment(system())}/facts`, { query: { host: record(), limit: PAGE, page } })
+        const answer = await $fetch<Page<Fact>>(`/api/manager/knowledge/systems/${segment(system())}/facts`, { query: { host: record(), limit: PAGE, page }, signal: AbortSignal.timeout(READ_MS) })
         found.push(...answer.items)
         total.value = answer.total
         if (page * PAGE >= answer.total) break

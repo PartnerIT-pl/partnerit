@@ -60,7 +60,7 @@
     "autoHint": "Automatycznie – jak w przeglądarce, obecnie {language}.",
     "saved": "Zapisano język.",
     "failed": "Nie udało się zapisać języka. Spróbuj ponownie.",
-    "offline": "Serwer nie odpowiedział. Język nie został zapisany.",
+    "offline": "Serwer nie odpowiedział. Mimo to język mógł zostać zapisany: odśwież stronę, aby to sprawdzić.",
     "name": {
       "en": "angielski",
       "pl": "polski"
@@ -274,7 +274,10 @@
     "noBanReason": "nie podano",
     "banEnds": "Koniec blokady",
     "banNoEnd": "gdy administrator ją zdejmie",
-    "banReasonField": "Powód (opcjonalnie)"
+    "banReasonField": "Powód (opcjonalnie)",
+    "createUnanswered": "Jeśli adres jest na liście, konto zostało utworzone. Odnośnik z zaproszeniem przepadł razem z odpowiedzią: otwórz to konto i zaproś osobę ponownie.",
+    "inviteUnanswered": "Możesz zaprosić ponownie: nowy odnośnik zastąpi ten, który przepadł razem z odpowiedzią.",
+    "revokeUnanswered": "Ponowne zakończenie sesji niczemu nie zaszkodzi. Ta strona nie pokazuje sesji."
   },
   "userState": {
     "active": "Aktywny",
@@ -1461,8 +1464,11 @@
     "refused": "Serwer odmówił: Twoja rola nie pozwala na tę czynność. Nic nie zostało zmienione.",
     "missing": "Serwer nie znalazł tego rekordu: mógł zostać w międzyczasie usunięty. Nic nie zostało zmienione.",
     "invalid": "Serwer nie przyjął żądania. Nic nie zostało zmienione. Jego odpowiedź:",
-    "failed": "Żądanie nie doszło do skutku: serwer nie odpowiedział albo zgłosił błąd. Zanim spróbujesz ponownie, sprawdź, czy zmiana została wprowadzona.",
-    "invalidPlain": "Serwer nie przyjął żądania. Nic nie zostało zmienione."
+    "failed": "Serwer zgłosił błąd. Mimo to zmiana mogła zostać wprowadzona, w całości albo w części. Sprawdź to, zanim powtórzysz czynność.",
+    "invalidPlain": "Serwer nie przyjął żądania. Nic nie zostało zmienione.",
+    "unanswered": "Serwer nie odpowiedział na czas albo nie można się z nim połączyć. Mimo to zmiana mogła zostać wprowadzona. Sprawdź to, zanim powtórzysz czynność.",
+    "check": "Pokaż aktualny stan",
+    "checking": "Odczytywanie aktualnego stanu"
   },
   "chain": {
     "intact": "Ciągły",

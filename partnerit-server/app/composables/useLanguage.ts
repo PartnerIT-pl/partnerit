@@ -18,7 +18,7 @@ export function useLanguage() {
   async function set(language: LanguageChoice): Promise<void> {
     saving.value = true
     try {
-      const result = await $fetch<{ language: LanguageChoice; locale: 'en' | 'pl' }>('/api/me/language', { method: 'PUT', body: { language } })
+      const result = await $fetch<{ language: LanguageChoice; locale: 'en' | 'pl' }>('/api/me/language', { method: 'PUT', body: { language }, signal: AbortSignal.timeout(CHANGE_MS) })
       choice.value = result.language
       await setLocale(result.locale)
       useState<'en' | 'pl'>('app-locale').value = result.locale

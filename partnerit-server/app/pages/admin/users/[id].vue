@@ -31,6 +31,16 @@ const invitation = ref<Invitation | null>(null)
 const email = computed(() => user.value?.email ?? '')
 const address = (suffix = '') => `/api/admin/users/${segment(id.value)}${suffix}`
 
+/** What an unknown outcome means for the change that was sent, where the page itself cannot show it. */
+const hint = ref('')
+
+/** The account as the server holds it now, after a change whose outcome is not known; the roles in the form too. */
+async function checkAgain() {
+  action.clear()
+  await reload()
+  roles.value = [...(user.value?.roles ?? [])]
+}
+
 function finished(text: string) {
   done.value = text
 }
@@ -49,6 +59,7 @@ async function saveRoles() {
   rolesError.value = roles.value.length ? '' : t('users.rolesNeeded')
   if (rolesError.value) return
   const text = t('users.rolesSaved', { email: email.value })
+  hint.value = ''
   if (!(await action.send('PUT', address('/roles'), { roles: [...roles.value] }, text))) return
   finished(text)
   // The administrator's own roles decide the navigation: read the session again.
@@ -66,6 +77,7 @@ async function invite() {
     danger: true,
   })
   if (!confirmed) return
+  hint.value = t('users.inviteUnanswered')
   const answer = await action.send<{ invitation: Invitation }>('POST', address('/invitation'), {}, t('users.invitedDone', { email: email.value }))
   if (!answer) return
   invitation.value = answer.invitation
@@ -83,6 +95,7 @@ async function revokeSessions() {
   })
   if (!confirmed) return
   const text = t('users.sessionsRevoked', { email: email.value })
+  hint.value = t('users.revokeUnanswered')
   if (await action.send('POST', address('/revoke-sessions'), {}, text)) finished(text)
 }
 
@@ -95,6 +108,7 @@ async function ban() {
   if (!confirmed) return
   const text = t('users.banDone', { email: email.value })
   const reason = banReason.value.trim()
+  hint.value = ''
   if (!(await action.send('POST', address('/ban'), reason ? { reason } : {}, text))) return
   banReason.value = ''
   finished(text)
@@ -104,6 +118,7 @@ async function ban() {
 async function unban() {
   done.value = ''
   const text = t('users.unbanDone', { email: email.value })
+  hint.value = ''
   if (!(await action.send('POST', address('/unban'), {}, text))) return
   finished(text)
   await reload()
@@ -114,6 +129,7 @@ async function remove() {
   const gone = email.value
   const confirmed = await dialog.value?.ask({ title: t('users.confirmDeleteTitle', { email: gone }), text: t('users.confirmDelete'), confirm: t('users.delete'), danger: true })
   if (!confirmed) return
+  hint.value = ''
   if (await action.send('DELETE', address(), undefined, t('users.deleted', { email: gone }))) await router.push('/admin/users')
 }
 </script>
@@ -132,7 +148,7 @@ async function remove() {
 
     <ViewState v-if="view !== 'ready'" :state="view" :back="back" @retry="reload" />
     <template v-else-if="user">
-      <ActionFailure :failure="action.failure.value" />
+      <ActionFailure :failure="action.failure.value" :hint="hint" @check="checkAgain" />
       <p v-if="done" class="notice notice-success" data-done><AppIcon name="check-circle" /><span>{{ done }}</span></p>
 
       <section class="panel facts" aria-labelledby="user-account">

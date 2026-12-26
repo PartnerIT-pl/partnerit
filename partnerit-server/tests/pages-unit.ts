@@ -242,6 +242,28 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
   globalThis.fetch = real
 }
 
+// ---- a change of the administration whose outcome is not known ----
+{
+  const { useAction } = await import('../app/composables/useAction')
+  const said: string[] = []
+  provide({ useSession: () => ({ expired: () => {} }), useAnnounce: () => ({ announce: () => {}, alert: (text: string) => said.push(text) }), useI18n: () => ({ t: (key: string) => key }), statusOf: (e: any) => e?.statusCode ?? 0 })
+  const failed = async (error: unknown) => {
+    provide({ $fetch: async () => { throw error } })
+    const action = useAction()
+    await action.send('POST', '/api/admin/users', {})
+    return action.failure.value
+  }
+  const [hung, error, refused] = [await failed(new DOMException('timed out', 'TimeoutError')), await failed({ statusCode: 500 }), await failed({ statusCode: 403 })]
+  check(hung?.kind === 'unanswered' && error?.kind === 'failed' && refused?.kind === 'refused' && said.join() === 'action.unanswered,action.failed,action.refused', 'a change that was not answered is told apart from one the server reported an error for, and from a refused one', JSON.stringify([hung, error, refused, said]))
+  for (const locale of ['en', 'pl'] as const) {
+    const { action } = messages[locale]
+    const notice = async (failure: unknown) => textOf(await render('ActionFailure', { failure, hint: 'HINT' }, locale))
+    const [open, sure] = [await notice(hung), await notice(refused)]
+    check(open.includes(action.unanswered) && open.includes('HINT') && open.includes(action.check) && (await notice(error)).includes(action.check), `the notice of such a change says that it may have been made, and offers to read the current state (${locale})`, open)
+    check(sure === action.refused, `the one of a refused change does not (${locale})`, sure)
+  }
+}
+
 // ---- incidents: the tool's name ----
 const row = (more: Record<string, unknown>) => ({
   incident_id: 'i', state: 'open', route: 'tool_result', rule: 'text.secret.token', secret_type: 'token', origin: { kind: 'tool_call', tool: null }, reached: null, occurrences: 1, format: null, subject: null, ...more,

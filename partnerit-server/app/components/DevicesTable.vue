@@ -18,7 +18,7 @@ const emit = defineEmits<{ changed: [] }>()
 
 const { t } = useI18n()
 const session = useSession()
-const { busy, failure, send } = useAction()
+const { busy, failure, send, clear } = useAction()
 const dialog = ref<ConfirmAsker | null>(null)
 const table = ref<HTMLElement | null>(null)
 /**
@@ -27,6 +27,12 @@ const table = ref<HTMLElement | null>(null)
  */
 const ownerPage = (userId: string) =>
   session.hasRole('admin') ? `/admin/users/${segment(userId)}` : session.hasRole('manager') ? `/admin/devices/user/${segment(userId)}` : null
+
+/** The list as the server holds it now, after a change whose outcome is not known. */
+function checkAgain() {
+  clear()
+  emit('changed')
+}
 
 async function revoke(device: AdminDevice) {
   const confirmed = await dialog.value?.ask({
@@ -45,7 +51,7 @@ async function revoke(device: AdminDevice) {
 </script>
 
 <template>
-  <ActionFailure :failure="failure" />
+  <ActionFailure :failure="failure" @check="checkAgain" />
   <div ref="table" class="table-wrap">
     <table class="data-table" :class="{ wide: users }" :aria-busy="busy">
       <caption>{{ caption }}</caption>

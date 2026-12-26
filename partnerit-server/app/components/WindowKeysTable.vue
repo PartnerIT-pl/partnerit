@@ -12,9 +12,15 @@ const emit = defineEmits<{ changed: [] }>()
 
 const { t } = useI18n()
 const session = useSession()
-const { busy, failure, send } = useAction()
+const { busy, failure, send, clear } = useAction()
 const dialog = ref<ConfirmAsker | null>(null)
 const table = ref<HTMLElement | null>(null)
+
+/** The list as the server holds it now, after a change whose outcome is not known. */
+function checkAgain() {
+  clear()
+  emit('changed')
+}
 
 async function revoke(key: WindowKey) {
   const confirmed = await dialog.value?.ask({
@@ -33,7 +39,7 @@ async function revoke(key: WindowKey) {
 </script>
 
 <template>
-  <ActionFailure :failure="failure" />
+  <ActionFailure :failure="failure" @check="checkAgain" />
   <div ref="table" class="table-wrap">
     <table class="data-table" :aria-busy="busy">
       <caption>{{ caption }}</caption>

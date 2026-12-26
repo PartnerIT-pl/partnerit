@@ -7,7 +7,7 @@ import type { TicketLifetime } from '~/utils/api-types'
 const { t, locale } = useI18n()
 const PATH = '/api/manager/settings/ticket-lifetime'
 const { data, state, reload } = useApi<TicketLifetime>(() => ({ path: PATH }))
-const { busy, failure, send } = useAction()
+const { busy, failure, send, clear } = useAction()
 
 const amount = ref('')
 const unit = ref<TimeUnit>('hours')
@@ -22,16 +22,20 @@ function words(seconds: number): string {
   return durationWords(seconds, locale.value) ?? `${count} ${t(`settings.unit.${name}`)}`
 }
 
-watch(
-  () => data.value?.seconds,
-  (seconds) => {
-    if (seconds === undefined) return
-    const whole = wholeUnit(seconds)
-    amount.value = String(whole.amount)
-    unit.value = whole.unit
-  },
-  { immediate: true },
-)
+function show(seconds: number | undefined) {
+  if (seconds === undefined) return
+  const whole = wholeUnit(seconds)
+  amount.value = String(whole.amount)
+  unit.value = whole.unit
+}
+watch(() => data.value?.seconds, show, { immediate: true })
+
+/** The value the server holds now, after a change whose outcome is not known: also in the field, in place of the one that was typed. */
+async function checkAgain() {
+  clear()
+  await reload()
+  show(data.value?.seconds)
+}
 
 async function save() {
   saved.value = ''
@@ -57,7 +61,7 @@ async function save() {
       <h2 id="ticket-title">{{ t('settings.ticketTitle') }}</h2>
       <p>{{ t('settings.ticketText') }}</p>
       <p data-current>{{ t('settings.current', { value: words(data.seconds) }) }}</p>
-      <ActionFailure :failure="failure" />
+      <ActionFailure :failure="failure" @check="checkAgain" />
       <p v-if="saved" class="notice notice-success" data-done><AppIcon name="check-circle" /><span>{{ saved }}</span></p>
       <form class="form" method="post" novalidate data-form="ticket-lifetime" @submit.prevent="save">
         <div class="duration">
