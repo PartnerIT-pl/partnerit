@@ -7,7 +7,8 @@
 // known is "No workspace", and as the scope of a filter it contains nothing: it never means "everything".
 import { asc, isNotNull, or, sql, type SQL } from 'drizzle-orm'
 import type { Db } from './db'
-import { registryHost, registryLaunchWorkspace, registryPlacement, registrySystem, registryWorkspace, registryWorkspaceDeleted } from '../db/schema'
+import { hostRecordsVisible, type Scope as Reader } from './manager/common'
+import { registryAddress, registryHost, registryLaunchWorkspace, registryPlacement, registrySystem, registryWorkspace, registryWorkspaceDeleted } from '../db/schema'
 import { iso, text, type Query } from './manager/params'
 import { MAX_WORKSPACE_CHAIN } from './constants'
 
@@ -185,12 +186,50 @@ export const systemRefIn = (scope: WorkspaceScope, column: unknown): SQL => sql`
 /** The same for a host reference, bare or with its `host:` prefix. */
 export const hostRefIn = (scope: WorkspaceScope, column: unknown): SQL => sql`(${column} in ${scope.hosts} or ${column} in (select 'host:' || h from ${scope.hosts} as t(h)))`
 
+/** The host of `host:port`; a bare host and `[v6]:port` as they are (`host_part` of the window, crates/services/src/workspaces.rs). */
+const hostPart = (address: SQL | unknown): SQL => sql`regexp_replace(${address}, '^([^:]*):[0-9]+$', '\\1')`
+
+/** The columns of an audit record or an incident that say where it was made. */
+export interface PlacedColumns {
+  system: unknown
+  host: unknown
+  conversation: unknown
+  user: unknown
+  /** The server's address as an audit record carries it (`host` or `host:port`). An incident has none: its `host` is the address. */
+  server?: unknown
+}
+
 /**
- * An audit record or an incident is in a workspace when any of three holds: its system is a system in scope, its host is a host
- * in scope, or its conversation was started in a workspace in scope (by the word of the same user). (A bare address in the server column is not matched.)
+ * The record is about an address of a host in scope, and nothing else says where it was made: it names no system and no host of
+ * the registry, and its conversation was not started in a workspace. As in the window, the address counts with and without
+ * the port, and the place of an incident may be the origin of a page. Only when nothing else says it, because private addresses
+ * repeat between customers: a record that names its system would otherwise appear in the workspace of another one. An address
+ * of hosts in two workspaces puts such a record in both, as in the window: which of the two it was is not known. Only the
+ * addresses of host records the reader may read count, or the filter would tell where a host of somebody else is.
  */
-export const recordInWorkspace = (scope: WorkspaceScope, columns: { system: unknown; host: unknown; conversation: unknown; user: unknown }): SQL =>
-  or(systemRefIn(scope, columns.system), hostRefIn(scope, columns.host), sql`(${columns.conversation}, ${columns.user}) in ${scope.conversations}`)!
+function addressIn(scope: WorkspaceScope, columns: PlacedColumns, reader: Reader): SQL {
+  const visible = hostRecordsVisible(reader)
+  const addresses = sql`(
+    select lower(${registryAddress.address}) from ${registryAddress} where ${registryAddress.hostId} in ${scope.hosts}
+      and ${registryAddress.hostId} in (select ${registryHost.hostId} from ${registryHost}${visible ? sql` where ${visible}` : sql``})
+  )`
+  const place = columns.server === undefined
+    ? sql`split_part(regexp_replace(lower(${columns.host}), '^[^/]*://', ''), '/', 1)`
+    : sql`lower(${columns.server})`
+  const exact = columns.server === undefined ? hostPart(place) : place
+  return sql`(${columns.system} is null
+    and not exists (select 1 from ${registryHost} where ${columns.host} in (${registryHost.hostId}, 'host:' || ${registryHost.hostId}))
+    and not exists (select 1 from ${registryLaunchWorkspace} where ${registryLaunchWorkspace.conversation} = ${columns.conversation} and ${registryLaunchWorkspace.userId} = ${columns.user})
+    and (${exact} in ${addresses} or ${exact} in (select ${hostPart(sql`a`)} from ${addresses} as t(a))))`
+}
+
+/**
+ * An audit record or an incident is in a workspace when its system is a system in scope, its host is a host in scope, its
+ * conversation was started in a workspace in scope (by the word of the same user), or, when none of these is said, its server's
+ * address is one of a host in scope (`addressIn`).
+ */
+export const recordInWorkspace = (scope: WorkspaceScope, columns: PlacedColumns, reader: Reader): SQL =>
+  or(systemRefIn(scope, columns.system), hostRefIn(scope, columns.host), sql`(${columns.conversation}, ${columns.user}) in ${scope.conversations}`, addressIn(scope, columns, reader))!
 
 /** The effective workspace (an identifier or null) of the stored identifiers, for the rows of a page. */
 export async function effectiveOf(db: Db, stored: Iterable<string | null>): Promise<(id: string | null) => string | null> {

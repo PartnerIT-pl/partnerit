@@ -20,7 +20,7 @@ import { downloadWorkspaces, listWorkspaces, workspaceFilter } from '../server/l
 import { NotFound } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
 import {
-  beadsDatabase, beadsIssue, incident, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryReach, registrySystem,
+  beadsDatabase, beadsIssue, incident, recordOwner, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryReach, registrySystem,
   registrySystemDeleted, registryLaunchWorkspace, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
 } from '../server/db/schema'
 
@@ -991,6 +991,35 @@ await inRollback(async (tx) => {
     await tx.insert(beadsIssue).values([issue('i1', SW1), issue('i2', SW2), issue('i3', null), issue('i4', SW3)])
     const issues = async (query: Record<string, string>) => ((await listIssues(scopeOf(tx), { limit: '200', ...query })) as { items: Array<{ issue_id: string }> }).items.map((i) => i.issue_id).sort().join()
     check((await issues({ workspace: WA })) === 'i1,i4' && (await issues({ workspace: WB })) === 'i1' && (await issues({})) === 'i1,i2,i3,i4', 'issues are filtered by the system of their database; the general database shows only without a filter', await issues({ workspace: WA }))
+
+    // Records that name only an address (an SSH session, an incident by its place): they are found as the window finds them.
+    const at = new Date('2026-12-16T10:00:00Z')
+    await tx.insert(registryAddress).values([
+      { hostId: HW1, address: 'Web01.example.test:22', firstSeenAt: at, lastSeenAt: at },
+      // One address of two hosts in two workspaces, as private addresses are.
+      { hostId: HW1, address: '192.168.1.10:22', firstSeenAt: at, lastSeenAt: at },
+      { hostId: HW2, address: '192.168.1.10:22', firstSeenAt: at, lastSeenAt: at },
+    ])
+    await applyItems(tx, [
+      audit('ssh_connect', '13:00', {}, { context: { server: 'web01.example.test' } }),
+      audit('ssh_connect', '13:01', {}, { context: { server: '192.168.1.10:22' } }),
+      audit('ssh_connect', '13:02', { system: SW2 }, { context: { server: 'web01.example.test' } }),
+      audit('ssh_connect', '13:03', { conversation: 'conv-2' }, { context: { server: 'web01.example.test' } }),
+      audit('ssh_connect', '13:04', {}, { context: { server: 'web01.example.test:2222' } }),
+    ])
+    const sessions = async (who: { db: Db; userId: string; all: boolean }, workspace: string) =>
+      ((await listAudit(who, { limit: '200', workspace, kind: 'ssh_connect' })) as { items: Array<{ ts: string }> }).items.map((i) => i.ts.slice(11, 16)).sort().join()
+    check((await sessions(scopeOf(tx), WA)) === '13:00,13:01', 'a record with an address alone is in the workspace of the host with that address; one that names a system or a conversation started elsewhere is not moved by its address', await sessions(scopeOf(tx), WA))
+    check((await sessions(scopeOf(tx), WB)) === '13:01', 'an address of hosts in two workspaces puts the record in both', await sessions(scopeOf(tx), WB))
+    const uploader = { db: tx as Db, userId: 'user-of-dev-ws-audit', all: false }
+    check((await sessions(uploader, WA)) === '', 'an operator who may not read the hosts learns nothing of where they are', await sessions(uploader, WA))
+    await tx.insert(recordOwner).values({ kind: 'host', recordId: HW1, userId: 'user-of-dev-ws-audit', item: 0 }).onConflictDoUpdate({ target: [recordOwner.kind, recordOwner.recordId], set: { userId: 'user-of-dev-ws-audit' } })
+    check((await sessions(uploader, WA)) === '13:00,13:01', 'and finds their records by the address of a host they may read', await sessions(uploader, WA))
+    await tx.insert(incident).values([
+      { deviceId: 'dev-ws-audit', incidentId: 'inc-5', userId: 'user-of-dev-ws-audit', receivedAt: at, hostRef: 'https://web01.example.test:8006/', rule: 'r5' },
+      { deviceId: 'dev-ws-audit', incidentId: 'inc-6', userId: 'user-of-dev-ws-audit', receivedAt: at, hostRef: 'other.example.test', rule: 'r6' },
+    ])
+    check((await found({ workspace: WA })) === 'inc-1,inc-2,inc-3,inc-5', 'an incident by the address of its place, whatever the port', await found({ workspace: WA }))
 
     // The tree for the pages, and what a device downloads.
     const tree = (await listWorkspaces(db)) as { items: Array<{ workspace_id: string; name: string; parent_id: string | null; path: string[] }> }
