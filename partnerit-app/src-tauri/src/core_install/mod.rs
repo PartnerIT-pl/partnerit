@@ -42,7 +42,8 @@
 //! **One RDP sign-in per wizard** (job-ds8r): the RDP probe's connection is kept for the run
 //! ([`windows::KEPT_AFTER_PROBE`]), and after a run that installed the core for the account that signed in, for the
 //! new core's first link ([`windows::KEPT_AFTER_RUN`]; `rdp_link::RdpLinks::link` takes it), so the person types the
-//! password once. The window keeps the live connection, never the password. A kept connection is closed when its time
+//! password once. The same run starts the installed core in that session, so it runs before any link
+//! ([`windows`], `start_core`). The window keeps the live connection, never the password. A kept connection is closed when its time
 //! runs out, when the run fails or is cancelled, when the probe runs again, and when the page closes the wizard
 //! ([`Installs::close`], `core_install_close`). A logon as an administrator's account (`elevated_login`) is its own
 //! sign-in and is closed after the run.

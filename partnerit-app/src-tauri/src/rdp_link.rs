@@ -8,8 +8,9 @@
 //!   core's id: the page shows them as it shows a core's RDP questions. The password goes only from the page's answer
 //!   into the RDP client ([`RdpPrompts::answer`]); the window keeps no copy. An accepted certificate is kept in the
 //!   window's own known-certificates file. The connection shows no picture: it offers the graphics pipeline and sends
-//!   Suppress Output (`ConnectOptions::suppress_graphics`), and liveness is the link's own ping. Only while the worker is
-//!   started the picture is on, because the start reads it, and because Windows can drop input without it.
+//!   Suppress Output (`ConnectOptions::suppress_graphics`), and liveness is the link's own ping. The picture is on in two
+//!   cases, because Windows can drop every key and click of the session without it: while the worker is started (the start
+//!   also reads it), and while the core has a display session ([`picture_while_displayed`]).
 //! - **The channel.** The connection registers the link channel `PartnerIT::Link`; the account's core opens its server
 //!   end in its own session (`partnerit-core/src/rdp.rs`), and the link runs over it with the transport stated by the
 //!   core (`rdp`).
@@ -587,7 +588,7 @@ mod share {
 enum Job {
     /// The first link: attach or start the core, and its pairing code for this window's key.
     PairFor,
-    /// A link after a break: attach or start the core.
+    /// A link after a break, and the end of an installation ([`WorkerSession::start_core`]): attach or start the core.
     Start,
 }
 
@@ -596,12 +597,10 @@ const MARK: &str = "partnerit-link: ";
 
 /// The worker's job: finds `partnerit-core.exe` at the installation's places, per user and then for the whole computer,
 /// then on `PATH` (spike 9.0f, recommendation 4), and runs it. Every line it prints is marked, so the window reads
-/// nothing else of the output. The key is the window's public key, URL-safe base64 (checked).
+/// nothing else of the output. The key is the window's public key, URL-safe base64 (checked); [`Job::Start`] uses none.
 fn job_command(job: Job, key: &str) -> Option<String> {
-    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return None;
-    }
     let run = match job {
+        Job::PairFor if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => return None,
         Job::PairFor => format!("& $__pitCore pair --for '{key}'"),
         Job::Start => "& $__pitCore start".to_string(),
     };
@@ -652,6 +651,10 @@ fn job_outcome(job: Job, rc: i32, output: &Secret) -> Outcome {
 }
 
 // ---- one connection
+
+/// How many times a worker was started through the Run box, for the win11 checks of links that must type nothing.
+#[cfg(test)]
+pub(crate) static RUN_BOX_STARTS: AtomicU64 = AtomicU64::new(0);
 
 /// A private directory of this process for one connection's drive. It goes when this value is dropped, so also when the
 /// person cancels the logon or the worker's start, which drops the future that owns it.
@@ -813,11 +816,16 @@ impl Connection {
 
     /// Starts the worker and runs one job; the worker is told to stop after it.
     async fn run_job(&self, job: Job, key: &str) -> Result<Outcome, HandshakeError> {
-        let command = job_command(job, key).ok_or_else(|| refused("rdp_failed", "the window key cannot be passed to the worker"))?;
         self.start_worker().await?;
-        let result = self.job(&command, JOB_WAIT).await;
+        let outcome = self.core_job(job, key).await;
         let _ = self.share.stop();
-        let (rc, output) = result?;
+        outcome
+    }
+
+    /// Runs one job that attaches to the core or starts it, on the started worker.
+    async fn core_job(&self, job: Job, key: &str) -> Result<Outcome, HandshakeError> {
+        let command = job_command(job, key).ok_or_else(|| refused("rdp_failed", "the window key cannot be passed to the worker"))?;
+        let (rc, output) = self.job(&command, JOB_WAIT).await?;
         Ok(job_outcome(job, rc, &output))
     }
 
@@ -836,6 +844,8 @@ impl Connection {
         let io = |e: std::io::Error| refused("rdp_worker_unavailable", format!("the worker's files could not be written: {e}"));
         self.share.prepare_start().map_err(io)?;
         let hand = self.session.hand(self.session.turn());
+        #[cfg(test)]
+        RUN_BOX_STARTS.fetch_add(1, Ordering::SeqCst);
         partnerit_rdp::type_into_run_box(&hand, share::WINDOWS_RUN_LINE, RUN_BOX_WAIT).await.map_err(run_box_error)?;
         let t = Instant::now();
         while !self.share.alive() {
@@ -886,6 +896,17 @@ impl WorkerSession {
         self.connection.job(command, wait).await
     }
 
+    /// Starts the core in this session, or attaches to the one that runs: the job of a link after a break
+    /// ([`Job::Start`]), so there is one way to start a core. The worker runs with the rights of the account's desktop, so
+    /// the core does too, also right after an installation that Windows raised through UAC (only that installation's own
+    /// process is elevated). The core outlives the worker and this connection, and ends with the Windows session.
+    pub(crate) async fn start_core(&self) -> Result<(), HandshakeError> {
+        match self.connection.core_job(Job::Start, "").await? {
+            Outcome::Failed { code, detail } => Err(refused(code, detail)),
+            _ => Ok(()),
+        }
+    }
+
     /// The RDP connection itself, so the session can be shown to the person (`core_install`'s view of the UAC prompt).
     pub(crate) fn session(&self) -> &Arc<Session> {
         &self.connection.session
@@ -900,6 +921,47 @@ impl WorkerSession {
     /// The connection ended by itself (the server, the network): it cannot serve another job.
     fn ended(&self) -> bool {
         self.connection.session.end_reason().is_some()
+    }
+}
+
+/// Whether a `display_sessions` list of the core (its answer or its event) names a display session.
+fn has_displays(list: &serde_json::value::RawValue) -> bool {
+    serde_json::from_str::<Vec<serde::de::IgnoredAny>>(list.get()).is_ok_and(|l| !l.is_empty())
+}
+
+/// Tells `set` whether the core of the link `end` has a display session, now and at every change, until the link ends.
+///
+/// The link then asks for the picture nobody here looks at (job-grms). Without it Windows can treat the session as that
+/// of a minimised Remote Desktop client: no window gets to the front and all input is lost, also what the core sends with
+/// `SendInput` inside the session. Seen on the win11 VM: in some reconnected sessions the clicks and the typing of a
+/// display session reached nothing while the core's tools reported success, and arrived as soon as the picture was on.
+/// Turning it on once and off again does not help (job-28ir). The cost is a second picture of the desktop on this
+/// connection, so it is asked for only while a display session is there. When the core cannot tell, the picture is on.
+async fn picture_while_displayed<F: std::future::Future<Output = ()>>(end: WindowEnd, set: impl Fn(bool) -> F) {
+    // The window's page has its own subscription (`core_link.rs`); a link may have several (`PROTOCOL.md`, 5.2).
+    let mut events = match end.subscribe().await {
+        Ok(events) => events,
+        Err(_) => return set(true).await,
+    };
+    let read = || async {
+        match end.call("display_sessions", &serde_json::value::RawValue::from_string("{}".into()).expect("valid")).await {
+            Ok(list) => has_displays(&list),
+            Err(_) => true,
+        }
+    };
+    let mut on = read().await;
+    set(on).await;
+    while let Some(item) = events.recv().await {
+        let now = match item {
+            partnerit_link::EventItem::Event { name, payload, .. } if name == "display_sessions" => has_displays(&payload),
+            partnerit_link::EventItem::Event { .. } => continue,
+            partnerit_link::EventItem::Missed { .. } => read().await,
+            partnerit_link::EventItem::Closed(_) => return,
+        };
+        if now != on {
+            on = now;
+            set(on).await;
+        }
     }
 }
 
@@ -980,10 +1042,12 @@ impl RdpLinks {
     }
 
     /// Opens the account's Windows session of `target` for the core `core` that is linked another way (WSS): an RDP
-    /// connection without a picture, a drive or the link channel, which only keeps the session connected and unlocked
-    /// (`windows_session.rs`). The errors are those of a link's logon; an unreachable port is `rdp_unreachable`.
+    /// connection without a drive or the link channel, which only keeps the session connected and unlocked
+    /// (`windows_session.rs`). It is there only while the core has display sessions, so it asks for the picture although
+    /// nobody sees it ([`picture_while_displayed`] says why). The errors are those of a link's logon; an unreachable port is `rdp_unreachable`.
     pub async fn open_session(&self, core: &str, target: &RdpTarget) -> Result<Session, HandshakeError> {
-        self.logon(core, target, &logon_options(), target.session_purpose()).await.map_err(|e| connect_error(&e))
+        let options = ConnectOptions { suppress_graphics: false, ..logon_options() };
+        self.logon(core, target, &options, target.session_purpose()).await.map_err(|e| connect_error(&e))
     }
 
     /// A logon to the Windows session of `target` with the worker started, for installing the core there
@@ -1105,6 +1169,19 @@ impl RdpLinks {
         }
         match connection.link(hello, opts, how).await {
             Ok((welcomed, end, questions)) => {
+                // A link nobody works over (`AttachOnly`) shows nothing.
+                if how != LinkAs::AttachOnly {
+                    let session = Arc::downgrade(&connection.session);
+                    tokio::spawn(picture_while_displayed(end.clone(), move |on| {
+                        let session = session.upgrade();
+                        async move {
+                            if let Some(s) = session {
+                                // It fails only when the connection has ended.
+                                let _ = s.suppress(!on).await;
+                            }
+                        }
+                    }));
+                }
                 let watched = end.clone();
                 tokio::spawn(async move {
                     watched.closed().await;
@@ -1322,6 +1399,39 @@ pub(crate) mod tests {
         drop(answer);
     }
 
+    /// The picture follows the core's display sessions: read at the start, then with every `display_sessions` event.
+    #[test]
+    fn the_picture_is_on_while_the_core_has_a_display_session() {
+        use partnerit_services::{rt, ui};
+        let core = crate::cores::tests::with_a_core::TestCore::start_with(None, None);
+        let shared = crate::core_link::Shared::for_test(Arc::new(|_, _| {}), partnerit_link::WindowKeyPair::generate().unwrap(), core.dialer());
+        let target = partnerit_link::wss::Target::new("a.test", "operator");
+        let set: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let seen = set.clone();
+        let ui = core.services().ui().clone();
+        rt::block_on(async {
+            let paired = crate::cores::pair_wss(shared.dialer(), &target, &core.code(), &shared.remote_hello()).await.expect("paired");
+            let (_, end, _questions) = crate::cores::link_wss(shared.dialer(), &target, &paired.authority, &shared.remote_hello()).await.expect("linked");
+            let follows = rt::spawn(picture_while_displayed(end.clone(), move |on| {
+                lock(&seen).push(on);
+                async {}
+            }));
+            let until = |want: &'static [bool]| {
+                let set = set.clone();
+                async move { crate::links::tests::until("the picture", || *lock(&set) == want).await }
+            };
+            until(&[false]).await;
+            ui::emit(&*ui, "display_sessions", json!([{ "name": "display-1" }]));
+            ui::emit(&*ui, "display_sessions", json!([{ "name": "display-1" }, { "name": "display-2" }]));
+            ui::emit(&*ui, "agent_ended", json!({}));
+            until(&[false, true]).await;
+            ui::emit(&*ui, "display_sessions", json!([]));
+            until(&[false, true, false]).await;
+            end.close();
+            tokio::time::timeout(Duration::from_secs(10), follows).await.expect("it ends with the link").unwrap();
+        });
+    }
+
     #[test]
     fn the_job_finds_the_core_and_marks_its_lines() {
         let key = "AbC-d_0123456789";
@@ -1329,7 +1439,8 @@ pub(crate) mod tests {
         assert!(pair.contains("Programs\\PartnerIT\\partnerit-core.exe") && pair.contains("PartnerIT\\partnerit-core.exe") && pair.contains("Get-Command partnerit-core.exe"));
         assert!(pair.contains(&format!("pair --for '{key}'")));
         assert!(!pair.contains("exit"), "a job is dot-sourced in the worker: exit would end the worker");
-        assert!(job_command(Job::Start, key).unwrap().contains("& $__pitCore start"));
+        assert!(job_command(Job::Start, "").unwrap().contains("& $__pitCore start"), "the start uses no key");
+        assert!(job_command(Job::PairFor, "").is_none());
         assert!(job_command(Job::PairFor, "a'b").is_none(), "only a key's characters reach the script");
         let script = share::Share::job_script(&pair);
         assert!(script.starts_with('\u{feff}') && script.contains("\r\n$global:__airc"));
@@ -1820,6 +1931,142 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
         let click = win11_tool(end, "tmux_display_click", json!({ "x": x, "y": y, "label": "Press" })).await;
         assert_eq!(click["is_error"], false, "{click}");
         assert!(win11_clipboard_becomes(end, name, &format!("clicked:{text}")).await, "the click reached the program and its clipboard text came back");
+    }
+
+    /// The program of the check below: a text field over a button, always on top. A click puts on the clipboard what the
+    /// clipboard held, what was typed since the last click and whether any window was in front half a second before, and
+    /// gives the field the focus back. `before`: whether a window was in front when the program started.
+    const WIN11_INPUT_FORM: &str = "Add-Type -AssemblyName System.Windows.Forms; Add-Type -Namespace Pit -Name Fg -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern System.IntPtr GetForegroundWindow();'; \
+        $f = New-Object System.Windows.Forms.Form; $f.Text = 'PartnerIT input check'; $f.StartPosition = 'Manual'; $f.Left = 100; $f.Top = 100; $f.Width = 400; $f.Height = 300; $f.TopMost = $true; \
+        $script:before = [Pit.Fg]::GetForegroundWindow() -ne [IntPtr]::Zero; $script:front = $true; $t = New-Object System.Windows.Forms.Timer; $t.Interval = 500; $t.Add_Tick({ $script:front = [Pit.Fg]::GetForegroundWindow() -ne [IntPtr]::Zero }); $t.Start(); \
+        $x = New-Object System.Windows.Forms.TextBox; $x.Dock = 'Top'; $b = New-Object System.Windows.Forms.Button; $b.Text = 'Press'; $b.Dock = 'Fill'; \
+        $b.Add_Click({ Set-Clipboard -Value ((Get-Clipboard -Raw) + '|typed=' + $x.Text + '|before=' + $script:before + '|front=' + $script:front); $x.Text = ''; [void]$x.Focus() }); \
+        $f.Controls.Add($b); $f.Controls.Add($x); $f.Add_Shown({ $f.Activate(); [void]$x.Focus() }); [void]$f.ShowDialog()";
+
+    /// The win11 VM, job-grms: a core's display session gets its input over the window's link, in every reconnected
+    /// session. Each round links again, types into a program of the display session through the tools and clicks it.
+    /// `PIT_SUPPRESS=1` takes the picture away as before the fix: then some rounds lose everything, and a lost round
+    /// turns the picture on and tries once more, which shows the cause.
+    /// `PIT_ROUNDS` (30). `PIT_FRESH=1`: nothing is open while the link is away, and each round starts the program anew, so
+    /// that the session can be left without a window in front, the state in which input is lost. `PIT_OTHER=1`: `pitstd` signs in and out between the rounds, the case of job-28ir. Needs the core
+    /// built with `test-driver` installed per user on the VM.
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<VM address> cargo test -p partnerit-app win11_display_takes -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the win11 VM"]
+    async fn win11_display_takes_input_in_every_reconnected_session() {
+        let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+        let rounds: usize = std::env::var("PIT_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(30);
+        let (links, dir) = win11_links();
+        let key = partnerit_link::WindowKeyPair::generate().unwrap();
+        let core = format!("rdp:User@{host}:3389");
+        let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
+        let other = RdpTarget { account: "pitstd".into(), ..target.clone() };
+        let hello = WindowHello { id: "w-win11-input", key: &key, resume: None, desktop: None };
+        let (welcomed, mut end, _questions) = links.link(&core, &target, &hello, Options::default(), LinkAs::First).await.unwrap_or_else(|e| panic!("first link: {} {e}", e.code()));
+        let mut resume = partnerit_link::Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token };
+        /// Opens the display session with the program and returns the session's name.
+        async fn show(end: &WindowEnd) -> String {
+            let open = win11_tool(end, "tmux_display_open", json!({})).await;
+            assert_eq!(open["is_error"], false, "{open}");
+            let run = win11_tool(end, "tmux_display_run", json!({ "command": WIN11_INPUT_FORM })).await;
+            assert_eq!(run["is_error"], false, "{run}");
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            win11_json(&open)["session"].as_str().expect("the session's name").to_string()
+        }
+        let fresh = std::env::var("PIT_FRESH").is_ok();
+        let mut name = if fresh { String::new() } else { show(&end).await };
+
+        /// Types `text`, clicks the button and returns what the click put on the clipboard (`None`: no click arrived).
+        async fn act(end: &WindowEnd, name: &str, text: &str) -> Option<String> {
+            win11_call(end, "display_clipboard_set", json!({ "name": name, "text": text })).await.expect("the clipboard is set");
+            let typed = win11_tool(end, "tmux_display_type", json!({ "text": text })).await;
+            assert_eq!(typed["is_error"], false, "{typed}");
+            let shot = win11_tool(end, "tmux_display_screenshot", json!({})).await;
+            assert_eq!(shot["is_error"], false, "{shot}");
+            let (x, y) = WIN11_BUTTON;
+            let click = win11_tool(end, "tmux_display_click", json!({ "x": x, "y": y, "label": "Press" })).await;
+            assert_eq!(click["is_error"], false, "{click}");
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(8) {
+                if let Ok(c) = win11_call(end, "display_clipboard_get", json!({ "name": name })).await {
+                    let c = c["text"].as_str().unwrap_or_default().to_string();
+                    if c.starts_with(&format!("{text}|typed=")) {
+                        return Some(c);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            None
+        }
+        let (mut lost_keys, mut lost_clicks, mut no_front) = (0, 0, 0);
+        for n in 1..=rounds {
+            end.close();
+            tokio::time::timeout(Duration::from_secs(30), end.closed()).await.expect("the link ends");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if std::env::var("PIT_OTHER").is_ok() {
+                match links.open_session("win11-other", &other).await {
+                    Ok(s) => {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        s.disconnect().await;
+                    }
+                    Err(e) => println!("PIT-GRMS round {n}: pitstd did not sign in: {} {e}", e.code()),
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let hello = WindowHello { id: "w-win11-input", key: &key, resume: Some(&resume), desktop: None };
+            let mut tries = 0;
+            let (welcomed, again, _questions) = loop {
+                tries += 1;
+                match links.link(&core, &target, &hello, Options::default(), LinkAs::Again).await {
+                    Ok(l) => break l,
+                    // Windows ends a sign-in now and then (job-28ir); a person tries again too.
+                    Err(e) if tries < 3 => println!("PIT-GRMS round {n}: link try {tries}: {} {e}", e.code()),
+                    Err(e) => panic!("round {n}: {} {e}", e.code()),
+                }
+            };
+            resume = partnerit_link::Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token };
+            end = again;
+            let session = lock(&links.last_session).as_ref().and_then(|w| w.upgrade()).expect("the connection");
+            let t = Instant::now();
+            if fresh {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                name = show(&end).await;
+            }
+            while win11_tool(&end, "tmux_display_screenshot", json!({})).await["is_error"] != false {
+                assert!(t.elapsed() < Duration::from_secs(40), "round {n}: the display came back after the reconnect");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let suppressed = std::env::var("PIT_SUPPRESS").is_ok();
+            assert!(!session.suppressed(), "the link asks for the picture while a display session is open");
+            if suppressed {
+                session.suppress(true).await.unwrap();
+            }
+            let text = format!("r{n}x");
+            let got = act(&end, &name, &text).await;
+            let keys = got.as_deref().is_some_and(|g| g.contains(&format!("|typed={text}|")));
+            println!("PIT-GRMS round {n}: suppressed {suppressed}, click {} keys {} ({got:?})", got.is_some(), keys);
+            no_front += usize::from(got.as_deref().is_some_and(|g| g.contains("=False")));
+            lost_clicks += usize::from(got.is_none());
+            lost_keys += usize::from(!keys);
+            if !keys {
+                session.suppress(false).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                let again = act(&end, &name, &format!("p{n}x")).await;
+                println!("PIT-GRMS round {n}: with the picture on: {again:?}");
+            }
+            if fresh {
+                let _ = win11_tool(&end, "tmux_display_close", json!({})).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(session.suppressed(), "no picture without a display session");
+            }
+        }
+        println!("PIT-GRMS {rounds} rounds: clicks lost {lost_clicks}, keys lost {lost_keys}, rounds without a window in front {no_front}");
+        let _ = win11_tool(&end, "tmux_display_close", json!({})).await;
+        end.close();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!((lost_clicks, lost_keys), (0, 0));
     }
 
     /// The check of job-4lj.28 on the win11 VM over an RDP link: `tmux_display_run` starts a program on the account's

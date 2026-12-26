@@ -43,8 +43,12 @@ const PROBE_LIMIT: Duration = Duration::from_secs(60);
 /// How long the probe's connection is kept for the run (job-ds8r): the person reads the plan and may pick a file.
 pub const KEPT_AFTER_PROBE: Duration = Duration::from_secs(15 * 60);
 /// How long the run's connection is kept for the new core's first link (`core_register_rdp`) after the core was
-/// installed for the account that signed in.
-pub const KEPT_AFTER_RUN: Duration = Duration::from_secs(5 * 60);
+/// installed for the account that signed in. The first link needs the connection's worker although the core already runs
+/// ([`start_core`]): the core does not know this window's key yet, and its pairing code comes out of the session only
+/// through the worker. A link that signs in again has to start another worker by typing into the Run box. So the
+/// connection stays for as long as a person may leave the wizard at its last step (5 minutes until v0.3.1; the owner linked
+/// a core 28 minutes after its installation, job-28ir); the wizard closes it when it ends.
+pub const KEPT_AFTER_RUN: Duration = Duration::from_secs(60 * 60);
 
 /// Where a run's connection goes when the run ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,10 +205,18 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
     // The installation's files leave the connection's drive: a kept connection's drive then holds only the worker's.
     let _ = tokio::fs::remove_file(ws.drive().join(&name)).await;
     let _ = tokio::fs::remove_file(ws.drive().join(UAC_ACCEPTED)).await;
-    if after == After::KeepForLink && matches!(outcome, Outcome::Installed { .. }) {
+    let mut keep = after == After::KeepForLink && matches!(outcome, Outcome::Installed { .. });
+    if keep {
         // The page's views end first (their `closed` message), then the session draws nothing again.
         sink.session(None);
         let _ = ws.session().suppress(true).await;
+        let last = steps.iter().rfind(|s| s.place == Place::RemoteWindows).map_or(0, |s| s.id);
+        start_core(&ws, last, sink.as_ref(), &mut cancel).await;
+        // Cancelled during the start, also by a wizard that was closed: what it kept is closed already, so nobody
+        // would take this connection or close it before its time.
+        keep = !*cancel.borrow();
+    }
+    if keep {
         rdp.keep(owner, target, ws, KEPT_AFTER_RUN);
     } else {
         ws.close().await;
@@ -212,6 +224,25 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
         sink.session(None);
     }
     outcome
+}
+
+/// Starts the installed core in the person's session while the installation's worker is there (job-jyjg): the core
+/// goes on after the connection ends, so a later link of a window it knows (the update of a registered core) attaches to it
+/// and types nothing. Only in the session of the account that will link ([`After::KeepForLink`]), never in another
+/// administrator's.
+///
+/// The installation has succeeded by now, so nothing here changes its outcome: a start that fails, or that the person
+/// does not wait for, leaves the start to the link, as before. What happened goes to the output of the step `id`.
+async fn start_core(ws: &WorkerSession, id: usize, sink: &dyn Sink, cancel: &mut watch::Receiver<bool>) {
+    let said = tokio::select! {
+        r = ws.start_core() => match r {
+            Ok(()) => "partnerit-core runs in this Windows session".to_string(),
+            Err(e) => format!("partnerit-core was not started ({e}); the link starts it"),
+        },
+        _ = cancel.changed() => "stopped waiting for the start of partnerit-core; the link starts it when it does not run".to_string(),
+    };
+    crate::log_file::window_log!("core install: {said}");
+    sink.output(id, &said);
 }
 
 /// How long the window waits for the person's answer to the UAC prompt: a little longer than the elevated job still

@@ -1001,7 +1001,8 @@ async fn win11_plan(i: &Installs, account: &str, install: &str, local: &Option<(
 /// `PIT_UAC_INPUT`: the answer as the view's input events (JSON), to replace the default. `PIT_UAC_SHOTS`: where the
 /// view's pictures go (PPM). A Yes installs the core of [`win11_core`] (the published v0.2.11 by default, or the
 /// `PIT_CORE_FILE`) into Program Files; the test removes it again through
-/// a second UAC prompt answered the same way, so C: keeps no leftovers.
+/// a second UAC prompt answered the same way, so C: keeps no leftovers. `PIT_UAC_KEEP=1` leaves it installed and running,
+/// so that the next run is the update of a running core.
 ///
 /// PARTNERIT_RDP_WIN_HOST=<address> PIT_UAC_ACCOUNT=User PIT_UAC_ANSWER=yes cargo test -p partnerit-app core_install::tests::win11_uac -- --ignored --nocapture
 #[tokio::test(flavor = "multi_thread")]
@@ -1147,6 +1148,10 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         assert_eq!(outcome["state"], "installed", "{outcome}");
         assert_eq!(states, ["accepted"]);
         assert!(outcome["path"].as_str().unwrap_or_default().to_ascii_lowercase().contains("program files\\partnerit"), "{outcome}");
+        let (_, pid) = win11_links_attach(&links, &RdpTarget { host: host.clone(), port: 3389, account: account.clone() }).await;
+        if std::env::var("PIT_UAC_KEEP").is_ok() {
+            return;
+        }
         // Remove it again: a second prompt, answered through the session's input the same way (C: keeps no leftovers).
         // The worker does not always start on a logon right after the previous one ended (seen on the VM): retried.
         let mut tries = 0;
@@ -1160,6 +1165,11 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
             }
             tokio::time::sleep(Duration::from_secs(10)).await;
         };
+        let cores = ws.run(WIN11_CORES, Duration::from_secs(120)).await.unwrap().1.expose().trim().to_string();
+        println!("PIT-UAC before the clean-up: {}", cores.replace('\n', " | "));
+        assert!(cores.contains(&format!("core {pid} ")), "still the process the installation started ({pid})");
+        // The core runs from the folder that goes; what it kept for the account goes too.
+        println!("PIT-UAC {}", ws.run(WIN11_REMOVE_USER_CORE, Duration::from_secs(120)).await.unwrap().1.expose().trim().replace('\n', " | "));
         let s = ws.session().clone();
         let remove = "try { $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Remove-Item -LiteralPath (Join-Path $env:ProgramFiles ''PartnerIT'') -Recurse -Force' -ErrorAction Stop; $p.WaitForExit(); 'removed ' + (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'PartnerIT'))) } catch { 'not removed ' + $_.Exception.Message }";
         let answer_again = async {
@@ -1182,6 +1192,69 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         ws.close().await;
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The cores that run in this session (win11 checks): process id, account, integrity level, elevation, session, start time and path.
+const WIN11_CORES: &str = r#"Add-Type -Namespace Pit -Name Tok -MemberDefinition @'
+[DllImport("advapi32.dll", SetLastError=true)] public static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+[DllImport("advapi32.dll", SetLastError=true)] public static extern bool GetTokenInformation(IntPtr t, int c, IntPtr b, int l, out int n);
+[DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthority(IntPtr s, uint i);
+[DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+public static string Of(IntPtr p) {
+  IntPtr t; if (!OpenProcessToken(p, 8, out t)) return "unreadable";
+  int n; IntPtr b = System.Runtime.InteropServices.Marshal.AllocHGlobal(256);
+  string r = "integrity=";
+  if (GetTokenInformation(t, 25, b, 256, out n)) r += "0x" + System.Runtime.InteropServices.Marshal.ReadInt32(GetSidSubAuthority(System.Runtime.InteropServices.Marshal.ReadIntPtr(b), 0)).ToString("x");
+  if (GetTokenInformation(t, 20, b, 4, out n)) r += " elevated=" + System.Runtime.InteropServices.Marshal.ReadInt32(b);
+  System.Runtime.InteropServices.Marshal.FreeHGlobal(b); CloseHandle(t); return r; }
+'@
+Get-CimInstance Win32_Process -Filter "Name='partnerit-core.exe'" | ForEach-Object { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; $p = Get-Process -Id $_.ProcessId
+  'core pid=' + $_.ProcessId + ' owner=' + $o.User + ' ' + [Pit.Tok]::Of($p.Handle) + ' session=' + $_.SessionId + ' started=' + $_.CreationDate.ToString('HH:mm:ss') + ' now=' + (Get-Date).ToString('HH:mm:ss') + ' path=' + $_.ExecutablePath }
+'autostart ' + @(Get-CimInstance Win32_StartupCommand | Where-Object { $_.Command -like '*partnerit*' }).Count + ' tasks ' + @(Get-ScheduledTask | Where-Object { $_.TaskName -like '*partnerit*' }).Count + ' services ' + @(Get-Service | Where-Object { $_.Name -like '*partnerit*' }).Count"#;
+
+/// The output of `command` on the connection kept for `rdp`, which stays kept.
+async fn win11_kept_job(links: &Arc<RdpLinks>, rdp: &RdpTarget, command: &str) -> String {
+    let typed = crate::rdp_link::RUN_BOX_STARTS.load(Ordering::SeqCst);
+    let (ws, kept) = links.kept_or_worker_session("core-install-win11", rdp).await.unwrap_or_else(|e| panic!("kept connection: {} {e}", e.code()));
+    assert!(kept && crate::rdp_link::RUN_BOX_STARTS.load(Ordering::SeqCst) == typed, "the run's connection and its worker are still there");
+    let out = ws.run(command, Duration::from_secs(120)).await.unwrap().1.expose().trim().to_string();
+    links.keep("p1", rdp, ws, windows::KEPT_AFTER_RUN);
+    out
+}
+
+/// job-jyjg: right after an installation the core runs in the account's session, not elevated and with nothing that starts
+/// it by itself; then a first link over the run's connection, and links that sign in again, attach to that same process
+/// and type nothing into a Run box. Returns the window's key and the core's process id.
+async fn win11_links_attach(links: &Arc<RdpLinks>, rdp: &RdpTarget) -> (partnerit_link::WindowKeyPair, String) {
+    use crate::rdp_link::LinkAs;
+    let cores = win11_kept_job(links, rdp, WIN11_CORES).await;
+    println!("PIT-JYJG after the installation: {}", cores.replace('\n', " | "));
+    let running: Vec<&str> = cores.lines().filter(|l| l.starts_with("core pid=")).collect();
+    assert_eq!(running.len(), 1, "one core runs: {cores}");
+    assert!(running[0].contains(&format!(" owner={} ", rdp.account)) && running[0].contains("integrity=0x2000 elevated=0"), "the person's account, medium integrity: {cores}");
+    assert!(cores.contains("autostart 0 tasks 0 services 0"), "{cores}");
+    let pid = running[0].split_whitespace().nth(1).unwrap().to_string();
+
+    let typed = crate::rdp_link::RUN_BOX_STARTS.load(Ordering::SeqCst);
+    let key = partnerit_link::WindowKeyPair::generate().unwrap();
+    let mut instance = None;
+    for (what, how) in [("first link, the run's connection", LinkAs::First), ("a new sign-in", LinkAs::First), ("a link after a break", LinkAs::Again)] {
+        let hello = partnerit_link::WindowHello { id: "w-win11-jyjg", key: &key, resume: None, desktop: None };
+        let t = std::time::Instant::now();
+        let (welcomed, end, _questions) = links.link("rdp:win11-jyjg", rdp, &hello, partnerit_link::Options::default(), how).await.unwrap_or_else(|e| panic!("{what}: {} {e}", e.code()));
+        println!("PIT-JYJG {what}: linked in {} ms, paired {} instance {} account {}", t.elapsed().as_millis(), welcomed.paired, welcomed.core.instance, welcomed.core.account);
+        assert_eq!(*instance.get_or_insert(welcomed.core.instance.clone()), welcomed.core.instance, "the same core");
+        if how == LinkAs::Again {
+            let audit = crate::rdp_link::tests::win11_call(&end, "audit_page", json!({ "limit": 50 })).await.expect("audit_page");
+            for r in audit["records"].as_array().or_else(|| audit["items"].as_array()).into_iter().flatten().filter(|r| r.to_string().contains("core_link") || r.to_string().contains("window_key")) {
+                println!("PIT-JYJG audit {}", r.to_string().chars().take(330).collect::<String>());
+            }
+        }
+        end.close();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+    assert_eq!(crate::rdp_link::RUN_BOX_STARTS.load(Ordering::SeqCst), typed, "no link typed into the Run box");
+    (key, pid)
 }
 
 /// Stops the per-user core and removes what a per-user installation and its first start leave (win11 checks).
@@ -1261,6 +1334,78 @@ async fn win11_one_sign_in_for_the_probe_the_run_and_the_first_link() {
     let _ = std::fs::remove_dir_all(dir);
     assert_eq!(total, 1, "one password question for the whole wizard");
     assert!(paired, "the first link paired over the kept connection");
+}
+
+/// The win11 VM, job-jyjg: an installation for `User` leaves the core running, and every link after it attaches without
+/// typing ([`win11_links_attach`]). Then the update of that core: with a configuration the core refuses the start fails and
+/// the installation is still a success; without it the new core runs, and the window it already knows links to it
+/// with a new sign-in and types nothing (before, the update left no core, so that link needed the Run box).
+///
+/// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_an_installation -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the win11 VM"]
+async fn win11_an_installation_leaves_the_core_running_for_the_links_after_it() {
+    let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+    let (links, dir) = crate::rdp_link::tests::win11_links();
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let lines = said.clone();
+    let emit: Emit = Arc::new(move |name, p| {
+        if name == "core-install-output" {
+            println!("PIT-JYJG output {}", p["line"]);
+            lock(&lines).push(p["line"].as_str().unwrap_or_default().to_string());
+        }
+    });
+    let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper"));
+    let (version, local) = win11_core();
+    let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-JYJG log: {l}")), ssh, links.clone(), version);
+    let target = SshTarget { host: host.clone(), user: None, port: None, options: Vec::new() };
+    lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: None, windows: None });
+    let rdp = RdpTarget { host, port: 3389, account: "User".into() };
+    let install = || async {
+        let plan = win11_plan(&i, "User", "user", &local).await;
+        let outcome = i.run(plan["id"].as_str().unwrap(), true).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
+        println!("PIT-JYJG outcome {outcome}");
+        assert_eq!(outcome["state"], "installed", "{outcome}");
+        assert!(links.has_kept(&rdp));
+        lock(&said).drain(..).filter(|l| l.starts_with("partnerit-core ") && l.contains("run") || l.contains("not started")).collect::<Vec<_>>().join(" | ")
+    };
+    i.probe_rdp("p1", "User").await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
+    let line = install().await;
+    assert!(line.contains("runs in this Windows session"), "{line}");
+    let (key, first) = win11_links_attach(&links, &rdp).await;
+
+    // The update, while the core of the installation before runs.
+    i.probe_rdp("p1", "User").await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
+    let config = "(Join-Path $env:APPDATA 'PartnerIT\\core\\core.toml')";
+    let put = format!("New-Item -ItemType Directory -Force -Path (Split-Path {config}) | Out-Null; Set-Content -LiteralPath {config} -Value 'not a setting' -Encoding ascii");
+    let cores = win11_kept_job(&links, &rdp, &format!("{put}\r\n{WIN11_CORES}")).await;
+    println!("PIT-JYJG after the links: {}", cores.replace('\n', " | "));
+    assert!(cores.contains(&format!("core {first} ")), "still the process the installation started ({first})");
+    let line = install().await;
+    assert!(line.contains("was not started") && line.contains("configuration is not valid"), "the reason is said: {line}");
+    let cores = win11_kept_job(&links, &rdp, &format!("Remove-Item -LiteralPath (Split-Path (Split-Path {config})) -Recurse -Force\r\n{WIN11_CORES}")).await;
+    assert!(!cores.contains("core pid="), "{cores}");
+    let line = install().await;
+    assert!(line.contains("runs in this Windows session"), "{line}");
+    let cores = win11_kept_job(&links, &rdp, WIN11_CORES).await;
+    println!("PIT-JYJG after the update: {}", cores.replace('\n', " | "));
+    assert!(cores.contains("core pid=") && !cores.contains(&format!("{first} ")), "a new core: {cores}");
+    // The wizard ends without a link; the window links later, with a sign-in of its own.
+    assert_eq!(i.close("p1").await, 1);
+    let typed = crate::rdp_link::RUN_BOX_STARTS.load(Ordering::SeqCst);
+    let hello = partnerit_link::WindowHello { id: "w-win11-jyjg", key: &key, resume: None, desktop: None };
+    let (_, end, _questions) = links.link("rdp:win11-jyjg", &rdp, &hello, partnerit_link::Options::default(), crate::rdp_link::LinkAs::Again).await.unwrap_or_else(|e| panic!("the link after the update: {} {e}", e.code()));
+    end.close();
+    println!("PIT-JYJG the link after the update attached; Run box starts since: {}", crate::rdp_link::RUN_BOX_STARTS.load(Ordering::SeqCst) - typed);
+    assert_eq!(crate::rdp_link::RUN_BOX_STARTS.load(Ordering::SeqCst), typed);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let ws = links.worker_session("core-install-win11", &rdp).await.unwrap_or_else(|e| panic!("clean-up logon: {} {e}", e.code()));
+    for job in [WIN11_CORES, WIN11_REMOVE_USER_CORE, WIN11_INVENTORY] {
+        println!("PIT-JYJG clean-up: {}", ws.run(job, Duration::from_secs(120)).await.unwrap().1.expose().trim().replace('\n', " | "));
+    }
+    ws.close().await;
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The win11 VM, job-a7bf: logons that alternate between `pitstd` and `User`, each right after the other account's

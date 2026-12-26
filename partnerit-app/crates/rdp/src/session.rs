@@ -574,37 +574,26 @@ impl Session {
     /// it has ended, the next call waits for the channel's next open on the same connection. `NotAvailable` on a
     /// connection without the link channel, while another stream is open, and when the channel did not open in time.
     pub async fn link_stream(self: &Arc<Self>, wait: Duration) -> Result<tokio::io::DuplexStream, SessionError> {
-        use crate::link::{LinkEvent, LinkEvents};
+        use crate::link::LinkEvents;
         let taken = self.link_events.lock().unwrap_or_else(|p| p.into_inner()).take();
         let LinkEvents { rx: mut events, opened } = taken.ok_or_else(|| SessionError::NotAvailable("the link channel is not registered on this connection, or a stream of it is open".into()))?;
-        // `Some(true)`: open; `Some(false)`: the session ended; `None`: not open in time.
-        let state = if opened {
-            Some(true)
-        } else {
-            tokio::time::timeout(wait, async {
-                loop {
-                    match events.recv().await {
-                        Some(LinkEvent::Opened(_)) => return true,
-                        // What a channel opened and closed before the caller asked carried belongs to no link.
-                        Some(LinkEvent::Data(_) | LinkEvent::Closed(_)) => {}
-                        None => return false,
-                    }
-                }
-            })
-            .await
-            .ok()
+        // `Some(Some(_))`: open, with what it brought; `Some(None)`: the session ended; `None`: not open in time.
+        let state = tokio::time::timeout(wait, crate::link::next_open(&mut events, opened)).await.ok();
+        let first = match state {
+            Some(Some(first)) => first,
+            state => {
+                *self.link_events.lock().unwrap_or_else(|p| p.into_inner()) = Some(LinkEvents { rx: events, opened: false });
+                return Err(match state {
+                    Some(_) => self.ended_error(),
+                    None => SessionError::NotAvailable(format!("the link channel did not open within {} s", wait.as_secs())),
+                });
+            }
         };
-        if state != Some(true) {
-            *self.link_events.lock().unwrap_or_else(|p| p.into_inner()) = Some(LinkEvents { rx: events, opened: false });
-            return Err(match state {
-                Some(_) => self.ended_error(),
-                None => SessionError::NotAvailable(format!("the link channel did not open within {} s", wait.as_secs())),
-            });
-        }
         let session = Arc::downgrade(self);
         let slot = Arc::downgrade(&self.link_events);
         Ok(crate::link::bridge(
             events,
+            first,
             move |message| {
                 let session = session.clone();
                 Box::pin(async move {

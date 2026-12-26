@@ -161,12 +161,45 @@ pub(crate) struct LinkEvents {
 /// Where a bridge gives the events back.
 pub(crate) type GiveBack = Box<dyn FnOnce(LinkEvents) + Send>;
 
+/// Waits for the channel to be open now and returns the messages it brought since; `None` when the session ended. `opened`:
+/// see [`LinkEvents`]. The events may tell of openings that ended before anybody asked: on a connection the core wizard
+/// kept, those of the core that ran before the update. A stream of such an opening would only read its end (seen on the
+/// win11 VM, job-jyjg), so everything that waits is read first and the last opening counts.
+pub(crate) async fn next_open(events: &mut mpsc::UnboundedReceiver<LinkEvent>, opened: bool) -> Option<Vec<Waiting>> {
+    let (mut open, mut messages) = (opened, Vec::new());
+    loop {
+        let event = if open {
+            match events.try_recv() {
+                Ok(e) => Some(e),
+                Err(mpsc::error::TryRecvError::Empty) => return Some(messages),
+                Err(mpsc::error::TryRecvError::Disconnected) => None,
+            }
+        } else {
+            events.recv().await
+        };
+        match event? {
+            LinkEvent::Opened(_) => {
+                open = true;
+                messages.clear();
+            }
+            LinkEvent::Data(d) if open => messages.push(d),
+            // What a channel that closed already carried belongs to no link.
+            LinkEvent::Data(_) => {}
+            LinkEvent::Closed(_) => {
+                open = false;
+                messages.clear();
+            }
+        }
+    }
+}
+
 /// The caller's end of the link channel as a byte stream, bridged to the session by two tasks: the channel's messages
 /// are written into it, and what the caller writes leaves as messages of at most [`LINK_MESSAGE_MAX`] bytes. The stream
 /// ends (the caller reads its end) when the channel closes, opens anew or the session ends; when the caller drops its
 /// end, the bridge stops. Either way the events go back through `give_back`, so the next stream of the same connection
-/// can wait for the channel's next open (the core closes the channel after every link and opens it again).
-pub(crate) fn bridge<S>(mut events: mpsc::UnboundedReceiver<LinkEvent>, send: S, give_back: GiveBack) -> tokio::io::DuplexStream
+/// can wait for the channel's next open (the core closes the channel after every link and opens it again). `first`: the
+/// messages that came before ([`next_open`]).
+pub(crate) fn bridge<S>(mut events: mpsc::UnboundedReceiver<LinkEvent>, first: Vec<Waiting>, send: S, give_back: GiveBack) -> tokio::io::DuplexStream
 where
     S: Fn(Vec<u8>) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync + 'static,
 {
@@ -177,6 +210,10 @@ where
     let stopped = stop.clone();
     tokio::spawn(async move {
         let mut opened = false;
+        for d in first {
+            // A caller that is gone already is noticed below.
+            let _ = to_caller.write_all(&d.bytes).await;
+        }
         loop {
             let ev = tokio::select! {
                 ev = events.recv() => ev,
@@ -232,6 +269,7 @@ mod tests {
         let (back_tx, back_rx) = tokio::sync::oneshot::channel();
         let mut stream = bridge(
             rx,
+            Vec::new(),
             move |m| {
                 keep.lock().unwrap().push(m);
                 Box::pin(async { true })
@@ -337,18 +375,43 @@ mod tests {
     async fn a_new_open_ends_the_stream_and_is_remembered() {
         let (tx, rx) = mpsc::unbounded_channel();
         let (back_tx, back_rx) = tokio::sync::oneshot::channel();
-        let mut stream = bridge(rx, |_| Box::pin(async { true }), Box::new(move |e| drop(back_tx.send(e))));
+        let mut stream = bridge(rx, Vec::new(), |_| Box::pin(async { true }), Box::new(move |e| drop(back_tx.send(e))));
         tx.send(LinkEvent::Opened(event())).unwrap();
         let mut rest = Vec::new();
         assert_eq!(stream.read_to_end(&mut rest).await.unwrap(), 0);
         assert!(back_rx.await.unwrap().opened, "the open that ended this stream starts the next one");
     }
 
+    /// An opening that ended before the caller asked is not handed out (job-jyjg: the core before the update).
+    #[tokio::test]
+    async fn only_the_opening_that_is_open_now_counts() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for e in [LinkEvent::Opened(event()), data(b"old"), LinkEvent::Closed(event()), LinkEvent::Opened(event()), data(b"new")] {
+            tx.send(e).unwrap();
+        }
+        let first = next_open(&mut rx, false).await.expect("open");
+        let mut stream = bridge(rx, first, |_| Box::pin(async { true }), Box::new(|_| {}));
+        tx.send(data(b"er")).unwrap();
+        let mut got = [0u8; 5];
+        stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"newer");
+
+        // Closed since the open that was remembered: wait for the next one; an ended session ends the wait.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(LinkEvent::Closed(event())).unwrap();
+        let wait = tokio::time::timeout(std::time::Duration::from_millis(100), next_open(&mut rx, true)).await;
+        assert!(wait.is_err(), "nothing is open");
+        tx.send(LinkEvent::Opened(event())).unwrap();
+        assert!(next_open(&mut rx, false).await.is_some_and(|m| m.is_empty()));
+        drop(tx);
+        assert!(next_open(&mut rx, false).await.is_none());
+    }
+
     #[tokio::test]
     async fn dropping_the_stream_gives_the_events_back() {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (back_tx, back_rx) = tokio::sync::oneshot::channel();
-        let stream = bridge(rx, |_| Box::pin(async { true }), Box::new(move |e| drop(back_tx.send(e))));
+        let stream = bridge(rx, Vec::new(), |_| Box::pin(async { true }), Box::new(move |e| drop(back_tx.send(e))));
         drop(stream);
         let back = tokio::time::timeout(std::time::Duration::from_secs(5), back_rx).await.expect("given back").unwrap();
         assert!(!back.opened);
@@ -357,7 +420,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_send_stops_the_bridge() {
         let (_tx, rx) = mpsc::unbounded_channel();
-        let mut stream = bridge(rx, |_| Box::pin(async { false }), Box::new(|_| {}));
+        let mut stream = bridge(rx, Vec::new(), |_| Box::pin(async { false }), Box::new(|_| {}));
         stream.write_all(b"x").await.unwrap();
         let mut rest = Vec::new();
         let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_to_end(&mut rest)).await.expect("the stream ends").unwrap();
@@ -367,7 +430,7 @@ mod tests {
     #[tokio::test]
     async fn the_end_of_the_session_ends_the_stream() {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut stream = bridge(rx, |_| Box::pin(async { true }), Box::new(|_| {}));
+        let mut stream = bridge(rx, Vec::new(), |_| Box::pin(async { true }), Box::new(|_| {}));
         drop(tx);
         let mut rest = Vec::new();
         let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_to_end(&mut rest)).await.expect("the stream ends").unwrap();

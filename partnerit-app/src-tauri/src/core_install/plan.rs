@@ -909,6 +909,10 @@ fn windows_uac_install(file: &ReleaseFile, sha_upper: &str, version: &str) -> Ve
         "}".to_string(),
         "if ($__pitProc) {".to_string(),
         "  'accepted' | Set-Content -LiteralPath $__pitAccepted".to_string(),
+        // The core of this account, which the elevated half cannot stop when another administrator raised it. Only now: a
+        // prompt answered No leaves the core running.
+        format!("  $__pitOld = Join-Path {WINDOWS_SYSTEM_DIR} 'partnerit-core.exe'"),
+        "  if (Test-Path -LiteralPath $__pitOld) { & $__pitOld stop 2>&1 | Out-Null }".to_string(),
         "  $null = $__pitProc.Handle".to_string(),
         "  $__pitProc.WaitForExit()".to_string(),
         "  $__pitCode = $__pitProc.ExitCode".to_string(),
@@ -1079,6 +1083,10 @@ fn windows_install(file: &ReleaseFile, sha_upper: &str, system: bool, version: &
         format!("  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $__pitZip).Hash -ne {}) {{ throw 'the SHA-256 of the file does not match' }}", ps_word(sha_upper)),
         "  $__pitExe = Join-Path $__pitDir 'partnerit-core.exe'".into(),
         "  if (Test-Path -LiteralPath $__pitExe) { & $__pitExe stop 2>&1 | Out-Null }".into(),
+        // A running program cannot be replaced, and `stop` ends only the core of the account it runs as: elevated through
+        // another administrator's name it does not reach the person's, which the worker stops meanwhile
+        // (`windows_uac_install`). A core of a third account stays, and the copy below says that the file is in use.
+        "  for ($__pitI = 0; $__pitI -lt 60 -and (Test-Path -LiteralPath $__pitExe); $__pitI++) { try { [IO.File]::Open($__pitExe, 'Open', 'ReadWrite', 'None').Close(); break } catch { Start-Sleep -Milliseconds 500 } }".into(),
         "  Expand-Archive -LiteralPath $__pitZip -DestinationPath $__pitTmp -Force -ErrorAction Stop".into(),
         "  New-Item -ItemType Directory -Force -Path $__pitDir -ErrorAction Stop | Out-Null".into(),
         format!("  Copy-Item -Path (Join-Path $__pitTmp {folder}) -Destination $__pitDir -Recurse -Force -ErrorAction Stop"),
@@ -1498,6 +1506,10 @@ mod tests {
         assert!(e.contains(&"AB".repeat(32)), "checked in the elevated job's own folder");
         assert!(e.contains("Set-Content -LiteralPath '\\\\tsclient\\ai\\uac-result'"));
         assert!(c.contains(&format!("AddSeconds({UAC_DEADLINE_SECS})")));
+        // The person's own running core: stopped by the worker once the prompt was accepted, waited for by the elevated half.
+        let worker = job[close..].join("\n");
+        assert!(worker.find("'accepted' |").unwrap() < worker.find("& $__pitOld stop").unwrap(), "{worker}");
+        assert!(at("& $__pitExe stop") < at("[IO.File]::Open($__pitExe") && at("[IO.File]::Open($__pitExe") < at("Expand-Archive"), "{e}");
         assert!(c.contains("-contains 1223) { 'partnerit-install: failed uac_declined' }"));
         assert!(c.contains("'accepted' | Set-Content -LiteralPath $__pitAccepted") && c.contains("$__pitAccepted = '\\\\tsclient\\ai\\uac-accepted'"));
         assert!(all(&p).contains("$__pitExe = Join-Path (Join-Path $env:ProgramFiles 'PartnerIT') 'partnerit-core.exe'"), "verify looks in Program Files");
