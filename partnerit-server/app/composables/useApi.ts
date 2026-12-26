@@ -4,11 +4,17 @@
 //   refused   the server answered 403: this role may not read the view (the pages never guess this themselves)
 //   missing   404: no such record, or not among the records this visitor may read
 //   invalid   400: the server did not accept a parameter; `detail` is its refusal (code, message, parameter), if it gave one
-//   error     anything else, including no answer
+//   error     anything else, including no answer (none within READ_MS)
 //
 // A 401 means the session ended: the page leaves for the sign-in page.
 
 import type { ServerRefusal } from '~/utils/server-answer'
+
+/**
+ * How long a read waits for the whole answer, a repeat by `$fetch` included: a connection that hangs would otherwise leave the
+ * view loading for good. No read of the API is long work (every list is paged); the limit leaves a slow server a wide margin.
+ */
+export const READ_MS = 60_000
 
 export type ApiState = 'loading' | 'ready' | 'refused' | 'missing' | 'invalid' | 'error'
 
@@ -51,7 +57,7 @@ export function useApi<T>(request: () => ApiRequest | null, options: ApiOptions<
     try {
       const query: Record<string, string | number> = {}
       for (const [name, value] of Object.entries(req.query ?? {})) if (value !== undefined && value !== '') query[name] = value
-      const value = await $fetch<T>(req.path, { query })
+      const value = await $fetch<T>(req.path, { query, signal: AbortSignal.timeout(READ_MS) })
       if (mine !== run) return
       data.value = value
       state.value = 'ready'

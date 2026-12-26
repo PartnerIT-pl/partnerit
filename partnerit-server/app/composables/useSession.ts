@@ -36,7 +36,7 @@ export function useSession() {
     if (state.value === 'leaving') return null
     pending ??= (async () => {
       try {
-        const value = await $fetch<Me>('/api/me')
+        const value = await $fetch<Me>('/api/me', { signal: AbortSignal.timeout(READ_MS) })
         if (!value.twoFactorEnabled) {
           state.value = 'leaving'
           await router.replace('/setup')

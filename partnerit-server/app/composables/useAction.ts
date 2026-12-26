@@ -1,7 +1,7 @@
 // One change sent to the server from a page of the administration (a new user, new roles, a revoked device, a saved
 // setting). The outcome is either the server's answer or a failure the page shows next to the control: the server
 // refused the role (403), the record is gone (404), it did not accept a value (400, with its own short message), or it
-// did not answer. A 401 means the session ended: the page leaves for the sign-in page. Nothing is retried by itself.
+// did not answer (none within the limit below; the change may still have been made). A 401 means the session ended: the page leaves for the sign-in page. Nothing is retried by itself.
 
 import type { ServerRefusal } from '~/utils/server-answer'
 
@@ -11,6 +11,11 @@ export interface ActionFailure {
   /** The server's refusal of a value it did not accept: its code and short English message (components/ServerAnswer.vue shows them); null when there was none. */
   detail: ServerRefusal | null
 }
+
+/** How long a change waits for its answer: a connection that hangs would otherwise keep the button busy for good. */
+export const CHANGE_MS = 2 * 60_000
+/** Deleting an account waits longer: the server folds the records it owned again before it answers, which grows with what was uploaded. */
+export const DELETION_MS = 10 * 60_000
 
 export function useAction() {
   const { t } = useI18n()
@@ -25,7 +30,7 @@ export function useAction() {
     busy.value = true
     failure.value = null
     try {
-      const answer = await $fetch<T>(path, { method, body: method === 'DELETE' ? undefined : (body ?? {}) })
+      const answer = await $fetch<T>(path, { method, body: method === 'DELETE' ? undefined : (body ?? {}), signal: AbortSignal.timeout(method === 'DELETE' ? DELETION_MS : CHANGE_MS) })
       if (done) announce(done)
       return answer
     } catch (error) {
