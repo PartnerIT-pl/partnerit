@@ -13,7 +13,7 @@
 //!   it through an SSH tunnel signed in as that account, which proves the right to it.
 //! - **A web session's tunnel** ([`connect`], [`connect_blocking`], [`taken`], job-2hcv): the local port of a command line
 //!   tool that PartnerIT started (`kubectl port-forward`, `aws ssm start-session`, `gcloud compute start-iap-tunnel`, `az
-//!   network bastion tunnel`; `ssh -L` on Windows). The core picks a free port and the tool binds it a moment, or some
+//!   network bastion tunnel`; `ssh -L` on Windows, whose tunnel counts as ready by [`listens`]). The core picks a free port and the tool binds it a moment, or some
 //!   seconds, later, and again after a restart, so the port is free in between while the session is already using it. The
 //!   tool runs as this account, so the rule is stricter: only this account's listener (on Linux also root's, which may do
 //!   anything here anyway: Docker's proxy, for a tool that is a wrapper around a container). It is asked at every
@@ -131,6 +131,17 @@ fn loopback(port: u16) -> SocketAddr {
 /// when it is not known. Connects to nothing. For a tool that says it is ready: [`connect`] asks again each time.
 pub fn taken(port: u16) -> Option<String> {
     listeners(&sys::sockets(), loopback(port)).into_iter().find(|o| !sys::ours(*o)).map(sys::describe)
+}
+
+/// Whether a program of this account, and no other's, listens on `port` of 127.0.0.1. Connects to nothing, so it can tell that a
+/// tunnel is ready without reaching what is behind it. False as well where the system does not tell whose a socket is
+/// (macOS): no tunnel of the application has a TCP end there that would be asked about.
+pub fn listens(port: u16) -> bool {
+    all_of(&listeners(&sys::sockets(), loopback(port)), sys::ours)
+}
+
+fn all_of(found: &[u32], ours: impl Fn(u32) -> bool) -> bool {
+    !found.is_empty() && found.iter().all(|o| ours(*o))
 }
 
 /// Refuses an established connection to `port` whose other end is not this account's ([`owners`]).
@@ -527,6 +538,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_tunnel_is_ready_only_when_every_listener_is_ours() {
+        assert!(all_of(&[7], |o| o == 7) && all_of(&[7, 7], |o| o == 7));
+        for not in [vec![], vec![8], vec![7, 8]] {
+            assert!(!all_of(&not, |o| o == 7), "{not:?}");
+        }
+    }
+
     /// Lines of the kernel (Linux 7.3); the addresses are in the byte order of a little-endian machine.
     #[cfg(target_endian = "little")]
     #[test]
@@ -560,6 +579,10 @@ mod tests {
             assert!(sys::ours(found[0]));
             if server.is_ipv4() {
                 assert_eq!(taken(server.port()), None);
+                assert!(listens(server.port()));
+                drop(l);
+                assert!(!listens(server.port()), "{bind}: only the connection is left, nobody listens");
+                let Ok(_l) = std::net::TcpListener::bind(server) else { continue };
                 assert!(connect_blocking(server.port(), Duration::from_secs(5)).is_ok());
             }
         }

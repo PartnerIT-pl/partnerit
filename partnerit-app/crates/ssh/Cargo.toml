@@ -17,6 +17,7 @@ partnerit-core-client = { path = "../core-client" }
 partnerit-credentials = { path = "../credentials" }
 partnerit-identity = { path = "../identity" }
 partnerit-lease = { path = "../lease" }
+partnerit-local-owner = { path = "../local-owner" }
 partnerit-mcp = { path = "../mcp" }
 partnerit-secrets = { path = "../secrets" }
 partnerit-systems = { path = "../systems" }

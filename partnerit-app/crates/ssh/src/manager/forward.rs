@@ -27,7 +27,9 @@
 //! Readiness: `ssh` opens the local listener only after the login, and `-N` prints no prompt, so the forward is ready
 //! when its local end listens. For the Unix socket that is the socket file appearing in the private directory (on
 //! Linux, also listed as listening in `/proc/net/unix`). Nothing connects to it: a probe connection would reach the
-//! remote service through the tunnel. For the TCP port (Windows) a TCP connection is tried, as before.
+//! remote service through the tunnel. For the TCP port (Windows) the system's list of sockets is read instead of connecting: a
+//! program of this account must listen there, and no other account's. Another program of this account that took the port
+//! first is not told apart (it could read the login itself); `ssh` then ends with a message, and with it the forward.
 //!
 //! [`AskpassService::private_dir`]: crate::askpass::AskpassService::private_dir
 //!
@@ -179,9 +181,10 @@ async fn listening(local: &LocalEnd) -> bool {
         }
         #[cfg(not(unix))]
         LocalEnd::Unix(_) => false,
-        // Windows, unchanged from before job-rrg.3: only a connection is tried, so a foreign listener on the port is
-        // not told apart there, and the probe reaches the remote service.
-        LocalEnd::Tcp(port) => matches!(tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect((BIND, *port))).await, Ok(Ok(_))),
+        LocalEnd::Tcp(port) => {
+            let port = *port;
+            tokio::task::spawn_blocking(move || partnerit_local_owner::listens(port)).await.unwrap_or(false)
+        }
     }
 }
 
@@ -524,6 +527,18 @@ mod tests {
     fn remote_addresses() {
         assert_eq!(host_spec("localhost"), "localhost");
         assert_eq!(host_spec("::1"), "[::1]");
+    }
+
+    /// A TCP local end is ready when a program of this account listens on it, and nothing connects to it to find out.
+    #[cfg(any(target_os = "linux", windows))]
+    #[tokio::test]
+    async fn a_tcp_end_is_ready_only_while_its_port_is_listened_on_and_is_not_connected_to() {
+        let l = tokio::net::TcpListener::bind((BIND, 0)).await.unwrap();
+        let end = LocalEnd::Tcp(l.local_addr().unwrap().port());
+        assert!(listening(&end).await);
+        assert!(tokio::time::timeout(Duration::from_millis(100), l.accept()).await.is_err(), "no probe reached the tunnel");
+        drop(l);
+        assert!(!listening(&end).await);
     }
 
     /// A Unix local end is ready only when its socket file is a socket that listens: no file, a plain file, or (on

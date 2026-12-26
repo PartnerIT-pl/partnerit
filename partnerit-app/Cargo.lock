@@ -4938,6 +4938,7 @@ dependencies = [
  "partnerit-gate",
  "partnerit-identity",
  "partnerit-lease",
+ "partnerit-local-owner",
  "partnerit-mcp",
  "partnerit-pipe",
  "partnerit-pty",

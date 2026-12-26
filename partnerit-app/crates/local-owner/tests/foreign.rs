@@ -13,6 +13,7 @@ async fn a_port_of_another_account_is_told_and_gets_nothing() {
     assert_eq!(partnerit_local_owner::taken(port), None, "nobody listens yet");
     other.listen(port);
     assert!(partnerit_local_owner::taken(port).is_some_and(|w| w.contains("user id 12345")));
+    assert!(!partnerit_local_owner::listens(port), "another account's listener is not the tunnel's");
     let e = partnerit_local_owner::connect(port).await.unwrap_err();
     assert!(e.kind() == ErrorKind::PermissionDenied && e.to_string().contains("user id 12345"), "{e}");
     assert_eq!(other.received(), "received 0");
