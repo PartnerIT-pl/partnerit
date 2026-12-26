@@ -1223,6 +1223,8 @@ const VIEWS = [
   // Antigravity CLI (job-d4c0): chosen in the start dialog and not logged in, waiting for the first prompt, not guarded because its
   // prompts are not checked, its launch warnings, and refusals of its launch.
   ['agy-start-login', 'dialog=agent&clis=antigravity'],
+  ['agy-start-windows', 'dialog=agent&clis=windows&lastagent=antigravity:'],
+  ['codex-refused-projectmcp', 'tab=3&agentcli=codex&agenterror=projectmcp'],
   ['agy-waiting', 'tab=3&agentcli=antigravity&agent=waiting'],
   ['agy-noprompts', 'tab=3&agentcli=antigravity&agent=noprompts'],
   ['rest-warnings-copilot', 'tab=3&agentcli=copilot&agent=projectwarnings,waiting'],
@@ -3974,6 +3976,15 @@ async function keyChecks(mode, extra) {
       await sleep(150)
       const refused = await text('agent-cli-refusal')
       ok(refused.includes('Antigravity CLI') && refused.includes('agy login'), `${lang}: Antigravity CLI can be chosen, and its login command is named`, refused)
+      await open(`dialog=agent&clis=windows&lang=${lang}${extra}`)
+      await evaluate(`document.querySelector('[data-testid=agent-cli-antigravity]')?.click()`)
+      await sleep(150)
+      const cannot = await text('agent-cli-refusal')
+      ok(cannot.includes(say('does not start Antigravity CLI on Windows', 'nie uruchamia Antigravity CLI w systemie Windows')) && (await text('agent-cli-state-antigravity')) === say('Cannot be started here', 'Tutaj nie da się go uruchomić'), `${lang}: on a Windows core the dialog says before the start that it is refused there`, cannot)
+      await open(`panel=sessions&lang=${lang}${extra}`)
+      const why = await text('sessions-agent-unguarded')
+      const inPanel = why || (await evaluate(`document.querySelector('[data-testid=sessions-agent-unguarded]')?.textContent ?? ''`))
+      ok(inPanel.includes(say('hooks did not report', 'Hooki agenta')), `${lang}: the Sessions panel says why an agent is not guarded`, inPanel)
       await open(`tab=3&agentcli=antigravity&agent=waiting&lang=${lang}${extra}`)
       const waits = await text('agent-guard')
       ok(waits.includes(say('Waiting for your first message. Antigravity CLI', 'Czeka na Twoją pierwszą wiadomość. Antigravity CLI')), `${lang}: before the first prompt the bar says that the agent waits for it`, waits)

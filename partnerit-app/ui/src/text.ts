@@ -1,7 +1,7 @@
 // Translated texts for things that come from Rust as codes plus data.
 import { doubtKey } from './cluster-doubts'
 import { RISK_NAMES } from './risk-names'
-import type { AgentEnded, ApiError, ApprovalEndedData, HoldOrigin, HoldSection } from './api'
+import type { AgentEnded, AgentView, ApiError, ApprovalEndedData, HoldOrigin, HoldSection, NotGuardedBecause } from './api'
 import { connectError } from './connect-errors'
 import type { CloseInfo } from './terminal-session'
 import { decimal } from './datetime'
@@ -252,4 +252,17 @@ export function noteText(t: T, n: { kind: string; text: string } & Record<string
     default:
       return n.text
   }
+}
+
+const NOT_GUARDED: Record<NotGuardedBecause, string> = { no_session_start: 'noHooks', tools_lost: 'toolsLost', tools_not_connected: 'noTools', prompts_not_checked: 'noPrompts' }
+/** Every reason why an agent is not guarded, a sentence each: above its terminal and in the Sessions panel. An older core sends
+ *  no reasons: they are told from what has reported. */
+export function notGuardedWhy(t: T, a: AgentView): string {
+  const codes: NotGuardedBecause[] =
+    a.not_guarded_because ?? [...(a.hooks ? [] : ['no_session_start' as const]), ...(a.tools ? [] : ['tools_not_connected' as const]), ...(a.prompts === false ? ['prompts_not_checked' as const] : [])]
+  // Without any hook the first reason says it; the one of the prompts is for hooks that report while theirs does not.
+  return codes
+    .filter((c) => c in NOT_GUARDED && !(c === 'prompts_not_checked' && codes.includes('no_session_start')))
+    .map((c) => t(`agent.guard.${NOT_GUARDED[c]}`))
+    .join(' ')
 }

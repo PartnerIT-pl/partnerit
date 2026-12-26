@@ -6,7 +6,7 @@ import { cliAdvice } from '../agent-clis'
 import { refusalTexts, warningParts } from '../launch-texts.ts'
 import { agentOf, endedOf, sessionOf } from '../services'
 import CoreElsewhere from './CoreElsewhere.vue'
-import { agentEndText, closeText, errorText } from '../text'
+import { agentEndText, closeText, errorText, notGuardedWhy } from '../text'
 import { withKeys } from '../keyboard'
 import { vMore } from '../scroll-ends'
 import { closeTab, elsewhere, setTerminalControl, type Tab } from '../workspace'
@@ -40,12 +40,7 @@ const away = computed(() => Boolean(props.tab.agent || props.tab.view) && elsewh
 const missing = computed(() => {
   const a = agent.value
   if (!a) return ''
-  const why = []
-  if (!a.hooks) why.push(t('agent.guard.noHooks'))
-  if (!a.tools) why.push(t('agent.guard.noTools'))
-  // Without any hook the first reason says it; this one is for hooks that report while the one for prompts does not.
-  if (a.hooks && a.prompts === false) why.push(t('agent.guard.noPrompts'))
-  return why.join(' ')
+  return notGuardedWhy(t, a)
 })
 // An interactive Copilot CLI launch before the user's first prompt (job-ir5): the guard cannot be known yet, so the bar
 // says what the agent waits for instead of "checking". Not an alarm: the neutral tone stays.

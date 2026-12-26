@@ -5,7 +5,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { api, type AgentCli, type AgentCliState, type AgentDirectoryCheck } from './api'
 import { codeParts, type CodePart } from './code-parts.ts'
-import { cursorOnly } from './launch-texts.ts'
+import { cursorOnly, refusalTexts } from './launch-texts.ts'
 import { app } from './state'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -51,7 +51,7 @@ export const agentMemory = reactive({ core: null as string | null, remembered: f
 /** The core's answer about the directory, as long as it is about the one now chosen. */
 export const agentDirectoryState = computed(() => (agentMemory.checked?.typed === agentChoice.directory.value.trim() ? agentMemory.checked : null))
 
-/** Whether a start with the choice would fail, as far as the window knows: a CLI that is not installed or not logged in, a
+/** Whether a start with the choice would fail, as far as the window knows: a CLI that cannot run there, is not installed or not logged in, a
  *  directory that has gone. `null`: nothing is known against it. The start is still offered; the core decides. */
 export const agentChoiceProblem = computed((): 'cli' | 'directory' | null => {
   const state = agentClis.list?.find((s) => s.cli === agentChoice.cli.value)
@@ -119,6 +119,7 @@ export const runsWithoutLogin = (c: { cli?: string; login?: string | null }): bo
 
 /** The state in two or three words: "Logged in", "Not logged in", "Not installed", "Login state unknown". */
 export function cliStateText(t: T, c: AgentCliState): string {
+  if (c.unavailable) return t('agent.cliState.unavailable')
   if (!c.installed) return t(c.outside_path ? 'agent.cliState.outsidePath' : 'agent.cliState.missing')
   if (runsWithoutLogin(c)) return t('agent.cliState.freeOnly')
   if (c.login === 'logged_in') return t('agent.cliState.loggedIn')
@@ -128,7 +129,7 @@ export function cliStateText(t: T, c: AgentCliState): string {
 
 /** A state that refuses a launch needs attention; a state that could not be read does not refuse it. */
 export function cliTone(c: AgentCliState): 'success' | 'warning' | 'neutral' {
-  if (!c.installed || (c.login === 'not_logged_in' && !runsWithoutLogin(c))) return 'warning'
+  if (c.unavailable || !c.installed || (c.login === 'not_logged_in' && !runsWithoutLogin(c))) return 'warning'
   return c.login === 'logged_in' ? 'success' : 'neutral'
 }
 
@@ -141,7 +142,7 @@ const METHODS = new Set(['chatgpt', 'api_key', 'access_token', 'oauth', 'stored_
  * (Claude Code's `authMethod`). Never a value: the core sends names only. Null when there is nothing to say.
  */
 export function cliMethodParts(t: T, c: AgentCliState): CodePart[] | null {
-  if (c.login !== 'logged_in' || !c.method || c.method === 'other') return null
+  if (c.unavailable || c.login !== 'logged_in' || !c.method || c.method === 'other') return null
   const words = c.method
     .split(',')
     .filter(Boolean)
@@ -181,14 +182,21 @@ export function cliAdvice(
   return codeParts(t, 'agent.cliAdvice.login', { command: c.login_command })
 }
 
+/** Why the core would refuse to start this CLI, and what to do: that it cannot run there at all comes before whether it is
+ *  installed or logged in. Null when nothing is known against it. */
+export function cliRefusal(t: T, c: AgentCliState): { text: string; fix: CodePart[] } | null {
+  if (cliTone(c) !== 'warning') return null
+  if (c.unavailable) return refusalTexts(t, c.unavailable) ?? { text: c.unavailable, fix: [] }
+  return { text: t(c.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: t(`agent.cli.${c.cli}`) }), fix: cliAdvice(t, c) ?? [] }
+}
+
 /** Why a start with the choice would fail, in words, with what to do: the start screen and the Start agent dialog say it
  *  the same way. Null when nothing is known against it. */
 export function agentProblemParts(t: T, about: 'cli' | 'directory' | null = agentChoiceProblem.value): CodePart[] | null {
   if (about === 'cli') {
     const state = agentClis.list?.find((s) => s.cli === agentChoice.cli.value)
-    if (!state || cliTone(state) !== 'warning') return null
-    const text = t(state.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: t(`agent.cli.${agentChoice.cli.value}`) })
-    return [{ text: `${text} ` }, ...(cliAdvice(t, state) ?? [])]
+    const refusal = state && cliRefusal(t, state)
+    return refusal ? [{ text: `${refusal.text} ` }, ...refusal.fix] : null
   }
   const d = agentDirectoryState.value
   if (about !== 'directory' || !d || d.state === 'ok' || d.state === 'new') return null

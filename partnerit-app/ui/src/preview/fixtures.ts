@@ -71,7 +71,7 @@ export function appState(screen: AppState['screen'], extra: Partial<AppState> = 
 
 export const agents: AgentView[] = [
   { terminal: 'term-agent-1', conversation: 'conv-demo-0001', cli: 'claude', directory: '~/projects/demo-site', current_directory: '~/projects/demo-site', guard: 'guarded', waiting_for_prompt: false, hooks: true, tools: true, prompts: true, ended: false, used: ['tmux_ssh_connect', 'tmux_ssh_run'], launch_warnings: [] },
-  { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', waiting_for_prompt: false, hooks: false, tools: true, prompts: true, ended: false, used: [], launch_warnings: [] },
+  { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', not_guarded_because: ['no_session_start'], waiting_for_prompt: false, hooks: false, tools: true, prompts: true, ended: false, used: [], launch_warnings: [] },
 ]
 
 /** An interactive Copilot CLI launch before the user's first prompt (job-ir5): the guard check has not started. */
@@ -81,7 +81,7 @@ export const waitingCopilot: Partial<AgentView> = { guard: 'checking', waiting_f
 export const waitingAntigravity: Partial<AgentView> = { guard: 'checking', waiting_for_prompt: true, hooks: false, tools: false, prompts: false }
 
 /** Antigravity CLI without the plugin that checks its prompts: the other hooks and the tools report, and it is not guarded. */
-export const uncheckedPrompts: Partial<AgentView> = { guard: 'not_guarded', waiting_for_prompt: false, hooks: true, tools: true, prompts: false }
+export const uncheckedPrompts: Partial<AgentView> = { guard: 'not_guarded', not_guarded_because: ['prompts_not_checked'], waiting_for_prompt: false, hooks: true, tools: true, prompts: false }
 
 /** What a launch's preparation reported and went on despite (job-3o6): English texts with paths, as the backend sends. */
 export const LAUNCH_WARNINGS = [
@@ -1067,7 +1067,7 @@ export const CURSOR_AGENT_ONLY = 'only the older Cursor CLI (cursor-agent) is in
  * Grok Build only the older `cursor-agent`; `grok`: Grok Build not logged in; `antigravity`: Antigravity CLI not logged in (`missing`:
  * not installed; `mixed`: through a company gateway); `unknown`: Claude Code's state
  * could not be read; `pi`: Pi not logged in, chosen in the start dialog; `opencode`: OpenCode without a provider,
- * chosen in the start dialog.
+ * chosen in the start dialog; `windows`: a core on Windows, which cannot start Antigravity CLI, chosen in the start dialog.
  */
 export function agentClis(kind: string | null): AgentCliState[] {
   const claude: AgentCliState = {
@@ -1120,6 +1120,7 @@ export function agentClis(kind: string | null): AgentCliState[] {
       { ...grok, ...gone, detail: CURSOR_AGENT_ONLY },
       { ...antigravity, ...gone },
     ]
+  if (kind === 'windows') return [claude, copilot, codex, opencode, pi, grok, { ...antigravity, unavailable: ANTIGRAVITY_REFUSALS.agywindows }]
   if (kind === 'grok') return [claude, copilot, codex, opencode, pi, { ...grok, login: 'not_logged_in', method: null }, antigravity]
   if (kind === 'antigravity') return [claude, copilot, codex, opencode, pi, grok, { ...antigravity, login: 'not_logged_in', method: null }]
   if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot, codex, opencode, pi, grok, antigravity]
@@ -1132,9 +1133,9 @@ export function agentClis(kind: string | null): AgentCliState[] {
 export const CODEX_REFUSALS: Record<string, string> = {
   keyring:
     'your Codex login is kept in the system keyring (cli_auth_credentials_store), which a launch cannot reach, so Codex would not be logged in; the launch was refused. Switch Codex to the file store (cli_auth_credentials_store = "file" in your Codex config.toml) and log in again, or set CODEX_API_KEY in the environment of the PartnerIT core',
-  codexhooks:
   projectmcp:
     "the project's MCP configuration could not be read (/home/fake-user/projects/demo-infra/.codex/config.toml, /home/fake-user/projects/demo-infra/services/.codex/config.toml), so PartnerIT cannot tell which servers it would start, and does not start Codex CLI here; correct the file or remove it",
+  codexhooks:
     "Codex would not run the application's guard hooks (session_start: untrusted, pre_tool_use: modified), and it skips such hooks without a word, so the agent would not be guarded; the launch was refused. A hook that is untrusted or modified means this Codex computes hook trust differently from what PartnerIT knows (Codex CLI 0.177.4); one that is not loaded or disabled means a managed or other setting turns it off. Codex said: hooks.json: 1 hook skipped",
   codexcheck:
     'the launch was refused because PartnerIT could not check that Codex will run its guard hooks: Codex did not answer hooks/list in 10 s. Check that Codex CLI is installed and works (`codex --version`), then start the agent again.',

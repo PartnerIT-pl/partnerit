@@ -33,7 +33,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult, type SetForwardingResult } from '../api'
-import { agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis } from '../agent-clis'
+import { agentClis, cliAdvice, cliRefusal, cliStateParts, cliTone, readAgentClis } from '../agent-clis'
 import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationOf, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, revokedCopyText, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
 import { twinActions, twinsOf } from '../core-twins'
@@ -516,7 +516,8 @@ async function cancelAdd(): Promise<void> {
                     <Icon :name="CLI_ICON[cliTone(c)]" />
                     <span class="core-cli-text">
                       <span><span class="core-cli-name">{{ t(`agent.cli.${c.cli}`) }}</span>: <CodeText :parts="cliStateParts(t, c)" /></span>
-                      <span v-if="cliAdvice(t, c)" class="core-cli-advice"><CodeText :parts="cliAdvice(t, c)!" /></span>
+                      <span v-if="c.unavailable" class="core-cli-advice">{{ cliRefusal(t, c)!.text }} <CodeText :parts="cliRefusal(t, c)!.fix" /></span>
+                      <span v-else-if="cliAdvice(t, c)" class="core-cli-advice"><CodeText :parts="cliAdvice(t, c)!" /></span>
                     </span>
                   </li>
                 </ul>

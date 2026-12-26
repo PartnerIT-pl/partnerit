@@ -11,7 +11,7 @@
 // issue and proposes the workspace of its system, since only there the agent can read it.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AGENT_CLIS, agentChoice, agentClis, agentWorkspace, agentDefault, agentDirectoryState, agentProblemParts, checkAgentChoice, checkAgentDirectory, cliAdvice, cliStateParts, cliTone, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
+import { AGENT_CLIS, agentChoice, agentClis, agentWorkspace, agentDefault, agentDirectoryState, agentProblemParts, checkAgentChoice, checkAgentDirectory, cliAdvice, cliRefusal, cliStateParts, cliTone, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
 import type { AgentCli, AgentCliState } from '../api'
 import { codeParts } from '../code-parts'
 import { kb, readRegistryLists, systemRow } from '../kb'
@@ -34,8 +34,8 @@ const { t } = useI18n()
 const cli = agentChoice.cli
 const directory = agentChoice.directory
 
-// The state of each CLI on the core in use, read as the dialog opens. A CLI the core would refuse (not installed, not
-// logged in) is said under the choice with what to do; the start is still offered, and the tab says the refusal.
+// The state of each CLI on the core in use, read as the dialog opens. A CLI the core would refuse (it cannot run there,
+// is not installed or not logged in) is said under the choice with what to do; the start is still offered, and the tab says the refusal.
 // OpenCode without a provider is not refused: it runs on its free models, which is said as information.
 void checkAgentChoice()
 let checking: number | undefined
@@ -48,11 +48,11 @@ const directoryProblem = computed(() => (agentDirectoryState.value ? agentProble
 const stateOf = (c: AgentCli): AgentCliState | undefined => agentClis.list?.find((s) => s.cli === c)
 const note = computed(() => {
   const state = stateOf(cli.value)
-  const advice = state ? cliAdvice(t, state) : null
-  if (!state || !advice) return null
-  const name = t(`agent.cli.${cli.value}`)
-  if (runsWithoutLogin(state)) return { refused: false, text: t('agent.start.freeOnly', { cli: name }), advice }
-  return { refused: true, text: t(state.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: name }), advice }
+  if (!state) return null
+  const refusal = cliRefusal(t, state)
+  if (refusal) return { refused: true, text: refusal.text, advice: refusal.fix }
+  const advice = cliAdvice(t, state)
+  return advice && runsWithoutLogin(state) ? { refused: false, text: t('agent.start.freeOnly', { cli: t(`agent.cli.${cli.value}`) }), advice } : null
 })
 
 // Where an empty field leads on the core in use, read as the dialog opens and again when the core in use changes. The

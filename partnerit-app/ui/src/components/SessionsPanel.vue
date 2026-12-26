@@ -72,7 +72,7 @@ import { closeSide, showView } from '../panels'
 import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
 import { displayLabel, displayOwner, hasPrograms, programNames, showDisplay } from '../display'
 import type { DisplayView } from '../api'
-import { errorText, formatTime } from '../text'
+import { errorText, formatTime, notGuardedWhy } from '../text'
 import { activate, displayTab, openDesktopTab, openPersonView, openPowerShell, openSessionTab, personTabOf, startedTabOf } from '../workspace'
 import { connectUi } from '../access'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
@@ -859,7 +859,8 @@ async function handOver(): Promise<void> {
       <p v-if="a.current_directory !== a.directory" class="meta agent-started" data-testid="sessions-agent-started">
         {{ t('agent.startedIn', { directory: a.directory }) }}
       </p>
-      <!-- A badge names the state in a word or two (job-fsz): the sentences stay in the bar above the agent's terminal. -->
+      <!-- A badge names the state in a word or two (job-fsz): the sentences stay in the bar above the agent's terminal,
+           but for why an agent is not guarded: that is said wherever the state is. -->
       <div class="entry-line">
         <StatusBadge v-if="a.ended" icon="power">{{ t('sessions.agentEnded') }}</StatusBadge>
         <StatusBadge v-else-if="a.guard === 'guarded'" tone="success" icon="shieldCheck">{{ t('agent.guard.guardedBadge') }}</StatusBadge>
@@ -867,6 +868,7 @@ async function handOver(): Promise<void> {
         <StatusBadge v-else-if="a.guard === 'checking'" icon="clock">{{ t('agent.guard.checkingBadge') }}</StatusBadge>
         <StatusBadge v-else tone="danger" icon="shieldOff">{{ t('agent.guard.notGuardedBadge') }}</StatusBadge>
       </div>
+      <p v-if="!a.ended && a.guard === 'not_guarded' && notGuardedWhy(t, a)" class="meta" data-testid="sessions-agent-unguarded">{{ notGuardedWhy(t, a) }}</p>
       <!-- The launch's warnings in the user's language where the page knows them (launch-texts.ts), else as sent. -->
       <section v-if="a.launch_warnings.length" class="agent-warnings" :aria-labelledby="`agent-warnings-${a.terminal}`" data-testid="sessions-agent-warnings">
         <h4 :id="`agent-warnings-${a.terminal}`" class="agent-warnings-title"><Icon name="alert" />{{ t('agent.warnings.title') }}</h4>

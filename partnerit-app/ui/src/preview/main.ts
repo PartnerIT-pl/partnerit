@@ -16,7 +16,7 @@
 //                         cores that need a new one
 //   askecho=0             the agent's CLI does not show a task pasted into it (a question whose words no pattern knows)
 //   selectmore=1          with desktop=web-select: the page's list has more options than the core sends
-//   clis=ok|mixed|missing|unknown|pi|opencode|grok|antigravity|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
+//   clis=ok|mixed|missing|unknown|pi|opencode|grok|antigravity|windows|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
 //   roles=operator        the roles of the account that is signed in (default admin,operator)
 //   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
 //   pinned=1              the environment variable PARTNERIT_WORK_MODE sets the mode: the settings show it read-only
