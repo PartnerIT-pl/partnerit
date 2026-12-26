@@ -13,17 +13,19 @@
 //!   little. When it names resource groups (Azure), the resource must also be in one of them: its own fact holds the id,
 //!   and an AKS cluster's `.group` fact names the group;
 //! - `access.k8s[<id>].rights`: only the parts about namespaces of the scope and the whole cluster;
+//! - an access entry whose route (`kubernetes`, `aws_ssm`, `gcp_iap`, `azure_bastion`) leads outside the scope: none of its
+//!   facts, because an entry without its route would mislead ([`route_covered`]);
 //! - every other fact is about the whole record and belongs to every system of it.
 //!
 //! The record's own document shows everything. A fact an agent recorded for a placement belongs to that system and is
 //! not filtered.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use partnerit_systems::{PlacementScope, RecordKind};
 
-use crate::access::parse_access_key;
+use crate::access::{parse_access_key, AccessKey};
 use crate::kb::{HostState, Inner};
 use crate::model::{AgentFact, Catalog, Fact, Target, Value};
 
@@ -145,6 +147,67 @@ pub fn covers<'a>(scope: &PlacementScope, key: &str, value_of: &dyn Fn(&str) -> 
     }
 }
 
+/// The fields of an access entry that say what its route leads to.
+const ROUTE_FIELDS: [&str; 4] = ["kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"];
+
+/// Whether the target of a route belongs to the scope; `facts` are the collected facts of the record. What cannot be told does
+/// not belong: a missing fact hides too much, never too little.
+/// - `kubernetes` (`<namespace>/service|pod/<name>:<port>`): the namespace;
+/// - `gcp_iap` (`<zone>/<instance>:<port>`): the region of the zone, and the labels of the instance when the scope names tags;
+/// - `aws_ssm` (`<instance>[/<host>]:<port>`): the text names no region, so the instance must be among the resources of the
+///   account that the scope covers. With a scope of regions alone an instance without tags is not among them;
+/// - `azure_bastion` (`<group>/<bastion>/<VM group>/<VM>:<port>`): the VM's resource group, and its location and tags when the
+///   scope names them. The bastion may stand in a group of its own: it is the way, not what is reached.
+fn route_covered<'a>(scope: &PlacementScope, field: &str, route: &str, facts: &'a BTreeMap<String, Fact>) -> bool {
+    if scope.is_empty() {
+        return true;
+    }
+    let value_of: &dyn Fn(&str) -> Option<&'a Value> = &|k| facts.get(k).map(|f| &f.value);
+    let path: Vec<&str> = route.rsplit_once(':').map_or(route, |(path, _)| path).split('/').collect();
+    let named = |name: String| {
+        let end = format!(".resource[{name}]").to_ascii_lowercase();
+        facts.keys().filter(move |k| k.to_ascii_lowercase().ends_with(&end))
+    };
+    match (field, path.as_slice()) {
+        ("kubernetes", [namespace, ..]) => scope.namespaces.iter().any(|s| s == namespace),
+        ("gcp_iap", [zone, instance]) => zone.rsplit_once('-').is_some_and(|(region, _)| covers(scope, &format!("region[{region}].resource[compute:instances/{zone}/{instance}]"), value_of)),
+        ("aws_ssm", [instance, ..]) => named(format!("ec2:instance/{instance}")).chain(named(format!("ssm:managed-instance/{instance}"))).any(|k| covers(scope, k, value_of)),
+        ("azure_bastion", [_, _, group, vm]) => {
+            let same = |other: &str| partnerit_systems::same_azure_group(other, group);
+            let known: Vec<&String> = named(format!("compute:virtualMachines/{vm}")).filter(|k| resource_group_of(k, value_of).is_some_and(|g| same(&g))).collect();
+            if known.is_empty() {
+                // A VM that no collection listed: its group is in the text, its location and tags are not known.
+                scope.regions.is_empty() && scope.tags.is_empty() && scope.resource_groups.iter().any(|g| same(g))
+            } else {
+                known.iter().any(|k| covers(scope, k, value_of))
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The access entries of `host` (protocol and id) with a route that leads outside every one of the scopes. A route recorded
+/// for one placement is not looked at, as no fact of a placement is filtered.
+fn entries_outside(inner: &Inner, host: &str, scopes: &[PlacementScope]) -> BTreeSet<(String, String)> {
+    let none = BTreeMap::new();
+    let collected = inner.hosts.get(host).map_or(&none, |h| &h.current);
+    let recorded = inner.agent_facts_of(host, &[]);
+    collected
+        .iter()
+        .map(|(k, f)| (k, &f.value))
+        .chain(recorded.iter().map(|f| (&f.key, &f.value)))
+        .filter_map(|(key, value)| match (parse_access_key(key), value) {
+            (Ok(Some(AccessKey { protocol, id, field })), Value::Text(route)) if ROUTE_FIELDS.contains(&field.as_str()) && !scopes.iter().any(|s| route_covered(s, &field, route, collected)) => Some((protocol, id)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the key is a fact of one of `entries`.
+fn of_entry(entries: &BTreeSet<(String, String)>, key: &str) -> bool {
+    !entries.is_empty() && parse_access_key(key).ok().flatten().is_some_and(|k| entries.contains(&(k.protocol, k.id)))
+}
+
 /// The rights of a binding (`shop: edit; mail: view; cluster: none`) without the namespaces outside the scope.
 pub fn rights_in_scope(rights: &str, scope: &PlacementScope) -> String {
     rights_in_scopes(rights, std::slice::from_ref(scope))
@@ -187,9 +250,10 @@ pub(crate) fn state_in<'a>(inner: &'a Inner, catalog: Sight<'_>, target: &Target
         return Cow::Borrowed(all);
     }
     let value_of = |k: &str| all.current.get(k).map(|f| &f.value);
+    let outside = scopes.as_ref().map(|scopes| entries_outside(inner, host, scopes)).unwrap_or_default();
     let mut out = HostState { runs: all.runs.clone(), ..HostState::default() };
     for (k, f) in &all.current {
-        if names_hidden_account(catalog, k, value_of("k8s.cloud.record")) {
+        if names_hidden_account(catalog, k, value_of("k8s.cloud.record")) || of_entry(&outside, k) {
             continue;
         }
         match &scopes {
@@ -211,7 +275,7 @@ pub(crate) fn shows_key(inner: &Inner, catalog: Sight<'_>, host: &str, key: &str
     let value_of = |k: &str| collected.and_then(|h| h.current.get(k)).map(|f| &f.value);
     catalog.shows(host)
         && !names_hidden_account(catalog, key, value_of("k8s.cloud.record"))
-        && limit(catalog, &Target::Host(host.to_string()), host).is_none_or(|scopes| covered(&scopes, key, &value_of))
+        && limit(catalog, &Target::Host(host.to_string()), host).is_none_or(|scopes| covered(&scopes, key, &value_of) && !of_entry(&entries_outside(inner, host, &scopes), key))
 }
 
 /// Whether a fact belongs to one of the scopes; one about the whole record always does.
@@ -244,6 +308,8 @@ pub(crate) fn agent_facts_in<'a>(inner: &'a Inner, catalog: Sight<'_>, target: &
     let account = collected.and_then(|h| h.current.get("k8s.cloud.record")).map(|f| &f.value);
     facts.retain(|f| !names_hidden_account(catalog, &f.key, account));
     if let Some(scopes) = limit(catalog, target, host) {
+        let outside = entries_outside(inner, host, &scopes);
+        facts.retain(|f| !of_entry(&outside, &f.key));
         facts.retain(|f| f.system_id.is_some() || covered(&scopes, &f.key, &|k| collected.and_then(|h| h.current.get(k)).map(|f| &f.value)));
     }
     facts

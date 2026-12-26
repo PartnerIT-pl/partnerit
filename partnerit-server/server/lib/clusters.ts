@@ -13,6 +13,8 @@
 //    (Azure), the resource must also be in one of them (groups are alternatives, tags are all needed): the id its own fact holds
 //    (`/resourceGroups/<group>/...`) or, for an AKS cluster, its `.group` fact tells the group, compared without regard to case;
 //  - `access.k8s[<id>].rights`: only the parts about namespaces of the scope and the whole cluster;
+//  - an access entry whose route (`kubernetes`, `aws_ssm`, `gcp_iap`, `azure_bastion`) leads outside the scope: none of its
+//    facts, because an entry without its route would mislead (see `routesOutsideScope`);
 //  - every other fact is about the whole record and belongs to every system of it.
 // An empty scope is the whole record. A fact an agent recorded for a placement (its system is not the nil one) is not filtered.
 //
@@ -27,7 +29,7 @@
 //    agree together; the address alone decides nothing;
 //  - another UID at the same address is `other_uid_same_address` (rebuilt, or the address belongs to another cluster now);
 //  - an account is the same account when the `cloud-account` fingerprint is the same.
-import { and, asc, count, desc, eq, getTableColumns, inArray, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getTableColumns, inArray, like, ne, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
 import { kbAgentFact, kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, registrySystem } from '../db/schema'
@@ -174,6 +176,22 @@ const REGION_OF = (k: PgColumn) => sql`coalesce(substring(${k} from '^region\\[(
 const RESOURCE_OF = (k: PgColumn) => sql`substring(${k} from '^(region\\[[^\\]]*\\]\\.resource\\[[^\\]]*\\])')`
 const notIn = (value: SQL, list: string[]): SQL => (list.length === 0 ? sql`true` : sql`${value} not in (${sql.join(list.map((v) => sql`${v}`), sql`, `)})`)
 
+/** The current resource facts (`region[<r>].resource[...]`) of each record, by key, as the first reporter of the record or of the system states them. */
+async function resourceFactsOf(db: Db, hostIds: string[], systemId: string): Promise<Map<string, Map<string, unknown>>> {
+  const out = new Map<string, Map<string, unknown>>()
+  if (hostIds.length === 0) return out
+  const rows = await db
+    .selectDistinctOn([kbFact.hostId, kbFact.key], { hostId: kbFact.hostId, key: kbFact.key, value: kbFact.value, goneAt: kbFact.goneAt })
+    .from(kbFact)
+    .where(and(inArray(kbFact.hostId, hostIds), like(kbFact.key, 'region[%.resource[%'), statedBy(kbFact.userId, kbFact.hostId, systemId)))
+    .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
+  for (const r of rows) {
+    if (r.goneAt !== null) continue
+    ;(out.get(r.hostId) ?? out.set(r.hostId, new Map()).get(r.hostId)!).set(r.key, isRecord(r.value) ? r.value.v : null)
+  }
+  return out
+}
+
 /**
  * For each record with tags or resource groups in its scope: the resources (`region[<r>].resource[<name>]`) that belong to it: in
  * one of the groups, when it names some, and with all the tags, when it names some. By the facts of the first reporter of the record or of
@@ -183,17 +201,8 @@ async function coveredResources(db: Db, scopes: Map<string, ScopeValue>, systemI
   const wanted = [...scopes].filter(([, s]) => Object.keys(s.tags).length > 0 || s.resource_groups.length > 0)
   const out = new Map<string, string[]>()
   if (wanted.length === 0) return out
-  const rows = await db
-    .selectDistinctOn([kbFact.hostId, kbFact.key], { hostId: kbFact.hostId, key: kbFact.key, value: kbFact.value, goneAt: kbFact.goneAt })
-    .from(kbFact)
-    .where(and(inArray(kbFact.hostId, wanted.map(([id]) => id)), like(kbFact.key, 'region[%.resource[%'), statedBy(kbFact.userId, kbFact.hostId, systemId)))
-    .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
   const scopeOfHost = new Map(wanted)
-  const byHost = new Map<string, Map<string, unknown>>()
-  for (const r of rows) {
-    if (r.goneAt !== null) continue
-    ;(byHost.get(r.hostId) ?? byHost.set(r.hostId, new Map()).get(r.hostId)!).set(r.key, isRecord(r.value) ? r.value.v : null)
-  }
+  const byHost = await resourceFactsOf(db, [...scopeOfHost.keys()], systemId)
   for (const [hostId, facts] of byHost) {
     const scope = scopeOfHost.get(hostId)!
     const resources = new Set<string>()
@@ -228,6 +237,88 @@ export async function outsideScope(db: Db, scopes: Map<string, ScopeValue>, syst
     per.push(sql`(${hostColumn} = ${hostId} and (${sql.join(parts, sql` or `)}))`)
   }
   return sql`(${sql.join(per, sql` or `)})`
+}
+
+// ---- the route of an access entry
+
+/** `access.<protocol>[<id>].` (the entry) and the field of its route. */
+const ROUTE_KEY = /^(access\.[a-z][a-z0-9-]*\[[a-z0-9-]{1,32}\]\.)(kubernetes|aws_ssm|gcp_iap|azure_bastion)$/
+const ROUTE_KEY_SQL = '^access\\.[a-z][a-z0-9-]*\\[[a-z0-9-]+\\]\\.(kubernetes|aws_ssm|gcp_iap|azure_bastion)$'
+
+/**
+ * Whether the target of a route (the port of `route_covered` in crates/kb/src/scope.rs) belongs to the scope. `resources` are the
+ * resource facts of the record. What cannot be told does not belong: a missing fact hides too much, never too little.
+ *  - `kubernetes` (`<namespace>/service|pod/<name>:<port>`): the namespace;
+ *  - `gcp_iap` (`<zone>/<instance>:<port>`): the region of the zone, and the labels of the instance when the scope names tags;
+ *  - `aws_ssm` (`<instance>[/<host>]:<port>`): the text names no region, so the instance must be among the resources of the account
+ *    that the scope covers. With a scope of regions alone an instance without tags is not among them and its panel is left out;
+ *  - `azure_bastion` (`<group>/<bastion>/<VM group>/<VM>:<port>`): the VM's resource group, and its location and tags when the
+ *    scope names them. The bastion may stand in a group of its own: it is the way, not what is reached.
+ */
+export function routeInScope(scope: ScopeValue, field: string, route: string, resources: Map<string, unknown> = new Map()): boolean {
+  if (isWholeRecord(scope)) return true
+  const path = route.slice(0, route.lastIndexOf(':'))
+  const covered = (key: string) => coversKey(scope, key, (k) => resources.get(k), (k) => resources.get(k))
+  const named = (...names: string[]) => [...resources.keys()].filter((key) => names.some((name) => key.toLowerCase().endsWith(`.resource[${name.toLowerCase()}]`)))
+  switch (field) {
+    case 'kubernetes':
+      return scope.namespaces.includes(path.split('/')[0]!)
+    case 'gcp_iap': {
+      const [zone = '', instance = ''] = path.split('/')
+      return covered(`region[${zone.slice(0, zone.lastIndexOf('-'))}].resource[compute:instances/${zone}/${instance}]`)
+    }
+    case 'aws_ssm': {
+      const instance = path.split('/')[0]!
+      return named(`ec2:instance/${instance}`, `ssm:managed-instance/${instance}`).some(covered)
+    }
+    case 'azure_bastion': {
+      const [, , group = '', vm = ''] = path.split('/')
+      const known = named(`compute:virtualMachines/${vm}`).filter((key) => groupOfId(resources.get(key))?.toLowerCase() === group.toLowerCase())
+      if (known.length > 0) return known.some(covered)
+      // A VM that no collection listed: its group is in the text, its location and tags are not known.
+      return scope.regions.length === 0 && Object.keys(scope.tags).length === 0 && inGroups(group, scope)
+    }
+    default:
+      return false
+  }
+}
+
+/**
+ * The facts of the access entries that must not reach `readerId` in the system `systemId`: those of an entry whose route, as
+ * the first reporter of the record or of the system states it, leads outside the record's scope there. Left out whole (address,
+ * label, account and every other field), because an entry without its route would mislead. The reader's own facts stay, and a
+ * route recorded for this placement itself is not looked at, as no fact of a placement is filtered. Another account's word about
+ * a route takes nothing away. The conditions are true for the facts to hide, one for `kb_fact` and one for `kb_agent_fact`;
+ * `undefined` when nothing is hidden.
+ */
+export async function routesOutsideScope(db: Db, scopes: Map<string, ScopeValue>, systemId: string, readerId: string): Promise<{ facts: SQL; agentFacts: SQL } | undefined> {
+  const ids = [...scopes.keys()]
+  if (ids.length === 0) return undefined
+  const [collected, recorded] = await Promise.all([
+    db.selectDistinctOn([kbFact.hostId, kbFact.key], { hostId: kbFact.hostId, key: kbFact.key, value: kbFact.value, goneAt: kbFact.goneAt }).from(kbFact)
+      .where(and(inArray(kbFact.hostId, ids), sql`${kbFact.key} ~ ${ROUTE_KEY_SQL}`, statedBy(kbFact.userId, kbFact.hostId, systemId)))
+      .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId)),
+    db.selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], { hostId: kbAgentFact.hostId, key: kbAgentFact.key, value: kbAgentFact.value }).from(kbAgentFact)
+      .where(and(inArray(kbAgentFact.hostId, ids), sql`${kbAgentFact.key} ~ ${ROUTE_KEY_SQL}`, eq(kbAgentFact.systemId, NIL), statedBy(kbAgentFact.userId, kbAgentFact.hostId, systemId)))
+      .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)),
+  ])
+  const routes = [...collected.filter((f) => f.goneAt === null), ...recorded]
+  if (routes.length === 0) return undefined
+  const resources = await resourceFactsOf(db, [...new Set(routes.map((r) => r.hostId))], systemId)
+  const hidden = new Map<string, Set<string>>()
+  for (const r of routes) {
+    const [, entry, field] = ROUTE_KEY.exec(r.key) ?? []
+    const value = isRecord(r.value) ? r.value.v : null
+    if (!entry || !field || typeof value !== 'string' || routeInScope(scopes.get(r.hostId)!, field, value, resources.get(r.hostId))) continue
+    ;(hidden.get(r.hostId) ?? hidden.set(r.hostId, new Set()).get(r.hostId)!).add(entry)
+  }
+  if (hidden.size === 0) return undefined
+  const ofEntries = (hostColumn: PgColumn, keyColumn: PgColumn) =>
+    or(...[...hidden].map(([hostId, entries]) => and(eq(hostColumn, hostId), or(...[...entries].map((entry) => sql`starts_with(${keyColumn}, ${entry})`)))))!
+  return {
+    facts: and(ne(kbFact.userId, readerId), ofEntries(kbFact.hostId, kbFact.key))!,
+    agentFacts: and(ne(kbAgentFact.userId, readerId), ofEntries(kbAgentFact.hostId, kbAgentFact.key))!,
+  }
 }
 
 // ---- identity

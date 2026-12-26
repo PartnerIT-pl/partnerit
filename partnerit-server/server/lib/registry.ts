@@ -25,7 +25,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
 import { kbAgentFact, kbFact, kbNote, kbSystem, registryAddress, registryAuthority, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
 import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, type RecordKind } from './models/registry'
-import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope, type Placed } from './clusters'
+import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, routesOutsideScope, scopesIn, valueInScope, type Placed } from './clusters'
 import { isRecord } from './models/util'
 import { statedBy } from './stated-by'
 import { effectiveOf, systemIn, workspaceParam } from './workspaces'
@@ -465,6 +465,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const scopes = await scopesIn(db, systemId)
   const [placed, marks, outside] = await Promise.all([placementsOf(db, ids, [systemId]), recordMarks(db, ids), outsideScope(db, scopes, systemId, kbFact.hostId, kbFact.key)])
   const outsideAgent = await outsideScope(db, scopes, systemId, kbAgentFact.hostId, kbAgentFact.key)
+  // Nor the access entries that lead outside the scope (the route names a namespace or a resource of another system).
+  const routes = await routesOutsideScope(db, scopes, systemId, who.userId)
   // The current fact of a (host, key) is the latest one stated by the user who reported the host first or by the one who reported
   // the system first: a fact an item of another user names the host with is theirs to read, not what the others' cores take
   // over in its place.
@@ -472,7 +474,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const current = db
     .selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact))
     .from(kbFact)
-    .where(and(ids.length ? inArray(kbFact.hostId, ids) : sql`false`, outside ? not(outside) : undefined, statedByOwner))
+    .where(and(ids.length ? inArray(kbFact.hostId, ids) : sql`false`, outside ? not(outside) : undefined, routes ? not(routes.facts) : undefined, statedByOwner))
     .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
     .as('current_fact')
   const [facts, [factTotal]] = await Promise.all([
@@ -486,7 +488,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
     // A fact an agent recorded for this placement is not filtered; one of the record in every system is.
-    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), statedBy(kbAgentFact.userId, kbAgentFact.hostId, systemId), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined))
+    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), statedBy(kbAgentFact.userId, kbAgentFact.hostId, systemId), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined, routes ? not(routes.agentFacts) : undefined))
     .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
   const [agentFacts, [agentTotal]] = await Promise.all([

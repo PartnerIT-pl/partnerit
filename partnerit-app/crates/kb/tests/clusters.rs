@@ -345,3 +345,70 @@ fn a_limited_reader_sees_only_its_part_of_a_shared_record() {
     let doc = kb.render(&host, &whole).unwrap();
     assert!(doc.contains("deploy/imap") && doc.contains("agentmail") && doc.contains("mail-ns: view"), "{doc}");
 }
+
+#[test]
+fn an_access_entry_that_leads_outside_the_scope_is_left_out_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-27T10:00:00Z"));
+    collected(
+        &kb,
+        HOST_A,
+        &[
+            ("access.web[grafana].url", Value::text("http://grafana-shop:3000/")),
+            ("access.web[grafana].kubernetes", Value::text("shop-ns/service/grafana:3000")),
+            ("access.web[invoices].url", Value::text("http://invoices-mail:8080/")),
+            ("access.web[invoices].kubernetes", Value::text("mail-ns/service/invoices:8080")),
+        ],
+    );
+    let cat = shared(RecordKind::Cluster, PlacementScope::namespaces(["shop-ns"]), PlacementScope::namespaces(["mail-ns"]));
+    let urls = |sight: Sight<'_>, target: &Target| {
+        let doc = kb.render(target, sight).unwrap();
+        (doc.contains("grafana-shop"), doc.contains("invoices-mail"))
+    };
+    let (shop, mail, record) = (Target::system(SYSTEM).unwrap(), Target::system(SYSTEM_2).unwrap(), Target::host(HOST_A).unwrap());
+    assert_eq!(urls((&cat).into(), &shop), (true, false));
+    assert_eq!(urls((&cat).into(), &mail), (false, true));
+    assert_eq!(urls((&cat).into(), &record), (true, true), "the record's own document shows everything");
+    // An agent that may see only the shop: the panel of the other namespace is not in the record either, nor in a search.
+    let mut seen = cat.clone();
+    seen.systems.retain(|s| s.id == SYSTEM);
+    seen.hosts[0].systems.retain(|s| s == SYSTEM);
+    let limits = Limits { partial: [HOST_A.to_string()].into(), ..Default::default() };
+    let sight = Sight { catalog: &seen, limits: Some(&limits) };
+    assert_eq!(urls(sight, &record), (true, false));
+    assert!(kb.search("invoices", &Scope::All, sight, 50).0.is_empty() && !kb.search("grafana", &Scope::All, sight, 50).0.is_empty());
+    assert!(!kb.shows_key(sight, HOST_A, "access.web[invoices].url") && kb.shows_key(sight, HOST_A, "access.web[grafana].url"));
+    assert!(kb.facts_seen(sight, HOST_A).0.iter().all(|f| !f.key.starts_with("access.web[invoices]")));
+}
+
+#[test]
+fn a_route_of_a_cloud_account_is_of_the_resource_it_reaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-27T10:00:00Z"));
+    let ec2 = "region[eu-central-1].resource[ec2:instance/i-0123456789abcdef0]";
+    let vm = "region[westeurope].resource[compute:virtualMachines/web-01]";
+    let tags = Value::List(vec!["Project=shop".into()]);
+    collected(
+        &kb,
+        HOST_A,
+        &[
+            (ec2, Value::text("ec2")),
+            (&format!("{ec2}.tags"), tags.clone()),
+            (vm, Value::text("/resourceGroups/rg-shop/providers/Microsoft.Compute/virtualMachines/web-01")),
+            (&format!("{vm}.tags"), tags),
+            ("access.web[ssm-in].aws_ssm", Value::text("i-0123456789abcdef0:80")),
+            ("access.web[ssm-out].aws_ssm", Value::text("i-0fedcba9876543210:80")),
+            ("access.web[iap-in].gcp_iap", Value::text("eu-central-1/nothing-here:80")),
+            ("access.web[vm-in].azure_bastion", Value::text("rg-net/bastion/RG-Shop/web-01:22")),
+            ("access.web[vm-out].azure_bastion", Value::text("rg-net/bastion/rg-mail/web-01:22")),
+        ],
+    );
+    let tagged = PlacementScope { tags: [("Project".to_string(), "shop".to_string())].into(), ..Default::default() };
+    let cat = shared(RecordKind::CloudAccount, tagged, PlacementScope { regions: vec!["us-east-1".into()], ..Default::default() });
+    let keys = |system: &str| {
+        let (facts, _) = kb.facts_in_system(&cat, HOST_A, system).unwrap();
+        facts.into_iter().filter_map(|f| parse_access_key(&f.key).ok().flatten().map(|k| k.id)).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(SYSTEM), ["ssm-in", "vm-in"]);
+    assert!(keys(SYSTEM_2).is_empty());
+}

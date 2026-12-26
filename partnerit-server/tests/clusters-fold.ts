@@ -15,7 +15,7 @@ import { authorityOf, FINGERPRINT_RECORD_KIND, scopeOf } from '../server/lib/mod
 import { checkAccessFact } from '../server/lib/models/access'
 import type { ModelItem } from '../server/lib/models/util'
 import { collisionsOf, describe, duplicateOf, hostsOf, lookup, parseLookup, BadRequest } from '../server/lib/registry'
-import { coversKey, identityOf, placementsOf, relation, relatedOf, rightsInScope, scopesIn } from '../server/lib/clusters'
+import { coversKey, identityOf, placementsOf, relation, relatedOf, rightsInScope, routeInScope, scopesIn } from '../server/lib/clusters'
 import { listRecords, recordDetail } from '../server/lib/clusters'
 import { listAccess, listFacts, listSystems, systemDetail } from '../server/lib/manager/knowledge'
 import { indexOf } from '../server/lib/sync'
@@ -317,6 +317,53 @@ await inRollback(async (tx) => {
   check(partly.hidden_placements === 1 && partly.ways[0].binding.rights === 'billing: view; cluster: none' && !JSON.stringify(partly.ways).includes('mail: view'), 'the rights of a context are reduced to the systems the operator may read, in the sources too', JSON.stringify(partly.ways))
   check(idsOf(partly) === 'argocd,grafana' && partly.panels[0].kubernetes === 'shop/service/argocd:443' && partly.hidden_panels === 1, 'the route of a panel they uploaded themselves stays whole, as on the page of a system', JSON.stringify(partly.panels))
 })
+
+// ---- the route of an access entry: an entry that leads outside the scope does not reach the reader, not even in part
+await inRollback(async (tx) => {
+  await applyItems(tx, await store(tx, drafts('dev-fx')))
+  const field = (device: string, host: string, id: string, name: string, value: string, n: string): Draft => ({
+    device, stream: 'kb',
+    payload: {
+      kind: 'agent_fact_added', at: '2026-12-16T11:12:00Z', system_id: NIL, fact_id: `f01d0000-0000-4000-8000-0000000003${n}`, host_id: host,
+      fact: { id: `f01d0000-0000-4000-8000-0000000003${n}`, host_id: host, subject: 'service', key: `access.web[${id}].${name}`, value, basis: 'entered in the application', protocol: 'local', session: null, author: `user:user-of-${device}`, recorded_at: '2026-12-16T11:12:00Z' },
+    },
+  })
+  await applyItems(tx, await store(tx, [
+    field('dev-fx', C, 'grafana', 'url', 'http://grafana:3000/', '01'), field('dev-fx', C, 'grafana', 'kubernetes', 'shop/service/grafana:3000', '02'),
+    field('dev-fx', C, 'invoices', 'url', 'http://invoices:8080/', '03'), field('dev-fx', C, 'invoices', 'label', 'Invoices', '04'), field('dev-fx', C, 'invoices', 'kubernetes', 'billing/service/invoices:8080', '05'),
+    // Another account's word about a route takes nothing away.
+    field('dev-other', C, 'grafana', 'kubernetes', 'mail/service/grafana:3000', '06'),
+    fact('dev-fx', C, 'access.web[db].url', 'http://db:5050/', '2026-12-16T11:13:00Z', 'f01d0000-0000-4000-8000-000000000311'),
+    fact('dev-fx', C, 'access.web[db].kubernetes', 'mail/pod/db-0:5050', '2026-12-16T11:13:00Z', 'f01d0000-0000-4000-8000-000000000312'),
+    fact('dev-fx', A, 'region[eu-central-1].resource[ec2:instance/i-0123456789abcdef0]', 'arn:aws:ec2:eu-central-1::instance/i-0123456789abcdef0', '2026-12-16T11:13:00Z', 'f01d0000-0000-4000-8000-000000000313'),
+    fact('dev-fx', A, 'region[eu-central-1].resource[ec2:instance/i-0123456789abcdef0].tags', ['Project=shop-example'], '2026-12-16T11:13:00Z', 'f01d0000-0000-4000-8000-000000000314'),
+    field('dev-fx', A, 'shop-db', 'aws_ssm', 'i-0123456789abcdef0:5050', '07'), field('dev-fx', A, 'shop-db', 'url', 'http://shop-db:5050/', '08'),
+    field('dev-fx', A, 'other-db', 'aws_ssm', 'i-0fedcba9876543210:5050', '09'), field('dev-fx', A, 'other-db', 'url', 'http://other-db:5050/', '10'),
+  ]))
+  const entries = async (userId: string, system: string) => {
+    const d = await describe(tx as Db, { userId, deviceId: 'dev-reader' }, system, {})
+    const keys = [...(d.facts.items as any[]), ...(d.agent_facts as any[])].map((f) => f.key as string).filter((k) => k.startsWith('access.web['))
+    return { ids: [...new Set(keys.map((k) => k.slice('access.web['.length, k.indexOf(']'))))].sort().join(), keys, total: d.facts.total + d.agent_facts_total, sent: d.facts.items.length + d.agent_facts.length }
+  }
+  const shop = await entries('user-of-manager', SHOP)
+  check(shop.ids === 'grafana,shop-db', 'a system gets the panels of its namespaces and of its resources, and no field of another: not the address, not the label', JSON.stringify(shop.keys))
+  const billing = await entries('user-of-manager', BILL)
+  check(billing.ids === 'invoices', 'another system of the cluster gets its own panel', JSON.stringify(billing.keys))
+  check(shop.total === shop.sent, 'the totals count only what is given')
+  const own = await entries('user-of-dev-fx', SHOP)
+  check(own.ids === 'db,grafana,invoices,other-db,shop-db', 'the account that recorded the panels gets its own facts of them, whole', JSON.stringify(own.keys))
+  await applyItems(tx, await store(tx, [reg('dev-fx', 'placement_scope_set', '2026-12-16T12:00:00Z', { host_id: C, system_id: BILL, scope: {} })]))
+  check((await entries('user-of-manager', BILL)).ids === 'db,grafana,invoices', 'a system that has the whole cluster gets every panel of it')
+})
+const inShop = scopeOf({ regions: ['europe-west1'] })
+check(routeInScope(inShop, 'gcp_iap', 'europe-west1-b/web-1:80') && !routeInScope(inShop, 'gcp_iap', 'us-east1-b/web-1:80'), 'a route through IAP is of the region of its zone')
+const labelled = scopeOf({ tags: { team: 'shop' } })
+const vms = new Map<string, unknown>([['region[europe-west1].resource[compute:instances/europe-west1-b/web-1].tags', ['team=shop']]])
+check(routeInScope(labelled, 'gcp_iap', 'europe-west1-b/web-1:80', vms) && !routeInScope(labelled, 'gcp_iap', 'europe-west1-b/web-2:80', vms), 'with labels in the scope, only of an instance that is known to have them')
+const groups = scopeOf({ resource_groups: ['rg-shop'] })
+check(routeInScope(groups, 'azure_bastion', 'rg-net/bastion/RG-Shop/web:22') && !routeInScope(groups, 'azure_bastion', 'rg-shop/bastion/rg-mail/web:22') && !routeInScope(scopeOf({ resource_groups: ['rg-shop'], regions: ['westeurope'] }), 'azure_bastion', 'rg-net/bastion/rg-shop/web:22'), 'a route through a Bastion is of the group of the VM; with a location in the scope the VM must be known to be there')
+const listed = new Map<string, unknown>([['region[westeurope].resource[compute:virtualMachines/web]', '/resourceGroups/rg-shop/providers/Microsoft.Compute/virtualMachines/web']])
+check(routeInScope(scopeOf({ regions: ['westeurope'] }), 'azure_bastion', 'rg-net/bastion/rg-shop/web:22', listed) && !routeInScope(scopeOf({ regions: ['northeurope'] }), 'azure_bastion', 'rg-net/bastion/rg-shop/web:22', listed), 'a listed VM is of its location')
 
 // ---- identity: records of two cores are related by evidence, never by a name
 {
