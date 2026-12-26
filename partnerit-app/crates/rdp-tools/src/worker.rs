@@ -262,6 +262,15 @@ impl WorkerState {
     pub fn running(&self) -> bool {
         matches!(self, WorkerState::Running(_))
     }
+
+    /// The kind of the failure of a start that ended in this state. `worker_not_entered`: nothing ran, because the line that starts PowerShell
+    /// was not entered; `worker_not_started`: it was, and PowerShell did not report.
+    pub fn start_failure(&self) -> &'static str {
+        match self {
+            WorkerState::NotEntered(_) => "worker_not_entered",
+            _ => "worker_not_started",
+        }
+    }
 }
 
 /// What one reading of the heartbeat file says about the worker of one generation ([`Share::beat`]).
@@ -767,6 +776,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let share = Share::new(dir.path());
         assert_eq!(share.alive().await, WorkerState::NotStarted);
+        assert_eq!((WorkerState::NotEntered("x".into()).start_failure(), WorkerState::NotRunning.start_failure()), ("worker_not_entered", "worker_not_started"));
         let gen = share.prepare_start(AGENT_FILE, AGENT_PS1.as_bytes()).unwrap();
         assert_eq!(share.alive().await, WorkerState::NotRunning);
         fs::write(share.path(ALIVE_FILE), format!("{} {gen} 77 idle\n", epoch_secs())).unwrap();

@@ -1079,9 +1079,10 @@ export type PowerShellBy = { kind: 'agent'; agent: SessionHolder } | { kind: 'pe
 export interface PowerShellView {
   state: 'disabled' | 'not_started' | 'starting' | 'idle' | 'busy' | 'ended' | 'not_answering'
   since_ms: number
-  /** `not_started`: `no_drive` (the server refused the shared drive, it cannot start) or `no_heartbeat` (it was started and
-   *  did not report); `ended`: `closed` (its window was closed, or it ended by itself) or `stopped` (it was asked to). */
-  reason: 'no_drive' | 'no_heartbeat' | 'closed' | 'stopped' | null
+  /** `not_started`: `no_drive` (the server refused the shared drive, it cannot start), `not_entered` (the desktop did not show
+   *  the Run box or the typed line, so nothing was started; the start then fails with the kind `worker_not_entered`) or
+   *  `no_heartbeat` (it was started and did not report; kind `worker_not_started`); `ended`: `closed` (its window was closed, or it ended by itself) or `stopped` (it was asked to). */
+  reason: 'no_drive' | 'not_entered' | 'no_heartbeat' | 'closed' | 'stopped' | null
   /** The command that runs, redacted; `by` is null when the core does not know it, `tool` and `label` name a collector of
    *  the knowledge base. */
   busy: { job: string; since_ms: number; by: PowerShellBy | null; tool: string | null; label: string | null; command: string | null } | null

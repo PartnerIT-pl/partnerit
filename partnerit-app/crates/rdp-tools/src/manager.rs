@@ -1055,6 +1055,7 @@ impl RdpManager {
                     Err(partnerit_rdp::RunBoxError::Session(e)) => Err(e),
                     Err(e) => {
                         self.record_worker(s, person, json!({"what": "not entered", "generation": starting.gen, "reason": e.message()}));
+                        s.ps.not_entered(&starting.gen);
                         return Err(WorkerState::NotEntered(e.message()));
                     }
                 },
@@ -1116,7 +1117,7 @@ impl RdpManager {
                         WorkerState::NotEntered(why) => format!("The PowerShell worker was not started: {why}. Take a screenshot to see what the desktop shows."),
                         _ => "The PowerShell worker did not report within 25 s, although its line was entered. Take a screenshot: a policy may block 'powershell -File' from \\\\tsclient.".to_string(),
                     };
-                    Err(Fail::new(code::NOT_AVAILABLE, "worker_not_started", text)
+                    Err(Fail::new(code::NOT_AVAILABLE, st.start_failure(), text)
                     .with("worker", json!(st.describe())))
                 }
             }

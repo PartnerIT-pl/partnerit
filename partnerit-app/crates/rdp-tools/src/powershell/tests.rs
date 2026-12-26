@@ -92,6 +92,14 @@ fn the_state_follows_the_heartbeat_without_a_call() {
     assert_eq!(state(&p), (State::Starting, None), "another start's end");
     p.start_ended(&gen);
     assert_eq!(state(&p), (State::NotStarted, Some("no_heartbeat")));
+    // Its line never got there; the next start is another one.
+    p.not_entered("0000000000-00000000");
+    assert_eq!(state(&p), (State::NotStarted, Some("no_heartbeat")), "another start's line");
+    p.not_entered(&gen);
+    assert_eq!(state(&p), (State::NotStarted, Some("not_entered")));
+    let gen = p.begin_start("agent.ps1", b"x").unwrap();
+    p.start_ended(&gen);
+    assert_eq!(state(&p), (State::NotStarted, Some("no_heartbeat")));
 
     beat(&p, &format!("{} {gen} 77 idle\n", epoch()));
     let idle = p.status();

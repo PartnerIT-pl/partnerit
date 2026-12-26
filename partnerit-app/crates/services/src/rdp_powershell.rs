@@ -7,8 +7,9 @@
 //! Every row of kind `rdp` has `powershell` ([`PowerShellView`]); null on every other row, and absent from the rows of a
 //! core that does not know it. `state` is one of
 //! - `disabled`: this application runs no PowerShell worker,
-//! - `not_started` (`reason` `no_drive`: the server refused the shared drive, it cannot start; `no_heartbeat`: it was
-//!   started and did not report; else null),
+//! - `not_started` (`reason` `no_drive`: the server refused the shared drive, it cannot start; `not_entered`: the line
+//!   that starts it was not entered, because the desktop did not show the Run box or the typed text, so nothing ran;
+//!   `no_heartbeat`: it was started and did not report; else null),
 //! - `starting`, `idle`,
 //! - `busy` with `busy`: the job, since when, whose (`by`, null when unknown) and the command, redacted,
 //! - `ended` (`reason` `closed`: its window was closed or it ended by itself; `stopped`: it was asked to),
@@ -33,8 +34,8 @@
 //!
 //! The last three need the person's control (the pause of an agent's session, or the person's own session that is not
 //! handed over). Kinds: `no_session`, `session_ended`, `not_paused`, `session_handing_over`, `session_handed_over`,
-//! `no_worker`; start: `worker_disabled`, `no_drive`, `locked`, `worker_not_started`; run: `usage`, `bad_command`,
-//! `too_many_commands`, `drive_failed`; password: `bad_variable`, `bad_account`, `bad_password_length`, `worker_busy`,
+//! `no_worker`; start: `worker_disabled`, `no_drive`, `locked`, `worker_not_entered` (nothing ran, see `not_entered`),
+//! `worker_not_started` (it was started and did not report); run: `usage`, `bad_command`, `too_many_commands`, `drive_failed`; password: `bad_variable`, `bad_account`, `bad_password_length`, `worker_busy`,
 //! `password_not_set`.
 //!
 //! # Event

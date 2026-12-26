@@ -235,7 +235,8 @@ pub struct Status {
     pub state: State,
     /// Since when, as this side noticed it.
     pub since_ms: u64,
-    /// `ended`: `stopped` (asked to) or `closed`; `not_started`: `no_drive` (the server refused the drive) or
+    /// `ended`: `stopped` (asked to) or `closed`; `not_started`: `no_drive` (the server refused the drive),
+    /// `not_entered` (its line was never entered, so nothing ran: [`worker::WorkerState::NotEntered`]) or
     /// `no_heartbeat` (it was started and did not report).
     pub reason: Option<&'static str>,
     pub busy: Option<Busy>,
@@ -278,6 +279,8 @@ pub(crate) type Check<'a> = &'a (dyn Fn() -> Result<(), Fail> + Send + Sync);
 struct Inner {
     generation: Option<String>,
     starting: bool,
+    /// The line of this generation was not entered: the session's picture did not show what the start needs.
+    not_entered: bool,
     stopped: bool,
     /// When a fresh heartbeat of this generation was last read.
     seen: Option<Instant>,
@@ -401,7 +404,7 @@ impl PowerShell {
         };
         let gen = self.share.prepare_start(script_name, script)?;
         g.generation = Some(gen.clone());
-        (g.starting, g.stopped, g.seen) = (true, false, None);
+        (g.starting, g.not_entered, g.stopped, g.seen) = (true, false, false, None);
         g.passwords.clear();
         g.passwords_used = false;
         // First what the old worker took and nobody has looked at yet: it would pass for a job of the new one.
@@ -415,6 +418,14 @@ impl PowerShell {
         let mut g = self.lock();
         if g.generation.as_deref() == Some(generation) {
             g.starting = false;
+        }
+    }
+
+    /// The start of the worker of `generation` stopped before Enter.
+    pub(crate) fn not_entered(&self, generation: &str) {
+        let mut g = self.lock();
+        if g.generation.as_deref() == Some(generation) {
+            g.not_entered = true;
         }
     }
 
@@ -489,7 +500,7 @@ impl PowerShell {
                 Beat::Unclear if g.starting => State::Starting,
                 Beat::Unclear => match (g.seen, last) {
                     (None, _) => {
-                        reason = Some("no_heartbeat");
+                        reason = Some(if g.not_entered { "not_entered" } else { "no_heartbeat" });
                         State::NotStarted
                     }
                     (Some(t), Some(s @ (State::Idle | State::Busy))) if t.elapsed() <= worker::WORKER_STALE => {
