@@ -254,7 +254,8 @@ pub struct Fx {
 impl Fx {
     pub async fn new(script: Arc<Script>, tweak: impl FnOnce(&mut SshSettings)) -> Fx {
         // In /tmp: the askpass socket's path is limited to about 100 bytes.
-        let dir = tempfile::Builder::new().prefix("partnerit-test-").tempdir_in("/tmp").unwrap();
+        let parent = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+        let dir = tempfile::Builder::new().prefix("partnerit-test-").tempdir_in(parent).unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let env = EnvPolicy::private(dir.path()).unwrap().vars().iter().map(|(k, v)| (k.into(), v.into())).collect();
