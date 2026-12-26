@@ -461,6 +461,24 @@ fn the_box_is_found_while_ok_is_greyed_out() {
 }
 
 /// A sign-in that was cancelled in the middle leaves Start open.
+/// Two shapes of a button's size at the end of the picture, as on a taskbar.
+#[test]
+fn shapes_at_the_last_rows_of_the_picture_are_no_run_box() {
+    let (width, height) = (1280usize, 800usize);
+    for below in 0..6 {
+        let mut f = Frame { width: width as u16, height: height as u16, rgba: [240, 240, 240, 255].repeat(width * height) };
+        for left in [500, 594] {
+            for y in height - below - 22..height - below {
+                f.rgba[(y * width + left) * 4..(y * width + left + 84) * 4].copy_from_slice(&[200, 200, 200, 255].repeat(84));
+            }
+        }
+        // Something at the height of their upper edge where a greyed-out OK would be: its lower edge is looked for too.
+        let line = (height - below - 22) * width + 406;
+        f.rgba[line * 4..(line + 84) * 4].copy_from_slice(&[232, 232, 232, 255].repeat(84));
+        assert!(find_run_box(&f).is_none(), "{below}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn start_left_open_is_closed_first() {
     for (shell, theme) in [(Shell::Works, LIGHT), (Shell::Works, DARK), (Shell::CombosOff, LIGHT), (Shell::CombosOff, CONTRAST)] {

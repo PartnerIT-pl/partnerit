@@ -698,12 +698,12 @@ impl Picture<'_> {
     }
 
     /// Whether a greyed-out button stands at `b`, from `top` to `bottom`: its lines or its inside differ a little from the
-    /// background, too little for [`PLAIN`].
+    /// background, too little for [`PLAIN`]. At the picture's last rows there is nothing below it (win11's taskbar; it was read there).
     fn greyed(&self, b: Run, (top, bottom): (usize, usize)) -> bool {
         const FAINT: u8 = 3;
         let Some(beside) = b.left.checked_sub(8) else { return false };
         let back = self.at(beside, (top + bottom) / 2);
-        let line = |at: &dyn Fn(usize) -> (usize, usize), around: usize| (around.saturating_sub(3)..=around + 3).any(|n| { let (x, y) = at(n); !near(self.at(x, y), back, FAINT) });
+        let line = |at: &dyn Fn(usize) -> (usize, usize), around: usize| (around.saturating_sub(3)..=around + 3).any(|n| { let (x, y) = at(n); y < usize::from(self.f.height) && !near(self.at(x, y), back, FAINT) });
         let rows = (top + 3..bottom.saturating_sub(2)).filter(|&y| [b.left, b.right].iter().all(|&x| line(&|n| (n, y), x))).count();
         let columns = (b.left + 5..b.right.saturating_sub(4)).filter(|&x| [top, bottom].iter().all(|&y| line(&|n| (x, n), y))).count();
         rows * 10 >= (bottom - top).saturating_sub(5) * 8 && columns * 10 >= (b.right - b.left).saturating_sub(9) * 8
