@@ -151,7 +151,8 @@ a web page when they can do the work: use the display for a program that has a w
    secrets off the command line and out of typed text. When a program asks for a password, ask the user to type it in the application's view
    of the display session; never type it yourself.
 4. When the display shows `display_session_disconnected`, the desktop is not connected or is locked: nothing is sent;
-   tell the user.
+   tell the user. `display_window_here` means that the PartnerIT window is open on that desktop: nothing is sent either;
+   tell the user that the display comes back when that window is closed.
 5. When done, `tmux_display_close` ends the session and its programs. The session also ends with your conversation.
 
 ## Web panels: the `tmux_web_*` tools
