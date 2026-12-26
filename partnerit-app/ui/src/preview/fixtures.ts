@@ -226,9 +226,12 @@ export const holdRdp: HoldView = {
   ],
 }
 
+/** As the core holds and measures it: the guard of an SSH session refuses `rm -rf` of an absolute path outright, and asks about a
+ *  relative one (crates/classify/src/guard.rs, `assess_posix`); the title is the tool and the risk, the items are files
+ *  (crates/gate/src/measure.rs). */
 export const hold: HoldView = {
   id: 'hold-demo-1',
-  command: 'rm -rf /srv/demo-app/releases/2026-11-*',
+  command: 'rm -rf releases/2026-11-*',
   origin: { kind: 'ssh', session: 'ssh-1', target: 'demo-admin@web-01.example.test:22' },
   conversation: 'conv-demo-0001',
   asker: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' },
@@ -238,13 +241,13 @@ export const hold: HoldView = {
   remaining_ms: 4 * 60_000 + 12_000,
   sections: [
     {
-      title: 'rm -rf /srv/demo-app/releases/2026-11-*',
+      title: 'ssh run · rm -rf',
       server: 'web-01.example.test',
       outcome: { kind: 'remove_files', files: 1284, bytes: 327_155_712 },
       summary: '',
-      items: ['/srv/demo-app/releases/2026-11-02', '/srv/demo-app/releases/2026-11-09', '/srv/demo-app/releases/2026-11-16'],
-      more: 2,
-      notes: [],
+      items: ['app.js', 'app.css', 'index.html', 'favicon.svg', 'robots.txt', 'img/logo.svg', 'img/hero.webp', 'img/team.webp', 'lang/en.json', 'lang/pl.json'].map((f) => `releases/2026-11-02/${f}`),
+      more: 1274,
+      notes: [{ kind: 'paths', text: '', targets: ['releases/2026-11-*'] }],
     },
   ],
 }
@@ -319,7 +322,7 @@ export const hold2: HoldView = {
 export const holdSecret: HoldView = {
   ...hold,
   id: 'hold-demo-secret',
-  command: 'docker login -u deploy -p [REDACTED:password:1] registry.example.test && rm -rf /srv/shop/releases/old',
+  command: 'docker login -u deploy -p [REDACTED:password:1] registry.example.test && rm -rf releases/old',
   incident: 'inc-demo-0010',
 }
 
@@ -491,7 +494,7 @@ function record(seq: number): AuditRecord {
   if (kind === 'tool_call_started') Object.assign(data, { tool: 'tmux_ssh_run', arguments_summary: `systemctl status demo-app --no-pager # ${seq}` })
   if (kind === 'ssh_command_sent') Object.assign(data, { command: 'journalctl -u demo-app -n 50' })
   if (kind === 'ssh_command_result') Object.assign(data, { exit_code: seq % 4 ? 0 : 3 })
-  if (kind === 'approval_requested') Object.assign(data, { command: 'rm -rf /srv/demo-app/releases/2026-11-*', outcome: 'held' })
+  if (kind === 'approval_requested') Object.assign(data, { command: 'rm -rf releases/2026-11-*', outcome: 'held' })
   if (kind === 'ssh_command_blocked') Object.assign(data, { rule: 'text.secret.cmdline.password-option', send: 'run', category: 'secret' })
   if (kind === 'secret_detected') Object.assign(data, { rule: 'text.secret.github.token', route: 'command', reached: { model: 'no', host: 'no', disk: 'no' } })
   if (kind === 'ssh_connect_failed') Object.assign(data, { target: 'demo-admin@db-01.example.test', port: 2222, reason: seq % 2 ? 'password_change_required' : 'authentication_failed', questions: 3, last_line: '' })

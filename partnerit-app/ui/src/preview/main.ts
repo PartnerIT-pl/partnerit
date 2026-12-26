@@ -349,7 +349,7 @@ function endHoldUnseen(): void {
 }
 let holdNumber = 0
 async function endsMany(): Promise<void> {
-  holds = [1, 2, 3, 4, 5].map((n) => ({ ...F.hold, id: `hold-many-${n}`, command: `rm -rf /srv/demo-app/releases/2026-11-0${n}` }))
+  holds = [1, 2, 3, 4, 5].map((n) => ({ ...F.hold, id: `hold-many-${n}`, command: `rm -rf releases/2026-11-0${n}` }))
   void emit('approvals', holds, askCore ?? undefined)
   await new Promise((r) => setTimeout(r, 100))
   for (const h of [...holds]) endHold(h.id, 'cancelled', 'agent_ended')

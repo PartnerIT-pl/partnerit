@@ -2936,7 +2936,7 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(`document.querySelector('[data-testid=toast-hold] [data-testid=toast-from]').textContent`)).includes('demo-admin@web-01.example.test:22'), 'the notification of a hold names the agent and the server', 'no server')
     await p('endHold()')
     await waitFor(`document.querySelector('[data-testid=toast-hold-ended]')`)
-    ok((await texts())[0].includes('rm -rf /srv/demo-app') && (await evaluate(`document.querySelectorAll('[data-testid=toast-hold]').length`)) === 1, 'an unanswered hold leaves one notification with its command', JSON.stringify(await texts()))
+    ok((await texts())[0].includes('rm -rf releases/2026-11') && (await evaluate(`document.querySelectorAll('[data-testid=toast-hold]').length`)) === 1, 'an unanswered hold leaves one notification with its command', JSON.stringify(await texts()))
     ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard stays in the terminal', await active())
     await p(`endHold('cancelled', 'agent_ended')`)
     await sleep(300)
