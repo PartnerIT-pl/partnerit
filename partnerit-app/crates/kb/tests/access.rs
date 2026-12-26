@@ -529,6 +529,12 @@ fn what_the_persons_own_other_core_read_or_they_wrote_there_needs_no_confirmatio
     let e = web(&kb);
     assert_eq!((e.winner, e.needs_confirmation), (Some(SourceKind::Person), false), "{e:?}");
     assert!(e.sources.iter().all(|s| s.elsewhere), "it still says where it comes from: {e:?}");
+    // What the person wrote on this core stays over a later word of theirs from the other one.
+    let here = "https://here.example.test";
+    kb.add_person_fact(HOST_A, &person(URL, Value::text(here))).unwrap();
+    let later = set(vec![], vec![mine(from_elsewhere(4, URL, Value::text(OTHER_URL), "user:alice.example", "2026-12-16T09:00:00Z"))]);
+    kb.import(HOST_A, SYSTEM, &later).unwrap();
+    assert_eq!(web(&kb).url.as_deref(), Some(here));
     // An agent's fact of that core is still asked about, and so is the route of an account that is not this person's.
     let agents = set(vec![], vec![mine(from_elsewhere(3, "access.vnc[5901].display", Value::Int(1), "claude:conv-example", at))]);
     kb.import(HOST_A, SYSTEM, &agents).unwrap();

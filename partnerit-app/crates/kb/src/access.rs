@@ -23,7 +23,7 @@
 //!
 //! One exception: the server says of a fact whether the account that uploaded it is the person's own ([`crate::Origin::own`]).
 //! What their other core read, and what they wrote there, is then theirs and needs no confirmation; an agent's fact and a
-//! value still to be confirmed there stay so. A server that predates the flag says nothing, and every entry from elsewhere
+//! value still to be confirmed there stay so. What the person wrote on this core still comes before what they wrote there. A server that predates the flag says nothing, and every entry from elsewhere
 //! is confirmed; so is a fact this core imported before the flag existed.
 //!
 //! # Bindings: the contexts of a cluster and the profiles of a cloud account
@@ -864,8 +864,9 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
     }
     let mut out = Vec::new();
     for ((protocol, id), mut cands) in by_entry {
-        // Best first; of equal rank the newest.
-        cands.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| b.date.cmp(&a.date)));
+        // Best first; of equal rank what arose on this core (what the person wrote here stays over what they wrote on
+        // another core of theirs, whatever the dates say), then the newest.
+        cands.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.imported.cmp(&b.imported)).then_with(|| b.date.cmp(&a.date)));
         let mut winners: BTreeMap<&str, &Candidate> = BTreeMap::new();
         for c in &cands {
             winners.entry(c.field.as_str()).or_insert(c);
