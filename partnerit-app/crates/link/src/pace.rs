@@ -57,8 +57,10 @@ pub const QUEUE_TIME: Duration = Duration::from_millis(30);
 /// a key echo under a scroll of 85 against 71 ms median at 2 Mbit/s and 20 ms, 65 against 45 at 5 Mbit/s and 20 ms,
 /// and an RDP scroll of 14.7 against 11.2 Mbit/s at 20 Mbit/s and 80 ms.
 pub const PACING_GAIN: f64 = 2.0;
-/// How late the pacing may fall behind its schedule and still catch up in a burst.
-pub const PACE_SLACK: Duration = Duration::from_millis(10);
+/// How late the pacing may fall behind its schedule and still catch up in a burst. A timer on Windows fires up to 16 ms late:
+/// with less than that every piece lost time, the rate measured never rose, and a view stayed at the lowest level after its
+/// link had become fast again (`tests/loopback.rs` on win11, 2026-12-26).
+pub const PACE_SLACK: Duration = Duration::from_millis(if cfg!(windows) { 32 } else { 10 });
 /// The time one update should take at most (spike 9.0c: "a target of about 250-300 ms").
 pub const TARGET: Duration = Duration::from_millis(250);
 /// Going down: to the best level expected within this share of [`TARGET`].
