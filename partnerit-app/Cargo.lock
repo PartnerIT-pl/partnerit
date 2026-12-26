@@ -4376,6 +4376,7 @@ dependencies = [
  "partnerit-pipe",
  "partnerit-rdp",
  "partnerit-rdp-tools",
+ "partnerit-secrets",
  "partnerit-services",
  "partnerit-ssh",
  "partnerit-web",

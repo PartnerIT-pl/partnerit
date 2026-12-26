@@ -15,6 +15,7 @@
 //! more. The on/off switch is kept in its own small file next to `settings.json` (not inside it: `auth.rs` rewrites
 //! `settings.json` from a cached copy and would drop the member).
 
+use crate::log_file::window_log;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -244,7 +245,7 @@ pub fn start(app: &AppHandle, config_dir: PathBuf) {
         }
     });
     if let Err(e) = spawned {
-        eprintln!("desktop theme: the watcher did not start: {e}");
+        window_log!("desktop theme: the watcher did not start: {e}");
     }
 }
 

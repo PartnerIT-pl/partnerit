@@ -24,6 +24,7 @@
 //! webview that is not one of the application's own pages (`caller.rs`). The bridge object exists in the view. A test build (`ui-selftest`) adds the script that fills in the
 //! server's page (`selftest_tools.rs`); no other build injects anything.
 
+use crate::log_file::window_log;
 use crate::core_link::{CoreLink, PageError};
 use partnerit_link::{ProxyDecision, ProxyLog, ProxyTexts, RelayProxy};
 use serde_json::{json, Value};
@@ -201,9 +202,9 @@ impl LoginView {
         device(&target.device)?;
 
         let log: ProxyLog = Arc::new(|d: &ProxyDecision| match d {
-            ProxyDecision::Allowed { method, authority } => eprintln!("[PartnerIT] login view proxy: {method} {authority} relayed through the core"),
-            ProxyDecision::Refused { method, authority } => eprintln!("[PartnerIT] login view proxy: {method} {authority} refused"),
-            ProxyDecision::RelayFailed { authority, code } => eprintln!("[PartnerIT] login view proxy: the core did not open the relay to {authority} ({code})"),
+            ProxyDecision::Allowed { method, authority } => window_log!("login view proxy: {} {} relayed through the core", short(method), short(authority)),
+            ProxyDecision::Refused { method, authority } => window_log!("login view proxy: {} {} refused", short(method), short(authority)),
+            ProxyDecision::RelayFailed { authority, code } => window_log!("login view proxy: the core did not open the relay to {} ({code})", short(authority)),
         });
         let proxy = RelayProxy::start(link.link_end()?, &target.authority, log, proxy_texts()).await.map_err(|e| PageError { code: "login_view_failed".into(), data: json!({ "detail": e.to_string() }) })?;
         let proxy_url = Url::parse(&proxy.url()).expect("the proxy's address is a URL");
@@ -219,7 +220,7 @@ impl LoginView {
                     false
                 }
                 Navigation::Refuse => {
-                    eprintln!("[PartnerIT] the login view was kept from going to {}://{}", url.scheme(), url.host_str().unwrap_or_default());
+                    window_log!("the login view was kept from going to {}://{}", url.scheme(), url.host_str().unwrap_or_default());
                     false
                 }
             }
@@ -346,11 +347,17 @@ impl LoginView {
                         return;
                     }
                 }
-                eprintln!("[PartnerIT] the login view's data directory could not be removed: {}", dir.display());
+                window_log!("the login view's data directory could not be removed: {}", dir.display());
             });
         }
         drop(open);
     }
+}
+
+/// A method or an authority as the log keeps it: a page of the login view can ask the proxy for anything, so no user
+/// part and at most 200 characters.
+fn short(asked: &str) -> String {
+    asked.rsplit('@').next().unwrap_or_default().chars().take(200).collect()
 }
 
 #[cfg(test)]

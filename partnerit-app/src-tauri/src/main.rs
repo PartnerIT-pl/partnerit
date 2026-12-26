@@ -20,6 +20,7 @@ mod error;
 mod files;
 mod forward;
 mod links;
+mod log_file;
 mod login_view;
 mod logins;
 mod mode;
@@ -99,7 +100,7 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
         tauri_plugin_single_instance::Builder::new()
             .dbus_id(mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER, std::env::var("PARTNERIT_SELFTEST_DIR").ok().as_deref()))
             .callback(|app, _argv, _cwd| {
-                eprintln!("[PartnerIT] a second start was handed over to this window");
+                log_file::window_log!("a second start was handed over to this window");
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.unminimize();
                     let _ = window.show();
@@ -139,6 +140,12 @@ fn main() {
             let selftest_dir = selftest_dir();
             let config_dir = app_state::config_dir(iso, selftest_dir.clone(), app.path().app_config_dir().ok(), std::env::temp_dir(), &user)
                 .ok_or("the application's configuration directory is not known")?;
+
+            // The window's own messages also go to `window.log` (`log_file.rs`): started from the menu, standard error is
+            // lost.
+            if let Some(dir) = log_file::dir(app.handle()) {
+                log_file::start(dir, &app.package_info().version.to_string());
+            }
 
             // The desktop theme (Omarchy): reads the palette and watches for a switch; inert on other desktops.
             desktop_theme::start(app.handle(), config_dir.clone());

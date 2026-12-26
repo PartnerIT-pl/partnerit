@@ -75,6 +75,7 @@
 //!   window ("end all and stop") stays a stop. While the window itself runs the package manager ([`Shared::hold_local`]),
 //!   it starts no local core, so the old program does not come up again beside its own replacement.
 
+use crate::log_file::window_log;
 use crate::error::ApiError;
 use crate::mode::Isolation;
 use crate::cores::{self, Dialer};
@@ -590,7 +591,7 @@ fn web_local_root() -> PathBuf {
     partnerit_web::local::root_in(&base).unwrap_or_else(|e| {
         // No random source, so no name that another account cannot make first: the empty path, which no directory
         // can be made at, and the local mode refuses to start (`io_error`).
-        eprintln!("[PartnerIT] no random name for the local web sessions' directory: {e}");
+        window_log!("no random name for the local web sessions' directory: {e}");
         PathBuf::new()
     })
 }
@@ -614,7 +615,7 @@ fn window_key(iso: Isolation) -> std::io::Result<WindowKeyPair> {
         let store = KeyringTokenStore::new(KEYRING_SERVICE, WINDOW_KEY_ACCOUNT);
         match store.load() {
             Ok(_) => return WindowKeyPair::load_or_create(&WindowKeyEntry(store)),
-            Err(e) => eprintln!("[PartnerIT] the system key store is not usable ({e}); the window key is kept in memory and paired again at the next start"),
+            Err(e) => window_log!("the system key store is not usable ({e}); the window key is kept in memory and paired again at the next start"),
         }
     }
     WindowKeyPair::load_or_create(&WindowKeyEntry(MemoryTokenStore::new()))
@@ -905,8 +906,10 @@ impl CoreLink {
     fn set_state(&self, state: LinkState) {
         if let LinkState::Failed { code, detail, reconnect, .. } = &state {
             match reconnect {
-                Some(r) => eprintln!("[PartnerIT] no link to the core {}: {code} ({detail}); linking again in {} s (try {})", self.core, r.retry_in_s, r.attempt),
-                None => eprintln!("[PartnerIT] no link to the core {}: {code} ({detail})", self.core),
+                // The tries after the first are logged by the loop that makes them (`reconnect`).
+                Some(r) if r.attempt == 1 => window_log!("no link to the core {}: {code} ({detail}); linking again in {} s", self.core, r.retry_in_s),
+                Some(_) => {}
+                None => window_log!("no link to the core {}: {code} ({detail})", self.core),
             }
         }
         lock(&self.inner).state = Some(state);
@@ -1155,7 +1158,7 @@ impl CoreLink {
             let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {
                 Ok(raw) => serde_json::from_str::<CoreMode>(raw.get()).ok(),
                 Err(e) => {
-                    eprintln!("[PartnerIT] the core did not report its work mode: {:?}", PageError::from(e));
+                    window_log!("the core did not report its work mode: {}", PageError::from(e).code);
                     None
                 }
             };
@@ -1169,14 +1172,14 @@ impl CoreLink {
                     let change = crate::app_state::mode_change(wanted.server.as_deref(), wanted.key_store);
                     match end.call(crate::app_state::CORE_WORK_MODE_SET, &serde_json::value::to_raw_value(&change).expect("serialises")).await {
                         Ok(_) => {
-                            eprintln!("[PartnerIT] the core (pid {}) takes the work mode the window wants; it stops and starts again", attached.pid);
+                            window_log!("the core (pid {}) takes the work mode the window wants; it stops and starts again", attached.pid);
                             end.close();
                             shared.wait_stopped().await.map_err(|e| failed("core_not_stopped", e))?;
                             // The core that stopped took its window session with it.
                             lock(&self.inner).resume = None;
                             continue;
                         }
-                        Err(e) => eprintln!("[PartnerIT] the core did not take the work mode: {:?}", PageError::from(e)),
+                        Err(e) => window_log!("the core did not take the work mode: {}", PageError::from(e).code),
                     }
                 }
             }
@@ -1214,7 +1217,7 @@ impl CoreLink {
         if mode.as_ref().is_some_and(|m| m.mode == "server") {
             match self.call_json("auth.status", Value::Null).await {
                 Ok(status) => self.changed(Change::Auth(status)),
-                Err(e) => eprintln!("[PartnerIT] the login status of the core {} could not be read: {}", self.core, e.code),
+                Err(e) => window_log!("the login status of the core {} could not be read: {}", self.core, e.code),
             }
         }
         match end.subscribe_since(since).await {
@@ -1240,7 +1243,7 @@ impl CoreLink {
                                 } else {
                                     // One line per name and link: the core decides how many it sends.
                                     if unknown.len() < 16 && unknown.insert(name.clone()) {
-                                        eprintln!("[PartnerIT] an event of the core {} is not passed to the page: {:?}", me.core, name.chars().take(64).collect::<String>());
+                                        window_log!("an event of the core {} is not passed to the page: {:?}", me.core, name.chars().take(64).collect::<String>());
                                     }
                                 }
                             }
@@ -1255,7 +1258,7 @@ impl CoreLink {
                     }
                 });
             }
-            Err(e) => eprintln!("[PartnerIT] the events of the core {} could not be subscribed: {:?}", self.core, PageError::from(e)),
+            Err(e) => window_log!("the events of the core {} could not be subscribed: {}", self.core, PageError::from(e).code),
         }
         if relinked && !resumed {
             // A new window session: the events of the old one are gone, so the page loads this core's state again.
@@ -1270,7 +1273,7 @@ impl CoreLink {
                     self.emit("core-refused-steps", steps);
                 }
             }
-            Err(e) => eprintln!("[PartnerIT] the refused steps of the core {} could not be read: {:?}", self.core, PageError::from(e)),
+            Err(e) => window_log!("the refused steps of the core {} could not be read: {}", self.core, PageError::from(e).code),
         }
         let me = Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
@@ -1323,7 +1326,7 @@ impl CoreLink {
         let Some(on) = self.shared.web_local(&self.core) else { return };
         let args = serde_json::value::to_raw_value(&json!({ "core": self.core, "web_local": on })).expect("serialises");
         if let Err(e) = end.call(WEB_LOCAL_SET, &args).await {
-            eprintln!("[PartnerIT] the core {} could not be told the local-browser switch: {:?}", self.core, PageError::from(e));
+            window_log!("the core {} could not be told the local-browser switch: {}", self.core, PageError::from(e).code);
         }
     }
 
@@ -1424,7 +1427,13 @@ impl CoreLink {
                     self.set_state_of(generation, LinkState::failed(code, d));
                     return;
                 }
-                Err((_, d)) => detail = d,
+                Err((code, d)) => {
+                    // A computer that stays away is tried every 30 s: after the first tries, every 20th is kept.
+                    if attempt <= 5 || attempt % 20 == 0 {
+                        window_log!("no link to the core {} at try {attempt}: {code} ({d})", self.core);
+                    }
+                    detail = d;
+                }
             }
         }
     }

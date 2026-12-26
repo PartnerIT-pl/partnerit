@@ -46,6 +46,7 @@
 //!   announced within [`LOGON_GRACE`] of the connection, or when an announced dialog is over. A dialog announced later
 //!   than [`LOGON_GRACE`] is not seen. Untested against a real second account: the test machine has one account.
 
+use crate::log_file::window_log;
 use crate::core_link::{CoreLink, Endpoint, PageError};
 use crate::links::Links;
 use crate::rdp_link::{RdpLinks, RdpTarget};
@@ -333,7 +334,7 @@ impl WindowsSessions {
                 let session = Arc::new(session);
                 let stop = Arc::new(Notify::new());
                 lock(&self.slots).insert(core.to_string(), Slot::Open(Held { session: session.clone(), stop: stop.clone(), since: Instant::now() }));
-                eprintln!("[PartnerIT] the Windows session of the core {core} is open over RDP ({}:{})", target.host, target.port);
+                window_log!("the Windows session of the core {core} is open over RDP ({}:{})", target.host, target.port);
                 self.publish(core, &target, json!({ "state": "open" }));
                 tokio::spawn(self.clone().keep(core.to_string(), target, session, stop, list));
                 Ok(self.state(core))
@@ -341,7 +342,7 @@ impl WindowsSessions {
             Err(e) => {
                 lock(&self.slots).remove(core);
                 let error = logon_error(&target, &e);
-                eprintln!("[PartnerIT] the Windows session of the core {core} did not open: {} ({e})", error.code);
+                window_log!("the Windows session of the core {core} did not open: {} ({e})", error.code);
                 self.publish(core, &target, json!({ "state": "closed", "reason": error.code, "detail": error.data["detail"] }));
                 Err(error)
             }
@@ -419,7 +420,7 @@ impl WindowsSessions {
                 slots.remove(&core);
             }
         }
-        eprintln!("[PartnerIT] the Windows session connection of the core {core} ended: {}{}", reason.code(), detail.as_deref().map(|d| format!(" ({d})")).unwrap_or_default());
+        window_log!("the Windows session connection of the core {core} ended: {}{}", reason.code(), detail.as_deref().map(|d| format!(" ({d})")).unwrap_or_default());
         self.publish(&core, &target, json!({ "state": "closed", "reason": reason.code(), "detail": detail }));
     }
 }

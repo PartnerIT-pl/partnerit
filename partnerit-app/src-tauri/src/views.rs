@@ -29,6 +29,7 @@
 //! picture come first. When the window gives the core up, or the session is no longer there, the page gets a `closed`
 //! message (`code` `core_link_lost`, or the code of the refusal).
 
+use crate::log_file::{self, window_log};
 use crate::core_link::{CoreLink, LinkMark, PageError};
 use crate::links::Links;
 use partnerit_link::{CloseReason, ViewItem, ViewMessage, WindowView};
@@ -215,7 +216,7 @@ async fn pass(mut view: WindowView, ch: &Channel<InvokeResponseBody>, from_page:
                     Passed::ToPage => {}
                     Passed::PageGone => break,
                     Passed::Invalid => {
-                        eprintln!("[PartnerIT] a desktop view was closed: its core sent a message that is not valid JSON");
+                        window_log!("a desktop view was closed: its core sent a message that is not valid JSON");
                         break;
                     }
                 },
@@ -347,26 +348,10 @@ pub struct ViewShown {
 /// The view log's size at which it is moved to `views.log.1` (the one older copy kept).
 const VIEW_LOG_MAX: u64 = 512 * 1024;
 
-/// `YYYY-MM-DDTHH:MM:SS.mmmZ` of a time since the epoch (UTC; days to a civil date as in Howard Hinnant's algorithm).
-fn utc(since_epoch: std::time::Duration) -> String {
-    let secs = since_epoch.as_secs();
-    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", rem / 3600, rem / 60 % 60, rem % 60, since_epoch.subsec_millis())
-}
-
 fn view_shown_line(at: std::time::Duration, n: &ViewShown) -> String {
     format!(
         "{} view {} kind={} core={} hidden_ms={} first_ms={} key_ms={} key_bytes={} canvas={}x{} queued={} drawn={} key_asked={} key_arrived={} uniform={} context_lost={}\n",
-        utc(at),
+        log_file::utc(at),
         format!("{:?}", n.event).to_lowercase(),
         format!("{:?}", n.kind).to_lowercase(),
         format!("{:?}", n.core).to_lowercase(),
@@ -387,13 +372,7 @@ fn view_shown_line(at: std::time::Duration, n: &ViewShown) -> String {
 
 /// Appends `line` to `views.log` in `dir`, moving a full log to `views.log.1` first.
 fn append_view_log(dir: &std::path::Path, line: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join("views.log");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= VIEW_LOG_MAX) {
-        std::fs::rename(&path, dir.join("views.log.1"))?;
-    }
-    std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(line.as_bytes())
+    log_file::append(dir, "views.log", VIEW_LOG_MAX, line)
 }
 
 /// The page notes one show of a view in the window's view log: `views.log` in the window's log directory (on Linux
@@ -401,14 +380,7 @@ fn append_view_log(dir: &std::path::Path, line: &str) -> std::io::Result<()> {
 /// picture of a tab shown again (job-7328); a failure to write is ignored.
 #[tauri::command]
 pub fn view_shown_note(app: tauri::AppHandle, note: ViewShown) {
-    use tauri::Manager;
-    let dir = match std::env::var_os("PARTNERIT_SELFTEST_DIR") {
-        Some(d) => std::path::PathBuf::from(d),
-        None => match app.path().app_log_dir() {
-            Ok(d) => d,
-            Err(_) => return,
-        },
-    };
+    let Some(dir) = log_file::dir(&app) else { return };
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let _ = append_view_log(&dir, &view_shown_line(at, &note));
 }

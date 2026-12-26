@@ -31,6 +31,7 @@
 //! core becomes signed in. Every core's attempt is the `delegation` of its row of the list of cores, and its result the `login`
 //! of its row. Only when no core could sign it in does the person sign in interactively on the login screen.
 
+use crate::log_file::window_log;
 use crate::core_link::{Change, CoreLink, CoreMode, Endpoint, LinkMark, LinkState, PageError, Wanted};
 use crate::cores::{self, Cores};
 use crate::links::Links;
@@ -539,11 +540,11 @@ impl Controller {
             }
             let shown = match outcome {
                 Ok(through) => {
-                    eprintln!("[PartnerIT] the core {core} was signed in by delegation through the core {through}");
+                    window_log!("the core {core} was signed in by delegation through the core {through}");
                     Delegation { state: "signed_in", through: Some(through), code: None }
                 }
                 Err((through, e)) => {
-                    eprintln!("[PartnerIT] the core {core} could not be signed in by delegation: {}", e.code);
+                    window_log!("the core {core} could not be signed in by delegation: {}", e.code);
                     Delegation { state: "failed", through, code: Some(e.code) }
                 }
             };
@@ -601,7 +602,7 @@ impl Controller {
             let source_end = match source.link_end() {
                 Ok(end) => end,
                 Err(e) => {
-                    eprintln!("[PartnerIT] the core {id} is not linked for a delegation: {}", e.code);
+                    window_log!("the core {id} is not linked for a delegation: {}", e.code);
                     continue;
                 }
             };
@@ -911,7 +912,7 @@ impl Controller {
             Ok(r) => r,
             Err(e) if !force => return Err(api(PageError { code: "core_not_unpaired".into(), data: json!({ "reason": e.code, "detail": e.data }) })),
             Err(e) => {
-                eprintln!("[PartnerIT] the core {id} is removed without revoking the window's key: {}", e.code);
+                window_log!("the core {id} is removed without revoking the window's key: {}", e.code);
                 false
             }
         };
@@ -1135,7 +1136,7 @@ impl Controller {
                 }
                 Outcome::Cancelled => Some("cancelled"),
                 Outcome::Failed(code) => {
-                    eprintln!("[PartnerIT] the core did not complete the login: {code}");
+                    window_log!("the core did not complete the login: {code}");
                     Some(login_error_code(&code))
                 }
             };
@@ -1239,12 +1240,12 @@ impl Controller {
         }
         if let Some(local) = &local {
             if let Err(e) = local.close_and_wait_stopped().await {
-                eprintln!("[PartnerIT] the core did not stop after the change of the work mode: {e}");
+                window_log!("the core did not stop after the change of the work mode: {e}");
             }
         }
         if let Err(e) = saved {
             // The core has changed and stopped already: the restart links it again in the mode it now has.
-            eprintln!("[PartnerIT] the window's setting of the work mode was not saved: {e}");
+            window_log!("the window's setting of the work mode was not saved: {e}");
             if !linked {
                 lock(&self.inner).changing = None;
                 return Err(ApiError::with("settings_not_saved", json!({ "detail": e.to_string() })).into());
@@ -1268,7 +1269,7 @@ impl Controller {
                 true
             }
             Err(e) => {
-                eprintln!("[PartnerIT] the core {core} was not logged out: {}", e.code);
+                window_log!("the core {core} was not logged out: {}", e.code);
                 false
             }
         }

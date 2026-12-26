@@ -32,6 +32,8 @@ partnerit-auth = { path = "../crates/auth" }
 partnerit-link = { path = "../crates/link", features = ["wss"] }
 # The window's own askpass endpoint for the questions of the `ssh` of an SSH link (src/ssh_link.rs).
 partnerit-ssh = { path = "../crates/ssh" }
+# The window's log redacts what looks like a secret in each line (src/log_file.rs).
+partnerit-secrets = { path = "../crates/secrets" }
 # The RDP connection of a link to a core on a Windows computer: the logon and the link channel (src/rdp_link.rs).
 partnerit-rdp = { path = "../crates/rdp" }
 # The pictures of the core installation's view of its RDP session (src/core_install/view.rs): the encoder of a core's RDP

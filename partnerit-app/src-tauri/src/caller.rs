@@ -6,6 +6,7 @@
 //! rest before the handler. This one is in front of the handler itself, so a command reaches neither the window nor a
 //! core from another webview even if a capability is one day written too widely.
 
+use crate::log_file::window_log;
 use crate::core_link::PageError;
 use tauri::ipc::Invoke;
 use tauri::{Manager as _, Runtime, Url};
@@ -38,7 +39,7 @@ pub fn application_pages_only<R: Runtime>(handler: impl Fn(Invoke<R>) -> bool + 
         if own_label(webview.label()) && webview.url().is_ok_and(|url| own_page(&url, dev)) {
             return handler(invoke);
         }
-        eprintln!("[PartnerIT] a command from the webview {:?} was refused: it does not show a page of the application", webview.label());
+        window_log!("a command from the webview {:?} was refused: it does not show a page of the application", webview.label());
         invoke.resolver.reject(PageError::new(REFUSED));
         true
     }

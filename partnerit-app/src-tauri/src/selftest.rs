@@ -10,6 +10,7 @@
 //! Every event sent to the page is copied to `$PARTNERIT_SELFTEST_DIR/events.jsonl`, so the test can prove that no
 //! typed password was in one.
 
+use crate::log_file::window_log;
 use crate::links::Links;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -290,7 +291,7 @@ pub fn shut_down(app: &AppHandle) {
     }
     if let Some(core) = app.try_state::<Arc<Links>>().and_then(|l| l.shared().test_core().cloned()) {
         if let Err(e) = crate::core_link::stop_core(&core.places()) {
-            eprintln!("[PartnerIT] the self-test's core did not stop: {e}");
+            window_log!("the self-test's core did not stop: {e}");
         }
     }
 }

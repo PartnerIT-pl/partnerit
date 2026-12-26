@@ -28,6 +28,7 @@
 //! copies in memory; the self-test keeps them in files of its private directory (`selftest_tools.rs`), so that the
 //! next run's window can hand the copy to its new core.
 
+use crate::log_file::window_log;
 use crate::cores::LOCAL;
 use crate::core_link::CoreLink;
 use partnerit_auth::{KeyringTokenStore, MemoryTokenStore, TokenStore};
@@ -141,7 +142,7 @@ impl TokenCopies {
             return;
         }
         if let Err(e) = self.store(&old_account(device_id)).delete() {
-            eprintln!("[PartnerIT] an old copy of the core's refresh token could not be deleted: {e}");
+            window_log!("an old copy of the core's refresh token could not be deleted: {e}");
         }
     }
 
@@ -149,7 +150,7 @@ impl TokenCopies {
     fn copy_for(&self, core: &str, device_id: &str) -> Option<Secret> {
         let read = |account: &str| {
             self.store(account).load().unwrap_or_else(|e| {
-                eprintln!("[PartnerIT] the copy of the core's refresh token could not be read: {e}");
+                window_log!("the copy of the core's refresh token could not be read: {e}");
                 None
             })
         };
@@ -158,7 +159,7 @@ impl TokenCopies {
         }
         let old = self.owns_old(core, device_id).then(|| read(&old_account(device_id))).flatten()?;
         if let Err(e) = self.keep(core, device_id, &old) {
-            eprintln!("[PartnerIT] the copy of the core's refresh token could not be moved: {e}");
+            window_log!("the copy of the core's refresh token could not be moved: {e}");
         }
         Some(old)
     }
@@ -201,7 +202,7 @@ impl TokenCopies {
             };
             lock(&me.fetching).remove(&core);
             if let Err(e) = outcome {
-                eprintln!("[PartnerIT] the refresh token of the core {core} was not copied: {e}");
+                window_log!("the refresh token of the core {core} was not copied: {e}");
             }
         });
     }
@@ -215,7 +216,7 @@ impl TokenCopies {
             None => link.answer_question_with(id, "none", None),
         };
         if let Err(e) = answered {
-            eprintln!("[PartnerIT] the core's question for its refresh token was not answered: {}", e.code);
+            window_log!("the core's question for its refresh token was not answered: {}", e.code);
             return false;
         }
         copy.is_some()
@@ -231,7 +232,7 @@ impl TokenCopies {
     /// v0.2.11 kept. `device_id`: the device the core names, which counts only for such an old copy of its own.
     pub fn forget(&self, core: &str, device_id: Option<&str>) {
         if let Err(e) = self.store(&account(core)).delete() {
-            eprintln!("[PartnerIT] the copy of the core's refresh token could not be deleted: {e}");
+            window_log!("the copy of the core's refresh token could not be deleted: {e}");
         }
         let recorded = lock(&self.recorded).get(core).cloned();
         for device in [recorded.as_deref(), device_id].into_iter().flatten() {

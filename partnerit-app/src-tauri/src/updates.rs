@@ -88,6 +88,7 @@
 //! The command proposed for a core installed from a release file (deb, rpm) checks the same signature with `gpgv`
 //! before `sha256sum -c` ([`core_command`]).
 
+use crate::log_file::window_log;
 use crate::core_install::fetch::{listed, RunDir};
 use crate::core_install::plan::{sq, windows_admin_folder, Format, ReleaseFile, WINDOWS_ELEVATED_ENV};
 use crate::core_link::{file_id, CoreLink, Emit, FileId, LinkState, PageError};
@@ -1053,7 +1054,7 @@ impl Updates {
         // The package database is asked off the page's thread, before the page's first status.
         tauri::async_runtime::spawn_blocking(move || {
             let w = warm.window();
-            eprintln!("[PartnerIT] this window: {:?} at {} (writable: {})", w.kind, w.path, w.writable);
+            window_log!("this window: {:?} at {} (writable: {})", w.kind, w.path, w.writable);
             warm.local_core();
             if matches!(w.kind, Kind::Deb | Kind::Rpm | Kind::Arch) {
                 warm.watch_package();
@@ -1079,7 +1080,7 @@ impl Updates {
                 Check::Done
             }
             Err(e) => {
-                eprintln!("[PartnerIT] the newest release could not be read: {}", e.detail);
+                window_log!("the newest release could not be read: {}", e.detail);
                 Check::Failed { reached: e.reached }
             }
         };
@@ -1131,7 +1132,7 @@ impl Updates {
         if let Some(t) = typed {
             *lock(&self.typed) = None;
             if !self.busy.swap(true, Ordering::SeqCst) {
-                eprintln!("[PartnerIT] the typed command installed version {version} of the window: restarting into it");
+                window_log!("the typed command installed version {version} of the window: restarting into it");
                 self.restart_into(t.app, t.links);
                 return;
             }
@@ -1149,8 +1150,8 @@ impl Updates {
         };
         if changed {
             match new {
-                Some(_) => eprintln!("[PartnerIT] another version of the window is installed; a restart brings it"),
-                None => eprintln!("[PartnerIT] the running version of the window is installed again"),
+                Some(_) => window_log!("another version of the window is installed; a restart brings it"),
+                None => window_log!("the running version of the window is installed again"),
             }
             let linked = self.links.get().and_then(|l| l.get(crate::cores::LOCAL)).is_some_and(|l| l.is_linked());
             (self.emit)(STATUS_EVENT, serde_json::to_value(self.status(linked)).unwrap_or(Value::Null));
@@ -1244,7 +1245,7 @@ impl Updates {
         let text = serde_json::to_vec_pretty(&*cores).unwrap_or_default();
         let tmp = self.file.with_extension("json.tmp");
         if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.file)) {
-            eprintln!("[PartnerIT] the cores' installations were not saved: {e}");
+            window_log!("the cores' installations were not saved: {e}");
         }
     }
 
@@ -1383,8 +1384,8 @@ impl Updates {
     async fn record(links: &Links, job: &Job, failure: Option<&Failure>) {
         let event = if failure.is_some() { "failed" } else { "started" };
         match failure {
-            Some(f) => eprintln!("[PartnerIT] the update of the {} from {} to {} ({:?}) failed: {}: {}", job.target, job.from, job.to, job.method, f.code, f.detail),
-            None => eprintln!("[PartnerIT] the update of the {} from {} to {} ({:?}) started", job.target, job.from, job.to, job.method),
+            Some(f) => window_log!("the update of the {} from {} to {} ({:?}) failed: {}{}", job.target, job.from, job.to, job.method, f.code, logged_detail(f)),
+            None => window_log!("the update of the {} from {} to {} ({:?}) started", job.target, job.from, job.to, job.method),
         }
         let Some(local) = links.get(crate::cores::LOCAL).filter(|l| l.is_linked()) else { return };
         let method = serde_json::to_value(job.method).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
@@ -1601,7 +1602,7 @@ impl Updates {
             // The installer would close the running core by force (its passive mode does); stopped here it ends its
             // programs as `partnerit-core stop` does.
             if let Err(e) = links.shared().stop_local_core() {
-                eprintln!("[PartnerIT] the local core did not stop before the update: {e}");
+                window_log!("the local core did not stop before the update: {e}");
             }
         }
         dir.keep();
@@ -1697,6 +1698,14 @@ async fn run_pkexec(argv: &[String]) -> Result<(), Failure> {
     }
 }
 
+/// What of a failure's detail goes to the window's log: nothing of the details that end with a program's output.
+fn logged_detail(f: &Failure) -> String {
+    match f.code {
+        "update_not_authorized" | "update_install_failed" | "update_checksum_mismatch" => String::new(),
+        _ => format!(": {}", f.detail),
+    }
+}
+
 /// The last lines of a program's output, for a failure's detail.
 fn tail(out: &[u8]) -> String {
     let text = String::from_utf8_lossy(out);
@@ -1745,7 +1754,7 @@ async fn core_replaced(links: &Links) {
     let deadline = tokio::time::Instant::now() + CORE_WAIT;
     while links.get(crate::cores::LOCAL).as_ref().is_some_and(old) {
         if tokio::time::Instant::now() >= deadline {
-            eprintln!("[PartnerIT] the local core still runs its old program after {CORE_WAIT:?}");
+            window_log!("the local core still runs its old program after {CORE_WAIT:?}");
             return;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1757,7 +1766,7 @@ async fn core_replaced(links: &Links) {
 fn relaunch_and_exit(app: &tauri::AppHandle, relaunch: Relaunch) {
     std::thread::spawn(|| {
         std::thread::sleep(EXIT_LIMIT);
-        eprintln!("[PartnerIT] the window did not exit within {EXIT_LIMIT:?}: ended");
+        window_log!("the window did not exit within {EXIT_LIMIT:?}: ended");
         // Not std::process::exit, whose handlers may be what hangs.
         #[cfg(unix)]
         // SAFETY: _exit takes a plain integer and only ends this process.
@@ -1769,7 +1778,7 @@ fn relaunch_and_exit(app: &tauri::AppHandle, relaunch: Relaunch) {
     });
     crate::selftest::update_restart_begins();
     if let Err(e) = spawn_relaunch(&relaunch) {
-        eprintln!("[PartnerIT] the new version could not be started: {e}");
+        window_log!("the new version could not be started: {e}");
     }
     app.exit(0);
 }

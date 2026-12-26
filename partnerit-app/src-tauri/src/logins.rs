@@ -30,6 +30,7 @@
 //! that names another one's: the device stays with the entry that had it first. A login through that entry signs the
 //! core in for both.
 
+use crate::log_file::window_log;
 use crate::cores::LOCAL;
 use crate::sso;
 use serde::{Deserialize, Serialize};
@@ -152,7 +153,7 @@ impl Logins {
             std::fs::rename(&temp, &self.path)
         });
         if let Err(e) = saved {
-            eprintln!("[PartnerIT] the window's record of its cores' logins could not be written: {e}");
+            window_log!("the window's record of its cores' logins could not be written: {e}");
         }
     }
 

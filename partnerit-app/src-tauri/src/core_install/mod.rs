@@ -64,6 +64,7 @@ pub mod script;
 pub mod view;
 pub mod windows;
 
+use crate::log_file::window_log;
 use crate::core_link::PageError;
 use crate::rdp_link::{RdpLinks, RdpTarget};
 use crate::ssh_link::{Emit, SshLinks};
@@ -266,7 +267,7 @@ impl Installs {
     /// `partnerit_link::VERSION`: the release stamps its version into the bundles and packages only, so every binary up to
     /// v0.2.2 carries the workspace's `0.1.0`, and the release files are named by the bundle's version.
     pub fn new(emit: Emit, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String) -> Arc<Installs> {
-        Installs::with(emit, Arc::new(|l: &str| eprintln!("[PartnerIT] core install: {l}")), ssh, rdp, version)
+        Installs::with(emit, Arc::new(|l: &str| window_log!("core install: {l}")), ssh, rdp, version)
     }
 
     /// The same with another log and version (the tests install 0.2.2, the published release).
@@ -425,7 +426,10 @@ impl Installs {
             self.rdp.close_kept(probe).await;
             return Err(cancelled);
         }
-        let facts = facts.map_err(|(code, detail)| err_with(&code, json!({ "detail": detail })))?;
+        let facts = facts.map_err(|(code, detail)| {
+            (self.log)(&format!("rdp probe of {probe} failed: {code} ({})", detail.as_deref().unwrap_or_default()));
+            err_with(&code, json!({ "detail": detail }))
+        })?;
         let found = facts.found().cloned();
         let installed = found.as_ref().and_then(|c| c.version().map(str::to_string));
         let offered = plan::plan(plan::Target::Windows(Some(&facts)), &self.version, &Inputs::default());
@@ -683,7 +687,9 @@ impl Installs {
             p.running = None;
         }
         let value = run::outcome_value(&outcome);
-        (self.log)(&format!("run {plan_id} ended: {}", outcome.code()));
+        // The step's number, not the detail: a failed step's can be a command's output.
+        let step = value["step"].as_u64().map(|s| format!(" at step {s}")).unwrap_or_default();
+        (self.log)(&format!("run {plan_id} ended: {}{step}", outcome.code()));
         (self.emit)("core-install-finished", json!({ "plan": plan_id, "outcome": value }));
         Ok(value)
     }
