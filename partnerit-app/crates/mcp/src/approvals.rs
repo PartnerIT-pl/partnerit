@@ -1,7 +1,7 @@
 //! The approval gate on the MCP host's side: the `approval_wait` tool and the hold of the agent's own shell commands
 //! in the pre-tool hook (the counterpart of blast-radius' `tool.call` handler for `Bash`, `blast-radius.mjs:64-138`).
 //!
-//! The hook must answer within the hook bridge's deadline (5 s), so it never waits for the user. For a risky command
+//! The hook must answer within the hook bridge's deadline (15 s), so it never waits for the user. For a risky command
 //! (`rm -r`, `git reset --hard`, `git push --force`, migrations, and dangerous `kubectl`, `helm` and cloud commands; on a
 //! Windows line also the PowerShell and `cmd` commands that are held over RDP, which are not measured here:
 //! `partnerit_classify::guard::assess_local_in`) it registers a hold, starts the read-only measurement in the background and

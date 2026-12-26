@@ -58,8 +58,9 @@ impl IncidentSink for AuditSink {
             host_id: incident.where_.host.clone(),
             session_key: incident.where_.session.clone(),
         };
-        // A failed append is the writer's error to report; the caller has already redacted or refused.
-        let _ = self.audit.append(&ctx, incident.audit_event());
+        // A failed append is the writer's error to report; the caller has already redacted or refused. Not synced first: the hooks of
+        // the agents wait here (job-ir23).
+        let _ = self.audit.append_written(&ctx, incident.audit_event());
     }
 }
 

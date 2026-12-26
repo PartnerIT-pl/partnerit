@@ -310,7 +310,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     if !peer.same_user {
-        host.record_refused("unknown", "the peer runs as another user");
+        host.record_refused("unknown", "the peer runs as another user", None);
         reply(&mut write, json!({"ok": false, "error": "refused: the peer runs as another user"})).await;
         return;
     }
@@ -323,13 +323,13 @@ where
     match tokio::time::timeout(READ_TIMEOUT, read_line).await {
         Ok(Ok(n)) if n > 0 && n <= MAX_PREAMBLE && line.ends_with(b"\n") => {}
         _ => {
-            host.record_refused("unknown", "no valid preamble");
+            host.record_refused("unknown", "no valid preamble", None);
             reply(&mut write, json!({"ok": false, "error": "refused: no valid preamble"})).await;
             return;
         }
     }
     let Ok(pre) = serde_json::from_slice::<Preamble>(&line) else {
-        host.record_refused("unknown", "malformed preamble");
+        host.record_refused("unknown", "malformed preamble", None);
         reply(&mut write, json!({"ok": false, "error": "refused: malformed preamble"})).await;
         return;
     };
@@ -340,18 +340,23 @@ where
     match pre.role.as_str() {
         "mcp" => {
             if !exe_matches(&check.program, peer.pid) {
-                host.record_refused("mcp", "the peer is not the expected MCP bridge executable");
+                let known = pre.token.as_deref().and_then(|t| host.launches().by_token(t));
+                host.record_refused("mcp", "the peer is not the expected MCP bridge executable", known.as_ref());
                 reply(&mut write, json!({"ok": false, "error": "refused: unexpected peer executable"})).await;
                 return;
             }
             let Some(token) = pre.token else {
-                host.record_refused("mcp", "no launch token");
+                host.record_refused("mcp", "no launch token", None);
                 reply(&mut write, json!({"ok": false, "error": "refused: no launch token"})).await;
                 return;
             };
             match host.launches().claim_token(&token, started_by_shell(peer.pid)) {
-                Err(refusal) => {
-                    host.record_refused("mcp", refusal.message());
+                Err(refused) => {
+                    let refusal = refused.refusal;
+                    host.record_refused("mcp", refusal.message(), refused.conversation.as_ref());
+                    if let Some(c) = refused.conversation.filter(|_| refused.tools_lost) {
+                        host.tools_lost(c);
+                    }
                     // `reconnect` tells the bridge to stay up and answer the CLI's requests with a JSON-RPC error that
                     // asks the user to restart the agent (a `/mcp` reconnect restarts the bridge with a used token).
                     let mut answer = json!({"ok": false, "error": format!("refused: {}", refusal.message())});
@@ -375,6 +380,11 @@ where
                         _ = serve => {}
                         _ = launch.end() => {}
                     }
+                    let conversation = claim.conversation.clone();
+                    drop(claim);
+                    if host.launches().connection_ended(&conversation) {
+                        host.tools_lost(conversation);
+                    }
                 }
             }
         }
@@ -393,7 +403,7 @@ where
             reply(&mut write, answer).await;
         }
         _ => {
-            host.record_refused("unknown", "unknown role");
+            host.record_refused("unknown", "unknown role", None);
             reply(&mut write, json!({"ok": false, "error": "refused: unknown role"})).await;
         }
     }
@@ -416,30 +426,32 @@ async fn hook<R: AsyncRead + Unpin>(
             Decision::Allow
         }
     };
+    // For the record of a refusal; the key proves the launch, as it does for an event.
+    let known = pre.key.as_deref().and_then(|k| host.launches().by_hook_key(k)).map(|(c, _)| c);
     if !exe_matches(&check.program, pid) {
-        host.record_refused("hook", "the peer is not the expected hook bridge executable");
+        host.record_refused("hook", "the peer is not the expected hook bridge executable", known.as_ref());
         return refuse("the hook was not delivered by the application's hook bridge");
     }
     let (Some(key), Some(cli), Some(event), Some(len)) = (pre.key, pre.cli.as_deref().and_then(CliKind::parse), pre.event, pre.len)
     else {
-        host.record_refused("hook", "incomplete hook preamble");
+        host.record_refused("hook", "incomplete hook preamble", known.as_ref());
         return refuse("the hook event was incomplete");
     };
     // Its tools must not touch the files of the launch, so without their directory a call cannot be judged.
     let launch_dir = pre.launch_dir.map(PathBuf::from).filter(|d| d.is_absolute());
     if cli == CliKind::Antigravity && launch_dir.is_none() {
-        host.record_refused("hook", "no launch directory in the hook preamble");
+        host.record_refused("hook", "no launch directory in the hook preamble", known.as_ref());
         return refuse("the hook event was incomplete");
     }
     if len > MAX_HOOK_EVENT {
-        host.record_refused("hook", "hook event too large");
+        host.record_refused("hook", "hook event too large", known.as_ref());
         return refuse("the hook event was too large");
     }
     let mut payload = vec![0u8; len];
     match tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut payload)).await {
         Ok(Ok(_)) => {}
         _ => {
-            host.record_refused("hook", "hook event not received");
+            host.record_refused("hook", "hook event not received", known.as_ref());
             return refuse("the hook event was not received");
         }
     }

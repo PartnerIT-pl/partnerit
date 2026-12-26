@@ -1776,7 +1776,9 @@ async fn codex_opens_with_server_discover_and_then_initializes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reconnect_with_the_used_token_gets_a_clear_error_and_is_recorded() {
     let app = App::start(PeerCheck::default());
-    let (_, token, _) = app.launch("conv-fake-reconnect-1", CliKind::Claude);
+    let (conv, token, key) = app.launch("conv-fake-reconnect-1", CliKind::Claude);
+    hook("claude", "SessionStart", &app.socket(), &key, &json!({"session_id": "s", "source": "startup"}), 5000).await;
+    let mut events = app.host.subscribe();
     let saved = std::fs::read_to_string(&token).unwrap();
     let mut first = Bridge::spawn(&app.socket(), &token);
     first.handshake().await;
@@ -1800,7 +1802,17 @@ async fn a_reconnect_with_the_used_token_gets_a_clear_error_and_is_recorded() {
 
     let (err, _) = first.call(2, "partnerit_status", json!({})).await;
     assert!(!err, "the first connection still works");
+    assert!(app.host.guard_state(&conv).unwrap().guarded(), "it has its tools, so the launch is still guarded");
     first.finish().await;
+    // job-mip5: now the agent has no tools and cannot get them back, and the page is told.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(events.recv().await.unwrap(), partnerit_mcp::HostEvent::ToolsLost { conversation } if conversation == conv) {}
+    })
+    .await
+    .expect("the loss is announced");
+    let state = app.host.guard_state(&conv).unwrap();
+    assert!(!state.guarded() && state.tools_lost && !state.mcp_initialized && state.session_start, "{state:?}");
+    assert!(app.records().iter().any(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_REFUSED && r.conversation.as_ref() == Some(&conv)), "the record names the conversation");
     let refused: Vec<String> = app
         .records()
         .iter()
@@ -1811,6 +1823,97 @@ async fn a_reconnect_with_the_used_token_gets_a_clear_error_and_is_recorded() {
     assert!(refused[0].contains("already used") && !refused[0].contains(saved.trim()), "{refused:?}");
     let calls = app.records().iter().filter(|r| matches!(r.event, Event::ToolCallStarted { .. })).count();
     assert_eq!(calls, 1, "the refused connection reached no tool");
+}
+
+/// job-mip5: whoever presents a credential that no launch has is recorded without a conversation and changes no launch, also when
+/// the launch it guesses at has no connection open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_token_changes_no_launch() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, key) = app.launch("conv-fake-stranger", CliKind::Claude);
+    hook("claude", "SessionStart", &app.socket(), &key, &json!({"session_id": "s", "source": "startup"}), 5000).await;
+    let hook_key = std::fs::read_to_string(&key).unwrap();
+    let mut own = Bridge::spawn(&app.socket(), &token);
+    own.handshake().await;
+    own.finish().await;
+    for wrong in ["0".repeat(64), hook_key] {
+        let file = app.dir.path().join("wrong.token");
+        std::fs::write(&file, &wrong).unwrap();
+        let (code, err) = Bridge::spawn(&app.socket(), &file).finish().await;
+        assert!(code == Some(1) && err.contains("unknown launch token"), "{code:?} {err}");
+    }
+    assert!(app.host.guard_state(&conv).unwrap().guarded());
+    let refused: Vec<_> = app.records().into_iter().filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_REFUSED).map(|r| r.conversation).collect();
+    assert_eq!(refused, [None, None]);
+}
+
+/// job-ir23: a disk that does not finish a sync does not cost an allowed call its answer; an approval still waits for it, and a disk that
+/// fails refuses what comes after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_is_answered_while_the_disk_is_busy() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    const BUSY: u8 = 0;
+    const WORKS: u8 = 1;
+    const FAILS: u8 = 2;
+    let app = App::start(PeerCheck::default());
+    let (approvals, _panel) = partnerit_approvals::Approvals::new(
+        app.host.audit().clone(),
+        partnerit_approvals::Config::new(Arc::new(PassThroughRedactor), Some("user-fake".into())),
+    );
+    app.host.enable_approvals(approvals).unwrap();
+    let (_, _, key) = app.launch("conv-fake-busy-disk", CliKind::Claude);
+    let s = app.socket();
+    let disk = Arc::new(AtomicU8::new(BUSY));
+    /// A failed assertion must not wait for a disk that nobody releases any more.
+    struct Release(Arc<AtomicU8>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = self.0.compare_exchange(BUSY, WORKS, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    }
+    let _release = Release(disk.clone());
+    let state = disk.clone();
+    app.host.audit().set_sync(move |f| {
+        while state.load(Ordering::SeqCst) == BUSY {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if state.load(Ordering::SeqCst) == FAILS { Err(std::io::Error::other("fake disk error")) } else { f.sync_data() }
+    });
+    let decisions = |app: &App| -> Vec<String> {
+        app.records().iter().filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_HOOK).map(|r| r.event.data()["decision"].as_str().unwrap().to_string()).collect()
+    };
+    // The first record starts a sync that does not end; the calls after it are answered all the same, and each has its record.
+    for n in 1..=3 {
+        let (out, code, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("ls -la"), 5000).await;
+        assert_eq!((out.as_str(), code), ("", Some(0)), "call {n}");
+        assert_eq!(decisions(&app), vec!["allow"; n]);
+    }
+    // The hold of a risky command is an approval record: its answer waits for the disk, so here the bridge refuses by itself.
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("rm -rf build"), 1500).await;
+    assert!(is_claude_deny(&out) && out.contains("fail-closed"), "{out}");
+    assert_eq!(decisions(&app).len(), 3, "not answered yet");
+    // Nor does an approval that waits for the disk hold up the others, also after the next tick of the approvals' timer.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("ls -la"), 5000).await;
+    assert_eq!((out.as_str(), decisions(&app).len()), ("", 4));
+    disk.store(WORKS, Ordering::SeqCst);
+    let until = Instant::now() + LOAD_MARGIN;
+    while decisions(&app).len() < 5 {
+        assert!(Instant::now() < until, "the hold is not recorded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    disk.store(FAILS, Ordering::SeqCst);
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("ls"), 5000).await;
+    assert_eq!(out, "", "its record is written; the failure comes with the sync");
+    let refused = loop {
+        let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("ls"), 5000).await;
+        if !out.is_empty() {
+            break out;
+        }
+        assert!(Instant::now() < until + LOAD_MARGIN, "the failed sync was swallowed");
+    };
+    assert!(is_claude_deny(&refused) && refused.contains("audit log could not be written"), "{refused}");
+    assert!(partnerit_audit::verify(app.dir.path().join("audit.jsonl")).is_ok());
 }
 
 /// Calls `partnerit_status` on a new connection and gives the conversation it was answered for.

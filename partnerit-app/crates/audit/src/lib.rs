@@ -63,8 +63,25 @@
 //!
 //! # Durability and locking
 //!
-//! Each [`Writer::append`] writes the records of the call with one `write`, then `fdatasync`s before it returns. The file
-//! is created with mode 0600 on Unix. On Windows no ACL is set: the file inherits the ACL of its directory, which
+//! Each call writes its records with one `write` under the lock that orders them, and one thread of the writer syncs the
+//! file (`fdatasync`) outside that lock, once for all the records written meanwhile. There are two promises:
+//!
+//! - [`Writer::append`] returns when the record is **on disk**. This is the rule, and every approval record and every
+//!   other decision of a person uses it, as do the tool calls (`tool_call_started` before the tool runs).
+//! - [`Writer::append_written`] returns when the record is **written**, and its sync begins at once. The records an agent's hook waits
+//!   for use it since 2026-12-26 (job-ir23), because one sync took up to 20 s on a loaded disk and the CLI's hook has a time limit:
+//!   `agent_hook`, `agent_directory_changed`, `agent_launched` (guarded), `app_connection_refused`, and the `secret_detected` of an
+//!   incident (its sink serves the hooks too; the incident store syncs a file of its own).
+//!
+//! What the second one gives away: a power cut or a crash of the system can lose the last records of these kinds, those whose sync
+//! had not ended, although the agent already had its answer. They are at the end of the file, so the rest stays a valid
+//! chain; the loss itself leaves no trace here. A crash of the process alone loses nothing written, and a record that is on disk has all
+//! the ones before it on disk. A write that fails is an error for both, so nothing is allowed without its record. A sync that fails
+//! is reported on stderr and to every `append` that waits for it, and closes the writer: all later calls get
+//! [`AuditError::Poisoned`]. On Windows the system lets a write to the file wait for a sync of it that is running, so there only the time
+//! after the write is saved.
+//!
+//! The file is created with mode 0600 on Unix. On Windows no ACL is set: the file inherits the ACL of its directory, which
 //! the application places in the per-user data directory. One writer per file: appends are serialised by a mutex, and a
 //! second writer gets [`AuditError::Locked`]. On Unix the file carries an exclusive advisory lock (`flock`), also held,
 //! briefly, by a child process between `fork` and `exec`. On Windows the writer's handle shares the file for reading
@@ -108,4 +125,4 @@ pub use model::{new_session_uid, ConversationId, Context, CoreContext, Event, Ou
 pub use reader::{Filter, ReadError, ReadErrorKind, RecordReader};
 pub use redact::{format_rfc3339_millis, Clock, Hit, Redacted, Redactor, SystemClock};
 pub use verify::{verify, verify_against, Head, Problem, ProblemKind, VerifyError};
-pub use writer::{Appended, Writer, WriterConfig};
+pub use writer::{blocking, Appended, Writer, WriterConfig};

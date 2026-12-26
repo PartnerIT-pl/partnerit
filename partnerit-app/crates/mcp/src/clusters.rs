@@ -12,7 +12,7 @@ use partnerit_gate::measure::ClusterName;
 
 use crate::launch::LaunchScope;
 
-/// Longest time a command waits until a changed configuration file was read: the hook bridge gives the whole answer 5 s.
+/// Longest time a command waits until a changed configuration file was read: the hook bridge gives the whole answer 15 s.
 pub(crate) const REFRESH_LIMIT: Duration = Duration::from_millis(2500);
 
 /// A command that is refused with what the agent should run instead.

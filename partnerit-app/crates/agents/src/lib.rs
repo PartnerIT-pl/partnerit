@@ -110,7 +110,7 @@ pub const MCP_SERVER_NAME: &str = "partnerit";
 /// Hook timeout the CLIs are configured with, in seconds. The bridge's own deadline is well below it.
 pub const HOOK_TIMEOUT_S: u64 = 30;
 /// Deadline of the hook bridge, in milliseconds.
-pub const HOOK_DEADLINE_MS: u64 = 5000;
+pub const HOOK_DEADLINE_MS: u64 = partnerit_mcp::bridge::hook::DEFAULT_DEADLINE_MS;
 
 /// Shell commands denied by rule in the CLI as an extra layer; the pre-tool hook is what actually decides (the rules
 /// are bypassable, spike 0.4 section 6). The hook still sees calls the rules deny (it runs first: spike logs
@@ -1918,7 +1918,7 @@ mod tests {
         };
         let key = PathBuf::from(r"C:\Users\Jan O'Neil\AppData\Local\PartnerIT\core\runtime\launches\launch-x\hook.key");
         let args = |cli: &str, ev: &str| {
-            json!(["hook-bridge", "--cli", cli, "--event", ev, "--socket", r"\\.\pipe\partnerit-agents-0123", "--key-file", key.to_string_lossy(), "--deadline-ms", "5000"])
+            json!(["hook-bridge", "--cli", cli, "--event", ev, "--socket", r"\\.\pipe\partnerit-agents-0123", "--key-file", key.to_string_lossy(), "--deadline-ms", "15000"])
         };
         let c = claude_settings_in(HookForm::Exec, &bridges, &key, Path::new(r"C:\Users\Jan O'Neil"), &[], &[], true);
         let pre = &c["hooks"]["PreToolUse"][0];
@@ -1938,7 +1938,7 @@ mod tests {
         let unix = Bridges { program: PathBuf::from("/opt/partnerit core/partnerit-core"), socket: PathBuf::from("/run/u/s.sock") };
         assert_eq!(
             hook_command(CliKind::Claude, "PreToolUse", &unix, Path::new("/run/u/l/hook.key")),
-            "'/opt/partnerit core/partnerit-core' hook-bridge --cli claude --event PreToolUse --socket /run/u/s.sock --key-file /run/u/l/hook.key --deadline-ms 5000"
+            "'/opt/partnerit core/partnerit-core' hook-bridge --cli claude --event PreToolUse --socket /run/u/s.sock --key-file /run/u/l/hook.key --deadline-ms 15000"
         );
         assert_eq!(copilot_hooks_in(HookForm::Shell, &unix, &key)["hooks"]["preToolUse"][0].get("exec"), None);
         // Codex takes one command string, which it runs with PowerShell on Windows: every word in single quotes (the
@@ -1950,7 +1950,7 @@ mod tests {
             ),
             "{pre}"
         );
-        assert!(pre.contains("'--deadline-ms' '5000'; if (-not $?) { [Console]::Error.WriteLine('PartnerIT: the hook bridge could not run") && pre.ends_with("'); exit 2 }"), "{pre}");
+        assert!(pre.contains("'--deadline-ms' '15000'; if (-not $?) { [Console]::Error.WriteLine('PartnerIT: the hook bridge could not run") && pre.ends_with("'); exit 2 }"), "{pre}");
         let stop = codex::powershell_hook_command("Stop", &bridges, &key);
         assert!(stop.starts_with("& '") && !stop.contains("exit 2"), "{stop}");
         assert!(codex::powershell_hook_command("SessionEnd", &bridges, &key).contains(&format!("'--deadline-ms' '{}'", 2500)));

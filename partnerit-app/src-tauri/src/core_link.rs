@@ -526,7 +526,7 @@ impl Inner {
 /// listens for events the window makes itself (a question of a link, a core that is not linked, an update, an
 /// installation), and those come from the window only. The core's `auth` and `rdp-prompts` events are read by the window
 /// (`CoreLink::run`), which tells the page what they mean. The names are the `EVENT` constants of `crates/services` and
-/// `partnerit-core`; a test compares them.
+/// `partnerit-core`; tests compare them with those constants and with what the page listens for.
 pub(crate) const CORE_EVENTS: &[&str] = &[
     "agent_ended",
     "agents",
@@ -1633,26 +1633,73 @@ mod tests {
     fn the_events_of_a_core_are_the_ones_its_code_names() {
         let mut named = std::collections::BTreeSet::new();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut dirs = vec![root.join("crates/services/src"), root.join("../partnerit-core/src")];
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    for line in std::fs::read_to_string(&path).unwrap().lines() {
-                        let Some((name, value)) = line.trim().strip_prefix("pub const ").and_then(|l| l.split_once(": &str = \"")) else { continue };
-                        if name.ends_with("EVENT") {
-                            named.insert(value.split('"').next().unwrap().to_string());
-                        }
-                    }
+        for (path, text) in sources(vec![root.join("crates/services/src"), root.join("../partnerit-core/src")], &["rs"]) {
+            for line in text.lines() {
+                let Some((name, value)) = line.trim().strip_prefix("pub const ").and_then(|l| l.split_once(": &str = \"")) else { continue };
+                if name.ends_with("EVENT") {
+                    named.insert(value.split('"').next().unwrap().to_string());
                 }
+            }
+            // An event sent under a bare text would have no constant, so the comparison would not see it.
+            for call in text.split("ui::emit(").skip(1) {
+                let event = call.split(',').nth(1).unwrap_or_default().trim();
+                assert!(!event.starts_with('"'), "{}: the event {event} needs a constant", path.display());
             }
         }
         named.insert(partnerit_link::LINK_QUALITY_EVENT.into());
         let mut passed: std::collections::BTreeSet<String> = CORE_EVENTS.iter().map(|e| e.to_string()).collect();
         passed.extend([crate::app_state::AUTH_EVENT.to_string(), crate::rdp_link::PROMPTS_EVENT.to_string()]);
         assert_eq!(passed, named);
+    }
+
+    /// The files below `dirs` with one of these extensions, and their text.
+    fn sources(mut dirs: Vec<PathBuf>, extensions: &[&str]) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.contains(&e)) {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    found.push((path, text));
+                }
+            }
+        }
+        found
+    }
+
+    /// job-b2am: the page listens for every event that is passed to it, and for no event of a core that is not: a name added on one
+    /// side only would be lost without a word.
+    #[test]
+    fn the_page_listens_for_the_events_of_a_core_that_are_passed() {
+        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src");
+        let own = |p: &Path| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            !name.starts_with("selftest") && !p.starts_with(page.join("preview"))
+        };
+        let files: Vec<_> = sources(vec![page.clone()], &["ts", "vue"]).into_iter().filter(|(p, _)| own(p)).collect();
+        let constants: std::collections::BTreeMap<&str, &str> =
+            files.iter().flat_map(|(_, t)| t.lines()).filter_map(|l| l.trim().strip_prefix("export const ")?.split_once(" = '")).map(|(n, v)| (n, v.split('\'').next().unwrap())).collect();
+        let mut heard = std::collections::BTreeSet::new();
+        for (path, text) in &files {
+            for call in ["listenCore", "listenShown", "listenList"].iter().flat_map(|f| text.split(f).skip(1)) {
+                // `<type>(name, …)` or `(name, …)`; anything else is an import.
+                let args = if call.starts_with('<') { call.split_once(">(").map(|(_, a)| a) } else { call.strip_prefix('(') };
+                let Some(name) = args.map(|a| a.split([',', ':', ')']).next().unwrap().trim()) else { continue };
+                // The three functions themselves have the parameter `event`.
+                if name == "event" {
+                    continue;
+                }
+                let event = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\'')).or_else(|| constants.get(name).copied());
+                heard.insert(event.unwrap_or_else(|| panic!("{}: which event is {name}?", path.display())));
+            }
+        }
+        let mut told: std::collections::BTreeSet<&str> = CORE_EVENTS.iter().copied().collect();
+        // What the window itself tells the page about a core.
+        told.extend([crate::rdp_link::PROMPTS_EVENT, crate::files::EVENT, crate::windows_session::EVENT]);
+        told.extend(["core-events-missed", "core-question", "core-question-withdrawn", "core-refused-steps", "core-x11-notice"]);
+        assert_eq!(heard, told);
     }
 
     #[test]

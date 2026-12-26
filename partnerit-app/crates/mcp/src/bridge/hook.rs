@@ -15,7 +15,7 @@
 //!
 //! Failing closed happens here. Copilot CLI lets a call run when a hook times out (spike 0.4), and Claude Code
 //! fails open unless `onFailure` is `block`. So a watchdog started before anything else prints a deny for pre-tool
-//! events and a block for prompt events once `--deadline-ms` (default 5000, well under the 30 s hook timeout the
+//! events and a block for prompt events once `--deadline-ms` (default 15000, well under the 30 s hook timeout the
 //! launch configures) has passed, and the same answer is printed when the application is unreachable, refuses, or
 //! answers anything that does not parse strictly. Other events cannot be refused; what they print is said below.
 //!
@@ -89,7 +89,11 @@ const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
     _ => env!("CARGO_PKG_VERSION"),
 };
 
-const DEFAULT_DEADLINE_MS: u64 = 5000;
+/// How long the bridge waits for the application unless `--deadline-ms` says otherwise; the launches configure this value
+/// (`partnerit_agents::HOOK_DEADLINE_MS`). It was 5 s, which a loaded disk exceeded (job-ir23): the application now answers without waiting for the
+/// disk, except for the records of an approval. Below every limit after which a CLI goes on without the hook: 30 s in the
+/// launches, and 20 s in the wrapper of Antigravity CLI's prompt hook. An application that does not run is noticed at once, not after this time.
+pub const DEFAULT_DEADLINE_MS: u64 = 15_000;
 /// Largest event forwarded: the largest the application accepts ([`crate::MAX_HOOK_EVENT`]).
 ///
 /// Not raised in job-5d5.6: every event seen in the spike and the end-to-end runs was far below it, a cap is needed

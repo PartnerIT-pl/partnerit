@@ -108,6 +108,11 @@ pub enum HostEvent {
         /// The launch.
         conversation: ConversationId,
     },
+    /// A launch lost the application's tools for good ([`GuardState::tools_lost`]).
+    ToolsLost {
+        /// The launch.
+        conversation: ConversationId,
+    },
     /// A tool was called.
     ToolCall {
         /// The launch.
@@ -457,7 +462,7 @@ impl Host {
         let Some(previous) = self.launches.set_directory(conversation, cwd) else { return };
         if let Some(previous) = previous {
             // Paths are free text: the audit writer redacts them like every other string.
-            let _ = self.audit.append(
+            let _ = self.audit.append_written(
                 &self.ctx(Some(conversation)),
                 Event::AgentDirectoryChanged { cli: cli.as_str().into(), directory: cwd.into(), previous },
             );
@@ -482,7 +487,7 @@ impl Host {
             if t.became_guarded {
                 let _ = self
                     .audit
-                    .append(&self.ctx(Some(conversation)), Event::AgentLaunched { cli: t.cli.as_str().into(), guarded: true });
+                    .append_written(&self.ctx(Some(conversation)), Event::AgentLaunched { cli: t.cli.as_str().into(), guarded: true });
                 self.emit(HostEvent::Guarded { conversation: conversation.clone() });
             }
         }
@@ -494,8 +499,14 @@ impl Host {
         self.after_transition(conversation, t);
     }
 
-    pub(crate) fn record_refused(&self, role: &str, reason: &str) {
-        let _ = self.audit.append(&self.ctx(None), Event::AppConnectionRefused { role: role.into(), reason: reason.into() });
+    /// `conversation`: the launch whose credential the peer presented, when it presented one that a launch has.
+    pub(crate) fn record_refused(&self, role: &str, reason: &str, conversation: Option<&ConversationId>) {
+        let _ = self.audit.append_written(&self.ctx(conversation), Event::AppConnectionRefused { role: role.into(), reason: reason.into() });
+    }
+
+    /// The launch lost its tools ([`GuardState::tools_lost`]).
+    pub(crate) fn tools_lost(&self, conversation: ConversationId) {
+        self.emit(HostEvent::ToolsLost { conversation });
     }
 
     pub(crate) fn next_call_id(&self) -> String {
@@ -629,7 +640,7 @@ impl Host {
             };
             data.insert("basis".into(), json!("unknown_launch"));
             data.insert("decision".into(), json!(d.as_str()));
-            let _ = self.audit.append(&self.ctx(None), Event::AgentHook { fields: data });
+            let _ = self.audit.append_written(&self.ctx(None), Event::AgentHook { fields: data });
             return d;
         };
         let ctx = self.ctx(Some(&conversation));
@@ -837,7 +848,9 @@ impl Host {
         }
         data.insert("decision".into(), json!(decision.as_str()));
         let held = data.get("gate").is_some_and(|g| g == "held");
-        let recorded = self.audit.append(&ctx, Event::AgentHook { fields: data });
+        // Written, not yet synced: the bridge does not wait as long as a busy disk can take (job-ir23). What a person decided is on
+        // disk already: the approval gate syncs its records before it answers.
+        let recorded = self.audit.append_written(&ctx, Event::AgentHook { fields: data });
         // Every decision is an audit record: when the record cannot be written, events that fail closed are refused.
         let decision = if recorded.is_err() && kind.fails_closed() {
             Decision::refuse(kind, "Denied by the PartnerIT application: its audit log could not be written, and every decision is recorded before it takes effect, so an action that cannot be recorded is refused. The action did not run. Try again in a moment; if it repeats, tell the user (the disk may be full or the log unreachable).")
@@ -892,7 +905,7 @@ impl Host {
             data.insert("basis".into(), json!("unknown_launch"));
             data.insert("oversized".into(), json!(true));
             data.insert("decision".into(), json!("allow"));
-            let _ = self.audit.append(&self.ctx(None), Event::AgentHook { fields: data });
+            let _ = self.audit.append_written(&self.ctx(None), Event::AgentHook { fields: data });
             return Decision::Allow;
         };
         if launch_cli != cli {
@@ -924,7 +937,7 @@ impl Host {
         data.insert("secret_rules".into(), json!([incident.rule.clone()]));
         self.record_incidents(vec![incident.into()]);
         data.insert("decision".into(), json!("allow"));
-        let _ = self.audit.append(&self.ctx(Some(&conversation)), Event::AgentHook { fields: data });
+        let _ = self.audit.append_written(&self.ctx(Some(&conversation)), Event::AgentHook { fields: data });
         self.emit(HostEvent::Hook { conversation, kind, decision: "allow" });
         Decision::Allow
     }

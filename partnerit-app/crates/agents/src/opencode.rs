@@ -36,7 +36,7 @@ pub const PLUGIN_SOURCE: &str = include_str!("../templates/opencode-plugin.js");
 
 /// How long the plugin waits for one bridge run before it treats the event as failed, in milliseconds. Above the
 /// bridge's own deadline ([`HOOK_DEADLINE_MS`]), whose watchdog prints a refusal at that deadline.
-pub const PLUGIN_WAIT_MS: u64 = 8000;
+pub const PLUGIN_WAIT_MS: u64 = HOOK_DEADLINE_MS + 3000;
 
 /// The agent the plugin defines in print mode, passed with `--agent`: without the plugin, `opencode run` stops before
 /// any model call (spike case E).

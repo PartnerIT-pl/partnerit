@@ -44,8 +44,8 @@ export default {
     if (typeof program !== "string" || typeof socket !== "string" || typeof keyFile !== "string") {
       throw new Error("PartnerIT guard plugin: options program, socket and keyFile are required")
     }
-    const deadlineMs = Number.isFinite(o.deadlineMs) ? o.deadlineMs : 5000
-    const waitMs = Number.isFinite(o.waitMs) ? o.waitMs : 8000
+    const deadlineMs = Number.isFinite(o.deadlineMs) ? o.deadlineMs : 15000
+    const waitMs = Number.isFinite(o.waitMs) ? o.waitMs : 18000
     const printMode = o.printMode === true
     const launchEnv = Array.isArray(o.launchEnv) ? o.launchEnv.filter((k) => typeof k === "string") : []
     const tmpdir = typeof o.tmpdir === "string" && o.tmpdir !== "" ? o.tmpdir : null

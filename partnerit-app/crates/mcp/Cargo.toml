@@ -35,5 +35,6 @@ base64 = "0.22"
 partnerit-pipe = { path = "../pipe" }
 
 [dev-dependencies]
+partnerit-audit = { path = "../audit", features = ["test-sync"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
 tempfile = "3"

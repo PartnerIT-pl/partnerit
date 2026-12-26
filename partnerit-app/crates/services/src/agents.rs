@@ -470,11 +470,11 @@ pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bo
 }
 
 /// The guard state shown for a launch. `waited` is how long its deadline has been counting (`None`: it waits for the
-/// first prompt, see [`deadline_waits_for_prompt`]).
+/// first prompt, see [`deadline_waits_for_prompt`]). Lost tools do not come back, so nothing is waited for then.
 pub fn guard_shown(state: GuardState, ended: bool, waited: Option<Duration>, wait: Duration) -> Guard {
     if state.guarded() {
         Guard::Guarded
-    } else if ended || waited.is_some_and(|w| w >= wait) {
+    } else if ended || state.tools_lost || waited.is_some_and(|w| w >= wait) {
         Guard::NotGuarded
     } else {
         Guard::Checking
@@ -795,7 +795,7 @@ impl Agents {
 
     fn on_host_event(&self, e: HostEvent) {
         let changed = match &e {
-            HostEvent::Hook { conversation, .. } | HostEvent::Guarded { conversation } => self.by_conversation(conversation).is_some(),
+            HostEvent::Hook { conversation, .. } | HostEvent::Guarded { conversation } | HostEvent::ToolsLost { conversation } => self.by_conversation(conversation).is_some(),
             HostEvent::ToolFinished { conversation, tool: Some(tool), .. } => match self.by_conversation(conversation) {
                 Some(l) => lock(&l.used).insert(tool.clone()),
                 None => false,
@@ -830,7 +830,7 @@ impl Agents {
             directory: l.directory.display().to_string(),
             current_directory: lock(&l.current).clone(),
             guard,
-            waiting_for_prompt: !ended && deadline_from.is_none() && !state.guarded(),
+            waiting_for_prompt: !ended && deadline_from.is_none() && !state.guarded() && !state.tools_lost,
             hooks: state.session_start,
             tools: state.mcp_initialized,
             prompts: state.prompt_hook,
@@ -1625,8 +1625,8 @@ mod tests {
 
         let wait = Duration::from_secs(30);
         let none = GuardState::default();
-        let hooks_only = GuardState { session_start: true, mcp_initialized: false, prompt_hook: true };
-        let both = GuardState { session_start: true, mcp_initialized: true, prompt_hook: true };
+        let hooks_only = GuardState { session_start: true, prompt_hook: true, ..none };
+        let both = GuardState { mcp_initialized: true, ..hooks_only };
         // Waiting for the first prompt: checking however long the program has run, unless it ended.
         assert_eq!(guard_shown(none, false, None, wait), Guard::Checking);
         assert_eq!(guard_shown(none, true, None, wait), Guard::NotGuarded);
@@ -1635,9 +1635,13 @@ mod tests {
         assert_eq!(guard_shown(hooks_only, false, Some(wait), wait), Guard::NotGuarded);
         assert_eq!(guard_shown(both, false, None, wait), Guard::Guarded);
         assert_eq!(guard_shown(both, true, Some(Duration::from_secs(99)), wait), Guard::Guarded);
+        // job-mip5: tools that are gone are shown at once, also before the first prompt.
+        let lost = GuardState { tools_lost: true, ..hooks_only };
+        assert_eq!(guard_shown(lost, false, Some(Duration::from_secs(1)), wait), Guard::NotGuarded);
+        assert_eq!(guard_shown(lost, false, None, wait), Guard::NotGuarded);
         // job-k55: the user's own `disableAllHooks: true` also turns off the launch's hooks (probe, Claude Code
         // 2.1.341): the MCP server starts but no session-start hook arrives, so the launch shows as not guarded.
-        let mcp_only = GuardState { session_start: false, mcp_initialized: true, prompt_hook: true };
+        let mcp_only = GuardState { session_start: false, ..both };
         assert_eq!(guard_shown(mcp_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
         assert_eq!(guard_shown(mcp_only, false, Some(wait), wait), Guard::NotGuarded);
         // Antigravity CLI: hooks and tools reported but no prompt check (its plugin is missing): never guarded, and the view says why.

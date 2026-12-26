@@ -144,7 +144,7 @@ pub fn hook_timeout(event: &str) -> u64 {
 /// stderr, blocks. So the events that must fail closed ([`HookEventKind::fails_closed`]: pre-tool and prompt) run the
 /// bridge inside `/bin/sh -c '<bridge> || { <reason> >&2; exit 2; }'` (design E13 and "Changes after the review" item
 /// 4: whatever shell Codex itself uses). Not `Stop`: a blocking stop would keep the agent running, as for Claude Code.
-/// The bridge's own deadline (5 s) is far below the hook timeout (30 s), so a hanging application is refused too.
+/// The bridge's own deadline (15 s) is well below the hook timeout (30 s), so a hanging application is refused too.
 pub fn hook_command(event: &str, bridges: &Bridges, key_file: &Path) -> String {
     if cfg!(windows) {
         powershell_hook_command(event, bridges, key_file)

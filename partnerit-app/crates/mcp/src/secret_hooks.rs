@@ -639,7 +639,7 @@ impl SecretHooks {
 /// Longest name of a field in an incident.
 const MAX_LABEL: usize = 120;
 
-/// How long the check of one result may take, below the 5 s that the bridge waits, and how many secrets it may find. A result over one of them is
+/// How long the check of one result may take, well below the 15 s that the bridge waits, and how many secrets it may find. A result over one of them is
 /// withheld: what was hidden so far says nothing about the rest. The time is looked at between two texts of the result, so one very long text can take longer; then the
 /// bridge has withheld the result already.
 pub const CHECK_TIME: Duration = Duration::from_millis(3500);

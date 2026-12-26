@@ -356,7 +356,7 @@ fn an_interactive_launch_adds_a_read_only_directory_and_names_everything_on_the_
     let dir = l.dir();
     let bridge = |event: &str| {
         let q = |p: PathBuf| sq(&p.to_string_lossy());
-        format!("{} hook-bridge --cli antigravity --event {event} --socket {} --key-file {} --deadline-ms 5000 --answer ask", q(fx.base.path().join("opt/partnerit-core")), q(fx.base.path().join("sock/app.sock")), q(dir.join("hook.key")))
+        format!("{} hook-bridge --cli antigravity --event {event} --socket {} --key-file {} --deadline-ms 15000 --answer ask", q(fx.base.path().join("opt/partnerit-core")), q(fx.base.path().join("sock/app.sock")), q(dir.join("hook.key")))
     };
     let hook = |c: String| json!({"type": "command", "command": c, "timeout": 86400});
     assert_eq!(g["PreToolUse"], json!([{"matcher": "*", "hooks": [hook(wrap_pre(&bridge("PreToolUse"), Allowing::Ask))]}]));

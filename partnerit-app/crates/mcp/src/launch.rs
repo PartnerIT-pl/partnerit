@@ -125,6 +125,9 @@ pub struct GuardState {
     pub mcp_initialized: bool,
     /// The prompt hook reported, or the CLI has it in the same place as its other hooks ([`GuardState::of`]).
     pub prompt_hook: bool,
+    /// The agent had its connection to the application's tools and cannot get another: the last one ended, and a new one was refused
+    /// because the token works once ([`LaunchTable::claim_token`]). `mcp_initialized` is false then, for good.
+    pub tools_lost: bool,
 }
 
 impl GuardState {
@@ -144,7 +147,9 @@ impl GuardState {
         if !self.session_start {
             v.push("the session-start hook did not report to the application");
         }
-        if !self.mcp_initialized {
+        if self.tools_lost {
+            v.push("the agent's connection to the application's MCP server ended, and a new one was refused because this launch's token works once");
+        } else if !self.mcp_initialized {
             v.push("the MCP server of the application was not initialised with this launch's token");
         }
         if !self.prompt_hook {
@@ -165,6 +170,16 @@ pub enum Refusal {
     TooMany,
     /// A shell started the bridge, not the CLI.
     FromShell,
+}
+
+/// A refused connection. Only a token that an active launch has names a conversation; whoever presents another one learns nothing and
+/// changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub refusal: Refusal,
+    pub conversation: Option<ConversationId>,
+    /// With this refusal the launch lost its tools ([`GuardState::tools_lost`]).
+    pub tools_lost: bool,
 }
 
 /// Most MCP connections one launch has open at once, for a CLI that starts its server again
@@ -225,6 +240,8 @@ struct Launch {
     token_used: bool,
     /// The first connection's bridge was itself started by a shell, so that says nothing about the later ones.
     shell_starts_it: bool,
+    /// A connection was refused because the token had been used. While the first one is open the agent still has its tools.
+    refused_again: bool,
     /// One clone in each open connection ([`Claim`]), so the count is the number of them and this one.
     open: Arc<()>,
     guard: GuardState,
@@ -240,6 +257,19 @@ struct Launch {
     granted: BTreeSet<String>,
     /// Lives as long as the launch: what waits on its other side ([`Alive`]) sees the end.
     alive: watch::Sender<()>,
+}
+
+impl Launch {
+    /// Clears the tools flag when a connection was refused for good and none is open. `true` when that changed something.
+    fn lose_tools(&mut self) -> bool {
+        // The one reference left is the launch's own.
+        let lost = self.refused_again && !self.guard.tools_lost && Arc::strong_count(&self.open) == 1;
+        if lost {
+            self.guard.tools_lost = true;
+            self.guard.mcp_initialized = false;
+        }
+        lost
+    }
 }
 
 /// Tells whether the launch that claimed a token still runs. A later launch of the same conversation is another one.
@@ -323,6 +353,7 @@ impl LaunchTable {
                 key: digest(&secrets.hook_key),
                 token_used: false,
                 shell_starts_it: false,
+                refused_again: false,
                 open: Arc::new(()),
                 guard: GuardState::of(cli),
                 launched_recorded: false,
@@ -390,25 +421,42 @@ impl LaunchTable {
 
     /// Accepts a connection that presented an MCP token; except for Grok Build that consumes the token. What it opens ends with
     /// the launch. `from_shell`: a shell started the peer.
-    pub(crate) fn claim_token(&self, token: &str, from_shell: bool) -> Result<Claim, Refusal> {
+    ///
+    /// The refusal of a used token takes the launch's tools flag away once no connection of the launch is open (job-mip5): at once, or
+    /// when the open one ends ([`LaunchTable::connection_ended`]), because a CLI that reconnects may start the new
+    /// bridge first. A Grok Build launch keeps its flag whatever is refused: it starts its server again at the next call.
+    pub(crate) fn claim_token(&self, token: &str, from_shell: bool) -> Result<Claim, Refused> {
         let d = digest(token);
         let mut map = self.lock();
         for (conv, l) in map.iter_mut() {
             if same(&l.token, &d) {
+                let refused = |refusal, tools_lost| Err(Refused { refusal, conversation: Some(conv.clone()), tools_lost });
                 if !l.token_used {
                     l.token_used = true;
                     l.shell_starts_it = from_shell;
                 } else if !l.cli.starts_mcp_server_again() {
-                    return Err(Refusal::AlreadyUsed);
+                    l.refused_again = true;
+                    return refused(Refusal::AlreadyUsed, l.lose_tools());
                 } else if from_shell && !l.shell_starts_it {
-                    return Err(Refusal::FromShell);
+                    return refused(Refusal::FromShell, false);
                 } else if Arc::strong_count(&l.open) > MAX_CONNECTIONS {
-                    return Err(Refusal::TooMany);
+                    return refused(Refusal::TooMany, false);
                 }
                 return Ok(Claim { conversation: conv.clone(), cli: l.cli, launch: Alive(l.alive.subscribe()), _open: l.open.clone() });
             }
         }
-        Err(Refusal::Unknown)
+        Err(Refused { refusal: Refusal::Unknown, conversation: None, tools_lost: false })
+    }
+
+    /// A connection of the launch ended; its [`Claim`] is dropped. Whether the launch lost its tools with it.
+    pub(crate) fn connection_ended(&self, conversation: &ConversationId) -> bool {
+        self.lock().get_mut(conversation).is_some_and(Launch::lose_tools)
+    }
+
+    /// Finds the launch of an MCP token, without using the token.
+    pub(crate) fn by_token(&self, token: &str) -> Option<ConversationId> {
+        let d = digest(token);
+        self.lock().iter().find(|(_, l)| same(&l.token, &d)).map(|(c, _)| c.clone())
     }
 
     /// Finds the launch of a hook key.
@@ -437,7 +485,7 @@ impl LaunchTable {
     }
 
     pub(crate) fn mark_initialized(&self, conversation: &ConversationId) -> Option<Transition> {
-        self.update(conversation, |g| g.mcp_initialized = true)
+        self.update(conversation, |g| g.mcp_initialized = !g.tools_lost)
     }
 
     /// Marks that `AgentLaunched` is written now as not guarded. `None` when it was already written (or no launch).
@@ -478,12 +526,12 @@ mod tests {
         assert_eq!(s.mcp_token().len(), 64);
         assert_ne!(s.mcp_token(), s.hook_key());
         assert!(format!("{s:?}").find(s.mcp_token()).is_none());
-        assert_eq!(t.claim_token("0".repeat(64).as_str(), false).unwrap_err(), Refusal::Unknown);
+        assert_eq!(t.claim_token("0".repeat(64).as_str(), false).unwrap_err().refusal, Refusal::Unknown);
         let first = t.claim_token(s.mcp_token(), false).unwrap();
         assert_eq!((first.conversation.clone(), first.cli, first.launch.ended()), (c.clone(), CliKind::Claude, false));
-        assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err(), Refusal::AlreadyUsed);
+        assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err().refusal, Refusal::AlreadyUsed);
         drop(first);
-        assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err(), Refusal::AlreadyUsed, "also when the connection has ended");
+        assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err().refusal, Refusal::AlreadyUsed, "also when the connection has ended");
         assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
         assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
         assert!(t.by_hook_key(s.mcp_token()).is_none());
@@ -502,23 +550,77 @@ mod tests {
             let claim = |from_shell| t.claim_token(s.mcp_token(), from_shell);
             let mut open = vec![claim(false).unwrap()];
             if cli != CliKind::Grok {
-                assert_eq!(claim(false).unwrap_err(), Refusal::AlreadyUsed, "{cli}");
+                assert_eq!(claim(false).unwrap_err().refusal, Refusal::AlreadyUsed, "{cli}");
                 continue;
             }
-            assert_eq!(claim(true).unwrap_err(), Refusal::FromShell);
+            assert_eq!(claim(true).unwrap_err().refusal, Refusal::FromShell);
             open.extend((1..MAX_CONNECTIONS).map(|_| claim(false).unwrap()));
-            assert_eq!(claim(false).unwrap_err(), Refusal::TooMany);
+            assert_eq!(claim(false).unwrap_err().refusal, Refusal::TooMany);
             open.pop();
             open.push(claim(false).unwrap());
             assert!(open.iter().all(|o| o.conversation == c && !o.launch.ended()));
             t.remove(&c);
             assert!(open.iter().all(|o| o.launch.ended()));
-            assert_eq!(claim(false).unwrap_err(), Refusal::Unknown);
+            assert_eq!(claim(false).unwrap_err().refusal, Refusal::Unknown);
             // A CLI that starts its servers through a shell keeps them.
             let s = t.register(&c, cli).unwrap();
             let _first = t.claim_token(s.mcp_token(), true).unwrap();
             assert!(t.claim_token(s.mcp_token(), true).is_ok());
         }
+    }
+
+    /// job-mip5: what takes the tools flag away, and what does not.
+    #[test]
+    fn only_a_refusal_that_proves_the_launch_and_leaves_it_without_a_connection_takes_its_tools() {
+        let t = LaunchTable::default();
+        let guarded = |name: &str, cli| {
+            let c = ConversationId::native(name).unwrap();
+            let s = t.register(&c, cli).unwrap();
+            let claim = t.claim_token(s.mcp_token(), false).unwrap();
+            t.mark_session_start(&c);
+            t.mark_prompt(&c);
+            t.mark_initialized(&c);
+            (c, s, claim)
+        };
+        let ok = |c: &ConversationId| t.guard_state(c).unwrap().guarded();
+        let (other, ..) = guarded("conv-test-other", CliKind::Claude);
+        for cli in CliKind::ALL.into_iter().filter(|c| *c != CliKind::Grok) {
+            let (c, s, claim) = guarded(&format!("conv-test-lost-{cli}"), cli);
+            // A connection that ends does nothing by itself, nor does a token that no launch has, the hook key in its place included.
+            assert!(!t.connection_ended(&c));
+            for wrong in ["0".repeat(64).as_str(), "", s.hook_key(), &s.mcp_token()[..63]] {
+                assert_eq!(t.claim_token(wrong, false).unwrap_err(), Refused { refusal: Refusal::Unknown, conversation: None, tools_lost: false });
+            }
+            assert!(ok(&c), "{cli}");
+            // The launch's own token, while its first connection still serves the agent.
+            let refused = Refused { refusal: Refusal::AlreadyUsed, conversation: Some(c.clone()), tools_lost: false };
+            assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err(), refused);
+            assert!(ok(&c), "{cli}");
+            drop(claim);
+            assert!(t.connection_ended(&c), "{cli}");
+            let g = t.guard_state(&c).unwrap();
+            assert!(!g.guarded() && !g.mcp_initialized && g.tools_lost && g.session_start, "{g:?}");
+            assert!(g.missing().len() == 1 && g.missing()[0].contains("a new one was refused"), "{:?}", g.missing());
+            // Told once, and a late request does not bring them back.
+            assert!(!t.connection_ended(&c));
+            assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err(), refused);
+            t.mark_initialized(&c);
+            assert!(!ok(&c));
+        }
+        // The other order: the connection ended first.
+        let (c, s, claim) = guarded("conv-test-closed-first", CliKind::Claude);
+        drop(claim);
+        assert!(!t.connection_ended(&c) && ok(&c));
+        assert!(t.claim_token(s.mcp_token(), false).unwrap_err().tools_lost);
+        assert!(!ok(&c));
+        // Grok Build starts its server again, so no refusal and no closed connection says that its tools are gone.
+        let (c, s, claim) = guarded("conv-test-grok", CliKind::Grok);
+        let shell = Refused { refusal: Refusal::FromShell, conversation: Some(c.clone()), tools_lost: false };
+        assert_eq!(t.claim_token(s.mcp_token(), true).unwrap_err(), shell);
+        drop(claim);
+        assert_eq!(t.claim_token(s.mcp_token(), true).unwrap_err(), shell);
+        assert!(!t.connection_ended(&c) && ok(&c));
+        assert!(ok(&other), "the launches beside it kept theirs");
     }
 
     #[test]

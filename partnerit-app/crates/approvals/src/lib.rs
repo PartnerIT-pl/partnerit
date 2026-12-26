@@ -395,8 +395,12 @@ impl Approvals {
     /// gate call; the timer flushes time-outs. The result covers the events this call found in the queue; a caller that
     /// must know about the record of its own event asks [`Approvals::flush_of`].
     pub fn flush(&self) -> Result<(), AuditFailed> {
-        let _order = self.flushing.lock().unwrap_or_else(|p| p.into_inner());
-        self.write_queued()
+        // The records are on disk when this returns, and the one who holds the lock may be waiting for that. The timer above and the
+        // waits of the tools call this in tasks of the runtime that also reads the agents' hooks.
+        partnerit_audit::blocking(|| {
+            let _order = self.flushing.lock().unwrap_or_else(|p| p.into_inner());
+            self.write_queued()
+        })
     }
 
     /// [`Approvals::flush`] for the call that registered or redeemed the hold `id`: also an error when another caller's
