@@ -1970,13 +1970,14 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
     }
 
     /// The program of the check below: a text field over a button, always on top. A click puts on the clipboard what the
-    /// clipboard held, what was typed since the last click and whether any window was in front half a second before, and
+    /// clipboard held, what was typed since the last click and whether any window (`front`) and the program itself (`mine`)
+    /// was in front half a second before, and
     /// gives the field the focus back. `before`: whether a window was in front when the program started.
     const WIN11_INPUT_FORM: &str = "Add-Type -AssemblyName System.Windows.Forms; Add-Type -Namespace Pit -Name Fg -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern System.IntPtr GetForegroundWindow();'; \
         $f = New-Object System.Windows.Forms.Form; $f.Text = 'PartnerIT input check'; $f.StartPosition = 'Manual'; $f.Left = 100; $f.Top = 100; $f.Width = 400; $f.Height = 300; $f.TopMost = $true; \
-        $script:before = [Pit.Fg]::GetForegroundWindow() -ne [IntPtr]::Zero; $script:front = $true; $t = New-Object System.Windows.Forms.Timer; $t.Interval = 500; $t.Add_Tick({ $script:front = [Pit.Fg]::GetForegroundWindow() -ne [IntPtr]::Zero }); $t.Start(); \
+        $script:before = [Pit.Fg]::GetForegroundWindow() -ne [IntPtr]::Zero; $script:front = $true; $script:mine = $true; $t = New-Object System.Windows.Forms.Timer; $t.Interval = 500; $t.Add_Tick({ $script:front = [Pit.Fg]::GetForegroundWindow() -ne [IntPtr]::Zero; $script:mine = [Pit.Fg]::GetForegroundWindow() -eq $f.Handle }); $t.Start(); \
         $x = New-Object System.Windows.Forms.TextBox; $x.Dock = 'Top'; $b = New-Object System.Windows.Forms.Button; $b.Text = 'Press'; $b.Dock = 'Fill'; \
-        $b.Add_Click({ Set-Clipboard -Value ((Get-Clipboard -Raw) + '|typed=' + $x.Text + '|before=' + $script:before + '|front=' + $script:front); $x.Text = ''; [void]$x.Focus() }); \
+        $b.Add_Click({ Set-Clipboard -Value ((Get-Clipboard -Raw) + '|typed=' + $x.Text + '|before=' + $script:before + '|front=' + $script:front + '|mine=' + $script:mine); $x.Text = ''; [void]$x.Focus() }); \
         $f.Controls.Add($b); $f.Controls.Add($x); $f.Add_Shown({ $f.Activate(); [void]$x.Focus() }); [void]$f.ShowDialog()";
 
     /// The win11 VM, job-grms: a core's display session gets its input over the window's link, in every reconnected
@@ -2008,6 +2009,10 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
             let run = win11_tool(end, "tmux_display_run", json!({ "command": WIN11_INPUT_FORM })).await;
             assert_eq!(run["is_error"], false, "{run}");
             tokio::time::sleep(Duration::from_secs(8)).await;
+            // Windows does not let a program that the core starts take the keyboard from the window in front (measured:
+            // `mine=False` and the keys went to the taskbar), so the text field is clicked first, as an agent does.
+            let click = win11_tool(end, "tmux_display_click", json!({ "x": 300, "y": 141, "label": "the text field" })).await;
+            assert_eq!(click["is_error"], false, "{click}");
             win11_json(&open)["session"].as_str().expect("the session's name").to_string()
         }
         let fresh = std::env::var("PIT_FRESH").is_ok();
@@ -2082,7 +2087,7 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
             let got = act(&end, &name, &text).await;
             let keys = got.as_deref().is_some_and(|g| g.contains(&format!("|typed={text}|")));
             println!("PIT-GRMS round {n}: suppressed {suppressed}, click {} keys {} ({got:?})", got.is_some(), keys);
-            no_front += usize::from(got.as_deref().is_some_and(|g| g.contains("=False")));
+            no_front += usize::from(got.as_deref().is_some_and(|g| g.contains("before=False") || g.contains("front=False")));
             lost_clicks += usize::from(got.is_none());
             lost_keys += usize::from(!keys);
             if !keys {
