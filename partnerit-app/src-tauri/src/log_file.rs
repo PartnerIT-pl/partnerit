@@ -47,17 +47,23 @@ pub fn dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 /// From now on the window's messages also go to `window.log` in `dir`; the first line names the version.
 pub fn start(dir: PathBuf, version: &str) {
     *DIR.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir);
-    message(format_args!("the window started, version {version}"));
+    // Not through [`clean`]: nothing in this line comes from outside, and the first redaction builds the rules, which
+    // must not hold up the start of the window.
+    emit(&format!("the window started, version {version}"));
 }
 
 /// [`window_log!`]. A failure to write (to either place) is ignored.
 pub fn message(args: std::fmt::Arguments<'_>) {
-    let line = clean(&args.to_string());
+    emit(&clean(&args.to_string()));
+}
+
+/// Writes a line that is fit to be kept.
+fn emit(line: &str) {
     // Not `eprintln!`, which panics when standard error cannot be written.
     let _ = writeln!(std::io::stderr(), "[PartnerIT] {line}");
     let dir = DIR.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if let Some(dir) = dir {
-        write_line(&dir, SystemTime::now(), &line);
+        write_line(&dir, SystemTime::now(), line);
     }
 }
 
