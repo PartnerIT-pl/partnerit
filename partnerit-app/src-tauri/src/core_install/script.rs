@@ -63,14 +63,14 @@ impl Programs {
     }
 
     /// Stand-ins in `bin`, unchecked.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn stand_ins(bin: &std::path::Path) -> Programs {
         let at = |name: &str| vec![bin.join(name).display().to_string()];
         Programs { path: format!("{}:{SYSTEM_PATH}", bin.display()), sudo: at("sudo"), su: at("su"), script: at("script"), checked: false }
     }
 
     /// The same places with the check of the system's.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn checked(self) -> Programs {
         Programs { checked: true, ..self }
     }

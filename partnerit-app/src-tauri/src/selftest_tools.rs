@@ -516,6 +516,7 @@ pub fn token_copy_place() -> Option<crate::token_copy::Place> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_child_process_is_found_by_its_parent() {
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
@@ -548,14 +549,15 @@ mod tests {
         use partnerit_auth::TokenStore as _;
         assert!(store.load().unwrap().is_none());
         store.save(&partnerit_link::Secret::new("visibly-fake-refresh-token")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&store.0).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&store.0).unwrap().permissions()) & 0o777, 0o600);
         assert_eq!(store.load().unwrap().unwrap().expose(), "visibly-fake-refresh-token");
         store.delete().unwrap();
         store.delete().unwrap();
         assert!(store.load().unwrap().is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_running_process_is_alive_and_a_gone_one_is_not() {
         assert!(pid_runs(std::process::id()));

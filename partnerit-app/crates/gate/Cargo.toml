@@ -8,9 +8,11 @@ publish.workspace = true
 [dependencies]
 partnerit-classify = { path = "../classify" }
 partnerit-patterns = { path = "../patterns" }
-libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt", "process", "io-util", "sync", "time", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -641,7 +641,7 @@ impl WebResponder for WindowWebPrompts {
 
 /// A web layer for a test whose window allows an address that does not say where its tunnel ends, refuses every other
 /// question, and keeps the ends it was asked about.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn allowing_tunnel_ends(audit: Arc<partnerit_audit::Writer>, settings: partnerit_web_tools::WebSettings) -> (Arc<crate::web::WebLayer>, Arc<Mutex<Vec<String>>>) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WebPromptsView>();
     let layer = Arc::new(crate::web::WebLayer::new(audit, settings, move |v| drop(tx.send(v))).unwrap());

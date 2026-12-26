@@ -317,7 +317,7 @@ impl Installs {
     }
 
     /// [`Installs::probe_attempt`] that nothing cancels.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn probe(&self, host: &str, user: Option<&str>, port: Option<u16>, rdp_port: Option<u16>, interactive: bool, options: &[String]) -> Result<Value, PageError> {
         self.probe_attempt(None, host, user, port, rdp_port, interactive, options).await
     }
@@ -398,7 +398,7 @@ impl Installs {
     }
 
     /// [`Installs::probe_rdp_attempt`] that nothing cancels.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn probe_rdp(&self, probe: &str, account: &str) -> Result<Value, PageError> {
         self.probe_rdp_attempt(None, probe, account).await
     }

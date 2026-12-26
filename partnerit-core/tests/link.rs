@@ -6,7 +6,9 @@
 
 mod program;
 
-use partnerit_link::{frame, EventItem, Meant, Resume, Secret, StreamItem, Transport, WindowEnd, WindowKeyPair};
+use partnerit_link::{EventItem, Resume, Secret, Transport, WindowKeyPair};
+#[cfg(unix)]
+use partnerit_link::{StreamItem, WindowEnd};
 use partnerit_services::display::LinkPlace;
 use partnerit_services::rt;
 use program::*;
@@ -159,6 +161,7 @@ fn a_second_window_takes_the_core_over_and_the_first_is_told() {
 /// afterwards is not started, and the core drops the connection.
 #[cfg(unix)]
 fn nothing_is_carried_out_after(reason: &str, end: impl AsyncFnOnce(&Core, &WindowKeyPair)) {
+    use partnerit_link::{frame, Meant};
     use tokio::io::AsyncWriteExt;
     let core = Core::start(Default::default());
     let (key, other) = (WindowKeyPair::generate().unwrap(), WindowKeyPair::generate().unwrap());
@@ -219,6 +222,7 @@ fn a_replaced_window_that_reads_nothing_gets_nothing_carried_out() {
 }
 
 /// Attaches terminal `id` with `history` rows of history; the first DATA frame (the paint) as text, and the stream.
+#[cfg(unix)]
 async fn paint_of(window: &WindowEnd, id: &str, history: u32) -> (String, partnerit_link::ByteStream) {
     let params = serde_json::value::to_raw_value(&json!({ "terminal": id, "history": history })).unwrap();
     let (_, mut stream) = window.attach(&params).await.unwrap();

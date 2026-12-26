@@ -20,14 +20,16 @@ partnerit-mcp = { path = "../mcp" }
 partnerit-secrets = { path = "../secrets" }
 # The conventions for issues are included in the instructions from one source.
 partnerit-beads = { path = "../beads" }
-# Whether the process that left a launch directory still runs (remove_stale_launch_dirs).
-libc = "=0.2.191"
 # Codex CLI's `config.toml`: the user's read, the launch's written (work package C1); the version already in the lock file.
 toml = "1.2"
 # The trust hash of a Codex hook (`sha256:` over its canonical JSON); the version partnerit-mcp already uses.
 sha2 = "0.10"
 # The random name of an Antigravity CLI launch's hook group; the version partnerit-mcp uses.
 getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+# Whether the process that left a launch directory still runs (remove_stale_launch_dirs).
+libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
 # The user's SID for the launch directory's access list (job-213); without the asynchronous server.

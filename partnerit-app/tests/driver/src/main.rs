@@ -489,6 +489,7 @@ fn remove_prompt_plugin(launch: &PreparedLaunch) -> R<()> {
         return Err("--remove-prompt-plugin: the launch has no plugin folder (it is for Antigravity CLI)".into());
     }
     // The launch's directories are read-only; this is a test and may open them.
+    #[cfg(unix)]
     for d in [&folder, &plugins] {
         std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     }

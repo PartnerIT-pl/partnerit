@@ -5,7 +5,7 @@
 //! browser; at most two browsers run at once (a session takes 370–520 MiB, spike 8.0).
 
 use partnerit_web::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -350,7 +350,7 @@ async fn browser_ends_with_its_killed_owner() {
     // The test harness prints `test owner_child ... ` before the child's own line.
     let line = line.split_once("OWNER ").unwrap().1.to_owned();
     let pid: u32 = line.split_whitespace().find_map(|w| w.strip_prefix("pid=")).unwrap().parse().unwrap();
-    let profile = PathBuf::from(line.split_once("profile=").unwrap().1);
+    let profile = std::path::PathBuf::from(line.split_once("profile=").unwrap().1);
     assert!(group_alive(pid) && profile.exists());
     child.kill().unwrap();
     child.wait().unwrap();
