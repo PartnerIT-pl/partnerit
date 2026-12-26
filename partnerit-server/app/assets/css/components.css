@@ -543,13 +543,15 @@
    * device): a part that asks for no room is drawn over the next column.
    */
   @container table (inline-size >= 46rem) {
-    .data-table:not(.wide) .cell-lines {
+    .data-table:not(.wide) .cell-lines,
+    .data-table:not(.wide) .agent-details {
       grid-template-columns: minmax(min-content, 1fr);
     }
   }
 
   @container table (inline-size >= 62rem) {
-    .data-table.wide .cell-lines {
+    .data-table.wide .cell-lines,
+    .data-table.wide .agent-details {
       grid-template-columns: minmax(min-content, 1fr);
     }
   }
@@ -1395,7 +1397,7 @@
 
   /* Room for the date of a source, so that opening the sources does not change the columns or push past the frame. */
   .col-sources {
-    min-inline-size: 10.5rem;
+    min-inline-size: 12rem;
   }
 
   /* The state of a login is a short sentence: in a narrow column it takes a second line instead of leaving its badge. */

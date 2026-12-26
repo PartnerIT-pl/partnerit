@@ -24,7 +24,7 @@ const author = computed(() => authorOf(props.agent.author))
       <summary>{{ t('knowledge.agentDetails') }}</summary>
       <dl class="agent-details">
         <dt>{{ t('knowledge.basis') }}</dt>
-        <dd><FactValue :value="agent.basis" /></dd>
+        <dd><CommandText v-if="agent.basis" :text="agent.basis" prose /><NoValue v-else /></dd>
         <dt>{{ t('knowledge.agentAuthor') }}</dt>
         <dd>
           <span class="cell-lines">

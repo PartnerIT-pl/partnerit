@@ -527,9 +527,10 @@ export const shots = [
     path: '/admin/users',
     role: 'admin',
     variants: STATE,
-    block: ['*/api/admin/users'],
     allow: ['Failed to load resource', 'net::ERR'],
     async steps(page) {
+      // Only now: the list of the page comes from the same address.
+      await page.block(['*/api/admin/users'])
       await page.click('[data-action="new-user"]')
       await page.fill('#new-user-email', 'preview-new-user@example.invalid')
       await page.click('[data-form="new-user"] button[type="submit"]')

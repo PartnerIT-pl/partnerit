@@ -72,7 +72,7 @@ const winnerWords = (entry: AccessEntry) =>
                 <span v-if="entry.reached_from.length" class="cell-sub">{{ t('knowledge.access.reachedFrom') }} {{ entry.reached_from.join(', ') }}</span>
               </span>
             </td>
-            <td :data-label="t('knowledge.access.sources')">
+            <td class="col-sources" :data-label="t('knowledge.access.sources')">
               <AccessSources :entry="entry" />
             </td>
           </tr>
