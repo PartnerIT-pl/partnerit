@@ -1018,7 +1018,7 @@
   content: '\25BE' / '';
   display: flex;
   box-sizing: border-box;
-  align-items: flex-end;
+  align-items: var(--more-arrow, flex-end);
   justify-content: center;
   block-size: var(--more-room);
   overflow: hidden;
@@ -1045,11 +1045,8 @@
 /* In a short window the line it would cut is a large part of the band: the arrow stands in the middle of it, so the band does
    not read as an empty strip. */
 @media (max-height: 25em) {
-  [data-more='row'] .actions::before,
-  .hold[data-more='row'] > .hold-decision::before,
-  .web-strip[data-more='row'] > .web-dialog-form::before,
-  [data-more='edge']::after {
-    align-items: center;
+  :root {
+    --more-arrow: center;
   }
 }
 

@@ -252,7 +252,7 @@ function showTab(tab: Tab): void {
       <p v-if="h.view.measuring" class="muted" data-testid="hold-measuring">{{ t('approvals.measuring') }}</p>
       <section v-for="(s, j) in h.view.sections" :key="j" class="hold-section">
         <!-- The part of the command a section measures is named only when the command has several parts. -->
-        <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title"><PlainText :text="s.title" /><span v-if="s.server" class="muted"> · {{ t('approvals.server', { server: plain(s.server) }) }}</span></p>
+        <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title"><PlainText :text="s.title" /><span v-if="s.server" class="muted"> · <PlainText :text="t('approvals.server', { server: s.server })" /></span></p>
         <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind"><PlainText :text="outcomeText(t, s, isWeb(h.view))" /></p>
         <ul v-if="s.items.length" class="hold-items">
           <li v-for="item in s.items" :key="item" class="mono"><PlainText :text="item" /></li>
