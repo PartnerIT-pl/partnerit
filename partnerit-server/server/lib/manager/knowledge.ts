@@ -486,10 +486,15 @@ export async function documentDetail(scope: Scope, documentId: string, query: Qu
   )
   const notes = await scope.db.select().from(kbNote).where(and(eq(kbNote.documentId, documentId), own(scope, kbNote.userId), isNull(kbNote.deletedAt))).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId)).limit(500)
   if (versions.length === 0 && notes.length === 0) throw new NotFound('document not found')
-  const who = await namesOf(scope.db, versions.map((v) => v.userId), versions.map((v) => v.deviceId))
+  // The system the document is of: the one its id names, else the one its first version was generated in.
+  const systemId = documentId.startsWith('system:') ? documentId.slice('system:'.length) : (versions[0]?.systemId ?? null)
+  const [who, refs] = await Promise.all([namesOf(scope.db, versions.map((v) => v.userId), versions.map((v) => v.deviceId)), refNamesOf(scope, [systemId], [])])
   return {
     v: 1,
     document_id: documentId,
+    system_id: systemId,
+    system_name: refs.system(systemId),
+    system_name_hidden: refs.systemHidden(systemId),
     versions: versions.map((v) => presentVersion(v, who)),
     notes: notes.map(presentNote),
   }

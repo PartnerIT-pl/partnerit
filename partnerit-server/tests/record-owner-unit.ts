@@ -10,7 +10,8 @@ import { applyItems } from '../server/lib/models/apply'
 import { ensureModelsReport, rebuildModels } from '../server/lib/models/rebuild'
 import type { ModelItem } from '../server/lib/models/util'
 import { describe } from '../server/lib/registry'
-import { hostRecordsVisible, registryVisible } from '../server/lib/manager/common'
+import { hostRecordsVisible, refNamesOf, registryVisible } from '../server/lib/manager/common'
+import { documentDetail } from '../server/lib/manager/knowledge'
 import { device, kbSystemUser, readModelState, recordOwner, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registryProduction, registryReach, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
@@ -29,6 +30,7 @@ const HB = 'a0720000-0000-4000-8000-0000000000b1' // Bob's own host
 const ALICE = 'user-of-ro-alice-1'
 const BOB = 'user-of-ro-bob'
 const CAROL = 'user-of-ro-carol'
+const nil = '00000000-0000-0000-0000-000000000000'
 const PERSON = (device: string) => (device.startsWith('ro-alice') ? ALICE : device.startsWith('ro-carol') ? CAROL : BOB)
 
 class Rollback extends Error {}
@@ -77,6 +79,14 @@ try {
     await applyItems(tx as never, items)
     seen.alice = await readable(tx, ALICE)
     seen.bob = await readable(tx, BOB)
+    const namesFor = async (userId: string, all = false) => {
+      const refs = await refNamesOf({ db: tx as never, userId, all }, [SA, `system:${SB}`, 'a0720000-0000-4000-8000-0000000000ff', nil], [])
+      return [SA, `system:${SB}`, 'a0720000-0000-4000-8000-0000000000ff', nil].map((r) => `${refs.system(r)}/${refs.systemHidden(r)}`)
+    }
+    seen.names = [await namesFor(BOB), await namesFor(ALICE, true)]
+    const doc = await documentDetail({ db: tx as never, userId: BOB, all: false }, `system:${SA}`, {})
+    const same = await documentDetail({ db: tx as never, userId: ALICE, all: true }, `system:${SA}`, {})
+    seen.document = [doc.system_id, doc.system_name, doc.system_name_hidden, same.system_name, same.system_name_hidden]
     // Bob attaches Alice's system the way a core does: it downloads the description (open to every device, and logged).
     await describe(tx as never, { userId: BOB, deviceId: 'ro-bob' }, SA, {})
     seen.bobAfter = await readable(tx, BOB)
@@ -115,6 +125,8 @@ check(j(seen.placements) === j([`a1>1:true`, `b1>2:true`]), 'another user\'s pla
 check(j(seen.downHosts) === j([HA]) && j(seen.downBHosts) === j([HB]), 'the download of a system lists the hosts its first reporter placed, so another user\'s system does not list a host that is not theirs', j([seen.downHosts, seen.downBHosts]))
 check(j(seen.downValues) === j(['alice-2.example.test']), 'the current fact of the host in the download is the latest of its first reporter\'s account, not a later one another user stated', j(seen.downValues))
 check(j(seen.own) === j([[false], [true]]), 'a description says of a fact whether the signed-in account uploaded it, also from another core of that account', j(seen.own))
+check(j(seen.names) === j([['null/true', 'Bob lab/false', 'null/true', 'null/false'], ['Alice billing/false', 'Bob lab/false', 'null/false', 'null/false']]), 'a name the caller may not read is said to be hidden, the same for a system the server does not know; a manager is told of none', j(seen.names))
+check(j(seen.document) === j([SA, null, true, 'Alice billing', false]), 'a document gives the system it is of, with its name only to a caller who may read it', j(seen.document))
 check(j(seen.bobAfter) === j({ systems: [SA, SB], hosts: [HA, HB] }), 'a user whose device downloaded the description of a system (the way an adopted system is attached) reads it, and the hosts its first reporter placed in it', j(seen.bobAfter))
 check(seen.report !== null && seen.report.skipped === 0, 'models of version 29 are rebuilt without skipping an item', j(seen.report))
 check(j(seen.rebuiltPairs) === j(seen.pairs) && j(seen.rebuiltPlacements) === j(seen.placements) && j(seen.rebuiltBob) === j(seen.bobAfter) && j(seen.rebuiltPairsBob) === j(['2']), 'the rebuild of the models of version 29 gives the rows the intake gives, and takes the stored right Bob had to the system he only named back (his download stays)', j([seen.rebuiltPairs, seen.rebuiltPlacements, seen.rebuiltBob, seen.rebuiltPairsBob]))

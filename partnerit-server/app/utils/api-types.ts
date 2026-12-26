@@ -60,6 +60,8 @@ export interface IncidentRow {
   system: string | null
   /** The registry's name for `system` and `host`; null when unknown or when the caller may not read it. */
   system_name?: string | null
+  /** The caller may not read the system, so its name is not given. */
+  system_name_hidden?: boolean
   host: string | null
   host_name?: string | null
   session: string | null
@@ -134,6 +136,8 @@ export interface AuditRow {
   system: string | null
   /** The registry's name for `system` and `host`; null when unknown or when the caller may not read it. */
   system_name?: string | null
+  /** The caller may not read the system, so its name is not given. */
+  system_name_hidden?: boolean
   host: string | null
   host_name?: string | null
   /** The server the record is about: `host` or `host:port`; null for a record written before the field existed. */
@@ -176,6 +180,8 @@ export interface IssueRow {
   system_id: string | null
   /** The registry's name of the system; null when unknown or not readable by the caller. */
   system_name?: string | null
+  /** The caller may not read the system, so its name is not given. */
+  system_name_hidden?: boolean
   prefix: string | null
   issue_id: string
   /** Null when the application withheld the issue's content. */
@@ -455,6 +461,10 @@ export interface Note {
 export interface DocumentDetail {
   v: number
   document_id: string
+  system_id: string | null
+  system_name: string | null
+  /** The caller may not read the system, so its name is not given. */
+  system_name_hidden: boolean
   versions: DocumentVersion[]
   notes: Note[]
 }

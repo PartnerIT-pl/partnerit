@@ -84,6 +84,8 @@ export const hostRecordsVisible = (scope: Scope): SQL | undefined =>
       ),
     )
 
+const NO_SYSTEM = '00000000-0000-0000-0000-000000000000'
+
 /** A reference as the application wrote it, with and without its `system:` or `host:` prefix. */
 const bare = (ref: string, prefix: string) => (ref.startsWith(prefix) ? ref.slice(prefix.length) : ref)
 
@@ -92,13 +94,17 @@ const bare = (ref: string, prefix: string) => (ref.startsWith(prefix) ? ref.slic
  * reference is free text the application wrote; it is looked up as it is and without a `system:` / `host:` prefix. The
  * name of a system or a host is given only where the caller may read it in the registry (see `registryVisible`): an
  * operator gets no name of a system somebody else made, and the row keeps its identifier. Unknown or hidden: null.
+ *
+ * `systemHidden` tells the two apart for a system: true when the caller may not read the system of the reference, whatever
+ * the registry holds about it, so it says nothing about whether the system exists or has a name.
  */
 export async function refNamesOf(scope: Scope, systemRefs: Iterable<string | null>, hostRefs: Iterable<string | null>) {
   const systems = [...new Set([...systemRefs].filter((r): r is string => !!r))]
   const hosts = [...new Set([...hostRefs].filter((r): r is string => !!r))]
   const systemIds = [...new Set(systems.flatMap((r) => [r, bare(r, 'system:')]))]
   const hostIds = [...new Set(hosts.flatMap((r) => [r, bare(r, 'host:')]))]
-  const [systemRows, hostRows] = await Promise.all([
+  const [readable, systemRows, hostRows] = await Promise.all([
+    readableAmong(scope, systemIds),
     systemIds.length ? scope.db.select({ id: registrySystem.systemId, name: registrySystem.name }).from(registrySystem).where(and(inArray(registrySystem.systemId, systemIds), registryVisible(scope))) : [],
     hostIds.length ? scope.db.select({ id: registryHost.hostId, name: sql<string | null>`coalesce(${registryHost.givenName}, ${registryHost.machineName})` }).from(registryHost).where(and(inArray(registryHost.hostId, hostIds), hostRecordsVisible(scope))) : [],
   ])
@@ -106,6 +112,8 @@ export async function refNamesOf(scope: Scope, systemRefs: Iterable<string | nul
   const hostName = new Map(hostRows.map((r) => [r.id, r.name]))
   return {
     system: (ref: string | null): string | null => (ref ? (systemName.get(ref) ?? systemName.get(bare(ref, 'system:')) ?? null) : null),
+    // The nil identifier is "no system": it has no name to hide.
+    systemHidden: (ref: string | null): boolean => !!ref && bare(ref, 'system:') !== NO_SYSTEM && !readable.has(ref) && !readable.has(bare(ref, 'system:')),
     host: (ref: string | null): string | null => (ref ? (hostName.get(ref) ?? hostName.get(bare(ref, 'host:')) ?? null) : null),
   }
 }

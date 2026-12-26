@@ -15,6 +15,6 @@ import { listIncidents } from '../../../lib/manager/incidents'
 //   approval; a later decision does not change it) or `refused`. Null for every other incident and from versions without it.
 //   `state` is `rejected` for an incident item the intake refused (then `rejected_rule` names the rule and the other fields
 //   are empty). An incident holds no secret and no part of it; `user`, `system` and `host` are the application's own references; `system_name` and
-//   `host_name` are the registry's names for them (null when unknown or when the caller may not read them: an operator reads the
+//   `host_name` are the registry's names for them (`system_name_hidden` is true when the caller may not read the system) (null when unknown or when the caller may not read them: an operator reads the
 //   names of systems they created or uploaded knowledge about and of hosts they uploaded facts about).
 export default defineEventHandler((event) => manage(event, (scope) => listIncidents(scope, getQuery(event))))

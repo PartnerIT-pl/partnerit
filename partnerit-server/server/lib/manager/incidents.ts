@@ -49,6 +49,7 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
     conversation: row.conversation,
     system: row.systemRef,
     system_name: refs.system(row.systemRef),
+    system_name_hidden: refs.systemHidden(row.systemRef),
     host: row.hostRef,
     host_name: refs.host(row.hostRef),
     session: row.sessionRef,
