@@ -7,8 +7,9 @@
 //
 // When the core cannot be reached the window refuses (`core_not_unpaired`, with the reason): the same dialog then asks
 // a second, separate question, "Remove anyway", which says that the key stays accepted on that core until someone
-// revokes it there. Cancel again has the keyboard. While the window works, nothing can be pressed and Escape waits.
-import { computed, nextTick, ref } from 'vue'
+// revokes it there. A core that does not run is not started for this (`core_not_running`), and one that was never linked
+// has no key to revoke, so the question does not say that it has. Cancel again has the keyboard. While the window works, nothing can be pressed and Escape waits.
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
 import { coreAddress, coreErrorText, coreLabel } from '../cores'
@@ -31,12 +32,18 @@ const problem = ref<string | null>(null)
 const unreachable = ref('')
 const cancelButton = ref<HTMLButtonElement | null>(null)
 
+/** "Remove anyway" only takes the core off the list: no link is made and no key revoked. */
+const busyText = computed(() => t(phase.value === 'force' ? 'cores.remove.forceBusy' : 'cores.remove.busy'))
 const name = computed(() => coreLabel(t, props.core))
 const address = computed(() => coreAddress(props.core))
 
 function cancel(): void {
   if (!busy.value) emit('cancel')
 }
+
+// In a small window the line that says what runs would be under the docked buttons.
+const busyEl = ref<HTMLElement | null>(null)
+watch(busy, (now) => now && busyEl.value?.scrollIntoView({ block: 'center' }), { flush: 'post' })
 
 async function remove(): Promise<void> {
   if (busy.value) return
@@ -88,9 +95,9 @@ async function remove(): Promise<void> {
         </div>
         <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-remove-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       </ScrollArea>
-      <div v-if="busy" class="core-register-busy" role="status" data-testid="core-remove-busy">
-        <LoadingState :label="t('cores.remove.busy')" />
-        <span>{{ t('cores.remove.busy') }}</span>
+      <div v-if="busy" ref="busyEl" class="core-register-busy" role="status" data-testid="core-remove-busy">
+        <LoadingState :label="busyText" />
+        <span>{{ busyText }}</span>
       </div>
       <div class="actions">
         <button ref="cancelButton" type="button" class="btn" autofocus :disabled="busy" data-testid="core-remove-cancel" @click="cancel">{{ t('cores.remove.cancel') }}</button>

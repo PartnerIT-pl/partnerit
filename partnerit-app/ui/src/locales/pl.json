@@ -3175,6 +3175,7 @@
       "ssh_askpass_unavailable": "Okno nie mogło uruchomić mechanizmu, przez który ssh pyta o hasła, więc nie uruchomiło ssh.",
       "transport_off": "Rdzeń nie przyjmuje połączeń tego rodzaju: jego przełącznik dla tego sposobu łączenia jest wyłączony.",
       "core_link_stopped": "Rdzeń został zatrzymany, więc okno nie jest już z nim połączone.",
+      "core_not_running": "Rdzeń nie działa na tamtym komputerze, a okno go nie uruchomiło.",
       "rdp_invalid_target": "Adresu komputera z Windows nie da się użyć do połączenia RDP.",
       "rdp_unreachable": "Nie udało się połączyć z komputerem z Windows przez RDP.",
       "rdp_timed_out": "Komputer z Windows nie odpowiedział na czas.",
@@ -3367,9 +3368,10 @@
       "cancel": "Anuluj",
       "ok": "Usuń",
       "busy": "Unieważnianie klucza okna na rdzeniu…",
+      "forceBusy": "Usuwanie rdzenia z listy…",
       "forceTitle": "Nie udało się unieważnić klucza",
       "unreachable": "Nie udało się połączyć z rdzeniem „{name}”. {reason}",
-      "forceBefore": "Jeśli mimo to go usuniesz, rdzeń nadal będzie akceptował klucz tego okna, dopóki ktoś nie uruchomi polecenia",
+      "forceBefore": "Usunięcie mimo to nie unieważni klucza. Jeśli to okno było kiedyś połączone z rdzeniem, rdzeń będzie przyjmował ten klucz, dopóki ktoś nie uruchomi polecenia",
       "forceAfter": "na tamtym komputerze.",
       "forceOk": "Usuń mimo to",
       "scroll": "Co oznacza usunięcie",
@@ -3978,6 +3980,7 @@
         "silentWait": "Windows na {host} nie pyta administratorów o zgodę, więc okno UAC nie powinno się pojawić. Instalacja ruszy sama.",
         "empty": "Pulpit bez okna UAC oznacza, że Windows jeszcze nie zapytał; może to potrwać kilka sekund. Jeśli Windows nie zapyta, instalacja ruszy sama."
       },
+      "stopped": "Przerwano sprawdzanie {host}.",
       "already": "Na {host} instalacja już działała. Ukończone tam kroki: {steps}. Powrót ich nie cofa.",
       "close": "Zamknij"
     },

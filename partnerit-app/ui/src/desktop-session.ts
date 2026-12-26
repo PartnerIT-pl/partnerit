@@ -286,6 +286,11 @@ export class DesktopSession {
     api.viewShownNote(note).catch(() => {})
   }
 
+  /** The view has ended, also when that was not drawn yet: a hidden view reads nothing (see `drain`). */
+  get over(): boolean {
+    return this.state.status === 'ended' || this.queue.some((m) => !(m instanceof ArrayBuffer) && m.type === 'closed')
+  }
+
   focus(): void {
     if (this.instead) return this.instead()
     this.canvas?.focus({ preventScroll: true })

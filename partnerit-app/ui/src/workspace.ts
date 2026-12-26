@@ -162,13 +162,16 @@ export function closeViewTab(key: number): void {
 /**
  * A tab that shows an RDP or VNC session's desktop. What the user does in it reaches the session only while the user
  * has control (the session is paused for the agents); closing the tab leaves the session as it is. One view per
- * session: an open one is shown again.
+ * session: an open one is shown again. When its session has ended and another one has its name by now (they are named
+ * after the host), the tab gets a view of that one: the old view shows nothing any more (job-2g4o).
  */
 export function openDesktopTab(name: string, kind: DesktopKind = 'rdp', core: string | null = shownCore()): DesktopTab {
   const existing = workspace.desktops.find((d) => d.name === name && d.kind === kind && d.desktop.core === core)
   if (existing) {
     workspace.activeKey = existing.key
-    return existing
+    // A display session's tab says why its view ended and offers the new one itself (DisplayStage.vue).
+    const old = kind !== 'display' && existing.desktop.over && sessionOf(name, kind, core)?.state !== 'ENDED'
+    return old ? renewDesktop(existing) : existing
   }
   const key = nextKey++
   const desktop = new DesktopSession(name, kind, core)
@@ -194,8 +197,8 @@ export function displayTab(name: string, core: string | null): DesktopTab | unde
 }
 
 /**
- * A display tab gets a new view of its session in the same place of the strip (the view could not be opened while
- * the Windows session was disconnected, and is opened again once it is back).
+ * A tab gets a new view of its session in the same place of the strip: a display's, which could not be opened while the
+ * Windows session was disconnected, once it is back; a desktop's or a page's, whose session ended, for the next one.
  */
 export function renewDesktop(tab: DesktopTab): DesktopTab {
   const at = workspace.desktops.indexOf(tab)

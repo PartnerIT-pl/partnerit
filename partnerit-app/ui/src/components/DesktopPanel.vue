@@ -17,7 +17,9 @@
 // An RDP session has a second part, its PowerShell (PowerShellPanel.vue), shown in place of the desktop: the switch at the
 // start of the bar changes between the two and is the way back. The bar keeps saying who has control, because it is one
 // control for both. The desktop's canvas stays, unpainted, so its view goes on; its keys are not offered meanwhile, and
-// every way that brings the keyboard to the tab leads to PowerShell (`desktop.instead`).
+// every way that brings the keyboard to the tab leads to PowerShell (`desktop.instead`). In a short window at large text the
+// tab scrolls as a whole; there the bar stays at the top of the PowerShell part, shortened to who has control, the switch and
+// its button, because the command line would otherwise push it out of view (job-2g4o).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { userHasControl } from '../services'
@@ -211,10 +213,10 @@ function sendCombo(name: string): void {
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="desktop-control-user" :data-person="personHeld ? (row?.person?.request ? 'requested' : 'yours') : personDelegated ? 'delegated' : undefined">
-          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle', { agent: personAgent }) }}</strong> {{ t('person.bar.requested') }}</template>
-          <template v-else-if="personHeld"><strong>{{ t('person.bar.yoursTitle') }}</strong> {{ t(`person.bar.yours.${tab.kind}`, { name: tab.name }) }}</template>
-          <template v-else-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> {{ t(`person.bar.paused.${tab.kind}`) }}</template>
-          <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('rdp.view.userByAgent', { name: tab.name }) : t('rdp.view.user', { name: tab.name }) }}</template>
+          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle', { agent: personAgent }) }}</strong> <span class="desktop-bar-more">{{ t('person.bar.requested') }}</span></template>
+          <template v-else-if="personHeld"><strong>{{ t('person.bar.yoursTitle') }}</strong> <span class="desktop-bar-more">{{ t(`person.bar.yours.${tab.kind}`, { name: tab.name }) }}</span></template>
+          <template v-else-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> <span class="desktop-bar-more">{{ t(`person.bar.paused.${tab.kind}`) }}</span></template>
+          <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> <span class="desktop-bar-more">{{ byAgent ? t('rdp.view.userByAgent', { name: tab.name }) : t('rdp.view.user', { name: tab.name }) }}</span></template>
         </span>
         <div class="term-bar-end desktop-actions">
           <div v-show="!psShown" ref="keysBar" class="desktop-keys" role="toolbar" :aria-label="t('rdp.view.keys')" data-testid="desktop-keys">
@@ -239,8 +241,8 @@ function sendCombo(name: string): void {
       <template v-else-if="control === 'agent'">
         <Icon name="eye" />
         <span class="term-bar-text" data-testid="desktop-control-agent" :data-person="personDelegated ? 'delegated' : undefined">
-          <template v-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> {{ t(`person.bar.delegated.${tab.kind}`, { name: tab.name }) }}</template>
-          <template v-else><strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('rdp.view.agent', { name: tab.name }) }}</template>
+          <template v-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> <span class="desktop-bar-more">{{ t(`person.bar.delegated.${tab.kind}`, { name: tab.name }) }}</span></template>
+          <template v-else><strong>{{ t('rdp.view.agentTitle') }}</strong> <span class="desktop-bar-more">{{ t('rdp.view.agent', { name: tab.name }) }}</span></template>
         </span>
         <span class="term-bar-end desktop-actions">
           <button v-tip="withKeys(t('sessions.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">

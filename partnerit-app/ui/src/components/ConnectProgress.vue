@@ -3,7 +3,7 @@
 // the one button there is, Cancel, which stops the attempt itself. The state is a polite status line; the seconds next to
 // it appear once the wait is noticeable and are not announced. While the attempt asks something, its question is on
 // screen instead of this dialog, so "waiting for your answer" is seen only when another question goes first.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { protocolName } from '../access-text'
 import { phaseOf, type ConnectAttempt } from '../connect-attempt'
@@ -11,6 +11,7 @@ import type { ConnectRequest } from '../connect-run'
 import { coreLabel, coreRow, cores } from '../cores'
 import { tunnelLine } from '../web-ways'
 import Icon from './ui/Icon.vue'
+import WaitTime from './ui/WaitTime.vue'
 
 const props = defineProps<{ attempt: ConnectAttempt; request: ConnectRequest; stuck: string | null }>()
 const emit = defineEmits<{ stop: [] }>()
@@ -30,14 +31,6 @@ const core = computed(() => {
   const row = coreRow(props.request.core)
   return row && (cores.view?.cores.length ?? 0) > 1 ? coreLabel(t, row) : null
 })
-
-const seconds = ref(0)
-let timer: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  const since = performance.now()
-  timer = setInterval(() => (seconds.value = Math.floor((performance.now() - since) / 1000)), 500)
-})
-onBeforeUnmount(() => clearInterval(timer))
 
 const cancel = ref<HTMLButtonElement | null>(null)
 onMounted(() => cancel.value?.focus())
@@ -59,7 +52,7 @@ onMounted(() => cancel.value?.focus())
   <p id="connect-hint" class="connect-running" data-testid="connect-running" :data-phase="phase">
     <progress class="spinner" aria-hidden="true"></progress>
     <span role="status">{{ status }}</span>
-    <span v-if="seconds >= 3" class="muted" aria-hidden="true" data-testid="connect-seconds">{{ t('connect.run.seconds', { n: seconds }) }}</span>
+    <WaitTime data-testid="connect-seconds" />
   </p>
   <p v-if="stuck" class="message" data-tone="danger" role="alert" data-testid="connect-stuck"><Icon name="alert" /><span>{{ stuck }}</span></p>
   <div class="actions">

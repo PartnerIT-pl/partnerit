@@ -3175,6 +3175,7 @@
       "ssh_askpass_unavailable": "The window could not start the way ssh asks you for passwords, so it did not run ssh.",
       "transport_off": "The core does not accept links of this kind: its switch for this way of linking is off.",
       "core_link_stopped": "The core stopped, so the window is no longer linked to it.",
+      "core_not_running": "The core is not running on that computer, and the window did not start it.",
       "rdp_invalid_target": "The Windows computer's address cannot be used for RDP.",
       "rdp_unreachable": "The Windows computer could not be reached over RDP.",
       "rdp_timed_out": "The Windows computer did not answer in time.",
@@ -3367,9 +3368,10 @@
       "cancel": "Cancel",
       "ok": "Remove",
       "busy": "Revoking the window's key on the core…",
+      "forceBusy": "Removing the core from the list…",
       "forceTitle": "The key could not be revoked",
       "unreachable": "The core “{name}” could not be reached. {reason}",
-      "forceBefore": "If you remove it anyway, the core still accepts this window's key until someone runs",
+      "forceBefore": "Removing it anyway does not revoke the key. If this window was ever linked to the core, the core accepts the key until someone runs",
       "forceAfter": "on that computer.",
       "forceOk": "Remove anyway",
       "scroll": "What removing does",
@@ -3978,6 +3980,7 @@
         "silentWait": "Windows on {host} does not ask administrators, so no UAC prompt is expected. The installation starts by itself.",
         "empty": "A desktop without a prompt means that Windows has not asked yet; that can take a few seconds. If Windows does not ask, the installation goes on by itself."
       },
+      "stopped": "The check of {host} was stopped.",
       "already": "An installation already ran on {host}. Finished there: {steps}. Going back does not undo this.",
       "close": "Close"
     },

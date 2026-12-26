@@ -29,7 +29,8 @@
 // core is added at once, as before; otherwise CoreInstall.vue takes the step's place and leads to installing
 // partnerit-core there (owner's request, 2026-12-14). Back from its first stage comes back to the step with what was
 // typed, and with a note of what an installation already did on that computer, which Back does not undo; its "add"
-// goes on with the adding as before. A destination the check cannot take (probe.rs `valid_host`) is added unchecked.
+// goes on with the adding as before. The check can be stopped (install-check.ts): Cancel, Escape and Back work while it
+// runs, and nothing is added after a check that was stopped. A destination the check cannot take (probe.rs `valid_host`) is added unchecked.
 // Over RDP the window kept the check's connection (job-ds8r): the core is registered with exactly the computer, port and
 // account of the check, so its first link takes that connection and Windows does not ask for the password again; the
 // kept connection is closed (`core_install_close`) only when the registration fails, never before it.
@@ -40,6 +41,8 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, installApi, type ApiError, type CoresView, type InstallCoreState, type InstallProbe } from '../api'
 import { sshTarget } from '../core-install'
+import { dialogVoice } from '../dialog-voice'
+import { showRunning, useInstallCheck } from '../install-check'
 import CoreInstall from './CoreInstall.vue'
 import { codeChars, codeComplete, codeGroups, coreErrorText, cores, localListed } from '../cores'
 import { clearSshLinkNotice, sshLink } from '../ssh-link'
@@ -49,6 +52,8 @@ import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import StepTrail from './ui/StepTrail.vue'
 import LoadingState from './ui/LoadingState.vue'
+import PlainText from './ui/PlainText.vue'
+import WaitTime from './ui/WaitTime.vue'
 
 type Kind = 'local' | 'wss' | 'ssh' | 'rdp'
 type Step = 'choose' | 'wss' | 'ssh' | 'rdp'
@@ -370,17 +375,49 @@ async function pair(): Promise<void> {
   }
 }
 
-/** The quiet check of the computer; null when it could not be made (the core is then added as before). */
-async function quietProbe(target: { host: string; user?: string; port?: number; rdpPort?: number; options?: string[] }): Promise<InstallProbe | null> {
+const stopper = useInstallCheck()
+const checking = stopper.running
+const installEl = ref<InstanceType<typeof CoreInstall> | null>(null)
+/** Stops the check that runs in this step or in the installation view; false when none does. */
+const stopCheck = (): boolean => (installEl.value ? installEl.value.stopCheck() : stopper.stop())
+defineExpose({ stopCheck })
+/** Said by a region of this view: the page's own regions wait while a modal dialog is open. */
+const spoken = ref('')
+const say = dialogVoice((text) => (spoken.value = text))
+
+/**
+ * The quiet check of the computer; null when it could not be made (the core is then added as before), 'stopped' when the
+ * person stopped it: the form is theirs again, with the keyboard on `field`, where the address can be corrected.
+ */
+async function quietProbe(target: { host: string; user?: string; port?: number; rdpPort?: number; options?: string[] }, field: FieldName): Promise<InstallProbe | null | 'stopped'> {
+  const at = step.value
   busy.value = 'probe'
   probing.value = target.host
+  let probe: InstallProbe | null
   try {
-    return await installApi.probe(target.host, { ...target, interactive: false })
+    probe = await stopper.make(
+      target.host,
+      (attempt) => installApi.probe(target.host, { ...target, interactive: false, attempt }),
+      (late) => void installApi.close(late.id).catch(() => undefined),
+    )
   } catch {
     return null
   } finally {
     busy.value = null
   }
+  if (probe) return probe
+  if (step.value === at) await focusField(field)
+  say(t('cores.install.stopped', { host: target.host }))
+  return 'stopped'
+}
+/** Back: the step before, at once also while a computer is being checked. */
+function back(): void {
+  stopper.stop()
+  void goTo('choose')
+}
+/** Cancel stops the check that runs; without one it closes the dialog. */
+function cancel(): void {
+  if (!stopper.stop()) emit('cancel')
 }
 
 async function sendSsh(): Promise<void> {
@@ -389,7 +426,8 @@ async function sendSsh(): Promise<void> {
   const found = sshTarget(ssh.destination.trim(), optionLines())
   // The options of the SSH step go to the check and the install as they are (a jumphost, a key).
   const target = found ? { ...found, options: optionLines() } : null
-  const probe = target ? await quietProbe(target) : null
+  const probe = target ? await quietProbe(target, 'destination') : null
+  if (probe === 'stopped') return
   if (target && probe && !probe.core.matches) {
     installing.value = { transport: 'ssh', target, probe }
     return
@@ -429,7 +467,8 @@ async function sendRdp(): Promise<void> {
   problem.value = null
   if (busy.value || !(await checkAll(['rdpHost', 'rdpAccount', 'rdpPort', 'rdpName']))) return
   const target = { host: rdp.host.trim(), rdpPort: Number(rdp.port.trim()) }
-  const probe = await quietProbe(target)
+  const probe = await quietProbe(target, 'rdpHost')
+  if (probe === 'stopped') return
   // Nothing tells over RDP whether the core is there without a sign-in: the installation view offers it.
   if (probe) {
     installing.value = { transport: 'rdp', target, probe, account: rdp.account.trim() }
@@ -482,11 +521,12 @@ watch(
   { flush: 'post' },
 )
 // The line that says what the step is doing (the quiet check, the link) is under a long form: once it appears it is
-// brought into view, so a small window or a long translation does not hide that something runs.
+// brought into view, so a small window or a long translation does not hide that something runs. It takes the keyboard when
+// the button that had it is disabled meanwhile, so that Escape and Tab go on from there.
 watch(
   busy,
   (now, before) => {
-    if (now && !before) busyEl.value?.scrollIntoView({ block: 'nearest' })
+    if (now && !before) showRunning(busyEl.value)
   },
   { flush: 'post' },
 )
@@ -543,8 +583,10 @@ const trail = computed(() => (props.start !== 'choose' || step.value === 'choose
 </script>
 
 <template>
+  <div class="visually-hidden" aria-live="polite" data-testid="core-register-said">{{ spoken }}</div>
   <CoreInstall
     v-if="installing"
+    ref="installEl"
     :transport="installing.transport"
     :target="installing.target"
     :probe="installing.probe"
@@ -557,8 +599,9 @@ const trail = computed(() => (props.start !== 'choose' || step.value === 'choose
     @cancel="emit('cancel')"
     @add="installedAdd"
     @back="installBack"
+    @said="say"
   />
-  <form v-else class="core-register" novalidate :data-step="step" data-testid="core-register" :aria-busy="busy ? 'true' : undefined" @submit.prevent="submit">
+  <form v-else class="core-register" novalidate :data-step="step" data-testid="core-register" :aria-busy="busy ? 'true' : undefined" @submit.prevent="submit" @keydown.escape="!inDialog && stopper.stop()">
     <header class="core-register-head">
       <StepTrail v-if="trail" :steps="trail" :current="1" />
       <!-- In a dialog the choice step opens with the keyboard on its heading too: a ring on the first way would read as
@@ -909,9 +952,10 @@ const trail = computed(() => (props.start !== 'choose' || step.value === 'choose
     <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" tabindex="-1" data-testid="core-register-problem">
       <Icon name="alert" /><span>{{ problem }}</span>
     </p>
-    <div v-if="busy" ref="busyEl" class="core-register-busy" role="status" tabindex="-1" data-testid="core-register-busy" :data-busy="busy">
+    <div v-if="busy" ref="busyEl" class="core-register-busy" tabindex="-1" data-testid="core-register-busy" :data-busy="busy">
       <LoadingState :label="busyText" />
-      <span>{{ busyText }}</span>
+      <span role="status"><PlainText :text="busyText" /></span>
+      <WaitTime v-if="checking" data-testid="core-register-seconds" />
     </div>
     <p v-if="busy && compatibleFound" class="field-hint core-register-found" data-testid="core-register-compatible">
       <Icon name="info" /><span>{{ t('cores.register.compatible', compatibleFound) }}</span>
@@ -919,10 +963,10 @@ const trail = computed(() => (props.start !== 'choose' || step.value === 'choose
     <SshLinkNotice v-if="busy === 'link'" />
 
     <div class="actions core-register-actions">
-      <button v-if="step !== 'choose' && start === 'choose'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-register-back" @click="goTo('choose')">
+      <button v-if="step !== 'choose' && start === 'choose'" type="button" class="btn" :disabled="Boolean(busy) && !checking" data-testid="core-register-back" @click="back">
         <Icon name="arrowLeft" />{{ t('cores.register.back') }}
       </button>
-      <button v-if="inDialog" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-register-cancel" @click="emit('cancel')">{{ t('cores.register.cancel') }}</button>
+      <button v-if="inDialog || checking" type="button" class="btn" :disabled="Boolean(busy) && !checking" data-testid="core-register-cancel" @click="cancel">{{ t('cores.register.cancel') }}</button>
       <button type="submit" class="btn btn-primary" :disabled="Boolean(busy)" data-testid="core-register-submit">
         {{ repairing ? t('cores.register.repair.submit') : t(`cores.register.submit.${step === 'choose' && kind === 'local' ? 'local' : step}`) }}
       </button>

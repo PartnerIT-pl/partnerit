@@ -566,10 +566,12 @@ export const installApi = {
    * Probes a computer; `interactive`: the SSH login may ask (`ssh-link-prompt` under `install:<host>`); `options`: the
    * `ssh_config` options of the SSH step (`Key=Value`, as for a link), passed to every `ssh` of the check and the install.
    */
-  probe: (host: string, opts: { user?: string; port?: number; rdpPort?: number; interactive?: boolean; options?: string[] }) =>
+  probe: (host: string, opts: { user?: string; port?: number; rdpPort?: number; interactive?: boolean; options?: string[]; attempt?: string }) =>
     invoke<InstallProbe>('core_install_probe', { host, ...opts }),
   /** One logon to the Windows account (`rdp-prompts` under `install:rdp:<host>`). */
-  probeRdp: (probe: string, account: string) => invoke<InstallRdpProbe>('core_install_probe_rdp', { probe, account }),
+  probeRdp: (probe: string, account: string, attempt?: string) => invoke<InstallRdpProbe>('core_install_probe_rdp', { probe, account, attempt }),
+  /** Stops the check made with `attempt` (install-check.ts): its call ends with `install_probe_cancelled`. False: it was over. */
+  probeCancel: (attempt: string) => invoke<boolean>('core_install_probe_cancel', { attempt }),
   plan: (probe: string, opts: { transport?: 'ssh' | 'rdp'; route?: InstallRoute; account?: string; install?: InstallKind; admin?: string }) =>
     invoke<InstallPlan>('core_install_plan', { probe, ...opts }),
   /** The person's file (and checksum file) for the `window_file` route. */

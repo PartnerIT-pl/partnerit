@@ -697,6 +697,7 @@ const VIEWS = [
   ['ps-error', 'desktop=user&ps=error'],
   ['ps-old', 'desktop=user&ps=idle&corecaps=old'],
   ['ps-ended', 'desktop=closed&ps=idle'],
+  ['ps-ended-earlier', 'desktop=closed&ps=idle&pslimit=3'],
   ['desktop-view-closed', 'desktop=closed&endcode=view_message_invalid'],
   ['sessions-rdp', 'panel=sessions&scroll=rdp'],
   ['rdp-takeover', 'dialog=takeover'],
@@ -1063,6 +1064,8 @@ const VIEWS = [
   ['core-add-wss', 'dialog=core-add&cores=many&setup=wss-filled'],
   ['core-remove', 'dialog=core-remove&cores=many'],
   ['core-remove-force', 'dialog=core-remove-force&cores=many&unpair=fail'],
+  ['core-remove-stopped', 'dialog=core-remove-force&cores=rdp&removerow=rdp&unpair=stopped'],
+  ['core-remove-forced', 'dialog=core-remove-force&cores=rdp&removerow=rdp&unpair=stopped&forced=slow'],
   ['core-repair', 'screen=login&dialog=core-repair&cores=remote&link=untrusted_certificate'],
   ['core-indicator', 'tab=1&cores=remote'],
   // Several cores linked at once (prefix mc-): the tabs name their core, a tab of a core that is not in use, the menu
@@ -1276,6 +1279,9 @@ const VIEWS = [
   // Installing partnerit-core on the computer of a core being added (job-wg2v): every stage on the screen without a
   // core, and the plan and a run in the dialog of the settings.
   ['install-probing', 'screen=core-setup&setup=install-probing'],
+  ['install-add-probing', 'dialog=core-add&cores=many&setup=install-probing'],
+  ['install-rdp-waiting', 'screen=core-setup&setup=install-rdp-waiting'],
+  ['install-add-rdp-waiting', 'dialog=core-add&cores=many&setup=install-rdp-waiting'],
   ['install-login', 'screen=core-setup&setup=install-login'],
   ['install-login-asking', 'screen=core-setup&setup=install-login-asking'],
   ['install-unreachable', 'screen=core-setup&setup=install-unreachable'],
@@ -1514,7 +1520,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['ps-row', 'ps-busy', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two'])
+const CRAMPED = new Set(['ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two'])
 
 // ---- the check of the deciding buttons: scripts/preview-decisions.mjs
 if (args.includes('--decisions')) {
@@ -5027,6 +5033,114 @@ async function keyChecks(mode, extra) {
     ok((await count('core_install_probe_rdp')) === 2, 'Enter signs in again, and the check goes on', String(await count('core_install_probe_rdp')))
   })
 
+  // A check that waits can be stopped (install-check.ts, job-37qq): by Cancel, Escape and Back, in the settings' dialog and
+  // on the first-start screen. The window is told which check, the form or the stage is usable at once, the first press
+  // closes nothing, and an answer that still comes is not used: nothing is added, and what it kept open is closed.
+  await group(mode, 'stopping a check of a computer while a core is added', async (ok) => {
+    const calls = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args)`)
+    const press = (testid) => evaluate(`document.querySelector('[data-testid=${testid}]').click()`)
+    const stoppedRight = async (cmd) => {
+      const [made, stopped] = [await calls(cmd), await calls('core_install_probe_cancel')]
+      return Boolean(made.at(-1)?.attempt) && stopped.length === 1 && stopped[0].attempt === made.at(-1).attempt
+    }
+    const usable = (testid) => evaluate(`(() => { const b = document.querySelector('[data-testid=${testid}]'); return Boolean(b) && !b.disabled })()`)
+    const state = async () => `${await active()} ${JSON.stringify(await calls('core_install_probe_cancel'))} ${await evaluate(`document.querySelector('[data-testid=core-register-said]')?.textContent`)}`
+    const said = () => waitFor(`/was stopped/.test(document.querySelector('[data-testid=core-register-said]')?.textContent ?? '')`, 2000).then(() => true, () => false)
+
+    // The quiet check in the dialog, with the mouse: a double click stops the check and does not close the dialog too.
+    await open(`dialog=core-add&cores=many&setup=install-probing${extra}`)
+    ok((await usable('core-register-cancel')) && (await usable('core-register-back')) && !(await usable('core-register-submit')), 'while the computer is checked Cancel and Back work', await state())
+    await press('core-register-cancel')
+    await press('core-register-cancel')
+    ok(await said(), 'Cancel stops the check, and it is said', await state())
+    ok((await stoppedRight('core_install_probe')) && (await shown('core-add-dialog')) && !(await shown('core-register-busy')) && (await usable('core-register-submit')), 'the window is told which check, and a second press of the same click closes nothing', await state())
+    ok((await active()) === 'core-destination' && (await evaluate(`document.activeElement.value`)) === 'deploy@build-01.example.test', 'the form has what was typed, with the keyboard on the address', await state())
+    await sleep(500)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-register-busy][data-busy=probe]')`, 2000)
+    const attempts = (await calls('core_install_probe')).map((c) => c.attempt)
+    ok(attempts.length === 2 && attempts[0] !== attempts[1], 'Enter checks again, as a new attempt', JSON.stringify(attempts))
+    ok(!(await shown('core-register-seconds')), 'the wait is not counted at first', 'counted')
+    await waitFor(`/^3 s$/.test(document.querySelector('[data-testid=core-register-seconds]')?.textContent ?? '')`, 5000)
+    ok(await evaluate(`document.querySelector('[data-testid=core-register-seconds]').getAttribute('aria-hidden') === 'true'`), 'from the third second it is, without being announced', 'announced')
+    await key('Escape')
+    await sleep(100)
+    ok((await calls('core_install_probe_cancel')).length === 2 && (await shown('core-add-dialog')) && !(await shown('core-register-busy')), 'Escape stops the check and keeps the dialog', await state())
+    await sleep(600)
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('core-add-dialog')), 'the next Escape closes it', await state())
+
+    // The dialog that goes away for another reason takes its check with it.
+    await open(`dialog=core-add&cores=many&setup=install-probing${extra}`)
+    await evaluate(`document.querySelector('[data-testid=core-add-dialog]').closest('dialog').close()`)
+    await sleep(200)
+    ok((await stoppedRight('core_install_probe')) && !(await shown('core-add-dialog')), 'a dialog that is closed stops its check', await state())
+
+    // The first-start screen has no dialog to cancel, so Cancel is there while the check runs.
+    await open(`screen=core-setup&setup=install-probing${extra}`)
+    ok(await usable('core-register-cancel'), 'on the first-start screen Cancel appears with the check', await state())
+    await key('Escape')
+    ok((await said()) && (await stoppedRight('core_install_probe')) && !(await shown('core-register-cancel')), 'Escape stops it there too', await state())
+    await evaluate(`document.querySelector('[data-testid=core-register-submit]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await active()) === 'core-register-busy', 'started with its button, the keyboard waits on the line of the check', await state())
+    await open(`screen=core-setup&setup=install-probing${extra}`)
+    await press('core-register-back')
+    await sleep(200)
+    ok((await stoppedRight('core_install_probe')) && (await active()) === 'core-register-title' && (await shown('core-kind-ssh')), 'Back stops it and shows the step before', await state())
+
+    // The window could not stop it any more: its answer (the right core is there) adds nothing.
+    await open(`screen=core-setup&setup=install-probing-late${extra}`)
+    await press('core-register-cancel')
+    await sleep(500)
+    ok((await count('core_register_ssh')) === 0 && (await shown('core-register')) && JSON.stringify(await calls('core_install_close')) === '[{"probe":"p-late"}]', 'a late answer adds nothing and what it kept is closed', `${await count('core_register_ssh')} ${JSON.stringify(await calls('core_install_close'))}`)
+
+    // "Sign in and check" over RDP: Cancel comes back to the stage, whose button works again.
+    await open(`dialog=core-add&cores=many&setup=install-rdp-waiting${extra}`)
+    ok((await usable('core-install-close')) && (await usable('core-install-back')), 'while Windows is signed in to Cancel and Back work', await state())
+    await press('core-install-close')
+    ok((await said()) && (await stoppedRight('core_install_probe_rdp')) && (await shown('core-add-dialog')), 'Cancel stops the sign-in', await state())
+    await sleep(500)
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install-busy][data-busy=rdp]')`, 2000)
+    ok((await active()) === 'core-install-busy', 'started with its button, the keyboard waits on the line of the check', await state())
+    await key('Escape')
+    ok((await calls('core_install_probe_cancel')).length === 2 && (await active()) === 'core-install-title' && (await usable('core-install-primary')) && (await shown('core-add-dialog')) && !(await shown('core-install-check-error')), 'Escape stops the sign-in without an error, and it can be started again', await state())
+    await sleep(500)
+    await press('core-install-primary')
+    await waitFor(`document.querySelector('[data-testid=core-install-busy][data-busy=rdp]')`, 2000)
+    await press('core-install-back')
+    await waitFor(`document.querySelector('[data-testid=core-register][data-step=rdp]')`, 2000)
+    await sleep(100)
+    ok((await calls('core_install_probe_cancel')).length === 3 && (await active()) === 'core-register-title', 'Back stops it and leads to the address', await state())
+    await open(`screen=core-setup&setup=install-rdp-waiting-late${extra}`)
+    await press('core-install-close')
+    await sleep(500)
+    ok((await evaluate(`document.querySelector('[data-testid=core-install]')?.dataset.stage`)) === 'probe' && (await count('core_install_plan')) === 0 && (await count('core_install_close')) === 1, 'a sign-in that succeeds after all plans nothing, and its connection is closed', `${await count('core_install_plan')} ${await count('core_install_close')}`)
+
+    // Its question goes with it, before the window withdraws it.
+    for (const [setup, prompt] of [['install-rdp-password', 'rdp-prompt'], ['install-login-asking', 'ssh-link-prompt']]) {
+      await open(`dialog=core-add&cores=many&setup=${setup}${extra}`)
+      ok(await shown(prompt), `${prompt}: the check asks`, await state())
+      await press('core-install-close')
+      await sleep(400)
+      ok(!(await shown(prompt)) && (await active()) === 'core-install-title', `${prompt}: a stopped check leaves no question on the screen`, await state())
+    }
+  })
+
+  // The second question before a core is removed: what is said of a core that does not run, and while it is removed.
+  await group(mode, 'removing a core that cannot be told', async (ok) => {
+    const text = (testid) => evaluate(`document.querySelector('[data-testid=${testid}]')?.textContent ?? ''`)
+    await open(`dialog=core-remove-force&cores=rdp&removerow=rdp&unpair=stopped${extra}`)
+    ok(/is not running on that computer/.test(await text('core-remove-force')) && /was ever linked/.test(await text('core-remove-force')), 'a core that does not run is said to be one, and the key only if there was a link', await text('core-remove-force'))
+    ok((await active()) === 'core-remove-cancel', 'the keyboard is on Cancel', await active())
+    await open(`dialog=core-remove-force&cores=rdp&removerow=rdp&unpair=stopped&forced=slow${extra}`)
+    ok(/from the list/.test(await text('core-remove-busy')) && !/Revoking/.test(await text('core-remove-busy')), '"Remove anyway" does not say that it revokes the key', await text('core-remove-busy'))
+  })
+
   // The UAC prompt of a Windows installation (job-1q6w): the question offers the UAC prompt's way first and marks it
   // recommended, but chooses nothing. In the run the session takes the keyboard when it appears; every key goes to it,
   // Escape and Tab too, and Escape neither cancels the run nor closes the settings' dialog; Ctrl+F6 leaves it for the
@@ -7099,6 +7213,32 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=desktop-part-desktop]').click()`)
     await waitFor(`document.activeElement?.dataset.testid === 'desktop-canvas'`)
     ok(!(await shown('powershell-view')) && (await shown('desktop-canvas')), 'the switch leads back to the desktop, which has the keyboard', await active())
+
+    // A small window at 200 % text: with the keyboard on the line, who has control stays in view.
+    await setup({ width: 800, height: 600, scale: 2 })
+    await open(`desktop=user&ps=busy&lang=pl${extra}`)
+    await sleep(200)
+    const place = await evaluate(`(() => {
+      const p = document.querySelector('.desktop-panel[data-part=powershell]').getBoundingClientRect()
+      const box = (s) => document.querySelector(s).getBoundingClientRect()
+      const bar = box('[data-testid=desktop-bar]')
+      return { bar: bar.top >= p.top - 1, words: box('[data-testid=desktop-control-user] strong').bottom <= bar.bottom, line: box('[data-testid=powershell-line]').top >= bar.bottom, end: box('[data-testid=powershell-line]').bottom <= p.bottom, h: Math.round(bar.height) }
+    })()`)
+    ok((await active()) === 'powershell-line' && place.bar && place.words && place.line && place.end, 'a small window at 200 % text: the bar with who has control and the command line are both in view', JSON.stringify(place))
+    await setup({})
+
+    // Another session under the name of one that ended, whose tab is still open: showing it opens a new view.
+    for (const [query, what] of [['desktop=user&ps=idle', 'PowerShell'], ['desktop=user', 'the desktop']]) {
+      await open(`${query}&panel=sessions${extra}`)
+      const opened = await count('rdp_view_open')
+      await evaluate(`window.__preview.endDesktop(true)`)
+      await sleep(200)
+      await evaluate(`document.querySelector('[data-testid=session-row][data-kind=rdp][data-name=ai-win-app01] [data-testid=session-desktop]').click()`)
+      await sleep(500)
+      ok((await count('rdp_view_open')) === opened + 1 && !(await shown('desktop-ended')) && (await shown('desktop-control-user')) && (await evaluate(`document.querySelectorAll('[role=tabpanel].desktop-panel').length`)) === 1, `a new session of the same name, ${what}: its tab shows it, not the one that ended`, `${opened} ${await count('rdp_view_open')} ${await shown('desktop-ended')}`)
+    }
+    await open(`desktop=closed&ps=idle&pslimit=3${extra}`)
+    ok(!(await shown('powershell-earlier')) && /no longer keeps/.test(await evaluate(`document.querySelector('.ps-earlier')?.textContent ?? ''`)), 'an ended session offers no earlier commands', 'offered')
 
     // From the sessions panel: the state in words, and a start that takes control.
     await open(`panel=sessions${extra}`)

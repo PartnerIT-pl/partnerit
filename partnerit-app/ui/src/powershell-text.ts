@@ -10,7 +10,7 @@ import { errorText } from './text'
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
 
-const STATE_ICON = { disabled: 'ban', not_started: 'dot', starting: 'refresh', idle: 'check', busy: 'clock', ended: 'power', not_answering: 'alert' } satisfies Record<PowerShellView['state'], IconName>
+const STATE_ICON = { disabled: 'ban', not_started: 'circle', starting: 'refresh', idle: 'check', busy: 'clock', ended: 'power', not_answering: 'alert' } satisfies Record<PowerShellView['state'], IconName>
 export const stateIcon = (v: PowerShellView): IconName => STATE_ICON[v.state] ?? 'dot'
 
 /** The state in words that follow "PowerShell:". A busy one says since when and whose command keeps it. */

@@ -4715,6 +4715,11 @@
   display: inline;
 }
 
+/* The buttons clear the field's focus ring. */
+.ps-form > .ps-row {
+  margin-block-start: var(--space-1);
+}
+
 /* As high as what is typed (PowerShellPanel.vue `grow`), up to a third of a usual window; then it scrolls. */
 .ps-line {
   inline-size: 100%;
@@ -4747,6 +4752,33 @@
 .ps-variable > .input {
   flex: 1;
   min-inline-size: 0;
+}
+
+/* In a short window at large text the command line, brought into view with the keyboard, pushed the bar out of it: who has
+   control stays in view there, and the longer words after it are for a screen reader only. */
+@media (max-height: 25em) {
+  .desktop-panel[data-part='powershell'] {
+    scroll-padding-block-start: 8rem;
+  }
+
+  .desktop-panel[data-part='powershell'] > [data-testid='desktop-bar']:not([data-control='none']) {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+
+    > .term-bar-text {
+      flex: 1 1 auto;
+    }
+
+    .desktop-bar-more {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
 }
 
 /* A short window has no room for both the question and the view's foot (the picture's size and the view's keys, which

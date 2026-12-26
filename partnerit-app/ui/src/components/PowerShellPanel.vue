@@ -238,7 +238,8 @@ function passwordSet(variable: string): void {
           <LoadingState v-else-if="!state.loaded && !ended" :label="t('powershell.loading')" :text="t('powershell.loading')" />
           <p v-else-if="!state.entries.length && !ended" class="ps-empty" data-testid="powershell-empty">{{ t('powershell.empty') }}</p>
           <p v-if="state.earlier" class="ps-earlier">
-            <template v-if="state.allRead">{{ t('powershell.earlierGone') }}</template>
+            <!-- A session that has ended is not known to the core any more: there is nothing to ask for. -->
+            <template v-if="state.allRead || ended">{{ t('powershell.earlierGone') }}</template>
             <button v-else type="button" class="btn btn-sm btn-quiet" data-testid="powershell-earlier" @click="ps.readEarlier()"><Icon name="arrowUp" />{{ t('powershell.earlier') }}</button>
           </p>
           <ol v-if="state.entries.length" class="ps-entries">

@@ -375,11 +375,10 @@ async function act(fn: () => Promise<unknown>): Promise<boolean> {
 }
 
 function watchSession(s: SessionRow): void {
-  if (isPerson(s)) {
+  if (isPerson(s) && s.kind === 'ssh') {
     const open = personTabOf(s.kind, s.name, s.core ?? null)
     if (open) activate(open.key)
-    else if (s.kind === 'ssh') openPersonView(s.name, s.host, s.core ?? null)
-    else if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind, s.core ?? null)
+    else openPersonView(s.name, s.host, s.core ?? null)
     return
   }
   if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind, s.core ?? null)

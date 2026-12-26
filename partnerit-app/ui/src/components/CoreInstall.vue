@@ -29,6 +29,9 @@
 // the plan, and an installed core offers the form of its address. After a run every earlier stage says which steps are
 // already done there.
 //
+// A check that runs (the logins, the sign-in, "Check again") can be stopped at any time (install-check.ts, job-37qq): Cancel
+// and Escape come back to the stage it was started from, Back goes on to the step before it.
+//
 // One RDP sign-in per wizard (job-ds8r): the window keeps the RDP connection of the check for the run, and after a run
 // for the new core's first link, so the password is asked once. "add" hands the probe to CoreRegister.vue, whose
 // registration (same computer, port and account as the check) takes the kept connection; this view then closes
@@ -62,6 +65,7 @@ import {
   type Question,
 } from '../api'
 import { coreErrorText } from '../cores'
+import { showRunning, useInstallCheck } from '../install-check'
 import { forgetRun, installRun, listenInstall, watchRun, type StepState } from '../core-install'
 import { SILENT_WAIT_MS, uacPromptKind, uacText, uacWords } from '../uac-prompt'
 import { pickOneFile } from '../dialogs'
@@ -71,6 +75,7 @@ import FormField from './ui/FormField.vue'
 import LoadingState from './ui/LoadingState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import StepTrail from './ui/StepTrail.vue'
+import WaitTime from './ui/WaitTime.vue'
 import PlainText from './ui/PlainText.vue'
 import PasswordQuestion from './PasswordQuestion.vue'
 import CoreInstallSession from './CoreInstallSession.vue'
@@ -100,8 +105,9 @@ const props = withDefaults(
   { inDialog: false, done: () => [], admin: undefined, account: undefined, headingTag: 'h1', titleId: 'core-install-title' },
 )
 /** `add`: the probe whose kept RDP connection the registration may take (null: nothing is kept for it any more). */
-/** `back`: out of the first stage, with the administrator's account typed here and the steps a run has finished. */
-const emit = defineEmits<{ add: [probe: string | null, found?: InstallCoreState]; back: [left: { admin: string; done: string[] }]; cancel: [] }>()
+/** `back`: out of the first stage, with the administrator's account typed here and the steps a run has finished.
+ *  `said`: a text for a screen reader, in the region of CoreRegister.vue, which stays when this view goes. */
+const emit = defineEmits<{ add: [probe: string | null, found?: InstallCoreState]; back: [left: { admin: string; done: string[] }]; cancel: []; said: [text: string] }>()
 const { t, te } = useI18n()
 
 const probed = ref<InstallProbe>(props.probe)
@@ -244,6 +250,7 @@ async function toStage(next: Stage, why?: Reason): Promise<void> {
 
 /** Back: the stage before this one, with its answers; out of this view from the first. */
 function back(): void {
+  stopper.stop()
   if (stage.value === 'question' && changing.value) {
     changing.value = false
     void toStage('plan')
@@ -279,6 +286,21 @@ function signatureDetail(e: ApiError): string | null {
   return e.code === 'install_signature_invalid' && typeof detail === 'string' ? detail : null
 }
 
+const stopper = useInstallCheck()
+const checking = stopper.running
+defineExpose({ stopCheck: stopper.stop })
+/** The person stopped the check: the stage it was started from again, with the keyboard on its heading. */
+async function checkStopped(): Promise<void> {
+  busy.value = null
+  emit('said', t('cores.install.stopped', { host: host.value }))
+  await nextTick()
+  heading.value?.focus()
+}
+/** Cancel stops the check that runs; without one it closes the dialog. */
+function close(): void {
+  if (!stopper.stop()) emit('cancel')
+}
+
 /** The SSH login again, now allowed to ask (a password, the host key), or the quiet one again. */
 async function check(interactive: boolean): Promise<void> {
   if (busy.value) return
@@ -287,7 +309,13 @@ async function check(interactive: boolean): Promise<void> {
   try {
     const { host: h, ...rest } = props.target
     const before = probed.value.id
-    probed.value = await installApi.probe(h, { ...rest, interactive })
+    const again = await stopper.make(
+      h,
+      (attempt) => installApi.probe(h, { ...rest, interactive, attempt }),
+      (late) => void closeProbe(late.id),
+    )
+    if (!again) return await checkStopped()
+    probed.value = again
     // The check made again is a new probe: what the one before kept is not used any more.
     if (probed.value.id !== before) void closeProbe(before)
     rdpProbed.value = null
@@ -306,7 +334,16 @@ async function checkRdp(): Promise<void> {
   problem.value = null
   busy.value = 'rdp'
   try {
-    rdpProbed.value = await installApi.probeRdp(probed.value.id, props.account)
+    const { id } = probed.value
+    const account = props.account
+    const found = await stopper.make(
+      host.value,
+      (attempt) => installApi.probeRdp(id, account, attempt),
+      // Signed in after all: its connection is closed, unless a check after it has one of its own by now.
+      () => void (checking.value || rdpProbed.value || installApi.close(id).catch(() => undefined)),
+    )
+    if (!found) return await checkStopped()
+    rdpProbed.value = found
     plan.value = null
     busy.value = null
     if (rdpProbed.value.core.matches) {
@@ -791,6 +828,10 @@ const uacUnanswered = computed(() => outcomeCode.value === 'windows_uac_declined
 
 const busyText = computed(() => (busy.value && busy.value !== 'run' ? t(`cores.install.busy.${busy.value}`, { host: host.value, who: who.value }) : ''))
 
+// The button that started it is disabled while it runs: the line that says what runs has the keyboard meanwhile.
+const busyEl = ref<HTMLElement | null>(null)
+watch(checking, (now) => now && showRunning(busyEl.value), { flush: 'post' })
+
 /** Enter in the form: the stage's primary action. */
 function primary(): void {
   if (busy.value) return
@@ -869,6 +910,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     :aria-busy="busy || stage === 'running' ? 'true' : undefined"
     data-testid="core-install"
     @submit.prevent="primary"
+    @keydown.escape="!inDialog && stopper.stop()"
   >
     <header class="core-register-head">
       <StepTrail :steps="trail.steps" :current="trail.current" :finished="stage === 'outcome' && outcome?.state === 'installed'" />
@@ -1165,16 +1207,17 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
       <summary>{{ t('cores.install.outcome.details') }}</summary>
       <code class="tools-failed-detail">{{ problemDetail }}</code>
     </details>
-    <div v-if="busy && busy !== 'run'" class="core-register-busy" role="status" data-testid="core-install-busy" :data-busy="busy">
+    <div v-if="busy && busy !== 'run'" ref="busyEl" class="core-register-busy" tabindex="-1" data-testid="core-install-busy" :data-busy="busy">
       <LoadingState :label="busyText" />
-      <span>{{ busyText }}</span>
+      <span role="status">{{ busyText }}</span>
+      <WaitTime v-if="checking" data-testid="core-install-seconds" />
     </div>
 
     <div v-if="stage !== 'running'" class="actions core-register-actions">
-      <button v-if="hasBack" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-back" @click="back">
+      <button v-if="hasBack" type="button" class="btn" :disabled="Boolean(busy) && !checking" data-testid="core-install-back" @click="back">
         <Icon name="arrowLeft" />{{ t('cores.install.back') }}
       </button>
-      <button v-if="inDialog" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-close" @click="emit('cancel')">
+      <button v-if="inDialog || checking" type="button" class="btn" :disabled="Boolean(busy) && !checking" data-testid="core-install-close" @click="close">
         {{ stage === 'outcome' ? t('cores.install.close') : t('cores.register.cancel') }}
       </button>
       <button v-if="stage === 'outcome' && outcome?.state === 'installed'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-form" @click="leave">

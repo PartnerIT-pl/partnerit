@@ -206,7 +206,9 @@
 //                         unpair=fail), and pairing the core in use again (with cores=remote&link=untrusted_certificate)
 //   coremenu=<transport>  with dialog=cores: the menu of that core's row, open
 //   coredetails=<transport>|all  with dialog=cores: the closed part of that core's row (or of every row), unfolded
-//   unpair=fail           removing a core without force is refused: the core cannot be reached
+//   unpair=fail|stopped   removing a core without force is refused: the core cannot be reached, or it does not run
+//   removerow=rdp         with dialog=core-remove…: the RDP core is the one to remove (with cores=rdp)
+//   forced=slow           with dialog=core-remove-force: "Remove anyway" pressed, and still going on
 //   link=reconnecting     on the workspace: the link broke and the window links it again (try 3, 8 s pause); the
 //                         terminals and views are marked, the band counts down
 //   link=core_link_taken_over  with screen=core-failed: another window took the core over
@@ -682,6 +684,14 @@ let installPlans = 0
 let installFinish: ((o: InstallOutcome) => void) | null = null
 /** The probes whose wizard was closed (`core_install_close`), and whether the first RDP sign-in ended at once. */
 const installClosed = new Set<string>()
+/** The checks that have not answered, by the page's attempt: `core_install_probe_cancel` ends them. */
+const installWaiting = new Map<string, (e: unknown) => void>()
+/** A check that does not answer. `setup=…-late`: the window could not stop it any more, and its answer still comes. */
+function installWaits<T>(attempt: unknown, late: () => T): Promise<T> {
+  return new Promise((resolve, reject) => {
+    installWaiting.set(String(attempt), (e) => (q.get('setup')?.endsWith('-late') ? setTimeout(() => resolve(late()), 200) : reject(e)))
+  })
+}
 let installLogonEnded = false
 let installSudoAnswered: ((choice: string) => void) | null = null
 /** The UAC prompt of a run (`install-rdp-uac-accept`): answered by the person's first click in the shown session. */
@@ -961,18 +971,25 @@ mockIPC(
  // The installation of a core (`setup=install-…`): without such a scenario the right core is already there.
       case 'core_install_probe': {
         const scenario = q.get('setup')
-        if (scenario === 'install-probing' || (scenario === 'install-login-asking' && args.interactive)) return new Promise(() => {})
+        if (scenario?.startsWith('install-probing') || (scenario === 'install-login-asking' && args.interactive))
+          return installWaits(args.attempt, () => ({ ...F.installProbe(scenario, String(args.host), null, false), id: 'p-late' }))
         installProbeView = F.installProbe(scenario, String(args.host), (args.user as string | undefined) ?? null, Boolean(args.interactive))
         return installProbeView
       }
       case 'core_install_probe_rdp':
-        if (q.get('setup') === 'install-rdp-password') return new Promise(() => {})
+        if (q.get('setup') === 'install-rdp-password' || q.get('setup')?.startsWith('install-rdp-waiting')) return installWaits(args.attempt, () => F.installRdpProbe(String(args.probe), String(args.account), null))
         // `install-rdp-logon-ended`: Windows ends the first sign-in's session at once; the next one works.
         if (q.get('setup') === 'install-rdp-logon-ended' && !installLogonEnded) {
           installLogonEnded = true
           throw { code: 'rdp_logon_ended', data: { detail: 'the session ended right after the logon' } }
         }
         return F.installRdpProbe(String(args.probe), String(args.account), q.get('setup'))
+      case 'core_install_probe_cancel': {
+        const end = installWaiting.get(String(args.attempt))
+        installWaiting.delete(String(args.attempt))
+        end?.({ code: 'install_probe_cancelled', data: {} })
+        return Boolean(end) && !q.get('setup')?.endsWith('-late')
+      }
       case 'core_install_plan':
         // `install-unsigned`, `install-bad-signature`: the release's checksum file has no signature, or not the project's.
         if (q.get('setup') === 'install-unsigned') throw { code: 'install_signature_missing', data: { file: 'SHA256SUMS-linux.asc' } }
@@ -1026,6 +1043,8 @@ mockIPC(
         void emit('app-state', state('workspace', { status: q.get('status') }))
         return coresList
       case 'core_unregister': {
+        if (q.get('unpair') === 'stopped' && !args.force) throw { code: 'core_not_unpaired', data: { reason: 'core_not_running', detail: null } }
+        if (q.get('forced') === 'slow' && args.force) return new Promise(() => {})
         if (q.get('unpair') === 'fail' && !args.force) throw { code: 'core_not_unpaired', data: { reason: 'link_lost', detail: { detail: 'the link ended during the handshake: connection refused' } } }
         const cores = coresList.cores.filter((c) => c.id !== args.id)
         if (coresList.active === args.id && cores[0]) cores[0] = { ...cores[0], active: true }
@@ -2104,7 +2123,7 @@ async function installScenario(setup: string): Promise<void> {
     type('core-rdp-account', 'tester')
   } else type('core-destination', 'deploy@build-01.example.test')
   click('core-register-submit')
-  if (setup === 'install-probing') {
+  if (setup.startsWith('install-probing')) {
     await until(() => document.querySelector('[data-testid=core-register-busy][data-busy=probe]'))
     return
   }
@@ -2187,6 +2206,10 @@ async function installScenario(setup: string): Promise<void> {
       return void (await until(() => document.querySelector('[data-testid=core-install-sudo] [data-testid=prompt-field]')))
     case 'install-rdp-check':
       return void (await installAt('probe'))
+    case 'install-rdp-waiting':
+    case 'install-rdp-waiting-late':
+      await primary()
+      return void (await until(() => document.querySelector('[data-testid=core-install-busy][data-busy=rdp]')))
     case 'install-rdp-password': {
       await primary()
       await until(() => document.querySelector('[data-testid=core-install-busy][data-busy=rdp]'))
@@ -2304,12 +2327,14 @@ async function coresScenario(): Promise<void> {
     }
   }
   if (dialog === 'core-remove' || dialog === 'core-remove-force') {
-    await openRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'))
-    pressInRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'), 'core-remove-entry')
+    const removed = `[data-testid=core-row][data-transport=${q.get('removerow') ?? 'wss'}]`
+    await openRowMenu(document.querySelector<HTMLElement>(removed))
+    pressInRowMenu(document.querySelector<HTMLElement>(removed), 'core-remove-entry')
     await until(() => document.querySelector('[data-testid=core-remove]'))
     if (dialog === 'core-remove-force') {
       await decide('core-remove-ok')
       await until(() => document.querySelector('[data-testid=core-remove][data-phase=force]'))
+      if (q.get('forced') === 'slow') await decide('core-remove-force-ok')
     }
   }
 }
@@ -2339,6 +2364,17 @@ async function scenario(): Promise<void> {
   ;(window as unknown as { __preview: unknown }).__preview = {
     /** An agent's command in the shown PowerShell that ends at once (powershell-mock.ts). */
     agentRuns: (command: string) => powershellMock.agentRuns(command),
+    /** The RDP session of the shown tab ends; `another`: one of the same name is there afterwards. */
+    endDesktop: async (another: boolean) => {
+      const { name, kind } = shownDesktop
+      const row = sessions.find((s) => s.name === name && s.kind === kind)!
+      D.endSession(name, 'the user logged off', 'server_ended')
+      sessions = sessions.filter((s) => s !== row)
+      void emit('sessions', sessions)
+      await new Promise((done) => setTimeout(done, 300))
+      if (another) sessions = [...sessions, row]
+      void emit('sessions', sessions)
+    },
     anotherPowerShell: (n: number) => powershellMock.another(n),
     calls,
     ready: true,

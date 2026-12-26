@@ -938,9 +938,9 @@ watch(
       <main class="deck" data-region="main" :data-view="view() ?? 'terminals'">
         <TerminalPanel v-for="tab in workspace.tabs" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
         <template v-for="tab in workspace.desktops" :key="tab.key">
-          <WebPanel v-if="tab.kind === 'web'" :tab="tab" :active="tab.key === workspace.activeKey" />
+          <WebPanel v-if="tab.kind === 'web'" :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
           <DisplayPanel v-else-if="tab.kind === 'display'" :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
-          <DesktopPanel v-else :tab="tab" :active="tab.key === workspace.activeKey" />
+          <DesktopPanel v-else :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
         </template>
         <StartScreen v-if="plainStrip.length === 0" :inert="view() !== null" />
         <AuditView />
