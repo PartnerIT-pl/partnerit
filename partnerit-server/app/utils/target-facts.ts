@@ -132,6 +132,10 @@ export function storageClassOf(value: string): { driver: string; isDefault: bool
   return { driver, isDefault: rest.includes('default'), expandable: rest.includes('expandable') }
 }
 
+/** The facts of one thing as an agent recorded them: its value where it differs from the collector's. */
+export const agentsView = (facts: Record<string, Fact>): Record<string, Fact> =>
+  Object.fromEntries(Object.entries(facts).map(([field, fact]) => [field, fact.conflict && fact.agent ? { ...fact, value: fact.agent.value } : fact]))
+
 /** What happens to a change, from the properties of a GitOps application: the catalogue key under `knowledge.sync`. */
 export function syncOf(facts: Record<string, Fact>): 'suspended' | 'healing' | 'automated' | 'manual' | 'running' | null {
   const said = (field: string) => facts[field]?.value

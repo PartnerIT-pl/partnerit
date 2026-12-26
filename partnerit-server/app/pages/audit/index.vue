@@ -80,7 +80,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
               <td :data-label="t('audit.time')"><TimeUtc :value="row.ts ?? row.received_at" /></td>
               <th scope="row" class="num" :data-label="t('audit.record')"><NuxtLink :to="detailOf(row)" :aria-label="t('audit.one', { number: row.number, device: row.device?.name ?? row.device?.id ?? '' })">{{ row.number }}</NuxtLink></th>
               <td :data-label="t('audit.kind')">
-                <template v-if="row.kind">{{ label('auditKind', row.kind) }}</template>
+                <PlainText v-if="row.kind" :text="label('auditKind', row.kind)" />
                 <ContentMark :withheld="row.withheld" :rejected-rule="row.rejected_rule" />
                 <NoValue v-if="!row.kind && !row.withheld && !row.rejected_rule" />
               </td>

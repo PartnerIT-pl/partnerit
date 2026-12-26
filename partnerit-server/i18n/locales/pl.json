@@ -183,7 +183,7 @@
     "failed": "Ten krok się nie powiódł. Odnośnik mógł wygasnąć albo dane są błędne; jeśli problem się powtarza, poproś administratora o nowe zaproszenie.",
     "stepPassword": "Krok 1 z 2: hasło",
     "stepFactor": "Krok 2 z 2: aplikacja uwierzytelniająca",
-    "invalidLink": "Ten odnośnik z zaproszenia już nie działa: został wykorzystany albo wygasł. Poproś administratora o nowe zaproszenie.",
+    "invalidLink": "Ten odnośnik z zaproszenia już nie działa: został wykorzystany albo wygasł. Jeśli udało Ci się ustawić nim hasło, zaloguj się tym hasłem. W przeciwnym razie poproś administratora o nowe zaproszenie.",
     "linkUsed": "Ten odnośnik z zaproszenia został już wykorzystany. Jeśli hasło ustawiła Twoja wcześniejsza próba, wpisz hasło wybrane wtedy. W przeciwnym razie poproś administratora o nowe zaproszenie.",
     "signOutFailed": "Drugi składnik jest ustawiony, ale serwer nie potwierdził zakończenia tej sesji. Naciśnij ponownie Potwierdź.",
     "tooShort": "Hasło jest za krótkie. Użyj co najmniej 12 znaków.",
@@ -194,7 +194,8 @@
     "signInHere": "Zaloguj się do stron tego serwera",
     "doneText": "Hasło i drugi składnik są ustawione. Wróć do aplikacji i zaloguj się w niej.",
     "tooLong": "Hasło jest za długie.",
-    "qrLabel": "Kod QR z kluczem dla aplikacji uwierzytelniającej"
+    "qrLabel": "Kod QR z kluczem dla aplikacji uwierzytelniającej",
+    "usedBefore": "Hasło jest już ustawione za pomocą tego odnośnika?"
   },
   "users": {
     "title": "Użytkownicy",
@@ -380,7 +381,7 @@
     "empty": "Nie przesłano żadnego incydentu",
     "emptyHint": "Aplikacje przesyłają incydent, gdy kontrola sekretów wykryje sekret albo nie może sprawdzić wyniku.",
     "incident": "Incydent",
-    "one": "Incydent {id}",
+    "one": "Incydent: {what}, {when}",
     "backToList": "Wróć do incydentów",
     "detected": "Wykryto",
     "detectedLong": "Wykryty przez aplikację",
@@ -527,7 +528,11 @@
       "lines": "Tekst, w którym go znaleziono, wiersze od {from} do {to}",
       "start": "początek znacznika w miejscu sekretu",
       "end": "koniec znacznika"
-    }
+    },
+    "nameRefused": "przesłanie odrzucone przez serwer",
+    "nameUnchecked": "niesprawdzony wynik",
+    "nameOther": "wykryty sekret",
+    "incidentId": "Identyfikator incydentu"
   },
   "incidentState": {
     "open": "Otwarty",
@@ -1022,7 +1027,7 @@
       "host": "Opis hosta",
       "area": "Opis grupy systemów",
       "cluster": "Opis klastra",
-      "cloud_account": "Numer konta, identyfikator subskrypcji lub numer projektu"
+      "cloud_account": "Opis konta w chmurze"
     },
     "versions": "Wersje",
     "version": "Wersja",
@@ -1046,7 +1051,6 @@
     "registryLead": "To, co stacje przesłały o systemach i ich hostach, klastrach i kontach w chmurze. Serwer niczego nie scala. Maszyna, klaster lub konto może należeć do kilku systemów: przy każdym widać pozostałe. Prefiks może się powtarzać w różnych obszarach roboczych. Gdy mają go dwa systemy z tego samego obszaru, oba są oznaczone, żeby zdecydował człowiek.",
     "registryFilters": "Filtr rejestru",
     "onlyCollisions": "Tylko systemy, których prefiks ma też inny system z tego samego obszaru",
-    "registryFound": "Systemy w rejestrze: {count}",
     "registryCaption": "Systemy w rejestrze: {count}",
     "registryEmpty": "Żadna stacja nie przesłała wpisu do rejestru",
     "registryEmptyHint": "Stacje ze starszą aplikacją przesyłają wiedzę bez nazw; ich systemy są na liście Systemy pod identyfikatorem.",
@@ -1058,7 +1062,7 @@
     "collisionHidden": "systemy, których nie możesz odczytać: {n}",
     "asHost": "jako rekord hosta",
     "knowledgeOf": "Wiedza o systemie",
-    "noHosts": "brak",
+    "noHosts": "Brak",
     "downloadsTitle": "Pobrania opisów",
     "downloadsLead": "Stacja, która dołącza hosta, klaster lub konto do systemu założonego gdzie indziej, pobiera opis tego systemu.",
     "downloadsAll": "Każde pobranie jest tu odnotowane.",
@@ -1109,10 +1113,6 @@
     "sentByHint": "Pierwszy zgłaszający to osoba, która jako pierwsza zgłosiła serwerowi hosta, klaster, konto lub ten system. Przy wartości, którą przesłał ktoś inny, widać, kto to zrobił.",
     "collectorSays": "Kolektor",
     "agentSays": "Agent",
-    "agentRecorded": "Zapisał agent",
-    "agentAlso": "Zapisał też agent",
-    "personRecorded": "Wpisała osoba",
-    "personAlso": "Wpisała też osoba",
     "access": {
       "title": "Drogi dostępu",
       "lead": "Jak dociera się do hostów tego systemu: SSH, RDP, VNC i panele WWW, tak jak zapisali je ludzie, konfiguracja hostów, udane połączenia i agenci. Przechowujemy tylko nazwy, adresy i porty, nigdy haseł.",
@@ -1157,7 +1157,12 @@
     },
     "agentCli": {
       "claude": "Claude Code",
-      "copilot": "Copilot CLI"
+      "copilot": "Copilot CLI",
+      "codex": "Codex CLI",
+      "opencode": "OpenCode",
+      "pi": "Pi",
+      "grok": "Grok Build",
+      "antigravity": "Antigravity CLI"
     },
     "member": "Host, klaster lub konto",
     "members": "Hosty, klastry i konta",
@@ -1393,7 +1398,22 @@
       "cloud_partition": "Partycja",
       "cloud_tenant": "Dzierżawa Azure (tenant)",
       "k8s_cloud_service": "Usługa chmurowa klastra"
-    }
+    },
+    "author": {
+      "person": "osoba",
+      "relayed": "przekazane przez nadawcę; autor nie jest potwierdzony"
+    },
+    "recordedBy": {
+      "agent": "Zapisał agent",
+      "person": "Wpisała osoba",
+      "relayed": "Przekazane, autor niepotwierdzony"
+    },
+    "alsoRecordedBy": {
+      "agent": "Zapisał też agent",
+      "person": "Wpisała też osoba",
+      "relayed": "Także przekazane, autor niepotwierdzony"
+    },
+    "registryMatching": "Systemy pasujące do filtrów: {count}"
   },
   "confidence": {
     "read": "Odczytane z hosta",

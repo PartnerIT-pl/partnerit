@@ -204,7 +204,21 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
     const first = await invited()
     answers = [['/reset-password', refused('INVALID_TOKEN')]]
     await first.setPassword()
-    check(first.linkDead.value && first.error.value === 'setup.invalidLink' && asked.length === 1, 'an invitation refused at the first attempt is still a dead link', JSON.stringify([first.error.value, asked]))
+    check(first.linkDead.value && first.toSignIn.value && first.error.value === 'setup.invalidLink' && asked.length === 1, 'an invitation refused at the first attempt is still a dead link', JSON.stringify([first.error.value, asked]))
+  }
+  {
+    // The page loaded again after the password was set: the address no longer holds the used link.
+    const setup = await invited()
+    let address = ''
+    Object.assign((globalThis as any).window, { history: { state: null, replaceState: (_: unknown, __: string, to: string) => { address = to } } })
+    answers = [['/enable', URI]]
+    await setup.setPassword()
+    check(address === '/setup?email=a%40example.invalid', 'once the password is set, the address of the page holds no used link, so loading it again goes on with the second factor', address)
+    const again = await page('pages/setup.vue', '/setup', { email: 'a@example.invalid' })
+    check(again.stage.value === 'enrol' && again.email.value === 'a@example.invalid', 'and that page asks for the password that is set', again.stage.value)
+    answers = [['/email', { body: { twoFactorRedirect: true } }], ['/enable', refused('INVALID_TWO_FACTOR_COOKIE')]]
+    await again.enrol()
+    check(again.error.value === 'setup.already' && again.toSignIn.value, 'an account that is ready is led to the sign-in', JSON.stringify([again.error.value, again.toSignIn.value]))
   }
   {
     const setup = await invited()
@@ -316,6 +330,51 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
     const html = await render(name, props)
     check(!HIDDEN.test(html) && html.split('U+202E').length === times + 1, `${name} shows the hidden characters of what an agent wrote as their codes`, html)
   }
+}
+
+// ---- identifiers and kinds are said in words ----
+for (const locale of ['en', 'pl'] as const) {
+  const { incidents, knowledge, secretType } = messages[locale]
+  const words = (group: string, value: string) => (messages[locale] as any)[group]?.[value] ?? value
+  const t = (key: string) => key.split('.').reduce((at: any, part) => at[part], messages[locale]) as string
+  const { incidentWords } = globalThis as any
+  check(incidentWords(row({ secret_type: 'token' }), t, words) === secretType.token && incidentWords(row({ secret_type: 'unchecked' }), t, words) === incidents.nameUnchecked && incidentWords(row({ state: 'rejected' }), t, words) === incidents.nameRefused && incidentWords(row({ secret_type: null }), t, words) === incidents.nameOther, `an incident is called by what was found (${locale})`)
+  const agent = (author: string) => ({ basis: 'b', author, channel: 'ssh', session: null, recorded_at: null, device: null, uploaded_by: { id: 'u1', name: 'Ann' } })
+  const of = async (author: string) => textOf(await render('AgentSource', { agent: agent(author) }, locale))
+  const [person, relayed, codex] = [await of('user:u1'), await of('relayed-by:u1'), await of('codex:conversation-1')]
+  check(!person.includes('u1') && person.includes(knowledge.recordedBy.person) && person.split('Ann').length === 3, `a fact a person entered names the person, not the account's identifier (${locale})`, person)
+  check(!relayed.includes('u1') && relayed.includes(knowledge.recordedBy.relayed) && relayed.includes(knowledge.author.relayed), `a fact passed on for somebody else says that its author is not confirmed (${locale})`, relayed)
+  check(codex.includes('Codex CLI') && codex.includes('conversation-1') && codex.includes(knowledge.recordedBy.agent), `an agent is named by its program (${locale})`, codex)
+  const note = textOf(await render('NotesList', { notes: [{ note_id: 'n', kind: null, text: 'x', basis: null, refs: [], author: 'user:u1', created_at: null }], empty: '' }, locale))
+  const source = { fact_id: 'f', field: 'port', value: 1, kind: 'agent', author: 'relayed-by:u1', basis: null, date: null, gone_at: null }
+  const sources = textOf(await render('AccessSources', { entry: { sources: [source], binding: null } }, locale))
+  check(note.includes(knowledge.author.person) && !note.includes('u1') && sources.includes(knowledge.recordedBy.relayed) && !sources.includes(knowledge.access.kind.agent) && !sources.includes('u1'), `so do a note and the source of a way in (${locale})`, note + sources)
+}
+
+// ---- what is in a cluster: an agent's value that differs, in the columns made of several facts ----
+for (const locale of ['en', 'pl'] as const) {
+  const { knowledge, common } = messages[locale]
+  let id = 0
+  const fact = (key: string, value: unknown, more: object = {}) => ({ fact_id: `f${id++}`, key, value, source: 'collected', conflict: false, agent: null, collected_at: null, uploaded_by: null, ...more })
+  const saying = (value: unknown) => ({ conflict: true, agent: { value, author: 'claude:1', uploaded_by: null } })
+  const facts = ref<unknown[]>([])
+  provide({ useRecordFacts: () => ({ facts, total: ref(9), state: ref('ready'), load: () => {} }), useRoute: () => ({ params: { device: 'd', id: 'i' }, query: {}, path: '/incidents/d/i' }), useTemplateRef: () => ref(null) })
+  const show = async (list: unknown[]) => {
+    facts.value = list
+    return render('RecordContents', { system: 's', record: { host_id: 'c', kind: 'cluster', machine_name: 'c', current_facts: list.length }, open: true }, locale)
+  }
+  const cell = (html: string, column: string) => textOf(html.split(`data-label="${column}"`)[1]?.split('</td>')[0]?.replace(/^>/, '') ?? '')
+  const { column } = knowledge.contents
+  let html = await show([fact('ns[shop].gitops[argocd:shop].automated', true), fact('ns[shop].gitops[argocd:shop].suspended', null, { value: false, ...saying(true) }), fact('ns[shop].exists', true, saying(false)), fact('k8s.storageclass[gp3]', 'ebs.csi.aws.com', saying('ebs.csi.aws.com, default'))])
+  const [sync, exists, properties] = [cell(html, column.gitops_sync), cell(html, column.ns_exists), cell(html, column.storageclass_properties)]
+  check(sync.includes(knowledge.sync.running) && sync.includes(knowledge.conflict) && sync.includes(`${knowledge.contents.agentValue} ${knowledge.sync.suspended}`), `the column of the synchronisation says what an agent recorded (${locale})`, sync)
+  check(exists.includes(common.yes) && exists.includes(knowledge.conflict) && exists.includes(`${knowledge.contents.agentValue} ${common.no}`), `so does the one that says a namespace is missing, also when only the agent says so (${locale})`, exists)
+  check(properties.includes(knowledge.conflict) && properties.includes(`${knowledge.contents.agentValue} ${knowledge.contents.isDefault}`), `and the one of a storage class's properties (${locale})`, properties)
+  html = await show([fact('ns[shop].gitops[argocd:shop].suspended', true, { source: 'agent', agent: { author: 'claude:1' } }), fact('ns[shop].gitops[argocd:shop].automated', true, { confidence: 'to_confirm', ...saying(false) })])
+  const alone = cell(html, column.gitops_sync)
+  check(alone.includes(knowledge.sync.suspended) && alone.includes(knowledge.recordedBy.agent) && alone.includes(knowledge.access.toConfirm) && !alone.includes(knowledge.conflict), `a value only an agent recorded, or that waits for a confirmation, says so, and a difference that changes nothing in the column is no conflict (${locale})`, alone)
+  html = await show([fact(`ns[sh${RLO}op].workload[deploy/we${RLO}b]`, 'x'), fact(`od${RLO}d.key`, 'x')])
+  check(!HIDDEN.test(html) && html.split('U+202E').length === 4, `the names of a namespace, of a workload and of a key show a hidden character as its code (${locale})`, html)
 }
 
 // ---- incidents that are not one secret ----

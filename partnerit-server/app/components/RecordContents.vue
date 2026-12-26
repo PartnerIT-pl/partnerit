@@ -3,7 +3,7 @@
 // them, GitOps sources, host names, storage classes, EKS clusters, resources (app/utils/target-facts.ts sorts the facts). The
 // list of facts further down the page has the same facts one by one, with the command and the time of each. The block is closed
 // until it is asked for, except where it is the only one; its facts are read when it opens.
-import type { HostRow } from '~/utils/api-types'
+import type { Fact, HostRow } from '~/utils/api-types'
 
 const props = defineProps<{ system: string; record: HostRow; open?: boolean }>()
 const { t, n } = useI18n()
@@ -37,10 +37,10 @@ const COLUMNS: Record<Family, readonly string[]> = {
   resource: ['tags'],
 }
 const has = (family: Family, row: ContentRow, column: string): boolean =>
-  column === 'sync' ? syncOf(row.facts) !== null
-  : column === 'properties' ? /, (default|expandable)/.test(factText(row.facts['']?.value))
+  column === 'sync' ? syncOf(row.facts) !== null || syncOf(agentsView(row.facts)) !== null
+  : column === 'properties' ? propertiesOf(row.facts).length > 0 || propertiesOf(agentsView(row.facts)).length > 0
   // Only an absence is worth a column: that a namespace exists is what the row says already.
-  : column === 'exists' ? row.facts.exists?.value === false
+  : column === 'exists' ? [row.facts, agentsView(row.facts)].some((facts) => facts.exists?.value === false)
   : row.facts[column] !== undefined
 const groups = computed(() =>
   contents.value.groups.map(({ family, rows }) => ({
@@ -57,6 +57,14 @@ const subOf = (family: Family, name: string) =>
   family === 'workload' ? workloadOf(name).kind : family === 'gitops' ? managerOf(name).tool : family === 'resource' ? resourceOf(name).service : null
 /** The collectors write these words where a thing has no value that could be kept. */
 const unknown = (value: unknown) => value === 'unknown' || value === 'unknown image' || value === 'no service'
+/** The properties of a storage class, as the keys of their words. */
+const propertiesOf = (facts: Record<string, Fact>): Array<'isDefault' | 'expandable'> => {
+  const { isDefault, expandable } = storageClassOf(factText(facts['']?.value))
+  return [...(isDefault ? (['isDefault'] as const) : []), ...(expandable ? (['expandable'] as const) : [])]
+}
+const syncWords = (facts: Record<string, Fact>) => (syncOf(facts) ? t(`knowledge.sync.${syncOf(facts)}`) : t('common.none'))
+/** Whether what a column says would be another thing by the values an agent recorded. */
+const differs = (row: ContentRow, say: (facts: Record<string, Fact>) => unknown) => JSON.stringify(say(row.facts)) !== JSON.stringify(say(agentsView(row.facts)))
 /** The facts behind the columns that are drawn from more than one property. */
 const SYNC = ['suspended', 'automated', 'self_heal'] as const
 /** The access entries among the facts have a table of their own. */
@@ -101,28 +109,30 @@ const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '
           </thead>
           <tbody>
             <tr v-for="row in group.rows" :key="row.id">
-              <td v-if="group.parted" :data-label="group.family === 'eks' || group.family === 'resource' ? t('knowledge.contents.region') : t('knowledge.contents.namespace')"><code>{{ row.part }}</code></td>
+              <td v-if="group.parted" :data-label="group.family === 'eks' || group.family === 'resource' ? t('knowledge.contents.region') : t('knowledge.contents.namespace')"><code dir="ltr"><PlainText :text="row.part ?? ''" /></code></td>
               <th scope="row" :data-label="t(`knowledge.contents.name.${group.family}`)">
-                <code class="fact-value">{{ nameOf(group.family, row.name) }}</code>
-                <span v-if="subOf(group.family, row.name)" class="cell-sub">{{ subOf(group.family, row.name) }}</span>
+                <code class="fact-value" dir="ltr"><PlainText :text="nameOf(group.family, row.name)" /></code>
+                <span v-if="subOf(group.family, row.name)" class="cell-sub"><PlainText :text="subOf(group.family, row.name)!" /></span>
               </th>
               <td v-for="column in group.columns" :key="column" :data-label="columnLabel(group.family, column)">
-                <template v-if="column === 'sync'"><template v-if="syncOf(row.facts)">{{ t(`knowledge.sync.${syncOf(row.facts)}`) }}<FactSender :facts="SYNC.map((field) => row.facts[field])" /></template><NoValue v-else /></template>
-                <template v-else-if="column === 'exists'">
+                <span v-if="column === 'sync'" class="cell-lines">
+                  <span v-if="syncOf(row.facts)">{{ syncWords(row.facts) }}</span><NoValue v-else />
+                  <FactNotes :facts="SYNC.map((field) => row.facts[field])" :differs="differs(row, syncOf)">{{ syncWords(agentsView(row.facts)) }}</FactNotes>
+                </span>
+                <span v-else-if="column === 'exists' && typeof (row.facts.exists?.value ?? true) === 'boolean'" class="cell-lines">
                   <span v-if="row.facts.exists?.value === false" class="badge badge-warning"><AppIcon name="alert" /><span>{{ t('knowledge.contents.missing') }}</span></span>
-                  <template v-else-if="[true, null, undefined].includes(row.facts.exists?.value as boolean)">{{ t('common.yes') }}</template>
-                  <ContentValue v-else :fact="row.facts.exists!" />
-                  <FactSender v-if="typeof (row.facts.exists?.value ?? true) === 'boolean'" :facts="[row.facts.exists]" />
-                </template>
-                <template v-else-if="column === 'properties'">
-                  <span class="cell-lines">
-                    <span v-if="storageClassOf(factText(row.facts['']?.value)).isDefault">{{ t('knowledge.contents.isDefault') }}</span>
-                    <span v-if="storageClassOf(factText(row.facts['']?.value)).expandable">{{ t('knowledge.contents.expandable') }}</span>
-                    <FactSender v-if="has('storageclass', row, 'properties')" :facts="[row.facts['']]" />
-                  </span>
-                  <NoValue v-if="!has('storageclass', row, 'properties')" />
-                </template>
-                <template v-else-if="!row.facts[column] || unknown(row.facts[column]!.value)"><NoValue :text="t('knowledge.contents.unknown')" /><FactSender :facts="[row.facts[column]]" /></template>
+                  <template v-else>{{ t('common.yes') }}</template>
+                  <FactNotes :facts="[row.facts.exists]" :differs="Boolean(row.facts.exists?.conflict)"><FactValue :value="row.facts.exists?.agent?.value" /></FactNotes>
+                </span>
+                <span v-else-if="column === 'properties'" class="cell-lines">
+                  <span v-for="property in propertiesOf(row.facts)" :key="property">{{ t(`knowledge.contents.${property}`) }}</span>
+                  <NoValue v-if="!propertiesOf(row.facts).length" />
+                  <FactNotes v-if="has('storageclass', row, 'properties')" :facts="[row.facts['']]" :differs="differs(row, propertiesOf)">{{ propertiesOf(agentsView(row.facts)).map((property) => t(`knowledge.contents.${property}`)).join(', ') || t('common.none') }}</FactNotes>
+                </span>
+                <span v-else-if="!row.facts[column] || unknown(row.facts[column]!.value)" class="cell-lines">
+                  <NoValue :text="t('knowledge.contents.unknown')" />
+                  <FactNotes :facts="[row.facts[column]]" :differs="Boolean(row.facts[column]?.conflict)"><FactValue :value="row.facts[column]?.agent?.value" /></FactNotes>
+                </span>
                 <ContentValue v-else :fact="row.facts[column]!" :as="column === 'owner' ? 'manager' : group.family === 'storageclass' ? 'driver' : undefined" />
               </td>
             </tr>

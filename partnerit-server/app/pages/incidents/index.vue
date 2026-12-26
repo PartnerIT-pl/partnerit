@@ -24,6 +24,7 @@ const states = computed(() => options('incidentState', INCIDENT_STATES))
 const routes = computed(() => options('route', INCIDENT_ROUTES))
 const reach = computed(() => options('reach', REACH_VALUES))
 const section = computed(() => ({ label: t('nav.incidents'), views: [{ to: '/incidents', label: t('incidents.list') }, { to: '/incidents/report', label: t('incidents.report') }] }))
+/** The link of a row says what was found; for a reader who hears the links alone, also when. The identifier is on the incident's page. */
 const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '')}/${segment(row.incident_id)}`
 </script>
 
@@ -74,7 +75,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
           <tbody>
             <tr v-for="row in data.items" :key="`${row.device?.id}/${row.incident_id}`">
               <td :data-label="t('incidents.detected')"><TimeUtc :value="row.detected_at" /></td>
-              <th scope="row" :data-label="t('incidents.incident')"><NuxtLink :to="detailOf(row)"><code class="whole">{{ row.incident_id }}</code></NuxtLink></th>
+              <th scope="row" :data-label="t('incidents.incident')"><NuxtLink :to="detailOf(row)" class="incident-name"><PlainText :text="incidentWords(row, t, label)" /><span class="visually-hidden">, {{ utcTime(row.detected_at) }}</span></NuxtLink></th>
               <td :data-label="t('incidents.state')">
                 <StateBadge group="incidentState" :value="row.state" />
                 <span v-if="row.rejected_rule" class="cell-sub">{{ t('incidents.refusedBy') }} <code>{{ row.rejected_rule }}</code></span>

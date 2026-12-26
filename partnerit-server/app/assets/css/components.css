@@ -593,27 +593,13 @@
   /* The other systems a host is in ("also in"): plain information under the host, small and without a badge, so it is
      not read as a warning. */
   .also-in {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0 var(--space-2);
-    margin: 0;
+    display: grid;
+    gap: 0.125rem;
     font-size: var(--text-xs);
   }
 
-  .also-in-item {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0 var(--space-1);
-    min-inline-size: 0;
-    max-inline-size: 100%;
-  }
-
-  .also-in-item + .also-in-item::before {
-    content: '·';
-    content: '·' / '';
-    color: var(--text-muted);
+  .also-in > .plain-list {
+    gap: 0.125rem;
   }
 
   /* Clones (job-7t6): the mark after a host's name and the line that says which hosts share its keys. The mark is the
@@ -687,6 +673,16 @@
     grid-template-columns: max-content minmax(0, 1fr);
     gap: 0.125rem var(--space-2);
     max-inline-size: 100%;
+  }
+
+  /* In a cell the label of a detail stands above its value: beside it, the value would have room for half a word. */
+  .data-table .agent-details {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .data-table .agent-details dd + dt {
+    margin-block-start: var(--space-1);
   }
 
   .fact-sides dt,
@@ -774,6 +770,11 @@
       min-inline-size: 0;
     }
 
+    /* A state is a label as wide as its words, also here. */
+    .data-table:not(.keep) tbody :is(th, td) > :is(.badge, .state-text) {
+      justify-self: start;
+    }
+
     .data-table:not(.keep) tbody :is(th, td)::before {
       content: attr(data-label);
       color: var(--text-muted);
@@ -842,6 +843,10 @@
     .data-table.wide tbody :is(th, td) > * {
       grid-column: 2;
       min-inline-size: 0;
+    }
+
+    .data-table.wide tbody :is(th, td) > :is(.badge, .state-text) {
+      justify-self: start;
     }
 
     .data-table.wide tbody :is(th, td)::before {
@@ -1214,8 +1219,8 @@
       white-space: normal;
     }
 
-    .incident-table.wide th > a > .whole {
-      max-inline-size: 7.5rem;
+    .incident-table.wide .incident-name {
+      min-inline-size: 5rem;
     }
   }
 

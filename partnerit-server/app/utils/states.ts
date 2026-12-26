@@ -121,3 +121,7 @@ export const UNASSIGNED_SYSTEM = '00000000-0000-0000-0000-000000000000'
  * identifier of a registry entry.
  */
 export const isOrigin = (value: string | null | undefined): value is string => typeof value === 'string' && /^https?:\/\/[^\s/?#]+$/i.test(value)
+
+/** What an incident is called in a list, a heading and the title of a tab: the kind of secret, or what else it stands for. */
+export const incidentWords = (row: { state?: string | null; rule?: string | null; secret_type?: string | null }, t: (key: string) => string, label: (group: string, value: string) => string): string =>
+  row.state === 'rejected' ? t('incidents.nameRefused') : isUnchecked(row) ? t('incidents.nameUnchecked') : row.secret_type ? label('secretType', row.secret_type) : t('incidents.nameOther')

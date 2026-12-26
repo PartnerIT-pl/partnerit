@@ -183,7 +183,7 @@
     "failed": "This step failed. The link may have expired or the details are wrong; ask an administrator for a new invitation if it continues.",
     "stepPassword": "Step 1 of 2: password",
     "stepFactor": "Step 2 of 2: authenticator application",
-    "invalidLink": "This invitation link is not valid any more: it was used already or has expired. Ask an administrator for a new invitation.",
+    "invalidLink": "This invitation link no longer works: it was already used or has expired. If you set your password with it, sign in with that password. Otherwise ask an administrator for a new invitation.",
     "linkUsed": "This invitation link was already used. If your earlier attempt set the password, enter the password you chose then. Otherwise ask an administrator for a new invitation.",
     "signOutFailed": "The second factor is set, but the server did not confirm that it ended this session. Press Confirm again.",
     "tooShort": "The password is too short. Use at least 12 characters.",
@@ -194,7 +194,8 @@
     "signInHere": "Sign in to the pages of this server",
     "doneText": "The password and the second factor are set. Return to the application and sign in there.",
     "tooLong": "The password is too long.",
-    "qrLabel": "QR code with the key for the authenticator application"
+    "qrLabel": "QR code with the key for the authenticator application",
+    "usedBefore": "Have you already set your password with this link?"
   },
   "users": {
     "title": "Users",
@@ -380,7 +381,7 @@
     "empty": "No incident was uploaded",
     "emptyHint": "The applications upload an incident when secret control detects a secret, or cannot check an output.",
     "incident": "Incident",
-    "one": "Incident {id}",
+    "one": "Incident: {what}, {when}",
     "backToList": "Back to the incidents",
     "detected": "Detected",
     "detectedLong": "Detected by the application",
@@ -527,7 +528,11 @@
       "lines": "The text it was found in, lines {from} to {to}",
       "start": "start of the mark in the place of the secret",
       "end": "end of the mark"
-    }
+    },
+    "nameRefused": "upload refused by the server",
+    "nameUnchecked": "output not checked",
+    "nameOther": "detected secret",
+    "incidentId": "Incident identifier"
   },
   "incidentState": {
     "open": "Open",
@@ -1022,7 +1027,7 @@
       "host": "Description of the host",
       "area": "Description of the system group",
       "cluster": "Description of the cluster",
-      "cloud_account": "Account number, subscription id or project number"
+      "cloud_account": "Description of the cloud account"
     },
     "versions": "Versions",
     "version": "Version",
@@ -1046,7 +1051,6 @@
     "registryLead": "What the stations uploaded about systems and their hosts, clusters and cloud accounts. The server merges nothing. A machine, a cluster or an account may be in several systems: each shows the other systems it is in. A prefix may repeat in different workspaces. When two systems of one workspace use the same prefix, both are marked so that a person can decide.",
     "registryFilters": "Filter of the registry",
     "onlyCollisions": "Only systems whose prefix another system of the same workspace uses",
-    "registryFound": "Systems in the registry: {count}",
     "registryCaption": "Systems in the registry: {count}",
     "registryEmpty": "No station has uploaded a registry entry",
     "registryEmptyHint": "Stations with an older application upload knowledge without names; their systems are listed under Systems by identifier.",
@@ -1058,7 +1062,7 @@
     "collisionHidden": "systems that you may not read: {n}",
     "asHost": "as the host record",
     "knowledgeOf": "Knowledge of the system",
-    "noHosts": "none",
+    "noHosts": "None",
     "downloadsTitle": "Downloads of descriptions",
     "downloadsLead": "A station that attaches a host, a cluster or an account to a system made elsewhere downloads the description of that system.",
     "downloadsAll": "Every download is recorded here.",
@@ -1109,10 +1113,6 @@
     "sentByHint": "The first reporter is whoever first reported the host, the cluster, the account or this system to the server. A value that somebody else sent names its sender.",
     "collectorSays": "Collector",
     "agentSays": "Agent",
-    "agentRecorded": "Recorded by an agent",
-    "agentAlso": "An agent recorded it too",
-    "personRecorded": "Entered by a person",
-    "personAlso": "A person entered it too",
     "access": {
       "title": "Ways in",
       "lead": "How the hosts of this system are reached: SSH, RDP, VNC and web panels, as the people, the hosts' configuration, successful connections and agents recorded them. Only names, addresses and ports are kept, never a password.",
@@ -1157,7 +1157,12 @@
     },
     "agentCli": {
       "claude": "Claude Code",
-      "copilot": "Copilot CLI"
+      "copilot": "Copilot CLI",
+      "codex": "Codex CLI",
+      "opencode": "OpenCode",
+      "pi": "Pi",
+      "grok": "Grok Build",
+      "antigravity": "Antigravity CLI"
     },
     "member": "Host, cluster or account",
     "members": "Hosts, clusters and accounts",
@@ -1393,7 +1398,22 @@
       "cloud_partition": "Partition",
       "cloud_tenant": "Azure tenant",
       "k8s_cloud_service": "Cloud service of the cluster"
-    }
+    },
+    "author": {
+      "person": "a person",
+      "relayed": "passed on by the sender; the author is not confirmed"
+    },
+    "recordedBy": {
+      "agent": "Recorded by an agent",
+      "person": "Entered by a person",
+      "relayed": "Passed on, author not confirmed"
+    },
+    "alsoRecordedBy": {
+      "agent": "An agent recorded it too",
+      "person": "A person entered it too",
+      "relayed": "Also passed on, author not confirmed"
+    },
+    "registryMatching": "Systems that match the filters: {count}"
   },
   "confidence": {
     "read": "Read from the host",

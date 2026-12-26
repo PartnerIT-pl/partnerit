@@ -22,8 +22,10 @@ const list = useListQuery({
   descendingFirst: ['last_seen_at', 'first_seen_at'],
 })
 const workspaces = useWorkspaces()
+/** How many systems the list holds: the whole registry, or those the filters let through. */
+const counted = (total: number) => t(list.active.value.length ? 'knowledge.registryMatching' : 'knowledge.registryCaption', { count: n(total) })
 const { data, state, detail, busy, reload } = useApi<Page<RegistryRow>>(() => ({ path: '/api/manager/knowledge/registry', query: list.apiQuery.value }), {
-  announce: (page) => (page.total ? t('knowledge.registryFound', { count: n(page.total) }) : empty.value),
+  announce: (page) => (page.total ? counted(page.total) : empty.value),
 })
 const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VIEWS.map((view) => ({ to: view.to, label: t(view.label) })) }))
 
@@ -52,7 +54,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
     <template v-else-if="data">
       <div v-if="data.items.length" class="table-wrap">
         <table class="data-table wide" :aria-busy="busy">
-          <caption>{{ t('knowledge.registryCaption', { count: n(data.total) }) }}</caption>
+          <caption>{{ counted(data.total) }}</caption>
           <thead>
             <tr>
               <SortHeader :list="list" column="name" :label="t('knowledge.system')" />
@@ -103,16 +105,17 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
                       <HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" />
                       <HostClones :of="host.duplicate_of" />
                     </template>
-                    <p v-if="othersOf(row, host)" class="also-in" data-also-in>
+                    <div v-if="othersOf(row, host)" class="also-in" data-also-in>
                       <span class="muted">{{ t('knowledge.alsoIn') }}</span>
-                      <span v-for="other in alsoIn(row, host)" :key="`${other.system_id}/${other.other_host_id ?? ''}`" class="also-in-item">
-                        <NuxtLink :to="inRegistry(other.system_id)">{{ nameOf(other.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
-                         <template v-if="other.other_host_id && isTarget(host)"><span class="muted">{{ t('knowledge.asRecord') }}</span> <NuxtLink :to="recordPage(other.other_host_id)">{{ hostName(other.other_host_id) ?? t('knowledge.otherRecord') }}</NuxtLink></template>
-                        <span v-if="other.other_host_id && !isTarget(host)" class="muted">{{ t('knowledge.asHost') }}</span>
-                        <CopyValue v-if="other.other_host_id && !isTarget(host)" :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" />
-                      </span>
-                      <span v-if="host.hidden_systems" class="also-in-item" data-hidden>{{ t('knowledge.alsoInHidden', { n: n(host.hidden_systems) }) }}</span>
-                    </p>
+                      <ul class="plain-list">
+                        <li v-for="other in alsoIn(row, host)" :key="`${other.system_id}/${other.other_host_id ?? ''}`">
+                          <NuxtLink :to="inRegistry(other.system_id)">{{ nameOf(other.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
+                          <span v-if="other.other_host_id && isTarget(host)"><span class="muted">{{ t('knowledge.asRecord') }}</span> <NuxtLink :to="recordPage(other.other_host_id)">{{ hostName(other.other_host_id) ?? t('knowledge.otherRecord') }}</NuxtLink></span>
+                          <template v-else-if="other.other_host_id"><span class="muted">{{ t('knowledge.asHost') }}</span> <CopyValue :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" /></template>
+                        </li>
+                        <li v-if="host.hidden_systems" data-hidden>{{ t('knowledge.alsoInHidden', { n: n(host.hidden_systems) }) }}</li>
+                      </ul>
+                    </div>
                   </li>
                 </ul>
                 <span v-else class="muted">{{ t('knowledge.noHosts') }}</span>

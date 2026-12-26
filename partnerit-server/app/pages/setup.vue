@@ -23,6 +23,8 @@ const stage = ref<'password' | 'enrol' | 'verify' | 'done'>(token ? 'password' :
 const invited = Boolean(token)
 /** The server said that the invitation link no longer works. */
 const linkDead = ref(false)
+/** What the server said leads to the sign-in: the link was used, or the account has its second factor. */
+const toSignIn = ref(false)
 const codeField = ref<HTMLInputElement | null>(null)
 const currentField = ref<HTMLInputElement | null>(null)
 const doneTitle = ref<HTMLElement | null>(null)
@@ -43,13 +45,14 @@ let verified = false
 async function run(action: () => Promise<void>) {
   if (busy.value) return
   error.value = ''
+  toSignIn.value = false
   busy.value = true
   try {
     await action()
   } catch (e) {
     error.value = (e as Error).message
     // An invitation that was used or has expired cannot be made to work by typing again: the form goes away.
-    if (codeOf(e) === LINK_INVALID) linkDead.value = true
+    if (codeOf(e) === LINK_INVALID) linkDead.value = toSignIn.value = true
   } finally {
     busy.value = false
   }
@@ -66,6 +69,8 @@ const setPassword = () =>
       if (codeOf(e) === NO_ANSWER) passwordSent = true
       if (!earlier) throw e
     }
+    // The link has done its work. Loaded again, the page goes on with the second factor instead of offering the used link.
+    window.history?.replaceState(window.history.state, '', email.value ? `/setup?email=${encodeURIComponent(email.value)}` : '/setup')
     try {
       await startEnrolment()
     } catch (e) {
@@ -85,7 +90,10 @@ async function startEnrolment() {
   } catch (e) {
     // An account that already has its second factor is asked for a code instead of being signed in, so the enrolment
     // is refused. Say that, in place of the general message.
-    if (signedIn.twoFactorRedirect) throw new Error(t('setup.already'))
+    if (signedIn.twoFactorRedirect) {
+      toSignIn.value = true
+      throw new Error(t('setup.already'))
+    }
     throw e
   }
   uri.value = data.totpURI
@@ -144,6 +152,8 @@ const verify = () =>
     <p v-if="error" class="notice notice-danger" data-error><AppIcon name="alert" /><span>{{ error }}</span></p>
   </div>
 
+  <p v-if="toSignIn" data-to-sign-in><NuxtLink to="/login">{{ t('setup.signInHere') }}</NuxtLink></p>
+
   <template v-if="linkDead" />
 
   <form v-else-if="stage === 'password'" class="form form-large" method="post" data-form="password" @submit.prevent="setPassword">
@@ -167,6 +177,7 @@ const verify = () =>
     <div class="button-row">
       <button type="submit" class="button button-primary" :aria-disabled="busy">{{ t('setup.setPassword') }}</button>
     </div>
+    <p>{{ t('setup.usedBefore') }} <NuxtLink to="/login">{{ t('login.signIn') }}</NuxtLink></p>
   </form>
 
   <form v-else-if="stage === 'enrol'" class="form form-large" method="post" data-form="enrol" @submit.prevent="enrol">

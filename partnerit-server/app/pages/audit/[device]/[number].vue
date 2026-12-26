@@ -59,7 +59,7 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
           <dl>
             <dt>{{ t('audit.kind') }}</dt>
             <dd>
-              <template v-if="record.kind">{{ label('auditKind', record.kind) }} <code class="cell-sub">{{ record.kind }}</code></template>
+              <template v-if="record.kind"><PlainText :text="label('auditKind', record.kind)" /> <code v-if="label('auditKind', record.kind) !== record.kind" class="cell-sub"><PlainText :text="record.kind" /></code></template>
               <NoValue v-else />
             </dd>
             <dt>{{ t('audit.outcome') }}</dt>

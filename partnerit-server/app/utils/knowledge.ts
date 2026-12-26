@@ -28,6 +28,16 @@ export function documentSubject(id: string): { kind: 'system' | 'host' | 'area' 
   return kind === 'system' || kind === 'host' || kind === 'area' ? { kind, id: id.slice(at + 1) } : { kind: 'other', id }
 }
 
+/**
+ * Who wrote a note or a fact, from the author the server keeps: `<cli>:<conversation>` for an agent, `user:<account id>` for the
+ * person whose device sent it, `relayed-by:<account id>` for the claim of a payload that names somebody else
+ * (server/lib/models/access.ts). `name` is the program, or the whole text when it has no such shape.
+ */
+export function authorOf(author: string): { kind: 'agent' | 'person' | 'relayed'; name: string; conversation: string } {
+  const [, name = author, rest = ''] = /^([a-z][a-z0-9-]*):(.*)$/s.exec(author) ?? []
+  return name === 'user' ? { kind: 'person', name: '', conversation: '' } : name === 'relayed-by' ? { kind: 'relayed', name: '', conversation: '' } : { kind: 'agent', name, conversation: rest }
+}
+
 /** Who sent a value: a fact, or the agent's fact beside a collector's. */
 export type Sent = Pick<Fact, 'other_reporter' | 'uploaded_by'>
 

@@ -10,22 +10,15 @@ const { t, te } = useI18n()
 
 /** A known channel by its usual name (SSH, RDP); a new one as the core sent it. */
 const channel = computed(() => (te(`knowledge.channel.${props.agent.channel}`) ? t(`knowledge.channel.${props.agent.channel}`) : props.agent.channel))
-/** A fact the person wrote in the window has the author `user:<label>`. */
-const byPerson = computed(() => props.agent.author.startsWith('user:'))
-/** The author is `<cli>:<conversation>`: the program by its name, the conversation as an identifier to copy. */
-const author = computed(() => {
-  const at = props.agent.author.indexOf(':')
-  const cli = at === -1 ? props.agent.author : props.agent.author.slice(0, at)
-  const conversation = at === -1 ? '' : props.agent.author.slice(at + 1)
-  return { cli: te(`knowledge.agentCli.${cli}`) ? t(`knowledge.agentCli.${cli}`) : cli, conversation }
-})
+/** An agent, the person whose device sent it, or something passed on for somebody else. */
+const author = computed(() => authorOf(props.agent.author))
 </script>
 
 <template>
   <div class="agent-source" data-agent-fact :data-channel="agent.channel">
-    <span class="state-text"><AppIcon name="user" /><span>{{ byPerson ? (also ? t('knowledge.personAlso') : t('knowledge.personRecorded')) : also ? t('knowledge.agentAlso') : t('knowledge.agentRecorded') }}</span></span>
+    <span class="state-text"><AppIcon name="user" /><span>{{ also ? t(`knowledge.alsoRecordedBy.${author.kind}`) : t(`knowledge.recordedBy.${author.kind}`) }}</span></span>
     <span class="cell-sub">
-      {{ t('knowledge.agentChannel', { channel }) }}<template v-if="agent.session">, {{ t('knowledge.agentSession') }} <code dir="ltr"><PlainText :text="agent.session" /></code></template>
+      <PlainText :text="t('knowledge.agentChannel', { channel })" /><template v-if="agent.session">, {{ t('knowledge.agentSession') }} <code dir="ltr"><PlainText :text="agent.session" /></code></template>
     </span>
     <details class="disclosure">
       <summary>{{ t('knowledge.agentDetails') }}</summary>
@@ -35,7 +28,7 @@ const author = computed(() => {
         <dt>{{ t('knowledge.agentAuthor') }}</dt>
         <dd>
           <span class="cell-lines">
-            <span>{{ author.cli }}</span>
+            <AuthorName :author="agent.author" :uploaded-by="agent.uploaded_by" />
             <CopyValue v-if="author.conversation" :value="author.conversation" :what="t('knowledge.conversationWhat')" short width="12rem" />
           </span>
         </dd>

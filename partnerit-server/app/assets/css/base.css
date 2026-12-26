@@ -487,6 +487,9 @@
 
   .page-head {
     display: grid;
+    /* An identifier in the heading wraps instead of making the page wider than the window. */
+    grid-template-columns: minmax(0, 1fr);
+    min-inline-size: 0;
     gap: var(--space-2);
   }
 

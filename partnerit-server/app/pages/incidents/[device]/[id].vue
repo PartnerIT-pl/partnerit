@@ -15,12 +15,13 @@ const tool = computed(() => incident.value?.agent_tool ?? incident.value?.origin
 const unchecked = computed(() => (incident.value && isUnchecked(incident.value) ? uncheckedTexts(incident.value.rule) : null))
 const refused = computed(() => incident.value?.state === 'rejected')
 const places = ['model', 'host', 'disk'] as const
+const title = computed(() => (incident.value ? t('incidents.one', { what: incidentWords(incident.value, t, label), when: utcTime(incident.value.detected_at ?? incident.value.received_at, false) }) : t('incidents.incident')))
 const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }])
 </script>
 
 <template>
   <div class="page page-narrow">
-    <PageHead :title="t('incidents.one', { id })" :crumbs="crumbs">
+    <PageHead :title="title" :crumbs="crumbs">
       <template v-if="incident" #state><StateBadge group="incidentState" :value="incident.state" /></template>
     </PageHead>
 
@@ -117,6 +118,8 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
       <section class="panel facts" aria-labelledby="incident-upload">
         <h2 id="incident-upload">{{ t('common.upload') }}</h2>
         <dl>
+          <dt>{{ t('incidents.incidentId') }}</dt>
+          <dd><CopyValue :value="id" :what="t('incidents.incidentId')" /></dd>
           <dt>{{ t('common.device') }}</dt>
           <dd><NamedRef :value="incident.device" :what="t('common.deviceId')" /></dd>
           <dt>{{ t('common.deviceId') }}</dt>
