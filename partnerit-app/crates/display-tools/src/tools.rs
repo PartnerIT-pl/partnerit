@@ -183,12 +183,12 @@ mod tests {
     use partnerit_audit::{SystemClock, Writer, WriterConfig};
     use partnerit_identity::ConversationId;
 
-    /// A backend that offers no display session.
-    struct Nothing;
+    /// A backend that offers no display session, with the reason.
+    struct Nothing(Refusal);
 
     impl DisplayBackend for Nothing {
         fn open<'a>(&'a self, _who: &'a ConversationId) -> BackendFuture<'a, Desktop> {
-            Box::pin(async { Err(Refusal::new("display_sessions_off", "display sessions are switched off on this core")) })
+            Box::pin(async { Err(self.0.clone()) })
         }
         fn current(&self, _who: &ConversationId) -> Option<Desktop> {
             None
@@ -205,11 +205,15 @@ mod tests {
     }
 
     fn manager() -> (Arc<DisplayManager>, tempfile::TempDir) {
+        manager_without(Refusal::new("display_sessions_off", "display sessions are switched off on this core"))
+    }
+
+    fn manager_without(reason: Refusal) -> (Arc<DisplayManager>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let audit = Arc::new(
             Writer::open(&dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test-display-tools".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap(),
         );
-        (DisplayManager::new(audit, Arc::new(Nothing), DisplaySettings::default()), dir)
+        (DisplayManager::new(audit, Arc::new(Nothing(reason)), DisplaySettings::default()), dir)
     }
 
     /// Owner's request, 2026-12-17: the refusals before an action give the value, the reason and what was done.
@@ -270,6 +274,20 @@ mod tests {
         let f = mgr.screenshot(&who, None, true).await.map(|_| ()).unwrap_err();
         assert_eq!(f.kind, "no_session");
         assert_eq!(mgr.run(&who, "  ", None).await.unwrap_err().kind, "usage");
+    }
+
+    /// job-fy51: with the PartnerIT window on the desktop the advice is to close that window; to unlock the session helps only
+    /// when that is what is wrong.
+    #[tokio::test]
+    async fn the_window_on_the_desktop_and_a_locked_desktop_have_their_own_advice() {
+        let who = ConversationId::native("conversation-display-window-here").unwrap();
+        let (mgr, _dir) = manager_without(Refusal::new("display_window_here", "the PartnerIT window is open on the desktop of this display session"));
+        let f = mgr.open(&who).await.unwrap_err();
+        assert_eq!(f.kind, "display_window_here");
+        assert!(f.message.contains("when the PartnerIT window on that desktop is closed") && f.message.contains("does not change that") && f.message.contains("Nothing was sent"), "{}", f.message);
+        let (mgr, _dir) = manager_without(Refusal::new("display_session_disconnected", "the desktop of this display session is disconnected or locked"));
+        let f = mgr.open(&who).await.unwrap_err();
+        assert!(f.message.contains("unlock the session at the computer") && !f.message.contains("is closed"), "{}", f.message);
     }
 
     /// A running display on a scripted server.

@@ -8,8 +8,8 @@
 //!   last handle.
 //! - **Not with the PartnerIT window.** The window shows the approvals, so an agent that sees and clicks the window's
 //!   desktop would answer its own questions. A conversation is refused while the window runs in the same Windows session
-//!   (a core on the person's own computer), and a display session it already has reports its desktop as gone from the
-//!   second the window starts until it is closed. The person's display session is not affected.
+//!   (a core on the person's own computer), and a display session it already has reports [`SourceState::WindowHere`] from
+//!   the second the window starts until it is closed. The person's display session is not affected.
 //! - **The pipe** is `\\.\pipe\partnerit-core-display.<session id>-<pid>-<random>`, created by `partnerit-pipe` with
 //!   the owner-only DACL `D:P(A;;GA;;;<the account's SID>)` and `PIPE_REJECT_REMOTE_CLIENTS`; the server also refuses
 //!   a client that is not this process, since only the core's own VNC client reads it. (Spike 9.16b named it by the
@@ -573,12 +573,7 @@ impl RunningDisplay for WinDisplay {
     }
 
     fn state(&self) -> SourceState {
-        let window = self.server.window.load(Ordering::SeqCst) && !self.person.load(Ordering::SeqCst);
-        if window || self.server.gone.load(Ordering::SeqCst) {
-            SourceState::Disconnected
-        } else {
-            SourceState::Active
-        }
+        SourceState::of_desktop(self.server.gone.load(Ordering::SeqCst), self.server.window.load(Ordering::SeqCst), self.person.load(Ordering::SeqCst))
     }
 
     /// The programs of a conversation that ended go on on the account's desktop, which the next conversation may then

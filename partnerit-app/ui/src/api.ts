@@ -1888,8 +1888,10 @@ export interface DisplayView {
   display: string
   width: number
   height: number
-  /** `disconnected` while the source's desktop is gone (a disconnected or locked Windows session). */
-  state: 'active' | 'disconnected'
+  /** `disconnected` while the source's desktop is gone (a disconnected or locked Windows session); `window_here` while the
+   *  PartnerIT window runs on the desktop of an agent's session, until that window is closed (its views and input answer
+   *  `display_window_here`; unlocking or connecting the session does not help). */
+  state: 'active' | 'disconnected' | 'window_here'
   started_ms: number
   /** The programs started in it: the core's terminal and the executable's file name. */
   programs: DisplayProgram[]

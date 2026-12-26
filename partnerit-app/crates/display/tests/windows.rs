@@ -97,7 +97,7 @@ async fn a_conversation_does_not_get_the_desktop_of_the_partnerit_window() {
     let e = source.start(&request(&root.path().join("display-conv0002"), false)).err().expect("refused");
     assert!(e.code() == "display_unsupported" && e.to_string().contains("approvals"), "{e}");
     tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(mine.state(), SourceState::Disconnected, "also a display session from before");
+    assert_eq!(mine.state(), SourceState::WindowHere, "also a display session from before");
     let person = source.start(&request(&root.path().join("display-person"), true)).expect("the person's display");
     assert_eq!(person.state(), SourceState::Active);
     running.kill().unwrap();

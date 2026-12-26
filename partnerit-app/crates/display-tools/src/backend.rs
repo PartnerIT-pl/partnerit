@@ -56,7 +56,7 @@ pub trait DisplayBackend: Send + Sync {
     fn current(&self, who: &ConversationId) -> Option<Desktop>;
 
     /// `Err` with `display_session_disconnected` while the display's desktop is gone (a Windows session that is
-    /// disconnected or locked).
+    /// disconnected or locked), with `display_window_here` while the PartnerIT window runs on it.
     fn shown(&self, desktop: &Desktop) -> Result<(), Refusal>;
 
     /// Starts `command` (a command line of the core's shell) in a terminal of the core with the display's variables.

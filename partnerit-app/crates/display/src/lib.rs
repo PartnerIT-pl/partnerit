@@ -15,7 +15,8 @@
 //!   has one desktop, so every display session of the core shows it: the person's display session and the display
 //!   session of one conversation at a time (a second conversation is refused with [`StartError::Held`]). Programs
 //!   need no variables to appear on it. Its session can be disconnected or locked; [`RunningDisplay::state`] then says
-//!   [`SourceState::Disconnected`] and the display tools answer `display_session_disconnected`.
+//!   [`SourceState::Disconnected`] and the display tools answer `display_session_disconnected`. While the PartnerIT window
+//!   runs on that desktop, a conversation's display session says [`SourceState::WindowHere`] (`display_window_here`).
 //!
 //! A later source that is one program plus one RFB socket (a headless Wayland compositor with its own RFB server for a
 //! program that only speaks Wayland) fits the same two traits.
@@ -69,6 +70,22 @@ pub enum SourceState {
     /// The desktop is not there for now (a Windows session that is disconnected or locked): pictures and input pause
     /// until it comes back, and the display tools answer `display_session_disconnected`.
     Disconnected,
+    /// The PartnerIT window runs on the desktop, so no conversation gets it (it could answer the window's approvals itself):
+    /// pictures and input pause until that window is closed, and the display tools answer `display_window_here`.
+    WindowHere,
+}
+
+impl SourceState {
+    /// The state of a display on the account's one desktop (Windows). `gone`: the desktop is disconnected or locked;
+    /// `window`: the PartnerIT window runs on it; `person`: the display session is the person's, which the window does not
+    /// affect. The window comes first: with it there, unlocking the desktop brings nothing back.
+    pub fn of_desktop(gone: bool, window: bool, person: bool) -> SourceState {
+        match (window && !person, gone) {
+            (true, _) => SourceState::WindowHere,
+            (false, true) => SourceState::Disconnected,
+            (false, false) => SourceState::Active,
+        }
+    }
 }
 
 /// What a display is started with.
@@ -269,5 +286,28 @@ impl RfbSource for NoSource {
 
     fn sweep(&self, _root: &Path) -> Vec<PathBuf> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourceState;
+
+    /// job-fy51: the reason a desktop is withheld decides what the person is told to do.
+    #[test]
+    fn the_window_on_the_desktop_is_a_state_of_its_own() {
+        use SourceState::*;
+        for (gone, window, person, want) in [
+            (false, false, false, Active),
+            (true, false, false, Disconnected),
+            (false, true, false, WindowHere),
+            // Locked as well: unlocking alone would bring nothing back.
+            (true, true, false, WindowHere),
+            // The person's own display session goes on beside the window.
+            (false, true, true, Active),
+            (true, true, true, Disconnected),
+        ] {
+            assert_eq!(SourceState::of_desktop(gone, window, person), want, "gone {gone}, window {window}, person {person}");
+        }
     }
 }

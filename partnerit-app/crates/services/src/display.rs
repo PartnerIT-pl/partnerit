@@ -46,7 +46,8 @@
 //!   the events of `vnc_view.rs`. The person's input is always taken, also on a conversation's display session: a
 //!   password the person types into a program reaches it as input events and is recorded nowhere.
 //! - While a source reports its desktop gone ([`partnerit_display::SourceState::Disconnected`], a Windows session that
-//!   is disconnected or locked), opening a view and sending input answer [`DISCONNECTED`].
+//!   is disconnected or locked), opening a view and sending input answer [`DISCONNECTED`]. While the PartnerIT window runs on
+//!   the desktop of a conversation's session ([`partnerit_display::SourceState::WindowHere`]), they answer [`WINDOW_HERE`].
 
 pub mod programs;
 
@@ -73,6 +74,18 @@ pub const EVENT: &str = "display_sessions";
 pub const PERSON: &str = "display-person";
 /// The answer while a display session's desktop is gone (a disconnected or locked Windows session).
 pub const DISCONNECTED: &str = "display_session_disconnected";
+/// The answer while the PartnerIT window runs on the desktop of a conversation's display session (Windows). Unlocking or
+/// connecting the session does not help then, closing that window does.
+pub const WINDOW_HERE: &str = "display_window_here";
+
+/// A source's state as the page's list names it ([`DisplayView::state`]), and the error while there is no desktop.
+fn state_text(state: SourceState) -> (&'static str, Option<DisplayError>) {
+    match state {
+        SourceState::Active => ("active", None),
+        SourceState::Disconnected => ("disconnected", Some(DisplayError::new(DISCONNECTED, "the desktop of this display session is disconnected or locked"))),
+        SourceState::WindowHere => ("window_here", Some(DisplayError::new(WINDOW_HERE, "the PartnerIT window is open on the desktop of this display session"))),
+    }
+}
 
 /// The graphical variables a program's environment loses before it gets those of its desktop.
 const GRAPHICAL: &[&str] = &["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"];
@@ -278,7 +291,8 @@ pub struct DisplayView {
     pub display: String,
     pub width: u16,
     pub height: u16,
-    /// `active`, or `disconnected` while the source's desktop is gone.
+    /// `active`, `disconnected` while the source's desktop is gone, or `window_here` while the PartnerIT window runs on the
+    /// desktop of a conversation's session ([`WINDOW_HERE`]).
     pub state: &'static str,
     pub started_ms: u64,
     /// The programs `tmux_display_run` started in it: the person sees their terminals in the window.
@@ -414,12 +428,9 @@ impl DisplaySession {
         !self.ending.load(Ordering::SeqCst) && self.vnc.end_reason().is_none() && self.display.alive()
     }
 
-    /// `Err` with [`DISCONNECTED`] while the source's desktop is gone.
+    /// `Err` with [`DISCONNECTED`] or [`WINDOW_HERE`] while the source's desktop is gone.
     pub fn shown(&self) -> Result<(), DisplayError> {
-        match self.display.state() {
-            SourceState::Active => Ok(()),
-            SourceState::Disconnected => Err(DisplayError::new(DISCONNECTED, "the desktop of this display session is disconnected or locked")),
-        }
+        state_text(self.display.state()).1.map_or(Ok(()), Err)
     }
 
     /// Sets the desktop's size; the core's VNC client follows it ([`DisplaySession::view`] shows the new size once the
@@ -435,10 +446,7 @@ impl DisplaySession {
             Tenure::Agent(c) => ("conversation", Some(c.as_str().to_string())),
             Tenure::Settling(f) | Tenure::Asked(f) => ("conversation", Some(f.conversation.as_str().to_string())),
         };
-        let state = match self.display.state() {
-            SourceState::Active => "active",
-            SourceState::Disconnected => "disconnected",
-        };
+        let state = state_text(self.display.state()).0;
         let programs = lock(&self.programs).clone();
         let windows = match lock(&self.windows).shown {
             Verdict::Unknown => None,
@@ -641,7 +649,11 @@ impl DisplayLayer {
                     }
                     let now = s.display.state();
                     if last.is_some_and(|l| l != now) {
-                        let what = if now == SourceState::Active { "is shown again" } else { "is disconnected or locked" };
+                        let what = match now {
+                            SourceState::Active => "is shown again",
+                            SourceState::Disconnected => "is disconnected or locked",
+                            SourceState::WindowHere => "has the PartnerIT window on it",
+                        };
                         eprintln!("[PartnerIT] the desktop of display session {} {what}", s.name);
                         layer.emit();
                     }
@@ -1058,6 +1070,16 @@ mod tests {
 
     fn raw(v: serde_json::Value) -> Box<RawValue> {
         serde_json::value::to_raw_value(&v).unwrap()
+    }
+
+    /// job-fy51: the page and the tools hear which of the two reasons withholds the desktop.
+    #[test]
+    fn each_state_of_a_source_has_its_name_and_its_error() {
+        assert!(matches!(state_text(SourceState::Active), ("active", None)));
+        for (state, name, code) in [(SourceState::Disconnected, "disconnected", "display_session_disconnected"), (SourceState::WindowHere, "window_here", "display_window_here")] {
+            let (shown, e) = state_text(state);
+            assert_eq!((shown, refusal(e.unwrap()).code), (name, code));
+        }
     }
 
     #[test]
