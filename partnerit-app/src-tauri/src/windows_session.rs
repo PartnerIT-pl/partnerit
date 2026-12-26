@@ -806,6 +806,53 @@ mod tests {
         assert_eq!(e.code(), "no_interactive_session");
     }
 
+    /// job-uacd on the win11 VM: strangers at the paired window's address use up the address's places at the Windows front. The
+    /// front turns the next stranger away without asking the core; the paired window, which proves its key in its first
+    /// bytes, links all the same. Needs the front, the key file and the logged-on account as [`win11_wss_display_on_the_console_pauses_while_locked_and_the_window_s_rdp_connection_brings_it_back`].
+    ///
+    /// PARTNERIT_WSS_WIN_HOST=<VM address> PARTNERIT_WSS_WIN_KEY=<file>
+    /// cargo test -p partnerit-app --features ui-selftest win11_wss_strangers -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn win11_wss_strangers_at_the_same_address_do_not_keep_the_paired_window_out() {
+        let (target, dialer) = win11_target();
+        let (key, authority) = win11_load();
+        let link = |key: WindowKeyPair| {
+            let (target, dialer, authority) = (target.clone(), dialer.clone(), authority.clone());
+            async move {
+                let hello = WindowHello { id: "w-win11-wss", key: &key, resume: None, desktop: None };
+                let t = Instant::now();
+                let r = crate::cores::link_wss(&dialer, &target, &authority, &hello).await.map(|(w, end, _)| {
+                    end.close();
+                    w.core.instance
+                });
+                (r.map_err(|e| format!("{}: {e}", e.code())), t.elapsed().as_millis())
+            }
+        };
+        let paired = || WindowKeyPair::from_secret_bytes(&key.secret_bytes());
+        let (first, ms) = link(paired()).await;
+        println!("[win11] the paired window before the strangers: {first:?} after {ms} ms");
+        first.expect("the paired window links");
+        let mut answers: Vec<(String, u32)> = Vec::new();
+        for _ in 0..45 {
+            let e = link(WindowKeyPair::generate().unwrap()).await.0.expect_err("a stranger's key");
+            match answers.last_mut() {
+                Some((last, n)) if *last == e => *n += 1,
+                _ => answers.push((e, 1)),
+            }
+        }
+        println!("[win11] 45 strangers: {answers:?}");
+        for round in 0..3 {
+            let (r, ms) = link(paired()).await;
+            println!("[win11] the paired window beside them, {round}: {r:?} after {ms} ms");
+            r.expect("the paired window has places of its own");
+        }
+        let last = link(WindowKeyPair::generate().unwrap()).await.0.expect_err("a stranger's key");
+        println!("[win11] one more stranger: {last}");
+        assert_eq!(last, answers.last().unwrap().0);
+        assert!(answers.len() > 1, "the places of the address were never used up: {answers:?}");
+    }
+
     /// The check of job-4lj.56 on the win11 VM (Windows 11 Pro) over a WSS link, with the account logged on at the
     /// computer's console and the core started there by the front: `tmux_display_run` starts a program on the
     /// account's console desktop, the window's view of it gets pictures, and the program is clicked through the tools;
