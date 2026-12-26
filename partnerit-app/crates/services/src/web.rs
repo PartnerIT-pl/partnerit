@@ -601,9 +601,7 @@ mod tests {
         assert!(dir.path().join("data/web/known_certificates").is_file(), "the accepted certificate is remembered");
         let mut results = vec![v.to_string()];
 
-        let snap = layer.mgr.snapshot(&who, Some(&name)).await.expect("snapshot");
-        let text = snap["text"].as_str().unwrap().to_string();
-        let (reference, _, _) = partnerit_web_tools::find_element(&text, Some("textbox"), Some("Password")).expect("the password field");
+        let reference = element(&layer.mgr, &who, &name, "textbox", "Password", &v).await;
         let typed = layer.mgr.type_text(&who, Some(&name), &reference, "agent-typed-text", true, None).await;
         let fail = typed.expect_err("a password field is not typed into by a tool");
         results.push(format!("{} {} {}", fail.kind, fail.message, fail.data));
@@ -1088,6 +1086,20 @@ mod tests {
         page.abort();
     }
 
+    /// The reference of an element of the opened page, waited for (bounded); a failure says what the open gave and what the
+    /// page shows (job-xbb4, job-3t4y: `expect` told neither).
+    async fn element(mgr: &WebManager, who: &ConversationId, name: &str, role: &str, called: &str, opened: &serde_json::Value) -> String {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let snap = mgr.snapshot(who, Some(name)).await.expect("snapshot");
+            if let Some((reference, _, _)) = partnerit_web_tools::find_element(snap["text"].as_str().unwrap(), Some(role), Some(called)) {
+                return reference;
+            }
+            assert!(Instant::now() < until, "no {role} {called:?} within 20 s; the open gave {opened}; the page: {snap}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// A tab the page opens itself (`target=_blank`) reaches the sessions list well before the 1 s tick.
     #[test]
     fn a_tab_the_page_opens_reaches_the_rows_at_once() {
@@ -1119,9 +1131,7 @@ mod tests {
         let who = ConversationId::native("test-window-web-tabs").unwrap();
         let v = layer.mgr.open(&who, &format!("http://127.0.0.1:{}/widgets", c.http), "tabs", None).await.expect("open");
         let name = v["session"].as_str().unwrap().to_string();
-        let snap = layer.mgr.snapshot(&who, Some(&name)).await.expect("snapshot");
-        let text = snap["text"].as_str().unwrap().to_string();
-        let (link, _, _) = partnerit_web_tools::find_element(&text, Some("link"), Some("link with target=_blank")).expect("the new-tab link");
+        let link = element(&layer.mgr, &who, &name, "link", "link with target=_blank", &v).await;
         assert_eq!(web_rows_with(&layer.mgr, other).remove(0).web.unwrap().tabs.len(), 1);
 
         // What `sessions::watch` does on a change of the web manager: wait, settle, read the rows. Every time the

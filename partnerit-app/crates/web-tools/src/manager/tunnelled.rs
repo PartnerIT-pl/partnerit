@@ -28,6 +28,7 @@
 use super::*;
 use crate::responder::ReachedThrough;
 use crate::tunnel::{forward_destination, BastionTunnels, IapTunnels, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebBastion, WebIap, TunnelEnd, TunnelRestarts, WebKube, WebSsm, WebThrough, WebVia, FAILURE_CODE};
+use partnerit_tool_common::attempt::Attempt;
 use partnerit_web::proxy::{Credential, LocalProxy, OpenError, Opener as ProxyOpener, Upstream};
 use partnerit_web::route::{url_authority, LocalEnd, Route, Routes};
 
@@ -144,9 +145,9 @@ pub(crate) const LOST_KEPT: Duration = Duration::from_secs(300);
 /// At most so many of them, the newest.
 const LOST_MAX: usize = 20;
 
-/// A forward of the core's own (`kubectl port-forward`, Session Manager, IAP, Azure Bastion) that is being opened for a
-/// session that is not listed yet (job-r56o). An SSH tunnel is not among these: the SSH layer lists it, and its questions
-/// are the person's.
+const SSH: &str = "ssh";
+
+/// A tunnel that is being opened for a session that is not listed yet (job-r56o).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpeningTunnel {
     /// The name the session will have.
@@ -351,24 +352,36 @@ impl WebManager {
         self.bastion_tunnels.set(tunnels).is_ok()
     }
 
-    /// The core's own forwards that are being opened, for the sessions panel (job-r56o).
+    /// The core's own forwards that are being opened, for the sessions panel (job-r56o). Not the SSH tunnels: the SSH layer
+    /// lists each of them once it is there, and a second row would be of the same tunnel. [`WebManager::is_opening`] knows both.
     pub fn opening_tunnels(&self) -> Vec<OpeningTunnel> {
-        self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|o| o.view.clone()).collect()
+        self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|o| o.view.tunnel.kind != SSH).map(|o| o.view.clone()).collect()
     }
 
-    /// Called where the tunnel of the session `name` starts to be opened: lists a forward of the core's own as being opened;
-    /// `None` for an SSH tunnel. What was kept of an earlier session of that name goes with the retry, whatever the tunnel:
-    /// the page shows no tunnel row beside a web row of the same name, so the kept one would hide this one.
-    pub(crate) fn opening(&self, name: &str, through: &WebThrough) -> Option<OpeningGuard> {
+    /// Whether a session of this name is being opened through a tunnel of any kind and is not listed yet:
+    /// [`WebManager::disconnect_by_user`] stops it then (job-dfbi).
+    pub fn is_opening(&self, name: &str) -> bool {
+        self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|o| o.view.name == name)
+    }
+
+    /// Called where the tunnel of the session `name` starts to be opened: from then on the person can stop it by its name
+    /// ([`WebManager::stop_opening`]), and a forward of the core's own is listed as being opened. What was kept of an earlier
+    /// session of that name goes with the retry, whatever the tunnel: the page shows no tunnel row beside a web row of
+    /// the same name, so the kept one would hide this one.
+    pub(crate) fn opening(&self, name: &str, through: &WebThrough) -> OpeningGuard {
         if self.forget_lost(name) {
             self.bump();
         }
-        let (kind, via, remote) = through.core_forward()?;
-        let tunnel = TunnelInfo { kind, via: way_text(via), remote: way_text(&remote), local: String::new(), restarts: None, end: None };
+        let (kind, via, remote) = match (through.core_forward(), through) {
+            (Some((kind, via, remote)), _) => (kind, way_text(via), way_text(&remote)),
+            (None, WebThrough::Ssh(v)) => (SSH, way_text(&v.label()), way_text(v.to.as_deref().unwrap_or_default())),
+            (None, _) => ("", String::new(), String::new()),
+        };
+        let tunnel = TunnelInfo { kind, via, remote, local: String::new(), restarts: None, end: None };
         let opening = Arc::new(Opening { view: OpeningTunnel { name: name.to_string(), tunnel }, stop: watch::channel(false).0 });
         self.openings.lock().unwrap_or_else(|p| p.into_inner()).push(opening.clone());
         self.bump();
-        Some(OpeningGuard { me: self.me.clone(), opening })
+        OpeningGuard { me: self.me.clone(), opening }
     }
 
     /// True when the name of the ended session `s` is in use again: another session has it, or a forward is being opened
@@ -378,7 +391,7 @@ impl WebManager {
         self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|o| o.view.name == name) || self.all().iter().any(|x| !Arc::ptr_eq(x, s) && x.name() == name)
     }
 
-    /// The person's Disconnect of a session whose forward is still being opened. False when there is none of that name.
+    /// The person's Disconnect of a session whose tunnel is still being opened. False when there is none of that name.
     pub(crate) fn stop_opening(&self, name: &str, by: &str) -> bool {
         let found: Vec<Arc<Opening>> = self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|o| o.view.name == name).cloned().collect();
         for o in &found {
@@ -543,7 +556,8 @@ impl WebManager {
     }
 
     /// Opens the tunnel of `through` for the page `url` of the session `name`. The person's Disconnect of `opening` ends the
-    /// wait; the forward's program ends with the dropped call.
+    /// wait; a forward of the core's own ends with the dropped call, an SSH tunnel as
+    /// soon as it is there ([`WebManager::open_ssh_tunnel`]).
     pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough, opening: Option<&OpeningGuard>) -> Result<Arc<SessionTunnel>, Fail> {
         let open = async {
             match through {
@@ -558,7 +572,14 @@ impl WebManager {
         let mut stop = g.opening.stop.subscribe();
         tokio::select! {
             r = open => r,
-            _ = stop.wait_for(|s| *s) => Err(stopped(opener)),
+            _ = stop.wait_for(|s| *s) => {
+                // Ends `ssh` and takes its questions off the person's screen. For an agent's open the SSH layer takes no such
+                // wish: its question stays until it is answered or its time is over, and the tunnel is closed then.
+                if let (WebThrough::Ssh(_), Opener::Person(p)) = (through, opener) {
+                    p.attempt.cancel();
+                }
+                Err(stopped(opener))
+            }
         }
     }
 
@@ -661,18 +682,30 @@ impl WebManager {
                 shown(via.to.as_deref().unwrap_or_default())
             ))
         })?;
-        let opened = match opener {
-            Opener::Agent(who) => tunnels.open(who, &via.target, via.port, &remote_host, remote_port, name).await,
-            Opener::Person(p) => tunnels.open_for_person(&via.target, via.port, &remote_host, remote_port, name, &p.attempt).await,
+        // In a task of its own: `ssh` runs in the core's terminal layer and does not end with a dropped call. When this call is
+        // dropped (the person stopped the open, or the agent's call ended), the tunnel is closed as soon as it is there.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (who, attempt) = match opener {
+            Opener::Agent(who) => (Some((*who).clone()), None),
+            Opener::Person(p) => (None, Some(p.attempt.clone())),
         };
-        let t: Arc<dyn Tunnel> = match opened {
-            Ok(t) => Arc::from(t),
-            Err(f) => {
+        let (tunnels, target, port, name) = (tunnels.clone(), via.target.clone(), via.port, name.to_string());
+        tokio::spawn(async move {
+            let opened = match (&who, &attempt) {
+                (Some(who), _) => tunnels.open(who, &target, port, &remote_host, remote_port, &name).await,
+                (None, attempt) => tunnels.open_for_person(&target, port, &remote_host, remote_port, &name, attempt.as_ref().unwrap_or(&Attempt::default())).await,
+            };
+            // A tunnel nobody takes is dropped here or in the channel, and closes with that.
+            let _ = tx.send(opened.map(|t| SessionTunnel::new(Arc::from(t), url_host, url_port)));
+        });
+        match rx.await {
+            Ok(Ok(t)) => Ok(t),
+            Ok(Err(f)) => {
                 let message = format!("The web page {} was not opened: the SSH tunnel through {} failed.\n{}", origin_and_path(url), via.label(), f.message);
-                return Err(Fail { message, ..f });
+                Err(Fail { message, ..f })
             }
-        };
-        Ok(SessionTunnel::new(t, url_host, url_port))
+            Err(_) => Err(Fail::new(code::BUSY, "tunnel_failed", "The SSH tunnel could not be opened: the attempt ended before it was there. Nothing was opened. Tell the user.")),
+        }
     }
 
     /// Starts the core's session proxy of a tunnelled session and returns the browser's switches for it.

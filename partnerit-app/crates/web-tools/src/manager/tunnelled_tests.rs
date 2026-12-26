@@ -14,29 +14,48 @@ const URL: &str = "http://panel.example.test/";
 /// The tunnel's end and the permission to finish its closing, both set by the test.
 struct Ssh {
     port: u16,
+    /// While false, an open waits as for the person's answer to a question of `ssh`.
+    may_open: watch::Sender<bool>,
+    opened: AtomicUsize,
+    closed: Arc<AtomicUsize>,
     end: watch::Sender<bool>,
     may_close: watch::Sender<bool>,
 }
 
 struct SshEnd {
     port: u16,
+    closed: Arc<AtomicUsize>,
     end: watch::Receiver<bool>,
     may_close: watch::Receiver<bool>,
 }
 
 impl Ssh {
+    async fn may_open(&self) {
+        let _ = self.may_open.subscribe().wait_for(|m| *m).await;
+    }
+
     fn tunnel(&self) -> Box<dyn Tunnel> {
         self.end.send_replace(false);
-        Box::new(SshEnd { port: self.port, end: self.end.subscribe(), may_close: self.may_close.subscribe() })
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        Box::new(SshEnd { port: self.port, closed: self.closed.clone(), end: self.end.subscribe(), may_close: self.may_close.subscribe() })
     }
 }
 
 impl Tunnels for Ssh {
     fn open<'a>(&'a self, _: &'a ConversationId, _: &'a str, _: Option<i64>, _: &'a str, _: u16, _: &'a str) -> crate::tunnel::BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
-        Box::pin(async { Ok(self.tunnel()) })
+        Box::pin(async {
+            self.may_open().await;
+            Ok(self.tunnel())
+        })
     }
-    fn open_for_person<'a>(&'a self, _: &'a str, _: Option<i64>, _: &'a str, _: u16, _: &'a str, _: &'a Attempt) -> crate::tunnel::BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
-        Box::pin(async { Ok(self.tunnel()) })
+    fn open_for_person<'a>(&'a self, _: &'a str, _: Option<i64>, _: &'a str, _: u16, _: &'a str, attempt: &'a Attempt) -> crate::tunnel::BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+        // As the SSH layer: a cancelled attempt ends `ssh` at once.
+        Box::pin(async move {
+            tokio::select! {
+                _ = self.may_open() => Ok(self.tunnel()),
+                _ = attempt.cancelled() => Err(Fail::new(code::BUSY, "cancelled", "cancelled")),
+            }
+        })
     }
 }
 
@@ -69,6 +88,7 @@ impl Tunnel for SshEnd {
     fn close<'a>(&'a self, _: &'a str) -> crate::tunnel::BoxFuture<'a, ()> {
         let mut may = self.may_close.clone();
         Box::pin(async move {
+            self.closed.fetch_add(1, Ordering::SeqCst);
             let _ = may.wait_for(|m| *m).await;
         })
     }
@@ -133,7 +153,7 @@ async fn tunnelled_asking(dir: &std::path::Path, responder: Arc<dyn WebResponder
         return None;
     }
     let port = serve(&[("/", "<!doctype html><title>Panel</title><label>Password <input type=password></label>")]).await;
-    let ssh = Arc::new(Ssh { port, end: watch::channel(false).0, may_close: watch::channel(true).0 });
+    let ssh = Arc::new(Ssh { port, may_open: watch::channel(true).0, opened: AtomicUsize::new(0), closed: Arc::default(), end: watch::channel(false).0, may_close: watch::channel(true).0 });
     let m = manager_asking(dir, responder);
     assert!(m.set_tunnels(ssh.clone()));
     Some((m, ssh))
@@ -189,11 +209,56 @@ async fn a_session_that_is_still_closing_does_not_come_back_over_the_retry() {
     ssh.end.send_replace(true);
     until("the browser did not end with the tunnel", || m.list().iter().all(|i| i.state == "ENDED")).await;
     assert_eq!(m.list().len(), 1, "the tunnel is still closing");
-    let retry = m.opening("ai-panel", &kube()).expect("listed as being opened");
+    let retry = m.opening("ai-panel", &kube());
     ssh.may_close.send_replace(true);
     until("the session did not leave the list", || m.list().is_empty()).await;
     assert_eq!((m.lost(), m.opening_tunnels().len()), (Vec::new(), 1));
     drop(retry);
+}
+
+/// job-dfbi: the person's Disconnect ends a session through SSH that is still being opened, an agent's and their own, and the
+/// tunnel that comes after it is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_through_ssh_is_disconnected_while_it_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((m, ssh)) = tunnelled(dir.path()).await else { return };
+    let who = ConversationId::external("conversation-stop-web").unwrap();
+    let open = || {
+        let (m, who) = (m.clone(), who.clone());
+        tokio::spawn(async move { m.open_through(&who, URL, "read the panel", Some("ai-panel"), None, Some(WebThrough::Ssh(via()))).await })
+    };
+    ssh.may_open.send_replace(false);
+    let call = open();
+    until("the open did not start", || m.is_opening("ai-panel")).await;
+    assert!(m.opening_tunnels().is_empty(), "the SSH layer lists its own tunnels");
+    assert!(m.disconnect_by_user("ai-panel", "user-test").await);
+    let f = tokio::time::timeout(Duration::from_secs(5), call).await.expect("the open ends at once").unwrap().unwrap_err();
+    assert_eq!(f.kind, "cancelled", "{}", f.message);
+    assert!(!m.is_opening("ai-panel") && !m.disconnect_by_user("ai-panel", "user-test").await);
+    // The person answers the question of `ssh` after all.
+    ssh.may_open.send_replace(true);
+    until("the late tunnel was not closed", || ssh.closed.load(Ordering::SeqCst) == 1).await;
+    assert_eq!((ssh.opened.load(Ordering::SeqCst), m.list().len()), (1, 0));
+
+    // The person's own: its attempt is cancelled, so no tunnel comes.
+    ssh.may_open.send_replace(false);
+    let attempt = Attempt::new(|_| {});
+    let call = {
+        let (m, attempt) = (m.clone(), attempt.clone());
+        tokio::spawn(async move { m.open_person(PersonOpen { url: URL.into(), by: "user-test".into(), via: Some(via()), attempt, ..Default::default() }).await })
+    };
+    until("the person's open did not start", || !m.openings.lock().unwrap().is_empty()).await;
+    let name = m.openings.lock().unwrap()[0].view.name.clone();
+    assert!(m.disconnect_by_user(&name, "user-test").await);
+    let f = tokio::time::timeout(Duration::from_secs(5), call).await.expect("the open ends at once").unwrap().unwrap_err();
+    assert_eq!(f.kind, "cancelled", "{}", f.message);
+    tokio::time::timeout(Duration::from_secs(5), attempt.cancelled()).await.expect("the attempt is cancelled");
+    ssh.may_open.send_replace(true);
+
+    // The name is free again.
+    open().await.unwrap().unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
+    assert_eq!((ssh.opened.load(Ordering::SeqCst), m.list().len()), (2, 1));
+    m.end_all("test finished").await;
 }
 
 fn end() -> Option<crate::responder::ReachedThrough> {
@@ -326,7 +391,7 @@ async fn a_tunnel_without_a_session_is_closed() {
     }
     let closed = Arc::new(AtomicUsize::new(0));
     let tunnel = || {
-        let end = SshEnd { port: 1, end: watch::channel(false).1, may_close: watch::channel(true).1 };
+        let end = SshEnd { port: 1, closed: Arc::default(), end: watch::channel(false).1, may_close: watch::channel(true).1 };
         SessionTunnel::new(Arc::new(Counted(end, closed.clone())), "panel.example.test".into(), 443)
     };
     drop(tunnel());
@@ -343,7 +408,7 @@ async fn a_tunnel_without_a_session_is_closed() {
 async fn the_end_of_the_login_stops_an_open_on_its_way() {
     let dir = tempfile::tempdir().unwrap();
     let m = manager(dir.path());
-    let g = m.opening("ai-panel", &kube()).unwrap();
+    let g = m.opening("ai-panel", &kube());
     assert!(!*g.opening.stop.borrow());
     m.end_all("logged out").await;
     assert!(*g.opening.stop.borrow());

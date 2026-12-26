@@ -6,7 +6,8 @@
 //!   (`DOM.getNodeForLocation`), and the way up from it is the accessibility tree's, which is the flattened tree: slotted
 //!   content and open and closed shadow roots are in it. An element without an interactive role can have a click handler
 //!   too, its own or a framework's further up, and nothing tells reliably: so what a person reads on the elements between
-//!   the hit node and the control (or the element of the reference) is judged as well, when their names do not say it.
+//!   the hit node and the control (or the element of the reference) is judged as well, when their names do not say it. When
+//!   the element of the reference does not act by itself, the elements around it with a label of their own are too.
 //! - A key goes to the focused element, which may lie in a frame of the same process, a cross-process frame, a `<frame>`
 //!   or an `<object>`, or a shadow root of either kind. Enter in a form control also clicks the form's default button
 //!   (measured on Chromium 159: text-like fields, check boxes, radio buttons, ranges, dates, list boxes; with and without
@@ -40,6 +41,13 @@ const SCROLLBAR: f64 = 20.0;
 
 const COVERED: &str = "another element covers it";
 
+/// Where a key goes: the session and the backend id of an element, or of the `<body>` (or the root) of a document when no
+/// element in it has the focus.
+enum Focus {
+    Element(String, i64),
+    Document(String, i64),
+}
+
 /// The element a click at a point activates.
 #[derive(Debug, Clone)]
 struct Hit {
@@ -48,6 +56,8 @@ struct Hit {
     between: Vec<i64>,
     /// `None`: nothing under the point acts by itself; the click is only the element's own.
     activates: Option<i64>,
+    /// The element clicked does not act by itself, so one around it may: those above it are looked at too.
+    above: bool,
     x: f64,
     y: f64,
 }
@@ -108,8 +118,7 @@ impl WebSession {
         self.focused_node_in(tab, &own_group()).await
     }
 
-    /// [`WebSession::focused_node`] with the script objects in a group.
-    pub(crate) async fn focused_node_in(&self, tab: &str, group: &str) -> Result<Option<(String, i64)>> {
+    async fn focus_in(&self, tab: &str, group: &str) -> Result<Option<Focus>> {
         let mut session = self.tab_session(tab)?;
         let mut used = vec![session.clone()];
         let r = self.follow_focus(tab, group, &mut session, &mut used).await;
@@ -119,11 +128,19 @@ impl WebSession {
         r
     }
 
-    async fn follow_focus(&self, tab: &str, group: &str, session: &mut String, used: &mut Vec<String>) -> Result<Option<(String, i64)>> {
+    /// [`WebSession::focused_node`] with the script objects in a group.
+    pub(crate) async fn focused_node_in(&self, tab: &str, group: &str) -> Result<Option<(String, i64)>> {
+        Ok(match self.focus_in(tab, group).await? {
+            Some(Focus::Element(session, backend)) => Some((session, backend)),
+            _ => None,
+        })
+    }
+
+    async fn follow_focus(&self, tab: &str, group: &str, session: &mut String, used: &mut Vec<String>) -> Result<Option<Focus>> {
         let mut frame = tab.to_owned();
         // The document of a frame of the same process or the shadow root to look in; `None`: the session's own document.
         let mut scope: Option<i64> = None;
-        let mut last: Option<(String, i64)> = None;
+        let mut last: Option<Focus> = None;
         for _ in 0..MAX_STEPS {
             let world = self.world(session, &frame).await?;
             let r = match scope {
@@ -143,13 +160,16 @@ impl WebSession {
             if r.get("exceptionDetails").is_some() {
                 return Err(undetermined("the page does not say which element has the focus"));
             }
-            let Some(object) = r["result"]["objectId"].as_str() else { return Ok(last) };
+            let Some(object) = r["result"]["objectId"].as_str() else {
+                // A frame's document without a body: which site gets the key cannot be told.
+                return if last.is_none() && frame != tab { Err(undetermined("the focus is in a frame that cannot be read")) } else { Ok(last) };
+            };
             let (backend, node) = self.node_of(session, object).await?;
             // The browser's own shadow roots (inside a field) are not the page's.
             let root = node["shadowRoots"].as_array().into_iter().flatten().find(|r| r["shadowRootType"].as_str() != Some("user-agent"));
             if let Some(root) = root.and_then(|r| r["backendNodeId"].as_i64()) {
                 scope = Some(root);
-                last = Some((session.clone(), backend));
+                last = Some(Focus::Element(session.clone(), backend));
                 continue;
             }
             if let Some(child) = node["frameId"].as_str() {
@@ -166,9 +186,9 @@ impl WebSession {
                 continue;
             }
             if matches!(node["localName"].as_str(), Some("body" | "html")) {
-                return Ok(None);
+                return Ok(Some(Focus::Document(session.clone(), backend)));
             }
-            return Ok(Some((session.clone(), backend)));
+            return Ok(Some(Focus::Element(session.clone(), backend)));
         }
         Err(undetermined("the focus is nested too deeply"))
     }
@@ -191,12 +211,14 @@ impl WebSession {
     }
 
     /// What a key would do: the element it goes to (the one of `reference`, once focused, or the focused one) and the
-    /// elements it activates besides. Without a reference `element` is `None` when nothing but a document has the focus.
+    /// elements it activates besides. Without a reference `element` is `None` when nothing but a document has the focus, and
+    /// `document` says which.
     pub async fn key_activation(&self, tab: &str, reference: Option<&str>, key: &KeyPress) -> Result<Activation> {
         let element = match reference {
             Some(r) => self.describe(r).await?,
-            None => match self.focused(tab).await? {
-                Some(e) => e,
+            None => match self.focus_in(tab, &own_group()).await? {
+                Some(Focus::Element(session, backend)) => self.describe(&self.reference_of(tab, &session, backend)?).await?,
+                Some(Focus::Document(session, backend)) => return Ok(Activation { document: Some(self.reference_of(tab, &session, backend)?), ..Activation::default() }),
                 None => return Ok(Activation::default()),
             },
         };
@@ -208,7 +230,7 @@ impl WebSession {
                 also.push(self.describe(&self.reference_of(&rt.tab, &rt.session, backend)?).await?);
             }
         }
-        Ok(Activation { element: Some(element), also })
+        Ok(Activation { element: Some(element), document: None, also })
     }
 
     async fn activated_by_key(&self, reference: &str, rt: &RefTarget, key: &str) -> Result<Vec<i64>> {
@@ -247,9 +269,17 @@ impl WebSession {
             also.push(self.describe(&self.reference_of(&rt.tab, &rt.session, b)?).await?);
         }
         let mut said: Vec<String> = also.iter().chain([&element]).map(|e| words(e.judged_name())).collect();
-        for b in hit.between {
+        // (The element, whether its text counts beside its label, whether that is without the controls inside it.)
+        let mut around: Vec<(i64, bool, bool)> = hit.between.into_iter().map(|b| (b, true, b == rt.backend)).collect();
+        if hit.above {
+            around.extend(self.named_above(reference, rt).await?.into_iter().map(|(b, text)| (b, text, true)));
+        }
+        for (b, text, apart) in around {
             let r = self.reference_of(&rt.tab, &rt.session, b)?;
-            let (whole, shown) = self.shown_text(&r, &RefTarget { backend: b, ..rt.clone() }, true, b == rt.backend).await?;
+            let (whole, shown) = match text {
+                true => self.shown_text(&r, &RefTarget { backend: b, ..rt.clone() }, true, apart).await?,
+                false => self.own_label(&r, &RefTarget { backend: b, ..rt.clone() }).await?,
+            };
             let text = words(&whole);
             if text.is_empty() || said.iter().any(|s| s.contains(&text)) {
                 continue;
@@ -261,7 +291,45 @@ impl WebSession {
             let (name, judged) = self.name_and_judged(whole, shown);
             also.push(ElementInfo { name, judged, ..self.describe(&r).await? });
         }
-        Ok((Activation { element: Some(element), also }, hit.x, hit.y))
+        Ok((Activation { element: Some(element), document: None, also }, hit.x, hit.y))
+    }
+
+    /// The elements around the one clicked, up to the first that acts by itself, that may have the click handler and say
+    /// something of their own (job-qa9t: a `<div>` with `onclick` and a title around an icon). Nothing tells reliably which
+    /// element has a handler, and a page has many around every element, so what is taken stays narrow, or every click in a
+    /// dialog "Delete the machine?" would be asked about: the label and the title of an element that is no region, dialog, list
+    /// or the like; and of one that says itself that it takes clicks (`onclick`, a hand cursor of its own) the short text too
+    /// (`true`).
+    async fn named_above(&self, reference: &str, rt: &RefTarget) -> Result<Vec<(i64, bool)>> {
+        let object = self.isolated_object_of(reference, rt).await?;
+        let mut out = Vec::new();
+        for i in 0..MAX_STEPS {
+            for all in [true, false] {
+                let call = json!({"objectId": object.id, "functionDeclaration": dom::NAMED_ABOVE_JS, "arguments": [{"value": i}, {"value": all}], "objectGroup": object.group});
+                let r = self.node_call(reference, rt, "Runtime.callFunctionOn", call).await?;
+                if r.get("exceptionDetails").is_some() {
+                    return Err(undetermined("the page does not say what is around the element"));
+                }
+                match r["result"]["objectId"].as_str() {
+                    Some(found) => {
+                        out.push((self.node_of(&rt.session, found).await?.0, all));
+                        break;
+                    }
+                    // The second question is whether there is one of the other kind at this place.
+                    None if all => {}
+                    None => return Ok(out),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The label and the title of an element itself, as [`WebSession::shown_text`] gives a text.
+    async fn own_label(&self, reference: &str, rt: &RefTarget) -> Result<(String, String)> {
+        let object = self.isolated_object_of(reference, rt).await?;
+        let v = self.call_object(reference, rt, object, dom::OWN_LABEL_JS, Vec::new()).await?;
+        let label = v.as_str().ok_or_else(|| undetermined("the page does not say what the element shows"))?;
+        Ok((label.to_owned(), label.chars().take(500).collect()))
     }
 
     async fn hit(&self, reference: &str, rt: &RefTarget) -> Result<Hit> {
@@ -282,7 +350,7 @@ impl WebSession {
         }
         let mut within = path.iter().any(|n| n["backendDOMNodeId"].as_i64() == Some(rt.backend));
         let mut activates = None;
-        let (mut between, mut below) = (Vec::new(), true);
+        let (mut between, mut below, mut above) = (Vec::new(), true, false);
         for n in &path {
             let Some(b) = n["backendDOMNodeId"].as_i64() else { continue };
             let own = b == rt.backend;
@@ -294,12 +362,14 @@ impl WebSession {
                     // A click on its label is a click on the field.
                     within |= c == rt.backend;
                     activates = Some(c);
+                    above = false;
                     break;
                 }
                 if below {
                     between.push(b);
                 }
                 below &= !own;
+                above |= own;
                 continue;
             }
             if INTERACTIVE_ROLES.contains(&role) || INTERACTIVE_TAGS.contains(&tag.0.as_str()) || INTERACTIVE_ROLES.contains(&tag.1.as_str()) {
@@ -310,12 +380,13 @@ impl WebSession {
                 between.push(b);
             }
             below &= !own;
+            above |= own;
         }
         if !within {
             return Err(covered());
         }
         let (x, y) = self.in_tab(&rt.session, x, y).await?;
-        Ok(Hit { between, activates, x, y })
+        Ok(Hit { between, activates, above, x, y })
     }
 
     /// The node a mouse event at a point of a session's viewport goes to. `pointer-events: none` is honoured, as for a

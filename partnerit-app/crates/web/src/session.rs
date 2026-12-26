@@ -88,6 +88,87 @@ pub(crate) struct Tab {
     documents: std::collections::VecDeque<(String, Instant)>,
     /// The address of the tab's last top-level document request that the session refused (job-4wo).
     pub refused: Option<String>,
+    /// The tab's last top-level document request: its address without the fragment, and its method. (Its `networkId`, the
+    /// loader of the document it brings, comes only with the `Network` domain on.)
+    request: Option<(String, String)>,
+    /// The calls of [`WebSession::navigate`] that wait for the browser's answer: they repeat a lost load themselves.
+    navigating: u32,
+    /// The loader whose failure such a call has seen.
+    reported: Option<String>,
+    /// The failed load that is being looked at or repeated ([`repeat_lost_load`]).
+    repeat: Option<Repeat>,
+    /// The address whose load was repeated, until the tab has a page again: a load is repeated once.
+    repeated: Option<String>,
+}
+
+/// A load that failed: the loader of the error page, and whether the load was asked for again.
+struct Repeat {
+    loader: String,
+    sent: bool,
+}
+
+/// The browser's error for a load it gave up because a network interface of its computer got or lost an address, which the
+/// start and the end of a container do (job-09fc). Measured with Chromium 159: a connection still being set up is ended,
+/// also to 127.0.0.1, and with it the load. That includes the second connection the browser makes once a certificate is
+/// accepted. A request on a connection that is ready goes on.
+const NETWORK_CHANGED: &str = "ERR_NETWORK_CHANGED";
+/// How long after such a loss the load is repeated. Changes come in bursts (an interface comes up, then gets its addresses, and
+/// one container often follows another): repeated at once, the load was lost again in 4 of 15 runs beside a program that
+/// started and removed containers.
+const NETWORK_SETTLES: Duration = Duration::from_millis(700);
+/// How long the browser's error page is read for its error, and how long the repeated load may take to commit before
+/// nobody waits for it any more.
+const ERROR_PAGE_WAIT: Duration = Duration::from_secs(5);
+const REPEAT_WAIT: Duration = Duration::from_secs(30);
+/// How often a navigation looks at whether a question of the session is open.
+const CLOCK_TICK: Duration = Duration::from_millis(100);
+
+/// Whether a request may be sent a second time: it asks for a page and changes nothing.
+fn repeatable(method: &str) -> bool {
+    method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
+}
+
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or_default()
+}
+
+/// Counts a call that navigates the tab, as long as it lives.
+struct Navigating<'a> {
+    ws: &'a WebSession,
+    tab: &'a str,
+}
+
+impl<'a> Navigating<'a> {
+    fn new(ws: &'a WebSession, tab: &'a str) -> Navigating<'a> {
+        if let Some(t) = ws.inner.st().tabs.get_mut(tab) {
+            t.navigating += 1;
+        }
+        Navigating { ws, tab }
+    }
+}
+
+impl Drop for Navigating<'_> {
+    fn drop(&mut self) {
+        if let Some(t) = self.ws.inner.st().tabs.get_mut(self.tab) {
+            t.navigating = t.navigating.saturating_sub(1);
+        }
+    }
+}
+
+/// The time a navigation has: the page's own, and beside it the time in which a question of the session is open.
+struct Clock {
+    page: Duration,
+    questions: Duration,
+}
+
+impl Clock {
+    fn passed(&mut self, time: Duration, asking: bool) {
+        if asking && !self.questions.is_zero() {
+            self.questions = self.questions.saturating_sub(time);
+        } else {
+            self.page = self.page.saturating_sub(time);
+        }
+    }
 }
 
 /// A protocol session of a target the library keeps: a tab's or a cross-process frame's.
@@ -563,6 +644,41 @@ impl WebSession {
     /// most `timeout`. False when it did not.
     pub async fn wait_for_load(&self, tab: &str, timeout: Duration) -> Result<bool> {
         let until = Instant::now() + timeout;
+        loop {
+            // The browser's error page in the place of a page that is asked for again is not the page.
+            if !self.wait_repeated(tab, until).await {
+                return Ok(false);
+            }
+            let loaded = self.wait_document(tab, until.saturating_duration_since(Instant::now())).await?;
+            if !loaded || !self.repeating(tab) {
+                return Ok(loaded);
+            }
+        }
+    }
+
+    fn repeating(&self, tab: &str) -> bool {
+        self.inner.st().tabs.get(tab).is_some_and(|t| t.repeat.is_some())
+    }
+
+    /// Waits while a lost load of the tab is repeated ([`repeat_lost_load`]). False when it still is at `until`.
+    pub(crate) async fn wait_repeated(&self, tab: &str, until: Instant) -> bool {
+        let Ok(mut rx) = self.seq_rx(tab, |t| &t.nav_seq) else { return true };
+        loop {
+            rx.borrow_and_update();
+            if !self.repeating(tab) {
+                return true;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(left, rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return true,
+                Err(_) => return !self.repeating(tab),
+            }
+        }
+    }
+
+    async fn wait_document(&self, tab: &str, timeout: Duration) -> Result<bool> {
+        let until = Instant::now() + timeout;
         let s = self.tab_session(tab)?;
         let from = *self.seq_rx(tab, |t| &t.load_seq)?.borrow();
         // Repeated while the page is swapped: had the question failed, only the next load event would have counted, and
@@ -652,24 +768,53 @@ impl WebSession {
     /// commit, then the load. A refused origin is [`WebError::NavigationRefused`]; a question still unanswered when
     /// `wait` runs out is [`WebError::NavigationPending`] (the request stays held until the answer).
     pub async fn navigate(&self, tab: &str, url: &str, wait: Duration) -> Result<Navigated> {
+        self.navigate_asking(tab, url, wait, Duration::ZERO).await
+    }
+
+    /// As [`WebSession::navigate`], but the time in which a question of the session is open (a new origin, a certificate, an
+    /// HTTP authentication) does not count to `wait`, for at most `questions` in all: the page still has its whole time to
+    /// load after a late answer, and the caller gets the page, not the empty tab before it (job-xbb4).
+    pub async fn navigate_asking(&self, tab: &str, url: &str, wait: Duration, questions: Duration) -> Result<Navigated> {
         if origin_of(url).is_none() {
             return Err(WebError::InvalidUrl(url.to_owned()));
         }
         self.refuse_if_dialog(tab)?;
         let s = self.tab_session(tab)?;
-        let until = Instant::now() + wait;
-        self.mark_api_nav(tab, url);
-        self.clear_refusal(tab);
-        let (v, dialog) = match self.call_or_dialog(tab, "Page.navigate", json!({"url": url}), &s, wait).await {
-            Err(WebError::ProtocolTimeout(_)) => return Err(WebError::NavigationPending(url.to_owned())),
-            r => r?,
+        let mut clock = Clock { page: wait, questions };
+        let calling = Navigating::new(self, tab);
+        let mut again = false;
+        let (v, dialog) = loop {
+            self.mark_api_nav(tab, url);
+            self.clear_refusal(tab);
+            let (v, dialog) = self.navigate_once(tab, url, &s, &mut clock).await?;
+            let v = v.unwrap_or_default();
+            let error = str_of(&v, "errorText");
+            if !error.is_empty() {
+                if let Some(t) = self.inner.st().tabs.get_mut(tab) {
+                    t.reported = Some(str_of(&v, "loaderId").to_owned());
+                }
+            }
+            // `Page.navigate` sends a GET, so asking again changes nothing. A certificate question raised by the load that was
+            // lost stays open; the error of the repeated load joins it, or is answered with what was decided meanwhile.
+            if again || error.strip_prefix("net::") != Some(NETWORK_CHANGED) || clock.page.is_zero() {
+                break (v, dialog);
+            }
+            again = true;
+            let settles = NETWORK_SETTLES.min(clock.page);
+            tokio::time::sleep(settles).await;
+            clock.passed(settles, false);
+            tracing::info!("a network interface changed during a load: the load is repeated once");
+            if let Some(t) = self.inner.st().tabs.get_mut(tab) {
+                t.repeated = Some(url.to_owned());
+            }
         };
+        drop(calling);
+        let until = Instant::now() + clock.page;
         if let Some(d) = dialog {
             let mut n = self.navigated(tab, false, None).await?;
             n.dialog = Some(d);
             return Ok(n);
         }
-        let v = v.unwrap_or_default();
         let error = v["errorText"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
         if error.is_some() {
             // Refused by the session: the address it refused (a redirect's, when a hop was refused), and the tab keeps
@@ -701,6 +846,23 @@ impl WebSession {
             true
         };
         self.navigated(tab, loaded, error).await
+    }
+
+    /// One `Page.navigate`, answered when its document commits or fails.
+    async fn navigate_once(&self, tab: &str, url: &str, s: &str, clock: &mut Clock) -> Result<(Option<Value>, Option<DialogInfo>)> {
+        let call = self.call_or_dialog(tab, "Page.navigate", json!({"url": url}), s, clock.page + clock.questions + CLOCK_TICK);
+        tokio::pin!(call);
+        loop {
+            let (at, asking) = (Instant::now(), self.inner.st().asking());
+            let r = tokio::time::timeout(CLOCK_TICK.min(clock.page), &mut call).await;
+            clock.passed(at.elapsed(), asking);
+            match r {
+                Ok(Err(WebError::ProtocolTimeout(_))) => return Err(WebError::NavigationPending(url.to_owned())),
+                Ok(r) => return r,
+                Err(_) if clock.page.is_zero() => return Err(WebError::NavigationPending(url.to_owned())),
+                Err(_) => {}
+            }
+        }
     }
 
     async fn history_move(&self, tab: &str, wait: Duration, act: impl std::future::Future<Output = Result<Value>>) -> Result<Navigated> {
@@ -1033,6 +1195,15 @@ fn handle(ws: &WebSession, ev: Event) {
                     let changed = t.ready && t.url != url;
                     t.url = url;
                     t.loader = str_of(frame, "loaderId").to_owned();
+                    let lost = str_of(frame, "unreachableUrl");
+                    let may_repeat = t.request.as_ref().is_some_and(|(u, method)| *u == without_fragment(lost) && repeatable(method));
+                    t.repeat = None;
+                    if lost.is_empty() {
+                        t.repeated = None;
+                    } else if may_repeat && t.navigating == 0 && t.reported.as_ref() != Some(&t.loader) && t.repeated.as_deref() != Some(lost) {
+                        t.repeat = Some(Repeat { loader: t.loader.clone(), sent: false });
+                        tokio::spawn(repeat_lost_load(ws.clone(), tab.clone(), s.clone(), t.loader.clone(), lost.to_owned()));
+                    }
                     if let Some(c) = &mut t.control {
                         c.document_opened(&inner.conn.unanswered_input().borrow());
                     }
@@ -1245,6 +1416,65 @@ fn handle(ws: &WebSession, ev: Event) {
     }
 }
 
+/// Asks once more for a page whose load the browser gave up with [`NETWORK_CHANGED`]: one the page, the person or the
+/// history asked for, or a call of this library that no longer waits. The browser's event does not name the error, and the
+/// events that do (the `Network` domain) would report every request of every page, so it is read from the browser's own error
+/// page, where it is the same in every language. Chromium itself loads a failed page again in some cases only, and a second
+/// later (measured): until then an agent would read its error page.
+async fn repeat_lost_load(ws: WebSession, tab: String, s: String, loader: String, url: String) {
+    const ERROR_JS: &str = "[document.readyState,document.querySelector('.error-code')?.textContent.trim()||'']";
+    let until = Instant::now() + ERROR_PAGE_WAIT;
+    let mut error = String::new();
+    while Instant::now() < until && error.is_empty() {
+        let r = ws.call_tab("Runtime.evaluate", json!({"expression": ERROR_JS, "returnByValue": true}), &s, ERROR_PAGE_WAIT).await;
+        let v = r.map(|v| v["result"]["value"].clone()).unwrap_or_default();
+        error = v[1].as_str().unwrap_or_default().to_owned();
+        if v[0] == "complete" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if error == NETWORK_CHANGED {
+        tokio::time::sleep(NETWORK_SETTLES).await;
+    }
+    let ask = error == NETWORK_CHANGED && {
+        let mut st = ws.inner.st();
+        match st.tabs.get_mut(&tab) {
+            Some(t) if t.loader == loader && t.dialog.is_none() => {
+                t.api_nav = Some((url.clone(), Instant::now()));
+                t.repeated = Some(url);
+                if let Some(r) = &mut t.repeat {
+                    r.sent = true;
+                }
+                true
+            }
+            _ => false,
+        }
+    };
+    if ask {
+        tracing::info!("a network interface changed during a load: the load is repeated once");
+        // With the loader, the browser reloads only this error page, not a page that came in its place meanwhile. A reload
+        // keeps the entry of the history and the referring page.
+        let sent = ws.call_tab("Page.reload", json!({"loaderId": loader}), &s, ERROR_PAGE_WAIT).await;
+        if let Err(e) = &sent {
+            tracing::info!("the load was not repeated: {e}");
+        }
+        let until = Instant::now() + REPEAT_WAIT;
+        let Ok(mut rx) = ws.seq_rx(&tab, |t| &t.nav_seq) else { return };
+        while sent.is_ok() && ws.inner.st().tabs.get(&tab).is_some_and(|t| t.loader == loader && t.repeat.is_some()) {
+            if !matches!(tokio::time::timeout(until.saturating_duration_since(Instant::now()), rx.changed()).await, Ok(Ok(()))) {
+                break;
+            }
+        }
+    }
+    if let Some(t) = ws.inner.st().tabs.get_mut(&tab) {
+        if t.repeat.as_ref().is_some_and(|r| r.loader == loader) {
+            t.repeat = None;
+            Inner::bump(&t.nav_seq);
+        }
+    }
+}
+
 /// When the tab's title is read again after a load ([`refresh_title`]): at once, then a second and three seconds later,
 /// for a page that sets its title by script after the load.
 const TITLE_READS: [Duration; 3] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2)];
@@ -1339,6 +1569,11 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         loader: String::new(),
                         documents: Default::default(),
                         refused: None,
+                        request: None,
+                        navigating: 0,
+                        reported: None,
+                        repeat: None,
+                        repeated: None,
                     },
                 );
                 st.sessions.insert(s.clone(), TargetSession { target: target.clone(), tab: target.clone(), parent: None, is_frame: false, epoch: 0, navigations: 0, from_cache: false });
@@ -1480,6 +1715,18 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
                 }
                 !old
             });
+        }
+        if top_level {
+            let method = str_of(&p["request"], "method");
+            if let Some(t) = st.tabs.get_mut(&tab) {
+                t.request = Some((without_fragment(str_of(&p["request"], "url")).to_owned(), method.to_owned()));
+                // The repeated load would send again what a form sent: never, whatever the browser makes of the reload.
+                if t.repeat.as_ref().is_some_and(|r| r.sent) && !repeatable(method) {
+                    tracing::warn!("a repeated load would send {method} again: refused");
+                    given_up.push(held);
+                    break 'judge None;
+                }
+            }
         }
         let mut cause = None;
         if redirect {
@@ -1652,6 +1899,11 @@ fn keep_only(certs: &mut HashMap<(String, String), bool>, origin: &str, fingerpr
 const CERTIFICATE_OF: Duration = Duration::from_secs(30);
 
 impl State {
+    /// Whether the page waits for an answer of the owner.
+    fn asking(&self) -> bool {
+        !self.nav_questions.is_empty() || !self.cert_questions.is_empty() || !self.auth.is_empty()
+    }
+
     /// A certificate error of the origin was passed.
     fn passed(&mut self, origin: &str) {
         self.cert_passed.retain(|_, at| at.elapsed() < CERTIFICATE_OF);
@@ -1845,8 +2097,16 @@ mod tests {
             let (completed, path) = tokio::time::timeout(Duration::from_secs(20), finished.recv()).await.expect("the download ends").unwrap();
             assert_eq!((completed, path.is_some()), (kept, kept), "{hash}");
         }
-        let left: Vec<_> = std::fs::read_dir(downloads.path()).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left, ["small.bin"]);
+        // The browser says that a download is cancelled before it has removed the part it had written.
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left: Vec<_> = std::fs::read_dir(downloads.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+            if left == ["small.bin"] {
+                break;
+            }
+            assert!(Instant::now() < until, "{left:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         ws.close().await.unwrap();
     }
 

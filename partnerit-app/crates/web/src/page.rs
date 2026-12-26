@@ -11,10 +11,12 @@ use crate::snapshot::{render, FieldMark, Hidden, RefTarget, Tree};
 use crate::typed::{new_fields, own_group, picture, secret_mark, Secrets};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long an input call may wait for the page.
 const INPUT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a snapshot waits for a page that is asked for again.
+const REPEATED_WAIT: Duration = Duration::from_secs(5);
 
 impl WebSession {
     /// Where a reference points, if it is still usable.
@@ -191,7 +193,14 @@ impl WebSession {
     /// gave wherever the page shows it. An error when that cannot be made sure: the user has control or took it meanwhile,
     /// the documents were replaced, the fields could not be read.
     pub async fn snapshot(&self, tab: &str) -> Result<Snapshot> {
-        self.steadily(|| self.snapshot_once(tab)).await
+        // A page that is asked for again after a lost load is waited for: the browser's error page is not what the site shows.
+        // Before each reading: the load may be lost during one.
+        let until = Instant::now() + REPEATED_WAIT;
+        self.steadily(|| async move {
+            self.wait_repeated(tab, until).await;
+            self.snapshot_once(tab).await
+        })
+        .await
     }
 
     async fn snapshot_once(&self, tab: &str) -> Result<Snapshot> {
@@ -325,7 +334,7 @@ impl WebSession {
         }
         Ok(Snapshot {
             tab: tab.to_owned(),
-            url: info["targetInfo"]["url"].as_str().unwrap_or_default().to_owned(),
+            url: self.without_secrets(info["targetInfo"]["url"].as_str().unwrap_or_default()),
             title,
             text,
             elements,

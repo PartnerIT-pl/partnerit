@@ -400,6 +400,100 @@ async fn a_password_the_page_repeats_is_in_no_result_and_no_record() {
     fx.m.end_all("test finished").await;
 }
 
+const PATHS: Pages = &[
+    ("/", "<!doctype html><title>Login</title><label>Password <input type=password id=p></label><button onclick=\"location.href='/in/'+encodeURIComponent(p.value)+'/panel'\">Go</button>\
+        <button onclick=\"document.title='You typed '+encodeURIComponent(p.value)\">Show</button>"),
+    ("/in/FAKE%20pass%2F1/panel", "<!doctype html><p>In</p>"),
+];
+
+/// job-qa9t: a page that puts the entered password into its path, where no result and no record repeats it; the rest of the
+/// address stays readable.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_in_the_address_is_in_no_result_and_no_record() {
+    let Some(fx) = fx(PATHS, "/").await else { return };
+    assert_eq!(fx.person_types(&[("textbox \"Password\"", "FAKE pass/1")]).await, 1);
+    let ok = |r: Result<Value, Fail>| r.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message)).to_string();
+    let mut said = Vec::new();
+    let show = fx.reference("button \"Show\"").await;
+    said.push(ok(fx.m.click(&fx.who, None, &show, None).await));
+    assert!(said[0].contains("You typed [withheld]"), "{}", said[0]);
+    let go = fx.reference("button \"Go\"").await;
+    said.push(ok(fx.m.click(&fx.who, None, &go, None).await));
+    // Waits for the next page; its title is its address.
+    fx.reference("paragraph").await;
+    let place = format!("http://127.0.0.1:{}/in/[withheld]/panel", fx.port);
+    for v in [ok(fx.m.status(&fx.who, None).await), ok(fx.m.tabs(&fx.who, None, "list", None).await), fx.seen().await, fx.m.sessions(&fx.who).to_string()] {
+        assert!(v.contains(&place), "{v}");
+        said.push(v);
+    }
+    said.push(fx.held(fx.m.key(&fx.who, None, "Control+Alt+Delete", None, None).await));
+    said.push(ok(fx.m.navigate(&fx.who, None, &format!("{}#top", place.replace("[withheld]", "FAKE%20pass%2F1"))).await));
+    said.push(format!("{:?}", fx.panel.pending()));
+    said.extend(fx.audit().iter().map(Value::to_string));
+    for t in said {
+        assert!(!t.contains("FAKE"), "{t}");
+    }
+    fx.m.end_all("test finished").await;
+}
+
+const TITLED: Pages = &[("/", "<!doctype html><title>Calm</title><label>Note <input id=n></label><script>n.addEventListener('input',()=>{document.title=n.value?'Now '+n.value:'Calm'})</script>")];
+
+/// job-qa9t: a page that shows in its title what is being typed. While the person types, and in a call that began then and
+/// ended after they gave control back, no result has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_title_made_of_what_the_person_types_is_not_given() {
+    let Some(fx) = fx(TITLED, "/").await else { return };
+    let (name, who) = (fx.s.name(), fx.who.clone());
+    let place = at(&fx, &fx.reference("textbox \"Note\"").await).await;
+    let done = Arc::new(AtomicBool::new(false));
+    let asking = tokio::spawn({
+        let (m, who, done) = (fx.m.clone(), who.clone(), done.clone());
+        async move {
+            let (mut said, mut read) = (Vec::new(), 0);
+            while !done.load(Ordering::SeqCst) {
+                let status = m.status(&who, None).await.map_or_else(|f| f.message, |v| v.to_string());
+                let tabs = m.tabs(&who, None, "list", None).await.map_or_else(|f| f.message, |v| v.to_string());
+                read += usize::from(status.contains("Calm"));
+                said.extend([status, tabs, m.sessions(&who).to_string()]);
+                tokio::task::yield_now().await;
+            }
+            (said, read)
+        }
+    });
+    let titled = |want: &'static str| {
+        let (web, tab) = (fx.s.web.clone(), fx.s.current_tab());
+        async move {
+            let until = Instant::now() + Duration::from_secs(10);
+            while web.page_info(&tab).await.unwrap().title != want {
+                assert!(Instant::now() < until, "the title is not {want:?}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+    for _ in 0..15 {
+        assert!(fx.m.pause_by_user(&name, "user-test").await);
+        click_and_type(&fx, place, "FAKE-note");
+        titled("Now FAKE-note").await;
+        let keys: Vec<UserInput> = (0..9).flat_map(|_| [true, false].map(|down| UserInput::Key { code: "Backspace".into(), key: Some("Backspace".into()), down })).collect();
+        fx.m.user_input(&name, &keys).unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+        titled("Calm").await;
+        fx.m.resume_by_user(&name).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    done.store(true, Ordering::SeqCst);
+    let (said, read) = asking.await.unwrap();
+    assert!(read > 0, "no result had the page: {} results", said.len());
+    for t in said {
+        assert!(!t.contains("FAKE"), "{t}");
+    }
+    // One that stays: the list has it only as the page has it when control came back.
+    fx.m.pause_by_user(&name, "user-test").await;
+    click_and_type(&fx, place, "FAKE-more");
+    titled("Now FAKE-more").await;
+    assert!(!fx.m.sessions(&who).to_string().contains("FAKE"));
+    fx.m.end_all("test finished").await;
+}
+
 const LEFT: Pages = &[
     ("/", "<!doctype html><title>Login</title><form action=/after onsubmit=\"sessionStorage.v=p.value\"><label>Password <input type=password id=p></label></form>"),
     ("/after", "<!doctype html><title>After</title><p id=o></p><script>o.textContent='You entered '+sessionStorage.v</script>"),

@@ -116,6 +116,8 @@ struct BridgeState {
     ended: bool,
     /// The window's own calls that wait for their answers ([`Bridge::window_call`]).
     waiting: HashMap<u64, tokio::sync::oneshot::Sender<Value>>,
+    /// The page of the browser's own that the launch check reads ([`egress`]): not closed like others that are no web page.
+    own_target: Option<String>,
 }
 
 /// The browser's pipe and the core's stream of one session.
@@ -139,7 +141,7 @@ fn record(v: &Value) -> Vec<u8> {
 impl Bridge {
     fn new(gate: Gate, credential: Arc<Credential>, to_pipe: std::sync::mpsc::Sender<Vec<u8>>) -> Arc<Bridge> {
         Arc::new(Bridge {
-            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, waiting_bytes: Arc::default(), answered: HashSet::new(), ended: false, waiting: HashMap::new() }),
+            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, waiting_bytes: Arc::default(), answered: HashSet::new(), ended: false, waiting: HashMap::new(), own_target: None }),
             to_pipe: Mutex::new(Some(to_pipe)),
             gate,
             credential,
@@ -223,10 +225,15 @@ impl Bridge {
     /// A window's own call on the browser target that waits for its answer (at most 10 s); `None` without one. The
     /// answer, like every answer to the window's calls, never reaches the core.
     pub async fn window_call(&self, method: &str, params: Value) -> Option<Value> {
+        self.window_call_in(method, params, None).await
+    }
+
+    /// [`Bridge::window_call`] on a session the window attached itself.
+    async fn window_call_in(&self, method: &str, params: Value, session: Option<&str>) -> Option<Value> {
         let id = self.own_id();
         let (tx, rx) = tokio::sync::oneshot::channel();
         lock(&self.st).waiting.insert(id, tx);
-        self.send_own(id, method, params, None);
+        self.send_own(id, method, params, session);
         let r = tokio::time::timeout(std::time::Duration::from_secs(10), rx).await.ok().and_then(|r| r.ok());
         lock(&self.st).waiting.remove(&id);
         r
@@ -331,6 +338,7 @@ impl Bridge {
                 self.own_call("Fetch.continueWithAuth", json!({"requestId": request, "authChallengeResponse": response}), session.as_deref());
                 return;
             }
+            EventAction::CloseTarget(target) if lock(&self.st).own_target.as_ref() == Some(&target) => return,
             EventAction::CloseTarget(target) => self.own_call("Target.closeTarget", json!({"targetId": target}), None),
             EventAction::Forward => {}
         }

@@ -18,14 +18,19 @@
 //!    connects directly.
 //!
 //! The browser passes when the proxy saw both pages, the report says no UDP candidate, and the listener saw nothing.
+//! Then it reads the browser's own list of the policies in effect (`chrome://policy`), whatever their source, for one
+//! thing the pages cannot show: a managed policy that sets WebRTC for single sites (`WebRtcIPHandlingUrl`, Chromium 133
+//! and later) applies to those sites only, not to the check's page (job-5hx2). A site it allows UDP is refused like a
+//! general policy: its pages could go past the proxy and learn the workstation's address.
+//!
 //! Anything else (a direct connection, a UDP candidate, or no answer within [`CHECK_TIMEOUT`]) ends the launch with
 //! `launch_failed`. The token is random per launch; requests without it are answered `404` and recorded nowhere.
 //!
 //! Limits: the check covers a policy that sends everything, or loopback, directly; a PAC script that sends only some
-//! other names or networks directly (for example the company's own) is not seen, and neither is a managed policy that
-//! sets WebRTC for single sites (`WebRtcIPHandlingUrl`): a page of such a site may use UDP and learn the workstation's
-//! address. It guards against a mistake in the
-//! workstation's setup, not against a hostile program; it is no security boundary.
+//! other names or networks directly (for example the company's own) is not seen. The policies are read once, at the
+//! start: one that comes to the running browser later is not seen, and neither is any when the browser does not show the
+//! list (a policy can block `chrome://policy` too), which the log says; the session starts then. The check guards against a
+//! mistake in the workstation's setup, not against a hostile program; it is no security boundary.
 
 use super::proxy::absolute_http;
 use super::Bridge;
@@ -226,8 +231,21 @@ pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
             None => return Err("the browser did not answer".into()),
         }
     }
-    let verdict = check.verdict(CHECK_TIMEOUT).await;
+    let mut verdict = check.verdict(CHECK_TIMEOUT).await;
     check.finish();
+    if verdict.is_ok() {
+        let (policies, target) = policies(bridge).await;
+        targets.extend(target);
+        match policies {
+            Some(p) => {
+                if let Some(site) = udp_site(&p) {
+                    let site: String = site.chars().filter(|c| !c.is_control()).take(200).collect();
+                    verdict = Err(format!("a policy of this browser (WebRtcIPHandlingUrl) lets pages of {site} use WebRTC over UDP directly"));
+                }
+            }
+            None => tracing::warn!("the local browser does not show its policies: whether one sets WebRTC for single sites is not known"),
+        }
+    }
     for t in &targets {
         let _ = bridge.window_call("Target.closeTarget", serde_json::json!({"targetId": t})).await;
     }
@@ -243,6 +261,56 @@ pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     verdict
+}
+
+/// Run in `chrome://policy`: asks for the policies in effect as the page itself does, and gives the values of
+/// `WebRtcIPHandlingUrl` (one for each group that has it) as JSON; an empty text when this is not that page or it says nothing.
+const POLICIES_JS: &str = "new Promise(done=>{setTimeout(()=>done(''),4000);if(typeof chrome!=='object'||!chrome.send)return done('');\
+    import('chrome://resources/js/cr.js').then(m=>{m.addWebUiListener('policies-updated',(...said)=>{const g=said.map(v=>v&&v.policyGroups).find(g=>g&&typeof g==='object');if(!g)return done('');\
+    done(JSON.stringify(Object.values(g).map(x=>x&&x.policies&&x.policies.WebRtcIPHandlingUrl).filter(Boolean).map(p=>p.value)))});\
+    chrome.send('listenPoliciesUpdates')}).catch(()=>done(''))})";
+
+/// The values of the browser's `WebRtcIPHandlingUrl` policy; `None` when the browser does not say. With the tab opened for it.
+async fn policies(bridge: &Bridge) -> (Option<Vec<serde_json::Value>>, Option<serde_json::Value>) {
+    use serde_json::json;
+    let opened = bridge.window_call("Target.createTarget", json!({"url": "chrome://policy/", "background": true})).await;
+    let Some(target) = opened.map(|r| r["result"]["targetId"].clone()).filter(|t| t.is_string()) else { return (None, None) };
+    super::lock(&bridge.st).own_target = target.as_str().map(str::to_owned);
+    let read = async {
+        let attached = bridge.window_call("Target.attachToTarget", json!({"targetId": target, "flatten": true})).await?;
+        let session = attached["result"]["sessionId"].as_str()?.to_owned();
+        let until = std::time::Instant::now() + Duration::from_secs(8);
+        // The tab is empty until its page is there.
+        while std::time::Instant::now() < until {
+            let r = bridge.window_call_in("Runtime.evaluate", json!({"expression": POLICIES_JS, "awaitPromise": true, "returnByValue": true}), Some(&session)).await?;
+            if let Some(v) = r["result"]["result"]["value"].as_str().and_then(|v| serde_json::from_str(v).ok()) {
+                return Some(v);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    };
+    let found = read.await;
+    super::lock(&bridge.st).own_target = None;
+    (found, Some(target))
+}
+
+/// The first site that the policy lets use UDP directly. The entries are read in order and the first that matches counts.
+fn udp_site(values: &[serde_json::Value]) -> Option<String> {
+    values.iter().find_map(|v| {
+        // The page of an older browser may give the list as text.
+        let v = v.as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_else(|| v.clone());
+        let entries = v.as_array()?.iter().map(|e| (e["url"].as_str().unwrap_or_default(), e["handling"].as_str().unwrap_or_default()));
+        let mut read = entries.map_while({
+            let mut all = false;
+            move |(url, handling)| {
+                let (proxied, over) = (handling == "disable_non_proxied_udp", all);
+                all = url == "*";
+                (!over).then_some((url, proxied))
+            }
+        });
+        read.find(|(_, proxied)| !proxied).map(|(url, _)| url.to_owned())
+    })
 }
 
 #[cfg(test)]
@@ -295,6 +363,18 @@ mod tests {
         c.answer("GET", &format!("http://{CHECK_HOST}/{token}/webrtc?udp=2"));
         let v = c.verdict(Duration::from_secs(1)).await;
         assert!(v.as_ref().is_err_and(|e| e.contains("UDP")), "{v:?}");
+    }
+
+    #[test]
+    fn the_sites_a_policy_lets_use_udp() {
+        let site = |v: serde_json::Value| udp_site(&[v]);
+        let proxied = "disable_non_proxied_udp";
+        assert_eq!(udp_site(&[]), None);
+        assert_eq!(site(serde_json::json!([{"url": "https://a.test", "handling": proxied}, {"url": "https://b.test", "handling": "default"}])).as_deref(), Some("https://b.test"));
+        assert_eq!(site(serde_json::json!([{"url": "https://a.test", "handling": proxied}])), None);
+        // The entry for every site comes first: the second is never used.
+        assert_eq!(site(serde_json::json!([{"url": "*", "handling": proxied}, {"url": "https://b.test", "handling": "default"}])), None);
+        assert_eq!(site(serde_json::json!("[{\"url\": \"*\", \"handling\": \"default_public_interface_only\"}]")).as_deref(), Some("*"));
     }
 
     #[tokio::test]

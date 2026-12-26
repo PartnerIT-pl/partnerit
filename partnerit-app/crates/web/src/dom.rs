@@ -269,6 +269,24 @@ pub const SHOWN_TEXT_JS: &str = "function(all,apart){const el=this;if(el.nodeTyp
     const say=s=>{const parts=[at('aria-label'),s,at('title'),at('alt')].map(flat).filter(Boolean);return all?[...new Set(parts)].join(' '):parts[0]||''};\
     return [say(text).slice(0,20000),say(own).slice(0,500)]}";
 
+/// Run on the element clicked with (an index, a kind), in a world of our own: the element around it at that place among those
+/// that say something of their own, `null` for the other kind and past the last (`WebSession::named_above`). Kind true: it
+/// says itself that it takes clicks, and its text is short enough to name what the click does; false: only its label or title
+/// counts. The walk goes over shadow roots, and ends at the first element that acts by itself.
+pub const NAMED_ABOVE_JS: &str = "function(index,all){\
+    const acts='a[href],button,input,select,textarea,summary,label,area,option,[role=button],[role=link],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option],[role=treeitem]';\
+    const parts='main,nav,header,footer,aside,section,article,form,fieldset,dialog,table,thead,tbody,tr,ul,ol,dl,menu,figure,details,iframe,[role]:not([role=img],[role=image],[role=presentation],[role=none],[role=generic],[role=listitem],[role=cell],[role=gridcell])';\
+    const up=n=>{const p=n.assignedSlot||n.parentNode;return p&&p.nodeType===11?p.host:p},hand=n=>getComputedStyle(n).cursor==='pointer';\
+    const said=n=>((n.getAttribute('aria-label')||'')+(n.getAttribute('title')||'')).trim();\
+    let at=0;for(let n=up(this);n&&n.nodeType===1;n=up(n)){if(n===n.ownerDocument.body||n===n.ownerDocument.documentElement||n.matches(acts))break;\
+    const over=up(n),own=n.hasAttribute('onclick')||(hand(n)&&!(over&&over.nodeType===1&&hand(over)));\
+    const text=own?(n.innerText??n.textContent??'').trim():'';\
+    const kind=own&&text.length<=200&&(text||said(n))?true:said(n)&&(own||!n.matches(parts))?false:null;\
+    if(kind===null)continue;if(at===index)return kind===all?n:null;at++}return null}";
+
+/// Run on an element: its own label and title.
+pub const OWN_LABEL_JS: &str = "function(){return [...new Set(['aria-label','title'].map(a=>(this.getAttribute(a)||'').replace(/\\s+/g,' ').trim()).filter(Boolean))].join(' ').slice(0,20000)}";
+
 /// Whether a protocol error means the element (or its document) is gone.
 pub fn is_gone_message(m: &str) -> bool {
     [

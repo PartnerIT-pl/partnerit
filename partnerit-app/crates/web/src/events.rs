@@ -172,6 +172,9 @@ impl ElementInfo {
 pub struct Activation {
     /// The element of the reference, or the focused one; `None` when a key goes to a document only.
     pub element: Option<ElementInfo>,
+    /// Then the reference of that document's `<body>`: the document may be a frame's, of another site than the tab's
+    /// (job-2jwa). `None` with an element.
+    pub document: Option<String>,
     /// The control under the point of a click, the link around it, the field of a label; the default button of the form for
     /// Enter, the active option of a list. Also an element without an interactive role under the point that shows what no other
     /// name here says: it may have a click handler.
@@ -187,7 +190,7 @@ impl Activation {
     /// Whether another reading is about the same elements under the same names.
     pub fn same_as(&self, other: &Activation) -> bool {
         let key = |e: &ElementInfo| (e.reference.clone(), e.tab.clone(), e.role.clone(), e.judged_name().to_owned(), e.tag.clone());
-        self.element.as_ref().map(key) == other.element.as_ref().map(key) && self.also.iter().map(key).eq(other.also.iter().map(key))
+        self.document == other.document && self.element.as_ref().map(key) == other.element.as_ref().map(key) && self.also.iter().map(key).eq(other.also.iter().map(key))
     }
 }
 

@@ -116,6 +116,55 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     lb.close();
 }
 
+/// job-5hx2: a managed policy that lets single sites use WebRTC over UDP is refused too, although the check's own page does
+/// not see it; one that keeps them to the proxy is not. The browser runs in a mount namespace of its own with the policy in
+/// place of the system's; where the system does not let a user make one, the test is skipped.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_for_single_sites_is_noticed() {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(exe) = find_browser(None) else {
+        eprintln!("SKIPPED: no Chromium-family browser is installed");
+        return;
+    };
+    // Where this browser looks for its policies: the first directory that exists.
+    let Some(at) = ["/etc/chromium", "/etc/opt/chrome", "/etc/chromium-browser"].into_iter().find(|d| {
+        let chrome = exe.path.to_string_lossy().contains("chrome");
+        std::path::Path::new(d).is_dir() && chrome == d.ends_with("chrome")
+    }) else {
+        eprintln!("SKIPPED: this browser has no directory for policies");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("etc/policies/managed")).unwrap();
+    let script = dir.path().join("chromium");
+    let body = format!("#!/bin/sh\nexec unshare -Urm sh -c 'mount --bind {}/etc {at} && exec {} \"$@\"' sh \"$@\"\n", dir.path().display(), exe.path.display());
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !std::process::Command::new(&script).arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("SKIPPED: no mount namespace for an ordinary user here");
+        return;
+    }
+    for (handling, refused) in [("default", true), ("disable_non_proxied_udp", false)] {
+        std::fs::write(dir.path().join("etc/policies/managed/test.json"), format!("{{\"WebRtcIPHandlingUrl\":[{{\"url\":\"https://meet.example.test\",\"handling\":\"{handling}\"}}]}}")).unwrap();
+        let opener: Opener = Arc::new(|_: String, _: u16| Box::pin(async { Err::<Box<dyn Upstream>, _>(OpenError::Refused("the check needs no relay".into())) }));
+        let mut opts = LocalOptions::new(dir.path().join("window"));
+        opts.headless = true;
+        opts.executable = Some(script.clone());
+        opts.extra_switches = vec!["--no-sandbox".into()];
+        let started = std::time::Instant::now();
+        let r = LocalBrowser::start(&opts, "ai-web-local", "w1", opener).await;
+        eprintln!("{handling}: {:?} after {:?}", r.as_ref().map(|_| "started").map_err(ToString::to_string), started.elapsed());
+        match r {
+            Ok(b) => {
+                b.close();
+                assert!(!refused, "a policy that lets a site past the proxy was not noticed");
+            }
+            Err(e) => assert!(refused && e.to_string().contains("https://meet.example.test"), "{e}"),
+        }
+    }
+}
+
 /// job-as27's check (audit finding F-836534da7c): a browser whose settings send its connections past the session's
 /// proxy is refused before the core gets it. A managed browser policy cannot be set in a test, so later switches,
 /// which take priority over the local mode's own the way a policy does, stand in for it.

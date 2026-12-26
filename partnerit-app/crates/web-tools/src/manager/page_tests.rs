@@ -226,6 +226,38 @@ async fn a_key_is_judged_by_the_focused_element_in_every_frame() {
     fx.m.end_all("test finished").await;
 }
 
+const DOCUMENTS: Pages = &[
+    ("/", "<!doctype html><title>Portal</title><button>Outside</button><iframe id=same title=Same src='/quiet'></iframe><iframe id=cross title=Cross></iframe>\
+        <script>document.getElementById('cross').src='http://localhost:{port}/quiet'</script>"),
+    ("/quiet", "<!doctype html><title>Quiet</title><button onclick='this.blur()'>Leave</button>"),
+];
+
+/// job-2jwa: a held key names the frame whose document has the focus, also when nothing in that document has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_for_a_document_only_names_the_frame() {
+    let Some(fx) = fx(DOCUMENTS, "/").await else { return };
+    let inside = format!("a frame of http://localhost:{}", fx.port);
+    let pressed = || async { fx.held(fx.m.key(&fx.who, None, "Control+Alt+Delete", None, None).await) };
+    assert!(!pressed().await.contains(&inside), "nothing has the focus yet");
+    // The buttons of the two frames, in the order of the page: a click gives the frame the focus, and the button drops it.
+    let mut leave = Vec::new();
+    for _ in 0..50 {
+        leave = fx.snapshot().await.lines().filter_map(|l| find(l, "button \"Leave\"")).collect();
+        if leave.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(leave.len(), 2, "{}", fx.snapshot().await);
+    for (button, cross) in leave.iter().zip([false, true]) {
+        fx.m.click(&fx.who, None, button, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+        let shown = pressed().await;
+        assert_eq!(shown.contains(&inside), cross, "{shown}");
+        assert_eq!(fx.s.web.focused(&fx.s.current_tab()).await.unwrap().map(|e| e.name), None, "no element has it");
+    }
+    fx.m.end_all("test finished").await;
+}
+
 const MOVING: Pages = &[
     ("/", "<!doctype html><title>Portal</title><button onfocus=\"document.getElementById('f').src='/moved'\">Move</button><iframe id=f title=Inner width=400 height=120></iframe>\
         <script>document.getElementById('f').src='http://localhost:{port}/inner'</script>"),
@@ -348,6 +380,37 @@ async fn a_click_on_a_control_without_a_role_is_judged_by_its_text() {
         assert!(v.get("activates").is_none(), "{target}: {v}");
     }
     assert_eq!(fx.logged().await, "click:calm ran click:card click:box click:go click:notes");
+    fx.m.end_all("test finished").await;
+}
+
+const ABOVE: Pages = &[("/", "<!doctype html><title>Icons</title><style>.i{display:inline-block;width:40px;height:30px}</style>\
+    <div id=trash onclick=\"log('ran')\" title='Delete the machine'><span class=i role=img aria-label=Bin></span></div>\
+    <div id=far title='Remove host'><div><span class=i role=img aria-label=Cross></span></div></div>\
+    <div id=hand style='cursor:pointer'><span class=i role=img aria-label=Sweep></span><small>Delete all</small></div>\
+    <div role=dialog aria-label='Delete the machine?'><section title='Delete'><span class=i role=img aria-label=Picture></span></section><p>Delete everything on it</p></div>\
+    <div title='Delete the list'><button id=ok><span class=i role=img aria-label=Fine></span></button></div>\
+    <div id=calm onclick=\"log('ran')\" title=Refresh><span class=i role=img aria-label=Turn></span></div>\
+    <div id=host title='Remove host'></div>{log}<script>document.getElementById('host').attachShadow({mode:'closed'}).innerHTML='<span role=img aria-label=Inner style=\"display:inline-block;width:40px;height:30px\"></span>'</script>")];
+
+/// job-qa9t: what the elements around the clicked one say of a click counts, when the clicked one does not act by itself. A
+/// dialog's or a section's own name does not, and nothing above a real control.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_is_judged_by_a_named_element_above() {
+    let Some(fx) = fx(ABOVE, "/").await else { return };
+    for (icon, says) in [("Bin", "Delete the machine"), ("Cross", "Remove host"), ("Sweep", "Delete all"), ("Inner", "Remove host")] {
+        let r = fx.reference(&format!("image \"{icon}\"")).await;
+        let shown = fx.held(fx.m.click(&fx.who, None, &r, None).await);
+        assert!(shown.contains("acts on") && shown.contains(says), "{icon}: {shown}");
+    }
+    assert_eq!(fx.logged().await, "", "nothing reached the page");
+    for icon in ["Picture", "Fine", "Turn"] {
+        let r = fx.reference(&format!("image \"{icon}\"")).await;
+        let v = fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{icon}: {} {}", f.kind, f.message));
+        if icon == "Turn" {
+            assert_eq!(v["activates"][0]["name"], "Refresh", "{v}");
+        }
+    }
+    assert_eq!(fx.logged().await, "click:? click:ok click:calm ran");
     fx.m.end_all("test finished").await;
 }
 

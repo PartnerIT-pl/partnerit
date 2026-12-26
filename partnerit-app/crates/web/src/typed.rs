@@ -300,6 +300,12 @@ impl WebSession {
         Ok(p.turns)
     }
 
+    /// The number of times the person has taken control; `None` while they have it. The same number before and after a
+    /// reading: nothing in it was read while they typed.
+    pub fn persons_turn(&self) -> Option<u64> {
+        self.not_the_persons(None).ok()
+    }
+
     /// The editable elements of a target session's documents.
     async fn fields_of(&self, session: &str) -> Result<dom::Fields> {
         let c = &self.inner.conn;
@@ -860,30 +866,23 @@ impl Secrets {
         if self.by_length.is_empty() {
             return None;
         }
-        // A secret that begins in the shown part is looked at whole.
-        let chars: Vec<char> = text.chars().take(MAX_TEXT + self.longest).collect();
+        // A secret that begins in the shown part is looked at whole, also one written with escapes.
+        let escaped = text.contains('%');
+        let reach = self.longest.saturating_mul(if escaped { MAX_ESCAPED } else { 1 });
+        let chars: Vec<char> = text.chars().take(MAX_TEXT.saturating_add(reach)).collect();
         let shown = chars.len().min(MAX_TEXT);
-        let part: String = chars.iter().collect();
-        let mut at: Vec<usize> = part.char_indices().map(|(i, _)| i).collect();
-        at.push(part.len());
-        let edge = |i: usize| i == 0 || i >= chars.len() || !chars[i - 1].is_alphanumeric() || !chars[i].is_alphanumeric();
         let mut hidden = vec![false; chars.len()];
+        // As the text is, and as an address has it: `%XX` for the bytes of UTF-8, `+` for a space in a form's query. A page
+        // without a title has its address for one, and a page can show an address.
         let mut found = false;
-        for (&n, digests) in self.by_length.iter().filter(|(n, _)| **n <= chars.len()) {
-            for i in (0..=chars.len() - n).take(shown) {
-                if n < 4 && !(edge(i) && edge(i + n)) {
-                    continue;
-                }
-                let window = &part[at[i]..at[i + n]];
-                // (The padding takes nine bytes.)
-                let Some(left) = self.left.get().checked_sub((window.len() + 9).div_ceil(64)) else {
-                    return Some((WITHHELD.into(), true));
-                };
-                self.left.set(left);
-                if digests.contains(&digest(window)) {
-                    hidden[i..i + n].fill(true);
-                    found = true;
-                }
+        for reading in [Some((false, false)), escaped.then_some((true, false)), chars.contains(&'+').then_some((true, true))].into_iter().flatten() {
+            let (plain, from) = match reading {
+                (false, _) => (chars.clone(), (0..=chars.len()).collect()),
+                (true, plus) => unescaped(&chars, plus),
+            };
+            match self.hide(&plain, &from, shown, &mut hidden) {
+                Some(f) => found |= f,
+                None => return Some((WITHHELD.into(), true)),
             }
         }
         let cut = chars.len() > shown;
@@ -895,6 +894,54 @@ impl Secrets {
             (t, found)
         })
     }
+
+    /// Marks in `hidden` the secrets of a text that begin before `shown`; `from` has the place in `hidden` of each character
+    /// and of the end. Whether there was one; `None` when the work is over its limit.
+    fn hide(&self, chars: &[char], from: &[usize], shown: usize, hidden: &mut [bool]) -> Option<bool> {
+        let part: String = chars.iter().collect();
+        let mut at: Vec<usize> = part.char_indices().map(|(i, _)| i).collect();
+        at.push(part.len());
+        let edge = |i: usize| i == 0 || i >= chars.len() || !chars[i - 1].is_alphanumeric() || !chars[i].is_alphanumeric();
+        let mut found = false;
+        for (&n, digests) in self.by_length.iter().filter(|(n, _)| **n <= chars.len()) {
+            for i in (0..=chars.len() - n).take_while(|i| from[*i] < shown) {
+                if n < 4 && !(edge(i) && edge(i + n)) {
+                    continue;
+                }
+                let window = &part[at[i]..at[i + n]];
+                // (The padding takes nine bytes.)
+                self.left.set(self.left.get().checked_sub((window.len() + 9).div_ceil(64))?);
+                if digests.contains(&digest(window)) {
+                    hidden[from[i]..from[i + n]].fill(true);
+                    found = true;
+                }
+            }
+        }
+        Some(found)
+    }
+}
+
+/// The longest escape of one character: four bytes of UTF-8, `%XX` each.
+const MAX_ESCAPED: usize = 12;
+
+/// A text with its escapes read (`plus`: `+` is a space too), and the place in it where each character began, and its end.
+/// What is no escape of a character stays as it is.
+fn unescaped(chars: &[char], plus: bool) -> (Vec<char>, Vec<usize>) {
+    let byte = |i: usize| match chars.get(i..i + 3) {
+        Some(['%', a, b]) => Some((a.to_digit(16)? * 16 + b.to_digit(16)?) as u8),
+        _ => None,
+    };
+    let (mut out, mut from, mut i) = (Vec::with_capacity(chars.len()), Vec::with_capacity(chars.len() + 1), 0);
+    while i < chars.len() {
+        let bytes: Vec<u8> = (0..4).map_while(|n| byte(i + 3 * n)).collect();
+        let read = (1..=bytes.len()).find_map(|n| Some((std::str::from_utf8(&bytes[..n]).ok()?.chars().next()?, 3 * n)));
+        let (c, length) = read.unwrap_or((if plus && chars[i] == '+' { ' ' } else { chars[i] }, 1));
+        from.push(i);
+        out.push(c);
+        i += length;
+    }
+    from.push(chars.len());
+    (out, from)
 }
 
 fn digest(text: &str) -> [u8; 32] {
@@ -938,6 +985,24 @@ mod tests {
         assert_eq!(clean("port 4242 of FAKE-pass 2"), None);
         assert!(s.is("FAKE-pass 1") && !s.is("FAKE-pass 2") && !s.is("FAKE-pass 1 "));
         assert_eq!(secrets(&[]).cleaned(&"x".repeat(5000)), None);
+    }
+
+    /// An address has a secret with its escapes, in more than one way.
+    #[test]
+    fn an_entered_secret_is_found_in_an_address() {
+        let s = secrets(&["FAKE-pass 1", "FAKE/żół+ć&", "42"]);
+        let clean = |t: &str| s.cleaned(t).map(|c| c.0);
+        assert_eq!(clean("http://h.test/in/FAKE-pass%201/x").as_deref(), Some("http://h.test/in/[withheld]/x"));
+        assert_eq!(clean("h.test/?p=FAKE-pass+1&q=2").as_deref(), Some("h.test/?p=[withheld]&q=2"));
+        assert_eq!(clean("h.test/?p=FAKE%2F%C5%BC%c3%b3%C5%82%2B%C4%87%26&q=2").as_deref(), Some("h.test/?p=[withheld]&q=2"));
+        assert_eq!(clean("h.test/%46AKE-pass%201").as_deref(), Some("h.test/[withheld]"));
+        assert_eq!(clean("h.test/a/42?x=%34%32").as_deref(), Some("h.test/a/[withheld]?x=[withheld]"));
+        // Ordinary addresses stay as they are, broken escapes too.
+        for t in ["http://h.test/my%20files/a+b/4242", "100% of %zz and %C5", "h.test/FAKE-pass%202"] {
+            assert_eq!(clean(t), None, "{t}");
+        }
+        let (t, found) = s.cleaned(&format!("{}FAKE-pass%201", "x".repeat(MAX_TEXT - 3))).unwrap();
+        assert!(found && !t.contains("FAK"), "at the end of the shown part");
     }
 
     /// Only the shown part of a long text is searched, with what a secret at its end needs; past the limit of the work a text

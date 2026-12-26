@@ -181,14 +181,20 @@ impl Drop for OpenQuestion {
 const MAX_RECORDED_ADDRESS: usize = 1000;
 
 /// An address for a record: origin and path, cut when it is long (a record above the audit log's limit is not written).
-fn recorded_address(url: &str) -> String {
-    crate::ctx::cut_text(origin_and_path(url), MAX_RECORDED_ADDRESS)
+fn recorded_address(s: &Session, url: &str) -> String {
+    crate::ctx::cut_text(shown_address(s, url), MAX_RECORDED_ADDRESS)
+}
+
+/// An address of a page as origin and path, without a secret the person gave: a page can put it into the path (job-qa9t).
+fn shown_address(s: &Session, url: &str) -> String {
+    s.web.without_secrets(&origin_and_path(url))
 }
 
 /// A page's address and title for an agent's result. The address has no query and no fragment: a form or a login that the
 /// person sent puts what they typed, or a one-time code, there. That there was one is said.
-fn page_json(url: &str, title: &str) -> Value {
-    let mut v = json!({"url": origin_and_path(url), "title": title});
+/// A secret the person gave is taken out of the rest of the address and out of the title.
+fn page_json(s: &Session, url: &str, title: &str) -> Value {
+    let mut v = json!({"url": shown_address(s, url), "title": s.web.without_secrets(title)});
     if url.contains(['?', '#']) {
         v["url_shortened"] = json!("the address goes on with a query or a fragment, which is not shown");
     }
@@ -572,7 +578,7 @@ type Destination = (String, Option<String>, bool);
 /// The tab's page for the text of an approval, with the frame's own origin when the element is in a frame of another one, and
 /// the end of the tunnel the input goes to.
 fn shown_place(s: &Session, tab: &str, (origin, of_page, sandboxed): &Destination) -> String {
-    let page = origin_and_path(&s.page(tab).0);
+    let page = shown_address(s, &s.page(tab).0);
     let place = match (of_page, sandboxed) {
         (Some(_), true) => format!("{page}, inside a sandboxed frame of {origin}"),
         (Some(_), false) => format!("{page}, inside a frame of {origin}"),
@@ -1128,8 +1134,8 @@ impl WebManager {
                 "The user refused this site for this session (or did not answer in time); it stays refused until the session ends. Do not try to reach it another way; tell the user what you need.",
             ),
             // Waiting for the user's answer, not a failure (job-mltw).
-            WebError::NavigationPending(_) => Fail::new(code::TIMEOUT, "origin_pending", "The navigation still waits for the user's answer about the new site. Wait, then take a snapshot.")
-                .pending("WAITING FOR THE USER — the navigation waits for the user's answer about the new site.", None),
+            WebError::NavigationPending(_) => Fail::new(code::TIMEOUT, "origin_pending", "The navigation still waits for the server, or for the user's answer about the new site or its certificate. Wait, then take a snapshot.")
+                .pending("WAITING — the navigation still waits for the server or for the user's answer.", None),
             WebError::DialogOpen => {
                 let mut f = Fail::new(code::BUSY, "dialog_open", "A dialog of the page is open and must be answered first (tmux_web_dialog). Nothing was done.");
                 if let Some(d) = s.web.dialog(&s.current_tab()) {
@@ -1164,18 +1170,20 @@ impl WebManager {
     /// lease notes, the fields the user edited (without values). While the person has control nothing of the page is in it.
     async fn after(&self, s: &Session, v: &mut Value, dialog: Option<partnerit_web::DialogInfo>, approval: Option<&str>, notes: &[String]) {
         let tab = s.current_tab();
+        let turn = s.web.persons_turn();
         // The browser's current title (the listed one can lag behind a loaded page).
         let (url, title) = match s.web.page_info(&tab).await {
             Ok(t) => (t.url, t.title),
             Err(_) => s.page(&tab),
         };
         v["session"] = json!(s.name());
-        // Asked after the page was read: a person who took control before it may be in what was read.
-        let persons = s.paused();
+        // Asked after the page was read, and with the turn from before it: a person who had control at any moment of the reading
+        // may be in what was read, also one who has given it back since.
+        let persons = s.paused() || turn.is_none() || s.web.persons_turn() != turn;
         if persons {
             v["page"] = json!({"not_read": "The user has control of the page: its address, title and dialogs are not read meanwhile."});
         } else {
-            v["page"] = page_json(&url, &s.web.without_secrets(&title));
+            v["page"] = page_json(s, &url, &title);
             if let Some(t) = origin_of(&url).and_then(|o| s.reached_through(&o)) {
                 v["page"]["reached_through"] = json!(t.label());
             }
@@ -1283,7 +1291,7 @@ impl WebManager {
                 if let Some(f) = self.by_name(&name).filter(|s| !s.ended()).map(|_| self.name_in_use(who, &name)) {
                     return Err(f);
                 }
-                opening = self.opening(&name, t);
+                opening = Some(self.opening(&name, t));
                 let open = self.open_tunnel(&Opener::Agent(who), url, &name, t, opening.as_ref()).await.map_err(|f| self.tunnel_failed(&name, url, purpose, placement, t, f))?;
                 // Once the tunnel is there, so that nobody is asked about one that cannot be opened. Nothing goes through it yet.
                 if let Err(f) = self.confirm_end(who, url, &origin, &name, purpose, t, opening.as_ref()).await {
@@ -1322,9 +1330,11 @@ impl WebManager {
             self.identify(gate, &s, who).await?;
         }
         let (web, tab) = (s.web.clone(), s.current_tab());
-        let t = self.lease(&s, who, self.settings.load_wait + Duration::from_secs(30))?;
+        let t = self.lease(&s, who, self.settings.question_timeout + self.settings.load_wait + Duration::from_secs(30))?;
         s.ctx.note_send();
-        let nav = web.navigate(&tab, url, self.settings.load_wait).await;
+        // The time the person takes for a certificate, a redirect to another site or a sign-in is not the page's: with one
+        // limit for both, an answer after it gave the agent an empty tab as the opened page (job-xbb4).
+        let nav = web.navigate_asking(&tab, url, self.settings.load_wait, self.settings.question_timeout).await;
         let mut v = json!({"session": s.name(), "state": "READY", "purpose": purpose, "placement": placement.as_str()});
         match nav {
             Ok(n) => {
@@ -1697,7 +1707,7 @@ impl WebManager {
                     }
                 } else if n.top_level {
                     let api = n.cause.as_deref() == Some("api");
-                    let data = json!({"url": recorded_address(&n.url), "cause": n.cause, "redirect": n.redirect, "by": if api { self.actor_label(s) } else { "page" }});
+                    let data = json!({"url": recorded_address(s, &n.url), "cause": n.cause, "redirect": n.redirect, "by": if api { self.actor_label(s) } else { "page" }});
                     if api {
                         self.record_actor(s, "web_navigated", data);
                     } else {
@@ -1793,7 +1803,7 @@ impl WebManager {
             session: s.name(),
             conversation: self.book.leases().holder(&s.id()).map(|h| h.holder).or_else(|| s.passage.opener().cloned()),
             purpose: s.purpose.clone(),
-            url: origin_and_path(&n.url),
+            url: shown_address(s, &n.url),
             origin: n.origin.clone(),
             top_level: n.top_level,
             frame: n.frame_id.clone(),
@@ -1810,10 +1820,10 @@ impl WebManager {
         };
         let _ = s.web.answer_navigation(n.id, allow);
         let kind = if allow { "web_origin_allowed" } else { "web_origin_refused" };
-        record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": n.top_level, "url": recorded_address(&n.url)}));
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": n.top_level, "url": recorded_address(s, &n.url)}));
         if allow && n.top_level {
             let by = if n.cause.as_deref() == Some("api") { self.actor_label(s) } else { "page" };
-            self.record_actor(s, "web_navigated", json!({"url": recorded_address(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
+            self.record_actor(s, "web_navigated", json!({"url": recorded_address(s, &n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
         }
     }
 
@@ -1965,7 +1975,7 @@ impl WebManager {
                 }
             }
         }
-        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_download", json!({"origin": origin, "url": recorded_address(&url), "outcome": outcome}));
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_download", json!({"origin": origin, "url": recorded_address(s, &url), "outcome": outcome}));
     }
 
     /// Where a value given to a field goes, for the question to the user and the audit: the origin of the field's own
@@ -2412,8 +2422,7 @@ impl WebManager {
         let sh = self.shield(&s, who, "tmux_web_navigate");
         let r = async {
             let origin = Self::check_url(url)?;
-            let wait = if s.web.origin_decision(&origin).is_some() { self.settings.load_wait } else { self.settings.question_timeout + self.settings.load_wait };
-            let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
+            let t = self.lease(&s, who, self.settings.question_timeout + self.settings.load_wait + Duration::from_secs(30))?;
             self.alive(&s, Some(who))?;
             self.still(&s, who)?;
             if s.web.origin_decision(&origin) == Some(false) {
@@ -2423,7 +2432,7 @@ impl WebManager {
             self.still(&s, who)?;
             let tab = s.current_tab();
             s.ctx.note_send();
-            let n = s.web.navigate(&tab, url, wait).await.map_err(|e| self.fail(&s, e))?;
+            let n = s.web.navigate_asking(&tab, url, self.settings.load_wait, self.settings.question_timeout).await.map_err(|e| self.fail(&s, e))?;
             let mut v = json!({});
             self.navigated_json(&s, &mut v, &n);
             self.after(&s, &mut v, n.dialog, None, &t.notes).await;
@@ -2675,7 +2684,11 @@ impl WebManager {
             }
             let to = match &target {
                 Some(el) => self.place(&s, el).await?,
-                None => (s.origin_of_tab(&tab), None, false),
+                // Only a document has the focus: a frame's, when the person or the page last went into one.
+                None => match &act.document {
+                    Some(d) => Self::destination(&s, &tab, &s.web.field_state(d).await.map_err(|e| self.fail(&s, e))?),
+                    None => (s.origin_of_tab(&tab), None, false),
+                },
             };
             let page = shown_place(&s, &tab, &to);
             let name_of_key = guard::key_name(&kp);
@@ -2887,22 +2900,30 @@ impl WebManager {
                 other => return Err(Fail::usage(partnerit_desktop_tools::limits::not_one_of("action", shown(other), "list, switch, close", "these are the only things the tool can do with tabs"))),
             };
             let cur = s.current_tab();
-            for t in s.web.tabs() {
-                let _ = s.web.page_info(&t.tab).await;
-            }
-            // The action is done; a person who took control meanwhile keeps their pages to themselves.
-            if s.paused() && action != "list" {
-                self.after(&s, &mut v, None, None, &t.notes).await;
-                return Ok(v);
-            }
-            self.still(&s, who)?;
-            v["tabs"] = json!(s
-                .web
-                .tabs()
+            // Read again when the person had control in between: the titles may be of what they typed (job-qa9t).
+            let listed = loop {
+                let turn = s.web.persons_turn();
+                for t in s.web.tabs() {
+                    let _ = s.web.page_info(&t.tab).await;
+                }
+                let listed = s.web.tabs();
+                // The action is done; a person who took control meanwhile keeps their pages to themselves.
+                if s.paused() && action != "list" {
+                    self.after(&s, &mut v, None, None, &t.notes).await;
+                    return Ok(v);
+                }
+                self.still(&s, who)?;
+                if turn.is_some() && s.web.persons_turn() == turn {
+                    break listed;
+                }
+                self.alive(&s, Some(who))?;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            v["tabs"] = json!(listed
                 .iter()
                 .enumerate()
                 .map(|(i, t)| {
-                    let mut row = page_json(&t.url, &s.web.without_secrets(&t.title));
+                    let mut row = page_json(&s, &t.url, &t.title);
                     row["number"] = json!(i + 1);
                     row["tab"] = json!(t.tab);
                     row["current"] = json!(t.tab == cur);
@@ -3064,7 +3085,9 @@ impl WebManager {
 
     fn info(&self, s: &Arc<Session>) -> SessionInfo {
         let holder = self.book.leases().holder(&s.id());
-        let paused = if s.paused() { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
+        // Before the page is read: a person who gives control back meanwhile may still be in its title (job-qa9t).
+        let had_control = s.paused();
+        let paused = if had_control { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
         let tab = s.current_tab();
         let mut page = s.page(&tab);
         if page.0.is_empty() {
@@ -3079,10 +3102,10 @@ impl WebManager {
             key: s.ctx.session_key(),
             purpose: partnerit_secrets::redact(&s.purpose).text,
             origin: origin_of(&url).unwrap_or_default(),
-            url: partnerit_secrets::redact(&origin_and_path(&url)).text,
+            url: partnerit_secrets::redact(&shown_address(s, &url)).text,
             title: partnerit_secrets::redact(&s.web.without_secrets(&title)).text,
             tabs: s.web.tabs().len(),
-            state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
+            state: if s.ended() { "ENDED" } else if had_control || s.paused() { "PAUSED" } else { "READY" },
             idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
             holder: holder.map(|h| h.holder),
             created_ms: s.created_ms,
@@ -3198,6 +3221,11 @@ impl WebManager {
         s.open_input(false);
         let edits = s.web.end_user_control().await;
         let n = edits.len();
+        // The listed titles were read while the person had the pages, and the browser reports no change of a title: without this
+        // the sessions list would go on showing one with what they were typing, long after the page took it back (job-qa9t).
+        for t in s.web.tabs() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), s.web.page_info(&t.tab)).await;
+        }
         {
             let mut u = s.user_edits.lock().unwrap_or_else(|p| p.into_inner());
             u.retain(|x| !edits.iter().any(|e| e.reference == x.reference));
@@ -3376,7 +3404,11 @@ impl WebManager {
 
     /// The user ends the session from the window, whoever holds it. False when there is no such session.
     pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
-        let Some(s) = self.by_name(name) else { return self.stop_opening(name, by) || self.forget_lost(name) };
+        // First what is being opened: an ended session of the same name may still be closing.
+        if self.stop_opening(name, by) {
+            return true;
+        }
+        let Some(s) = self.by_name(name) else { return self.forget_lost(name) };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_disconnect", json!({"by": "user", "user": by}));
         self.end_session(&s, "closed by the user").await;
         true
