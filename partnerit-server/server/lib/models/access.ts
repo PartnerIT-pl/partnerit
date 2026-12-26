@@ -7,24 +7,42 @@
 //  - the secret detector is the server's small second line of defence (server/lib/secret-check.ts); the core's full detector
 //    has run before the upload;
 //  - a collector that reads the host's configuration is checked as a writer of its own (it may write every field except
-//    `retired`, `reached_from` and `last_used`); the core does not check its own collectors' facts, the server checks what arrives.
+//    `retired`, `reached_from` and `last_used`); the core does not check its own collectors' facts, the server checks what arrives;
+//  - a context or profile arrives as a collected fact of the collector `connection.<protocol>`, so for the protocols `k8s` and
+//    `cloud` the writers `connection` and `configuration` are the core's check (the core's `Writer::Check`);
+//  - `verified_at` must be a whole timestamp as the core writes it; the core's own check of its shape is looser;
+//  - the core's rules for a fact that came from another core (`Origin`: it never wins over this core's, needs a confirmation,
+//    cannot retire what this core supports; the source flags `elsewhere` and `by_agent`) are not carried: the server has no
+//    core of its own, so every upload is what its sender says;
+//  - the core's `replaces`, `default_id` and `binding_id` are not needed: the server writes no entry.
+// The lists and limits below are compared with access.rs by tests/access-drift-unit.ts.
 import { findSecret } from '../secret-check'
 
 export const ACCESS_PREFIX = 'access.'
 export const ACCESS_PROTOCOLS = ['ssh', 'rdp', 'vnc', 'web'] as const
-export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'reached_from', 'last_used', 'retired'] as const
-const MAX_ID = 32
+export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion', 'reached_from', 'last_used', 'retired'] as const
+export const MAX_ACCESS_ID = 32
 
 /** The protocols whose entries are bindings: the context (or profile) with which one core reaches a cluster (or a cloud account). */
 export const BINDING_PROTOCOLS = ['k8s', 'cloud'] as const
 export const isBindingProtocol = (protocol: string): boolean => (BINDING_PROTOCOLS as readonly string[]).includes(protocol)
-const K8S_FIELDS = ['core', 'config', 'context', 'server', 'identity', 'rights', 'client_version', 'state', 'verified_at', 'label', 'last_used', 'retired'] as const
-const CLOUD_FIELDS = ['core', 'config', 'profile', 'region', 'identity', 'login', 'state', 'verified_at', 'label', 'last_used', 'retired'] as const
+export const K8S_FIELDS = ['core', 'config', 'context', 'server', 'identity', 'rights', 'client_version', 'state', 'verified_at', 'label', 'last_used', 'retired'] as const
+export const CLOUD_FIELDS = ['core', 'config', 'profile', 'region', 'identity', 'login', 'state', 'verified_at', 'label', 'last_used', 'retired'] as const
 /** The fields an entry of `protocol` can have, in the order the view lists them. */
 export const accessFields = (protocol: string): readonly string[] => (protocol === 'k8s' ? K8S_FIELDS : protocol === 'cloud' ? CLOUD_FIELDS : ACCESS_FIELDS)
-const BINDING_STATES = ['ok', 'login_expired', 'unreachable', 'moved', 'ambiguous']
-const LOGINS = ['sso', 'role', 'instance', 'static', 'process', 'unknown', 'user', 'service_principal']
-const MAX_RIGHTS_BYTES = 300
+export const BINDING_STATES = ['ok', 'login_expired', 'unreachable', 'moved', 'ambiguous', 'needs_person', 'tool_missing', 'failed']
+export const LOGINS = ['sso', 'role', 'instance', 'static', 'process', 'unknown', 'user', 'service_principal']
+/** Longest summary of rights, in bytes: a few words for each of some thirty namespaces. */
+export const MAX_RIGHTS_BYTES = 1000
+
+/** The fields that say where an entry of a protocol leads, the best first. */
+export const identifyingFields = (protocol: string): readonly string[] =>
+  protocol === 'web' ? ['url', 'address', 'port', 'display']
+    : protocol === 'k8s' ? ['context', 'config', 'server', 'core'] : protocol === 'cloud' ? ['profile', 'config', 'region', 'core'] : ['port', 'display', 'address', 'url']
+/** What a connection goes through: it decides who sees it, so it is confirmed like the address. */
+export const ROUTE_FIELDS = ['via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']
+/** What no person can confirm: written only by a connection or the core's own check, and `retired`. */
+export const UNCONFIRMABLE_FIELDS = ['retired', 'reached_from', 'last_used', 'server', 'identity', 'rights', 'client_version', 'state', 'verified_at']
 
 /** Who wrote a fact of the family; it decides which fields are allowed. */
 export type AccessWriter = 'agent' | 'person' | 'connection' | 'configuration'
@@ -66,7 +84,7 @@ export interface AccessKey {
   field: string
 }
 
-export const validId = (id: string): boolean => /^[a-z0-9-]{1,32}$/.test(id) && id.length <= MAX_ID
+export const validId = (id: string): boolean => id.length <= MAX_ACCESS_ID && /^[a-z0-9-]+$/.test(id)
 
 /** Splits a key of the family; null when it does not have the shape, the protocol is not a channel name, the id is not valid or the field is not known. */
 export function parseAccessKey(key: string): AccessKey | null {
@@ -91,7 +109,7 @@ function intOf(value: unknown, min: number, max: number): number | null {
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null
 }
 
-const validAccount = (s: string): boolean => [...s].length >= 1 && [...s].length <= 64 && !s.startsWith(' ') && !s.endsWith(' ') && /^[\p{L}\p{N}._\-@$ ]+$/u.test(s)
+const validAccount = (s: string): boolean => [...s].length >= 1 && [...s].length <= 64 && !s.startsWith(' ') && !s.endsWith(' ') && /^[\p{Alphabetic}\p{N}._\-@$ ]+$/u.test(s)
 const validAddress = (s: string): boolean => s.length > 0 && s.length <= 253 && /^[A-Za-z0-9.\-_:%]+$/.test(s)
 
 function oneLine(s: string, max: number): string | null {
@@ -99,22 +117,25 @@ function oneLine(s: string, max: number): string | null {
   return t.length === 0 || [...t].length > max || /[\u0000-\u001f\u007f-\u009f]/.test(t) ? null : t
 }
 
-/** `host` and the port of `host:port`, `[v6]:port` or a bare host; port is undefined when there is none and null when it is not a number. */
-function splitHostPort(authority: string): { host: string; port: number | null | undefined } {
+/** Lower case of ASCII letters only, as the core's: another letter must not turn into an allowed one. */
+const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase())
+
+/** `host` and the port of `host:port`, `[v6]:port` or a bare host; the port is undefined when there is none or it is not a number. */
+function splitHostPort(authority: string): { host: string; port: number | undefined } {
   if (authority.startsWith('[')) {
     const end = authority.indexOf(']')
     if (end > 0) {
       const tail = authority.slice(end + 1)
-      return { host: authority.slice(1, end).toLowerCase(), port: tail.startsWith(':') ? portOf(tail.slice(1)) : undefined }
+      return { host: asciiLower(authority.slice(1, end)), port: tail.startsWith(':') ? portOf(tail.slice(1)) : undefined }
     }
   }
   if (authority.split(':').length === 2) {
     const [h, p] = authority.split(':') as [string, string]
-    return { host: h.toLowerCase(), port: portOf(p) }
+    return { host: asciiLower(h), port: portOf(p) }
   }
-  return { host: authority.toLowerCase(), port: undefined }
+  return { host: asciiLower(authority), port: undefined }
 }
-const portOf = (p: string): number | null => (/^\d{1,5}$/.test(p) && Number(p) <= 65535 ? Number(p) : null)
+const portOf = (p: string): number | undefined => (/^\+?\d+$/.test(p) && Number(p) <= 65535 ? Number(p) : undefined)
 
 /** Reduces a URL to `scheme://host[:port]/path`: no user information, query or fragment; only http and https. Null when it cannot be. */
 export function reduceUrl(url: string): string | null {
@@ -122,21 +143,71 @@ export function reduceUrl(url: string): string | null {
   if (/[\s\u0000-\u001f\u007f-\u009f]/.test(u)) return null
   const at = u.indexOf('://')
   if (at < 0) return null
-  const scheme = u.slice(0, at).toLowerCase()
+  const scheme = asciiLower(u.slice(0, at))
   if (scheme !== 'http' && scheme !== 'https') return null
   const rest = u.slice(at + 3).split(/[?#]/)[0] ?? ''
   const slash = rest.indexOf('/')
   let authority = slash < 0 ? rest : rest.slice(0, slash)
-  const path = (slash < 0 ? '' : rest.slice(slash + 1)).replace(/\/+$/, '')
+  const whole = slash < 0 ? '' : rest.slice(slash + 1)
+  const path = whole.replace(/\/+$/, '')
   const userinfo = authority.lastIndexOf('@')
   if (userinfo >= 0) authority = authority.slice(userinfo + 1)
   const { host, port } = splitHostPort(authority)
   if (!validAddress(host)) return null
   if (authority.endsWith(':') || (authority.includes(':') && port === undefined && !authority.includes('::') && !authority.startsWith('['))) return null
-  if (port === null) return null
-  if (path.length > 200) return null
+  if (Buffer.byteLength(whole) > 200) return null
   const h = host.includes(':') ? `[${host}]` : host
   return `${scheme}://${h}${port === undefined ? '' : `:${port}`}${path ? `/${path}` : ''}`
+}
+
+// ---- the forwards of a web panel (`kubernetes`, `aws_ssm`, `gcp_iap`, `azure_bastion`)
+
+/** `<path>:<port>` with a port from 1 to 65535; null when it has not that shape. */
+function forwardPath(s: string): string | null {
+  const at = s.lastIndexOf(':')
+  if (at < 0) return null
+  const port = s.slice(at + 1)
+  return /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 ? s.slice(0, at) : null
+}
+
+const kubernetesNamespace = (s: string): boolean => /^[a-z0-9-]{1,63}$/.test(s) && !s.startsWith('-') && !s.endsWith('-')
+const kubernetesName = (s: string): boolean => s.length <= 253 && /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(s)
+const awsInstanceId = (s: string): boolean => /^(i-([0-9a-f]{8}|[0-9a-f]{17})|mi-[0-9a-f]{17})$/.test(s)
+const awsRemoteHost = (s: string): boolean => /^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$/.test(s)
+const gcpRegion = (s: string): boolean => s.length >= 5 && s.length <= 40 && /^[a-z][a-z0-9]*(-[a-z0-9]+)+$/.test(s) && /\d$/.test(s)
+const gcpZone = (s: string): boolean => {
+  const at = s.lastIndexOf('-')
+  return at >= 0 && gcpRegion(s.slice(0, at)) && /^[a-z]$/.test(s.slice(at + 1))
+}
+const gcpInstance = (s: string): boolean => s.length <= 63 && /^[a-z]([a-z0-9-]*[a-z0-9])?$/.test(s)
+const azureGroup = (s: string): boolean => /^[A-Za-z0-9._()-]{1,90}$/.test(s) && !s.startsWith('-') && !s.endsWith('.')
+const azureBastionName = (s: string): boolean => s.length <= 80 && /^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$/.test(s)
+const azureVm = (s: string): boolean => s.length <= 64 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s) && !s.endsWith('.') && !s.endsWith('-')
+
+/** The form of each forward, as the core checks it. */
+const FORWARDS: Record<string, (s: string) => boolean> = {
+  // `<namespace>/service/<name>:<port>` or `<namespace>/pod/<name>:<port>`
+  kubernetes: (s) => {
+    const parts = forwardPath(s)?.split('/')
+    return parts?.length === 3 && kubernetesNamespace(parts[0]!) && (parts[1] === 'service' || parts[1] === 'pod') && kubernetesName(parts[2]!)
+  },
+  // `<instance>:<port>` or `<instance>/<host>:<port>`
+  aws_ssm: (s) => {
+    const path = forwardPath(s)
+    if (path === null) return false
+    const at = path.indexOf('/')
+    return at < 0 ? awsInstanceId(path) : awsInstanceId(path.slice(0, at)) && awsRemoteHost(path.slice(at + 1))
+  },
+  // `<zone>/<instance>:<port>`
+  gcp_iap: (s) => {
+    const parts = forwardPath(s)?.split('/')
+    return parts?.length === 2 && gcpZone(parts[0]!) && gcpInstance(parts[1]!)
+  },
+  // `<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`
+  azure_bastion: (s) => {
+    const parts = forwardPath(s)?.split('/')
+    return parts?.length === 4 && azureGroup(parts[0]!) && azureBastionName(parts[1]!) && azureGroup(parts[2]!) && azureVm(parts[3]!)
+  },
 }
 
 /**
@@ -154,7 +225,10 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
   if ((field === 'reached_from' || field === 'last_used') && writer !== 'connection') return null
   if (field === 'port' && protocol === 'web') return null
   if (field === 'url' && protocol !== 'web') return null
-  if ((field === 'display' || field === 'via') && protocol !== 'vnc') return null
+  if (field === 'display' && protocol !== 'vnc') return null
+  // A web panel behind an SSH host has `via` too.
+  if (field === 'via' && protocol !== 'vnc' && protocol !== 'web') return null
+  if (Object.hasOwn(FORWARDS, field) && protocol !== 'web') return null
   if (field === 'domain' && protocol !== 'rdp') return null
   if (field === 'reached_from') return Array.isArray(v) && v.every((i) => i.length > 0 && !/[\u0000-\u001f\u007f-\u009f]/.test(i)) ? v : null
   const text = scalarText(v)
@@ -183,8 +257,13 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
       const at = text.indexOf('@')
       if (at < 0) return null
       const { host, port } = splitHostPort(text.slice(at + 1))
-      return validAccount(text.slice(0, at)) && validAddress(host) && typeof port === 'number' ? text : null
+      return validAccount(text.slice(0, at)) && validAddress(host) && port !== undefined ? text : null
     }
+    case 'kubernetes':
+    case 'aws_ssm':
+    case 'gcp_iap':
+    case 'azure_bastion':
+      return FORWARDS[field]!(text) ? text : null
     case 'retired':
       return typeof v === 'boolean' ? v : text === 'true' ? true : text === 'false' ? false : null
     case 'last_used':
@@ -215,7 +294,7 @@ function checkBindingFact(field: string, v: FactValue, writer: AccessWriter): Fa
       return oneLine(t, 300)
     case 'config': {
       // Where the file is, never what is in it.
-      const drive = t[1] === ':' && (t[2] === '\\' || t[2] === '/')
+      const drive = t.charCodeAt(0) < 128 && t[1] === ':' && (t[2] === '\\' || t[2] === '/')
       return t.startsWith('/') || t.startsWith('~/') || t.startsWith('\\\\') || drive ? oneLine(t, 500) : null
     }
     case 'context':
@@ -308,6 +387,14 @@ export interface AccessEntry {
   account: string | null
   domain: string | null
   via: string | null
+  /** A web panel inside a Kubernetes cluster, on the cluster's record: `<namespace>/service|pod/<name>:<port>`. */
+  kubernetes: string | null
+  /** A web panel on a private AWS host, on the account's record: `<instance>[/<host>]:<port>`. */
+  aws_ssm: string | null
+  /** A web panel on a private Compute Engine instance, on the project's record: `<zone>/<instance>:<port>`. */
+  gcp_iap: string | null
+  /** A web panel on a private Azure VM, on the subscription's record: `<bastion group>/<bastion>/<VM group>/<VM>:<port>`. */
+  azure_bastion: string | null
   reached_from: string[]
   last_used: string | null
   retired: boolean
@@ -350,8 +437,11 @@ function rankOf(c: AccessFactInput): number {
   if (c.kind === 'person') return 0
   if (c.kind === 'agent') return 3
   if (c.goneAt) return 4
-  return c.confidence === 'to_confirm' ? 2 : 1
+  return settled(c) ? 1 : 2
 }
+
+/** Whether the value may be used without asking the person: they wrote it, or a core read it. */
+const settled = (c: AccessFactInput): boolean => c.kind === 'person' || (c.kind !== 'agent' && c.confidence === 'read')
 
 const display = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : value === true ? 'yes' : value === false ? 'no' : String(value ?? ''))
 const iso = (d: Date) => d.toISOString()
@@ -387,10 +477,7 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     }
     const goneSince = cands.reduce<Date | null>((m, c) => (c.goneAt && (!m || c.goneAt > m) ? c.goneAt : m), null)
     const liveConfiguration = cands.some((c) => c.kind === 'configuration' && !c.goneAt)
-    const identifying = protocol === 'web' ? ['url', 'address', 'port', 'display']
-      : protocol === 'k8s' ? ['context', 'config', 'server', 'core'] : protocol === 'cloud' ? ['profile', 'config', 'region', 'core'] : ['port', 'display', 'address', 'url']
-    // What the connection goes through waits for a confirmation as the address does (the application's rule, crates/kb/src/access.rs).
-    const route = ['via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']
+    const identifying = identifyingFields(protocol)
     const winnerField = identifying.find((f) => winners.has(f))
     const reached = winners.get('reached_from')?.value
     const sources: AccessSource[] = cands.map((c) => ({
@@ -402,10 +489,10 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     out.push({
       protocol, id,
       address: text('address'), port: int('port'), display: int('display'), url: text('url'), product: text('product'), label: text('label'), account: text('account'),
-      domain: text('domain'), via: text('via'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
+      domain: text('domain'), via: text('via'), kubernetes: text('kubernetes'), aws_ssm: text('aws_ssm'), gcp_iap: text('gcp_iap'), azure_bastion: text('azure_bastion'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
       sources, winner: winnerField ? winners.get(winnerField)!.kind : null, conflict: differs.length > 0, differs,
       outdated: goneSince && !liveConfiguration ? { reason: 'gone', since: iso(goneSince) } : null,
-      needs_confirmation: [...identifying, ...route].some((f) => winners.has(f) && [2, 3].includes(winners.get(f)!.rank)),
+      needs_confirmation: [...identifying, ...ROUTE_FIELDS].some((f) => !UNCONFIRMABLE_FIELDS.includes(f) && winners.has(f) && !settled(winners.get(f)!)),
       updated: iso(new Date(Math.max(...cands.map((c) => c.at.getTime())))),
       binding: isBindingProtocol(protocol)
         ? { core: text('core'), config: text('config'), context: text('context'), server: text('server'), profile: text('profile'), region: text('region'), identity: text('identity'), login: text('login'), rights: text('rights'), client_version: text('client_version'), state: text('state'), verified_at: text('verified_at') }
@@ -416,7 +503,8 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     const i = (ACCESS_PROTOCOLS as readonly string[]).indexOf(p)
     return i < 0 ? ACCESS_PROTOCOLS.length : i
   }
+  const byBytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
   // By protocol (the four known ones first), what is current before what is outdated, then by id.
-  out.sort((a, b) => known(a.protocol) - known(b.protocol) || a.protocol.localeCompare(b.protocol) || Number(!!a.outdated) - Number(!!b.outdated) || Number(a.retired) - Number(b.retired) || a.id.localeCompare(b.id))
+  out.sort((a, b) => known(a.protocol) - known(b.protocol) || byBytes(a.protocol, b.protocol) || Number(!!a.outdated) - Number(!!b.outdated) || Number(a.retired) - Number(b.retired) || byBytes(a.id, b.id))
   return out
 }

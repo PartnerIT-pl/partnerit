@@ -197,6 +197,9 @@ fg_run "${LIM[@]}" npx tsx tests/key-cache-unit.ts
 # Access entries: the check of a fact of the family access.*, the person's and an agent's fact of one key, and the entries on the read side.
 fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# The server's lists of the family access.* are the application's (crates/kb/src/access.rs).
+fg_run "${LIM[@]}" npx tsx tests/access-drift-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Resetting an invitation: the old password, sessions and tokens of the account stop working.
 fg_run "${LIM[@]}" npx tsx tests/invitation-reset-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

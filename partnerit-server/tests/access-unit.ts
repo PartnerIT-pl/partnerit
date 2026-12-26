@@ -6,19 +6,22 @@
 //    do not depend on the order or the cut of the batches;
 //  - the read side: the manager's list of access entries (listAccess) puts the person first, then the collected fact, then the
 //    agent, marks a conflict and an outdated entry and hides a retired one; the manager's fact list shows the person's fact beside
-//    the collector's; the download of a system (`describe`) carries the person's and the agent's fact of one key as two rows.
+//    the collector's; the download of a system (`describe`) carries the person's and the agent's fact of one key as two rows;
+//  - the forwards of a web panel from the person, an agent and a connection, their invalid forms, and items uploaded before the
+//    server knew them, which a rebuild at the upgrade makes visible.
 // Every run happens in a transaction that is rolled back. Run by tests/e2e.sh as `npx tsx tests/access-unit.ts` (DATABASE_URL set);
 // one PASS/FAIL line per assertion.
 import { inArray } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { applyItems } from '../server/lib/models/apply'
+import { ensureModelsReport, MODELS_VERSION } from '../server/lib/models/rebuild'
 import { checkAccessFact, groupAccess, parseAccessKey, reduceUrl, type AccessWriter } from '../server/lib/models/access'
 import { listAccess, listFacts } from '../server/lib/manager/knowledge'
 import type { Scope } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
 import { describe } from '../server/lib/registry'
 import type { Db } from '../server/lib/db'
-import { kbAgentFact, kbFact, registryHost, registrySystem, syncItem } from '../server/db/schema'
+import { kbAgentFact, kbFact, readModelState, registryHost, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -233,6 +236,67 @@ const one = groupAccess([
 check(one[0]?.port === 22 && one[0].winner === 'configuration' && one[0].needs_confirmation === true && one[0].conflict === true, 'an unconfirmed collected fact ranks above an agent\'s, and still needs confirmation')
 const none = groupAccess([{ key: 'net.hostname', value: 'a', kind: 'configuration', at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: 'read', factId: 'f3', author: null, goneAt: null }])
 check(none.length === 0, 'a fact outside the family makes no entry')
+
+// ---- the forwards of a web panel, and the states and limits of a binding
+const forwards: Array<[string, string]> = [
+  ['kubernetes', 'monitoring/service/grafana:3000'],
+  ['aws_ssm', 'i-0123456789abcdef0/db.internal.example:5432'],
+  ['gcp_iap', 'europe-west1-b/panel-1:8443'],
+  ['azure_bastion', 'net-rg/shop-bastion/vm-rg/shop-vm:443'],
+]
+for (const [field, value] of forwards) {
+  for (const writer of ['person', 'agent', 'connection', 'configuration'] as const) ok(`access.web[p].${field}`, ` ${value} `, writer, value, `${writer}: ${field} is taken, trimmed`)
+  refused(`access.ssh[22].${field}`, value, 'agent', `only a web entry has ${field}`)
+}
+for (const [field, value] of [
+  ['kubernetes', 'monitoring/deployment/grafana:3000'], ['kubernetes', '-ns/pod/a:80'], ['kubernetes', 'ns/pod/a:0'], ['kubernetes', 'ns/pod/a/b:80'],
+  ['aws_ssm', 'i-123:80'], ['aws_ssm', 'mi-0123456789abcdef0/-host:80'], ['aws_ssm', 'i-01234567/a/b:80'], ['aws_ssm', 'i-01234567:65536'],
+  ['gcp_iap', 'europe-west1/panel:80'], ['gcp_iap', 'europe-west1-b/-panel:80'], ['gcp_iap', 'europe-west1-b/panel'],
+  ['azure_bastion', 'rg/bastion/vm:80'], ['azure_bastion', 'rg./bastion/rg/vm:80'], ['azure_bastion', 'rg/bastion/rg/vm-:80'], ['azure_bastion', 'rg/-b/rg/vm:80'],
+] as const) refused(`access.web[p].${field}`, value, 'agent', `${field} of the form ${value} is refused`)
+ok('access.web[p].via', 'jump@gw.example:22', 'person', 'jump@gw.example:22', 'a web panel behind an SSH host has its SSH end')
+refused('access.ssh[22].via', 'jump@gw.example:22', 'person', 'an ssh entry has no via')
+for (const state of ['needs_person', 'tool_missing', 'failed']) ok('access.k8s[p].state', state, 'connection', state, `the state ${state} of a binding is taken`)
+const rights = (bytes: number) => `shop: ${'e'.repeat(bytes - 'shop: '.length)}`
+ok('access.k8s[p].rights', rights(1000), 'connection', rights(1000), 'rights of 1000 bytes are taken')
+refused('access.k8s[p].rights', rights(1001), 'connection', 'rights of more than 1000 bytes are refused, not cut')
+
+const route = groupAccess([
+  { key: 'access.web[p].url', value: 'http://grafana:3000', kind: 'person', at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: null, factId: 'r1', author: 'user:u', goneAt: null },
+  { key: 'access.web[p].kubernetes', value: 'monitoring/service/grafana:3000', kind: 'agent', at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: null, factId: 'r2', author: 'claude:x', goneAt: null },
+])
+check(route[0]?.kubernetes === 'monitoring/service/grafana:3000' && route[0].aws_ssm === null && route[0].needs_confirmation === true, 'a forward an agent added waits for a confirmation', JSON.stringify(route))
+const checked = groupAccess([
+  { key: 'access.k8s[p].context', value: 'prod', kind: 'connection', at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: 'read', factId: 'b1', author: null, goneAt: null },
+  { key: 'access.k8s[p].server', value: 'https://api.example.test', kind: 'connection', at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: 'to_confirm', factId: 'b2', author: null, goneAt: null },
+])
+check(checked[0]?.needs_confirmation === false, 'what only the core\'s check writes is not something a person confirms', JSON.stringify(checked))
+
+// Items uploaded before the server knew the fields are kept; the rebuild of the upgrade (a new models version) folds them.
+const HB = 'ac010000-0000-4000-8000-0000000000b1'
+const onHost = (draft: Draft): Draft => ({ ...draft, payload: { ...draft.payload, host_id: HB, fact: { ...(draft.payload.fact as object), host_id: HB } } })
+const earlier = [
+  person(32, 'access.web[a].url', 'http://a.example:3000', '2026-12-12T09:00:00Z'),
+  person(33, 'access.web[a].aws_ssm', 'i-01234567:3000', '2026-12-12T09:00:00Z'),
+  agentFact(34, 'access.web[b].url', 'http://b.example:3000', '2026-12-12T09:00:00Z'),
+  agentFact(35, 'access.web[b].gcp_iap', 'europe-west1-b/panel:3000', '2026-12-12T09:00:00Z'),
+  collected(36, 'access.web[c].url', 'http://c.example:3000', '2026-12-12T09:00:00Z', 'connection.web'),
+  collected(37, 'access.web[c].azure_bastion', 'rg/bastion/rg/vm:3000', '2026-12-12T09:00:00Z', 'connection.web'),
+  collected(38, 'access.web[c].kubernetes', 'ns/pod/grafana:3000', '2026-12-12T09:00:00Z', 'connection.web'),
+  collected(39, 'access.k8s[p].state', 'needs_person', '2026-12-12T09:00:00Z', 'connection.k8s'),
+].map(onHost)
+const upgraded = await inRollback(async (tx) => {
+  await store(tx, earlier)
+  await tx.insert(readModelState).values({ name: 'sync-models', version: MODELS_VERSION - 1 }).onConflictDoUpdate({ target: readModelState.name, set: { version: MODELS_VERSION - 1 } })
+  const before = (await listAccess(manager(tx), SA, {}).catch(() => ({ hosts: [] as any[] }))).hosts.length
+  const report = await ensureModelsReport(tx as unknown as Db)
+  const after = (await listAccess(manager(tx), SA, {})).hosts.find((h: any) => h.host_id === HB)?.entries as any[] | undefined
+  return { before, report, after }
+})
+const found = (id: string) => upgraded.after?.find((e) => e.id === id)
+check(upgraded.before === 0 && (upgraded.report?.replayed ?? 0) >= earlier.length, 'items stored before the upgrade are not in the models, and the version makes the upgrade rebuild', JSON.stringify(upgraded.report))
+check(found('a')?.aws_ssm === 'i-01234567:3000' && found('b')?.gcp_iap === 'europe-west1-b/panel:3000' && found('c')?.azure_bastion === 'rg/bastion/rg/vm:3000' && found('c')?.kubernetes === 'ns/pod/grafana:3000' && upgraded.after?.find((e) => e.protocol === 'k8s')?.binding?.state === 'needs_person',
+  'after the rebuild the forwards of a person, an agent and a connection, and the new state, are in the entries without a new upload', JSON.stringify(upgraded.after))
 
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)
