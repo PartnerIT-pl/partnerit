@@ -548,6 +548,7 @@ await send(devA, 'kb', again(devA, 'kb', knowledge([
 ])))
 const way = (protocol, id, host, at, values) => seen(NIL, host, protocol === 'k8s' ? 'connection.k8s' : 'connection.cloud', protocol === 'k8s' ? 'kubectl config view' : 'aws sts get-caller-identity', at, Object.fromEntries(Object.entries(values).map(([field, value]) => [`access.${protocol}[${id}].${field}`, value])))
 const K1 = '2026-12-16T09:40:00.000Z'
+const panel = (n, host, id, values, author = PERSON.author) => Object.entries(values).map(([field, value], i) => agentAdded(NIL, n + i, host, `access.web[${id}].${field}`, value, K1, { ...PERSON, author }))
 await send(devA, 'kb', again(devA, 'kb', [...recorded.kb, ...knowledge([
   ...seen(NIL, CLUSTER, 'k8s.cluster', 'kubectl version -o json', K1, {
     'k8s.version': 'v1.37.2', 'k8s.distribution': 'eks', 'k8s.ns.count': 14, 'k8s.cloud.account': '123456789012', 'k8s.cloud.record': ACCOUNT, 'k8s.cloud.cluster': 'prod-eu', 'k8s.cloud.region': 'eu-central-1',
@@ -586,6 +587,12 @@ await send(devA, 'kb', again(devA, 'kb', [...recorded.kb, ...knowledge([
   agentAdded(SHOP, 67, CLUSTER, 'ns[shop].gitops[argocd:shop].self_heal', false, K1, { basis: 'argocd app get shop shows selfHeal: false', subject: 'cluster' }),
   agentAdded(SHOP, 68, CLUSTER, 'ns[shop-jobs].exists', false, K1, { basis: 'kubectl get namespace shop-jobs: NotFound', subject: 'cluster' }),
   agentAdded(NIL, 69, CLUSTER, 'k8s.storageclass[gp3]', 'ebs.csi.aws.com, expandable', K1, { basis: 'the annotation of the default class is on efs-shared', subject: 'cluster' }),
+  // The web panels reached through the cluster and through the account: as the person entered them, one that a connection confirmed, and
+  // one with long names. Operator B adds one of the billing namespace further down.
+  ...panel(70, CLUSTER, 'grafana', { url: 'http://kube-prometheus-stack-grafana.monitoring:3000/', kubernetes: 'monitoring/service/kube-prometheus-stack-grafana:3000', product: 'Grafana', label: 'Metrics of the production cluster', account: 'viewer' }),
+  ...panel(75, CLUSTER, 'argocd', { url: 'https://argocd-server.argocd/', kubernetes: 'argocd/service/argocd-server:443', product: 'Argo CD' }),
+  ...seen(NIL, CLUSTER, 'connection.web', 'connected from the application', K1, { 'access.web[argocd].url': 'https://argocd-server.argocd/', 'access.web[argocd].last_used': '2026-12-16' }),
+  ...panel(80, ACCOUNT, 'db-admin', { url: 'http://db-admin.internal.example.test:5050/', aws_ssm: 'i-0123456789abcdef0/db-admin.internal.example.test:5050', product: 'pgAdmin' }),
   [SHOP, 'document_regenerated', { document_id: `host:${CLUSTER}`, sha256: sha('preview document of the cluster'), bytes: 2100 }, '2026-12-16T10:01:30.000Z'],
 ])]))
 await send(devB, 'kb', again(devB, 'kb', knowledge([
@@ -597,6 +604,7 @@ await send(devB, 'kb', again(devB, 'kb', knowledge([
     'ns[billing].host[billing.example.test]': ['invoices'], 'ns[billing].host[billing.example.test].via': 'ingress/invoices', 'ns[billing].host[billing.example.test].class': 'nginx',
   }),
   ...way('k8s', 'prod-eu-b', CLUSTER, '2026-12-16T09:05:00.000Z', { core: 'operator-b@lt-b.office.example.test (core-dddd3333)', config: '~/.kube/config', context: 'prod-eu-billing', identity: 'operator-b', login: 'unknown', rights: 'billing: edit; shop: none; cluster: none', state: 'ok', verified_at: '2026-12-16T09:05:00.000Z' }),
+  ...panel(85, CLUSTER, 'invoices-admin', { url: 'http://invoices-admin.billing:8080/', kubernetes: 'billing/service/invoices-admin:8080', label: 'Invoices, administration' }, `user:${accounts.operatorB.id}`),
   [BILLING, 'document_regenerated', { document_id: `system:${BILLING}`, sha256: sha('preview document of billing, station B'), bytes: 1500 }, '2026-12-16T10:21:00.000Z'],
 ])))
 

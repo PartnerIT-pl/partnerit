@@ -519,6 +519,9 @@ export interface RecordDetail extends RecordRow {
   v: number
   ways: AccessEntry[]
   hidden_ways: number
+  /** The web panels reached through the record. */
+  panels: AccessEntry[]
+  hidden_panels: number
   related: Array<{ host_id: string; kind: 'cluster' | 'cloud_account'; label: string | null; last_seen_at: string | null; relation: 'same' | 'ambiguous' | 'possible' | 'other_uid_same_address'; evidence: string[] }>
   hidden_related: number
 }

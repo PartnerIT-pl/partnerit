@@ -1280,6 +1280,10 @@
       "emptyOwn": "Nie masz tu jeszcze żadnych klastrów ani kont w chmurze",
       "scopeOwn": "Widzisz klastry i konta, które Twoje stacje zgłosiły jako pierwsze, oraz te z systemów, które możesz czytać. Kierownicy widzą wszystkie."
     },
+    "panels": {
+      "title": "Panele WWW",
+      "hidden": "Inne panele WWW, których nie możesz odczytać: {n}"
+    },
     "ways": {
       "title": "Rdzenie, które mają dostęp",
       "lead": "Konteksty kubectl i profile aws na rdzeniach oraz stan logowania przy ostatnim sprawdzeniu. Sam serwer nie łączy się z klastrem ani z kontem.",

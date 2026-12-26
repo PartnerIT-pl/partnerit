@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One Kubernetes cluster or cloud account (GET /api/manager/knowledge/records/<id>), read-only: what it is and how sure that is, the
-// systems with their parts, the cores that reach it with the state of their login, and the records that may be the same. What runs
+// systems with their parts, the cores that reach it with the state of their login, the web panels reached through it, and the records that may be the same. What runs
 // in it is on the page of each system, because a reader of one system sees only its part. Systems, contexts and related records
 // that the reader may not read are counted, never named.
 import type { RecordDetail } from '~/utils/api-types'
@@ -168,6 +168,15 @@ const evidence = (kinds: string[]) => kinds.map((kind) => t(`knowledge.records.e
         <RecordWays v-if="data.ways.length" :entries="data.ways" :label="t('knowledge.ways.title')" />
         <p v-else-if="!data.hidden_ways" class="muted">{{ t('knowledge.ways.empty') }}</p>
         <p v-if="data.hidden_ways" class="muted" data-hidden>{{ t('knowledge.ways.hidden', { n: n(data.hidden_ways) }) }}</p>
+      </section>
+
+      <section v-if="data.panels.length || data.hidden_panels" class="section" aria-labelledby="record-panels">
+        <div class="section-head">
+          <h2 id="record-panels">{{ t('knowledge.panels.title') }}</h2>
+          <span class="count">{{ n(data.panels.length + data.hidden_panels) }}</span>
+        </div>
+        <HostAccess v-if="data.panels.length" :entries="data.panels" :label="t('knowledge.panels.title')" />
+        <p v-if="data.hidden_panels" class="muted" data-hidden>{{ t('knowledge.panels.hidden', { n: n(data.hidden_panels) }) }}</p>
       </section>
     </template>
   </div>

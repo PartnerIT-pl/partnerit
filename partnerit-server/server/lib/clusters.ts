@@ -32,7 +32,7 @@ import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
 import { kbAgentFact, kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, registrySystem } from '../db/schema'
 import { FINGERPRINT_RECORD_KIND, RECORD_LEVEL, isWholeRecord, scopeOf, type RecordKind, type ScopeValue } from './models/registry'
-import { groupAccess, isBindingProtocol, isConnectionCollector, parseAccessKey, type AccessEntry, type AccessFactInput } from './models/access'
+import { groupAccess, isBindingProtocol, isConnectionCollector, type AccessEntry, type AccessFactInput } from './models/access'
 import { statedBy } from './stated-by'
 import { isRecord } from './models/util'
 import { hostRecordsVisible, namesOf, NotFound, own, registryVisible, type Scope } from './manager/common'
@@ -400,12 +400,15 @@ async function aboutOf(scope: Scope, hostIds: string[]): Promise<(hostId: string
 }
 
 /**
- * The contexts (or profiles) with which cores reach a record: its access entries of the protocols `k8s` and `cloud`, and how many more
- * entries exist that the caller may not read. The rule of `listAccess`: a manager reads all, an operator what they uploaded. The rights
- * of a context name namespaces of the whole cluster: an operator sees those of the systems they may read, and the cluster as a whole.
+ * The access entries of a record: `ways`, the contexts (or profiles) with which cores reach it (the protocols `k8s` and `cloud`), and
+ * `panels`, the web panels reached through it (`web`); of each, how many more exist that the caller may not read. The rule of
+ * `listAccess`: a manager reads all, an operator what they uploaded, and a retired entry is left out. The rights of a context name
+ * namespaces of the whole cluster: an operator sees those of the systems they may read, and the cluster as a whole. The route of a
+ * panel stays whole, as in `listAccess`: it names the one namespace that the operator's own upload named, and the word of another
+ * account about the same panel is not in their answer, not even as a value that differs.
  */
-async function waysOf(scope: Scope, hostId: string, readable: ScopeValue[], hiddenPlacements: number): Promise<{ items: AccessEntry[]; hidden: number }> {
-  const family = (column: PgColumn) => or(like(column, 'access.k8s[%'), like(column, 'access.cloud[%'))
+async function accessOf(scope: Scope, hostId: string, readable: ScopeValue[], hiddenPlacements: number): Promise<Record<'ways' | 'panels', { items: AccessEntry[]; hidden: number }>> {
+  const family = (column: PgColumn) => or(like(column, 'access.k8s[%'), like(column, 'access.cloud[%'), like(column, 'access.web[%'))
   const [collected, recorded] = await Promise.all([
     scope.db.selectDistinctOn([kbFact.key, kbFact.userId], getTableColumns(kbFact)).from(kbFact)
       .where(and(eq(kbFact.hostId, hostId), family(kbFact.key))).orderBy(kbFact.key, kbFact.userId, desc(kbFact.collectedAt), desc(kbFact.itemId)),
@@ -433,10 +436,15 @@ async function waysOf(scope: Scope, hostId: string, readable: ScopeValue[], hidd
       ...recorded.filter((f) => all || mine(f.userId)).map((f): AccessFactInput => ({
         key: f.key, value: valueInScope(f.key, valueOf(f.value), part), kind: f.person ? 'person' : 'agent', at: f.recordedAt, basis: f.basis, confidence: null, factId: f.factId, author: f.author, goneAt: null,
       })),
-    ].filter((f) => isBindingProtocol(parseAccessKey(f.key)?.protocol ?? ''))
+    ]
   }
-  const items = groupAccess(input(false))
-  return { items, hidden: scope.all ? 0 : Math.max(0, groupAccess(input(true)).length - items.length) }
+  const read = groupAccess(input(false))
+  const all = scope.all ? read : groupAccess(input(true))
+  const ofFamily = (belongs: (entry: AccessEntry) => boolean) => {
+    const items = read.filter(belongs)
+    return { items, hidden: Math.max(0, all.filter(belongs).length - items.length) }
+  }
+  return { ways: ofFamily((entry) => isBindingProtocol(entry.protocol)), panels: ofFamily((entry) => entry.protocol === 'web') }
 }
 
 /** The records of the caller's view as rows with the systems they may read (see `listRecords`). */
@@ -533,6 +541,6 @@ export async function recordDetail(scope: Scope, hostId: string, query: Query) {
   const [row] = await scope.db.select().from(registryHost).where(and(eq(registryHost.hostId, hostId), inArray(registryHost.kind, NON_HOST), hostRecordsVisible(scope)))
   if (!row) throw new NotFound('record not found')
   const [[record], related] = await Promise.all([present(scope, [row]), relatedOf(scope, hostId)])
-  const ways = await waysOf(scope, hostId, record!.placements.map((p) => p.scope), record!.hidden_placements)
-  return { v: 1, ...record!, ways: ways.items, hidden_ways: ways.hidden, related: related.items, hidden_related: related.hidden }
+  const { ways, panels } = await accessOf(scope, hostId, record!.placements.map((p) => p.scope), record!.hidden_placements)
+  return { v: 1, ...record!, ways: ways.items, hidden_ways: ways.hidden, panels: panels.items, hidden_panels: panels.hidden, related: related.items, hidden_related: related.hidden }
 }

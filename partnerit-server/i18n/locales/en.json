@@ -1280,6 +1280,10 @@
       "emptyOwn": "You have no clusters or cloud accounts here yet",
       "scopeOwn": "You see the clusters and accounts that your stations reported first and those in the systems you may read. Managers see all of them."
     },
+    "panels": {
+      "title": "Web panels",
+      "hidden": "More web panels that you may not read: {n}"
+    },
     "ways": {
       "title": "Cores that reach it",
       "lead": "The kubectl contexts and aws profiles of the cores, with the state of the login at the last check. The server contacts no cluster and no account itself.",

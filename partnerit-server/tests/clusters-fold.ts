@@ -281,11 +281,41 @@ await inRollback(async (tx) => {
   check(bySystem.total === 1 && bySystem.items[0].host_id === C && bySystem.items[0].placements.length === 1 && bySystem.items[0].placements[0].system_id === BILL && bySystem.items[0].hidden_placements === 1, 'an operator who may read one system sees the records placed in it with that placement, and a count of the others they may not read', JSON.stringify(bySystem.items.map((i: any) => [i.host_id, i.placements.length, i.hidden_placements])))
   const foreign = await recordDetail(stranger2, C, {}) as any
   check(foreign.ways.length === 0 && foreign.hidden_ways === 1 && foreign.about.version === null, 'the contexts and the facts another operator uploaded are not shown; the contexts are counted', JSON.stringify([foreign.ways, foreign.hidden_ways, foreign.about]))
+  // The web panels reached through a record, apart from the contexts. Two operators recorded one panel each and both the same third one, with
+  // another namespace in its route; one more was retired.
+  const panel = (device: string, id: string, field: string, value: unknown, n: string, host = C): Draft => ({
+    device, stream: 'kb',
+    payload: {
+      kind: 'agent_fact_added', at: '2026-12-16T11:12:00Z', system_id: NIL, fact_id: `f01d0000-0000-4000-8000-0000000002${n}`, host_id: host,
+      fact: { id: `f01d0000-0000-4000-8000-0000000002${n}`, host_id: host, subject: 'service', key: `access.web[${id}].${field}`, value, basis: 'entered in the application', protocol: 'local', session: null, author: `user:user-of-${device}`, recorded_at: '2026-12-16T11:12:00Z' },
+    },
+  })
+  await applyItems(tx, await store(tx, [
+    panel('dev-fx', 'grafana', 'url', 'http://grafana:3000/', '01'), panel('dev-fx', 'grafana', 'kubernetes', 'shop/service/grafana:3000', '02'),
+    panel('dev-fx', 'argocd', 'url', 'https://argocd/', '03'), panel('dev-fx', 'argocd', 'kubernetes', 'shop/service/argocd:443', '04'),
+    panel('dev-fx', 'old', 'url', 'http://old:80/', '05'), panel('dev-fx', 'old', 'retired', true, '06'),
+    panel('dev-other', 'grafana', 'url', 'http://grafana:3000/', '07'), panel('dev-other', 'grafana', 'kubernetes', 'billing/service/grafana:3000', '08'),
+    panel('dev-other', 'invoices', 'url', 'http://invoices:8080/', '09'), panel('dev-other', 'invoices', 'kubernetes', 'billing/service/invoices:8080', '10'),
+    panel('dev-fx', 'db-admin', 'url', 'http://db-admin:5050/', '11', A), panel('dev-fx', 'db-admin', 'aws_ssm', 'i-0123456789abcdef0:5050', '12', A),
+  ]))
+  const idsOf = (d: any) => d.panels.map((e: any) => e.id).join()
+  const panels = await recordDetail(manager(tx), C, {}) as any
+  check(idsOf(panels) === 'argocd,grafana,invoices' && panels.hidden_panels === 0 && panels.panels.every((e: any) => e.protocol === 'web' && e.binding === null), 'a manager reads every web panel reached through a cluster, also those of several operators; a retired one is left out', JSON.stringify(panels.panels))
+  check(panels.panels[0].kubernetes === 'shop/service/argocd:443' && panels.panels[1].conflict === true && panels.panels[1].sources.length === 4, 'with the route of each, and a route that two operators recorded differently marked as such', JSON.stringify(panels.panels))
+  check(panels.ways.length === 1 && panels.ways[0].protocol === 'k8s' && panels.hidden_ways === 0, 'and no panel is among the contexts of the cores', JSON.stringify(panels.ways))
+  const account = await recordDetail(manager(tx), A, {}) as any
+  check(idsOf(account) === 'db-admin' && account.panels[0].aws_ssm === 'i-0123456789abcdef0:5050' && account.ways.every((e: any) => e.protocol === 'cloud'), 'a cloud account has its panels in the same way', JSON.stringify(account.panels))
+  const own = await recordDetail(operator(tx, 'user-of-dev-fx'), C, {}) as any
+  check(idsOf(own) === 'argocd,grafana' && own.hidden_panels === 1 && own.hidden_ways === 0, 'an operator reads the panels they uploaded, and only the number of the others', JSON.stringify([own.panels, own.hidden_panels]))
+  check(own.panels[1].conflict === false && own.panels[1].sources.length === 2 && !/billing|invoices|dev-other/.test(JSON.stringify(own.panels)), 'what another operator recorded about the same panel is not in it: neither its namespace, nor a source, nor the mark of a difference', JSON.stringify(own.panels))
+  const throughBilling = await recordDetail(stranger2, C, {}) as any
+  check(throughBilling.panels.length === 0 && throughBilling.hidden_panels === 3 && throughBilling.hidden_ways === 1 && !/grafana|argocd|invoices/.test(JSON.stringify(throughBilling)), 'an operator who sees the cluster through one of its systems and uploaded no panel learns only how many there are', JSON.stringify([throughBilling.panels, throughBilling.hidden_panels]))
   // An operator who uploaded the context but may read only one of the two systems: the rights name no namespace of the other.
   await tx.delete((await import('../server/db/schema')).kbSystemUser).where(eq((await import('../server/db/schema')).kbSystemUser.systemId, SHOP))
   await tx.update((await import('../server/db/schema')).registrySystem).set({ createdUserId: 'user-of-another' }).where(eq((await import('../server/db/schema')).registrySystem.systemId, SHOP))
   const partly = await recordDetail(operator(tx, 'user-of-dev-fx'), C, {}) as any
   check(partly.hidden_placements === 1 && partly.ways[0].binding.rights === 'billing: view; cluster: none' && !JSON.stringify(partly.ways).includes('mail: view'), 'the rights of a context are reduced to the systems the operator may read, in the sources too', JSON.stringify(partly.ways))
+  check(idsOf(partly) === 'argocd,grafana' && partly.panels[0].kubernetes === 'shop/service/argocd:443' && partly.hidden_panels === 1, 'the route of a panel they uploaded themselves stays whole, as on the page of a system', JSON.stringify(partly.panels))
 })
 
 // ---- identity: records of two cores are related by evidence, never by a name

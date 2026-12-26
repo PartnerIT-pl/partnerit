@@ -439,6 +439,30 @@ for (const locale of ['en', 'pl'] as const) {
   }
 }
 
+// ---- the web panels on the page of a cluster or a cloud account ----
+for (const locale of ['en', 'pl'] as const) {
+  const { panels: words, access } = messages[locale].knowledge
+  const panel = { protocol: 'web', id: 'grafana', address: null, port: null, display: null, url: 'http://grafana:3000/', product: 'Grafana', label: null, account: null, domain: null, via: null, kubernetes: 'monitoring/service/grafana:3000', reached_from: [], last_used: null, conflict: false, outdated: null, needs_confirmation: false, retired: false, winner: 'person', sources: [], binding: null }
+  const about = { version: null, distribution: null, namespaces: null, account: null, partition: null, alias: null, eks: null }
+  const show = async (panels: unknown[], hidden: number) => {
+    const data = { v: 1, host_id: 'c', kind: 'cluster', provider: null, label: 'prod', identity: 'confirmed', about, addresses: [], fingerprints: [], authorities: [], production: { record: null, confirmed: false }, placements: [], hidden_placements: 0, first_seen_at: null, last_seen_at: null, last_seen_by: { user: null, device: null }, ways: [], hidden_ways: 0, panels, hidden_panels: hidden, related: [], hidden_related: 0 }
+    provide({ useRoute: () => ({ params: { record: 'c' }, query: {}, path: '/knowledge/records/c' }), useDirectory: () => ({ systemWords: () => null }), useApi: () => ({ data: ref(data), state: ref('ready'), detail: ref(null), reload: () => {} }) })
+    const html = await render('pages/knowledge/records/[record].vue', {}, locale, { PageHead: { render: () => null } })
+    return html.split('aria-labelledby="record-panels"')[1]?.split('</section>')[0] ?? null
+  }
+  const others = (n: string) => words.hidden.replace('{n}', n)
+  const all = await show([panel], 0)
+  check(!!all && textOf(all).includes(words.title) && all.includes('data-access-route') && ['Grafana', 'monitoring', 'http://grafana:3000/'].every((part) => all.includes(part)) && !all.includes('data-hidden'), `a panel is listed with its address and its route (${locale})`, all)
+  check(!!all && !textOf(all).includes(messages[locale].knowledge.host + access.protocol) && !all.includes('<caption') && /<th scope="row"[^>]*>[^<]*<span class="cell-sub"><code>grafana</.test(all), `without a column that names the record: the panel's own identifier heads its row (${locale})`, all)
+  const some = await show([panel], 2)
+  check(!!some && some.includes('data-access-entry') && textOf(some).includes(others('2')) && />3<\/span>/.test(some), `with those of others counted (${locale})`, some)
+  const none = await show([], 2)
+  check(!!none && !none.includes('<table') && textOf(none).includes(others('2')), `only others' panels: the number and no table (${locale})`, none)
+  check((await show([], 0)) === null, `and without panels there is no section (${locale})`)
+  const unnamed = await show([{ ...panel, url: null }], 0)
+  check(!!unnamed && !textOf(unnamed).includes(access.hostAddress), `a panel whose address is not known has no "host's own address" (${locale})`, unnamed)
+}
+
 // ---- incidents that are not one secret ----
 for (const locale of ['en', 'pl'] as const) {
   const { incidents } = messages[locale]
