@@ -10,7 +10,7 @@ import { createDb } from '../server/lib/db'
 import { loadEnv } from '../server/lib/env'
 import { RESOURCE_ID } from '../server/lib/constants'
 import { AuthFailure, authenticateBearer, KeyCache } from '../server/lib/resource-auth'
-import { endLogins, issuedBeforeFloor, ROTATION_MS, voidIssuedTokens } from '../server/lib/revocation'
+import { endLogins, issuedBeforeFloor, voidIssuedTokens } from '../server/lib/revocation'
 import { registerWindowKey, windowKeyState } from '../server/lib/window-keys'
 import { device, oauthClient, oauthRefreshToken, tokenFloor, user, verification, windowKey, deviceDelegation } from '../server/db/schema'
 
@@ -115,15 +115,17 @@ try {
   await db.insert(oauthClient).values({ id: randomUUID(), clientId: DEVICE, name: 'floor-unit', redirectUris: ['http://127.0.0.1/callback'], disabled: false })
   const token = () => ({ id: randomUUID(), token: `rfu-${randomUUID()}`, clientId: DEVICE, userId: created.id, scopes: [], createdAt: new Date(), expiresAt: new Date(Date.now() + 3600_000) })
   await db.insert(oauthRefreshToken).values(token())
-  const ending = endLogins(db, created.id)
-  await sleep(ROTATION_MS / 2)
-  await db.insert(oauthRefreshToken).values(token())
-  // A delegation that was under way writes its code now, and a ticket's moment lies behind the first floor.
   const codeHash = `rfu-${randomUUID()}`
-  await db.insert(verification).values({ id: randomUUID(), identifier: codeHash, value: '{}', expiresAt: new Date(Date.now() + 60_000) })
-  await db.insert(deviceDelegation).values({ id: randomUUID(), fromClientId: DEVICE, toClientId: DEVICE, userId: created.id, codeHash, sessionId: 'rfu-none' })
-  const underWay = Date.now()
-  const ended = await ending
+  let underWay = 0
+  // The writes stand between the two rounds, however slow the database is.
+  const ended = await endLogins(db, created.id, async () => {
+    await db.insert(oauthRefreshToken).values(token())
+    // A delegation that was under way writes its code now, and a ticket's moment lies behind the first floor.
+    await db.insert(verification).values({ id: randomUUID(), identifier: codeHash, value: '{}', expiresAt: new Date(Date.now() + 60_000) })
+    await db.insert(deviceDelegation).values({ id: randomUUID(), fromClientId: DEVICE, toClientId: DEVICE, userId: created.id, codeHash, sessionId: 'rfu-none' })
+    underWay = Date.now()
+    await sleep(5)
+  })
   const tokens = await db.select().from(oauthRefreshToken).where(eq(oauthRefreshToken.clientId, DEVICE))
   check(ended === 2 && tokens.length === 2 && tokens.every((t) => t.revoked !== null), 'a refresh token written while the logins are being ended is revoked too', `${ended} of ${tokens.length}`)
 

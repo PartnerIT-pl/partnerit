@@ -48,16 +48,17 @@ export const ROTATION_MS = 500
  * Ends every login of a user: the access tokens and window keys (`voidIssuedTokens`), the open delegation codes and the refresh
  * tokens, all once more after ROTATION_MS, so that a refresh or a delegation that was under way leaves nothing behind. The codes go after
  * the floor: a delegation that writes its code later sees the floor and withdraws it itself. Browser sessions are ended by the caller,
- * before this. Returns the number of refresh tokens revoked.
+ * before this. Returns the number of refresh tokens revoked. `pause` is the wait between the two rounds; a test writes in it what was
+ * under way.
  */
-export async function endLogins(db: Db, userId: string): Promise<number> {
+export async function endLogins(db: Db, userId: string, pause: () => Promise<unknown> = () => sleep(ROTATION_MS)): Promise<number> {
   const end = async () => {
     await voidIssuedTokens(db, userId)
     await withdrawOpenCodes(db, { userId })
     return revokeRefreshTokens(db, { userId })
   }
   const revoked = await end()
-  await sleep(ROTATION_MS)
+  await pause()
   // The floor moves in any case: the ticket of a rotation can be younger than the first floor although its refresh token was already seen.
   return revoked + await end()
 }
