@@ -90,11 +90,11 @@ pub trait Tunnel: Send + Sync {
 pub trait Tunnels: Send + Sync {
     /// A local forward through `ssh_target` (`account@host`, port `ssh_port` or 22) to `remote_host:remote_port` as
     /// seen from the SSH host, in the agent's name. `name` names it (the web session's name, so the sessions panel shows
-    /// the two together).
-    fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+    /// the two together). The person's cancel of `attempt` ends it.
+    fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
 
     /// [`Tunnels::open`] in the person's name (the person's own web session): its records and its password window name no
-    /// conversation, and the person's cancel of `attempt` ends it.
+    /// conversation.
     fn open_for_person<'a>(&'a self, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
 }
 

@@ -317,9 +317,10 @@ impl SshManager {
     /// `ssh` started like `tmux_ssh_connect` (see the module documentation). Waits until the forward listens (the human
     /// may be answering the password window meanwhile, up to the settings' `connect_wait`), or fails with the reason
     /// `ssh` gave. `name` names it in the password window, the terminal's labels and the audit records; `who` is the
-    /// conversation that asked.
-    pub async fn open_forward(&self, who: &ConversationId, target: Target, remote_host: &str, remote_port: u16, name: &str) -> Result<Forward, Fail> {
-        self.open_forward_as(Some(who), target, remote_host, remote_port, name, &Attempt::default()).await
+    /// conversation that asked. The person's cancel of `attempt` ends `ssh` and takes its question off their screen; the
+    /// default attempt is never cancelled.
+    pub async fn open_forward(&self, who: &ConversationId, target: Target, remote_host: &str, remote_port: u16, name: &str, attempt: &Attempt) -> Result<Forward, Fail> {
+        self.open_forward_as(Some(who), target, remote_host, remote_port, name, attempt).await
     }
 
     /// [`SshManager::open_forward`] in the person's name (the tunnel of the person's own VNC session, job-w646.5): its

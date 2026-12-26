@@ -26,10 +26,10 @@ fn fail(f: partnerit_ssh::Fail) -> Fail {
 }
 
 impl Tunnels for SshTunnels {
-    fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+    fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
         Box::pin(async move {
             let target = Target::parse(ssh_target, ssh_port).map_err(fail)?;
-            let f = self.0.open_forward(who, target, remote_host, remote_port, name).await.map_err(fail)?;
+            let f = self.0.open_forward(who, target, remote_host, remote_port, name, attempt).await.map_err(fail)?;
             Ok(Box::new(SshTunnel(f)) as Box<dyn Tunnel>)
         })
     }

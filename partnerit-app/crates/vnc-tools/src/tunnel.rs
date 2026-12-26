@@ -85,7 +85,7 @@ mod ssh {
         fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
             Box::pin(async move {
                 let target = Target::parse(ssh_target, ssh_port).map_err(fail)?;
-                let f = self.open_forward(who, target, remote_host, remote_port, name).await.map_err(fail)?;
+                let f = self.open_forward(who, target, remote_host, remote_port, name, &Attempt::default()).await.map_err(fail)?;
                 Ok(Box::new(f) as Box<dyn Tunnel>)
             })
         }

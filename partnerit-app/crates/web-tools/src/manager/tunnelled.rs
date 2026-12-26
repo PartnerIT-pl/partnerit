@@ -556,12 +556,15 @@ impl WebManager {
     }
 
     /// Opens the tunnel of `through` for the page `url` of the session `name`. The person's Disconnect of `opening` ends the
-    /// wait; a forward of the core's own ends with the dropped call, an SSH tunnel as
-    /// soon as it is there ([`WebManager::open_ssh_tunnel`]).
+    /// wait; a forward of the core's own ends with the dropped call, `ssh` with its attempt.
     pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough, opening: Option<&OpeningGuard>) -> Result<Arc<SessionTunnel>, Fail> {
+        let attempt = match opener {
+            Opener::Agent(_) => Attempt::new(|_| {}),
+            Opener::Person(p) => p.attempt.clone(),
+        };
         let open = async {
             match through {
-                WebThrough::Ssh(v) => self.open_ssh_tunnel(opener, url, name, v).await,
+                WebThrough::Ssh(v) => self.open_ssh_tunnel(opener, url, name, v, &attempt).await,
                 WebThrough::Kubernetes(k) => self.open_kube_tunnel(opener, url, name, k).await,
                 WebThrough::AwsSsm(s) => self.open_ssm_tunnel(opener, url, name, s).await,
                 WebThrough::GcpIap(i) => self.open_iap_tunnel(opener, url, name, i).await,
@@ -573,10 +576,9 @@ impl WebManager {
         tokio::select! {
             r = open => r,
             _ = stop.wait_for(|s| *s) => {
-                // Ends `ssh` and takes its questions off the person's screen. For an agent's open the SSH layer takes no such
-                // wish: its question stays until it is answered or its time is over, and the tunnel is closed then.
-                if let (WebThrough::Ssh(_), Opener::Person(p)) = (through, opener) {
-                    p.attempt.cancel();
+                // Ends `ssh` and takes its question off the person's screen.
+                if matches!(through, WebThrough::Ssh(_)) {
+                    attempt.cancel();
                 }
                 Err(stopped(opener))
             }
@@ -671,7 +673,7 @@ impl WebManager {
     /// Opens the SSH tunnel of `via` for the page `url` of the session `name`: to `via.to`, or the URL's own host and port,
     /// as the SSH host sees it. The SSH questions (host key, password) go to the window; nothing of them reaches the
     /// caller.
-    async fn open_ssh_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, via: &WebVia) -> Result<Arc<SessionTunnel>, Fail> {
+    async fn open_ssh_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, via: &WebVia, attempt: &Attempt) -> Result<Arc<SessionTunnel>, Fail> {
         let tunnels = self.tunnels.get().ok_or_else(|| {
             Fail::new(code::NOT_AVAILABLE, "no_tunnel", "SSH tunnels are not available in this application, so `via` cannot be used. Nothing was opened. Tell the user; do not look for another route to the panel.")
         })?;
@@ -682,18 +684,20 @@ impl WebManager {
                 shown(via.to.as_deref().unwrap_or_default())
             ))
         })?;
-        // In a task of its own: `ssh` runs in the core's terminal layer and does not end with a dropped call. When this call is
-        // dropped (the person stopped the open, or the agent's call ended), the tunnel is closed as soon as it is there.
+        // In a task of its own: `ssh` runs in the core's terminal layer and does not end with a dropped call. The person's Disconnect
+        // cancels the attempt; when this call is dropped otherwise (the agent's call ended), the tunnel is closed as soon as it
+        // is there.
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let (who, attempt) = match opener {
-            Opener::Agent(who) => (Some((*who).clone()), None),
-            Opener::Person(p) => (None, Some(p.attempt.clone())),
+        let who = match opener {
+            Opener::Agent(who) => Some((*who).clone()),
+            Opener::Person(_) => None,
         };
+        let attempt = attempt.clone();
         let (tunnels, target, port, name) = (tunnels.clone(), via.target.clone(), via.port, name.to_string());
         tokio::spawn(async move {
-            let opened = match (&who, &attempt) {
-                (Some(who), _) => tunnels.open(who, &target, port, &remote_host, remote_port, &name).await,
-                (None, attempt) => tunnels.open_for_person(&target, port, &remote_host, remote_port, &name, attempt.as_ref().unwrap_or(&Attempt::default())).await,
+            let opened = match &who {
+                Some(who) => tunnels.open(who, &target, port, &remote_host, remote_port, &name, &attempt).await,
+                None => tunnels.open_for_person(&target, port, &remote_host, remote_port, &name, &attempt).await,
             };
             // A tunnel nobody takes is dropped here or in the channel, and closes with that.
             let _ = tx.send(opened.map(|t| SessionTunnel::new(Arc::from(t), url_host, url_port)));

@@ -15,10 +15,11 @@ mod common;
 use common::*;
 use partnerit_ssh::askpass::PromptKind;
 use partnerit_ssh::{LocalEnd, Target};
+use partnerit_tool_common::attempt::Attempt;
 use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `partnerit_term_proto::exit_code::NOT_READY`, the code of a failed connect.
 const NOT_READY: i32 = 4;
@@ -89,7 +90,7 @@ async fn a_tunnel_carries_traffic_and_is_closed_once() {
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
 
     // The remote end is the container's own sshd, as seen from the SSH host.
-    let f = m.open_forward(&conv(1), target(sshd.port), "127.0.0.1", 22, "tunnel-a").await.expect("the tunnel opens");
+    let f = m.open_forward(&conv(1), target(sshd.port), "127.0.0.1", 22, "tunnel-a", &Attempt::default()).await.expect("the tunnel opens");
     assert_eq!(f.remote(), "127.0.0.1:22");
     assert!(f.ended().is_none());
 
@@ -142,7 +143,7 @@ async fn a_tunnel_whose_ssh_exits_ends_with_its_last_line() {
     let m = fx.mgr().clone();
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
-    let f = m.open_forward(&conv(1), target(sshd.port), "127.0.0.1", 22, "tunnel-b").await.expect("the tunnel opens");
+    let f = m.open_forward(&conv(1), target(sshd.port), "127.0.0.1", 22, "tunnel-b", &Attempt::default()).await.expect("the tunnel opens");
 
     // The server ends the connection: every sshd process of the account's login goes.
     sshd.exec("pkill -f 'sshd.*tester' || true");
@@ -174,7 +175,7 @@ async fn tunnel_failures_say_why_and_leave_nothing_running() {
 
     // Requests that are refused before anything starts.
     for (host, port, what) in [("bad host!", 22, "remote host"), ("a/b", 22, "remote host"), ("127.0.0.1", 0, "`port` is 0")] {
-        let f = m.open_forward(&c, target(sshd.port), host, port, "tunnel-x").await.err().expect("refused");
+        let f = m.open_forward(&c, target(sshd.port), host, port, "tunnel-x", &Attempt::default()).await.err().expect("refused");
         assert_eq!(f.kind, "usage", "{}", f.message);
         assert!(f.message.contains(what), "{}", f.message);
     }
@@ -184,7 +185,7 @@ async fn tunnel_failures_say_why_and_leave_nothing_running() {
     // A wrong password: the reason is the authentication, the last lines of ssh are quoted.
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
     script.push(PromptKind::Password, Answer::Text(WRONG_PASSWORD));
-    let f = m.open_forward(&c, target(sshd.port), "127.0.0.1", 22, "tunnel-w").await.err().expect("authentication fails");
+    let f = m.open_forward(&c, target(sshd.port), "127.0.0.1", 22, "tunnel-w", &Attempt::default()).await.err().expect("authentication fails");
     assert_eq!((f.kind, f.code), ("forward_failed", NOT_READY), "{}", f.message);
     assert_eq!(f.data["reason"], "authentication_failed", "{}", f.message);
     assert!(f.message.contains("authentication failed") && f.message.contains("Nothing is left running") && f.message.contains("Last lines of ssh:"), "{}", f.message);
@@ -193,21 +194,41 @@ async fn tunnel_failures_say_why_and_leave_nothing_running() {
 
     // The password window cancelled.
     script.push(PromptKind::Password, Answer::Cancel);
-    let f = m.open_forward(&c, target(sshd.port), "127.0.0.1", 22, "tunnel-c").await.err().expect("cancelled");
+    let f = m.open_forward(&c, target(sshd.port), "127.0.0.1", 22, "tunnel-c", &Attempt::default()).await.err().expect("cancelled");
     assert_eq!(f.kind, "forward_failed", "{}", f.message);
     assert_eq!(f.data["reason"], "cancelled_by_user", "{}", f.message);
     assert_eq!(fx.terminals().await, 0);
 
+    // The person disconnects the session the tunnel is for while its question is open: `ssh` ends at once and the question goes.
+    script.push(PromptKind::Password, Answer::Hang);
+    let (asked, gone) = (script.kinds().len(), script.dismissed.lock().unwrap().len());
+    let attempt = Attempt::new(|_| {});
+    let stop = async {
+        let until = Instant::now() + Duration::from_secs(10);
+        while script.kinds().len() == asked {
+            assert!(Instant::now() < until, "the tunnel's question did not come");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        attempt.cancel();
+        Instant::now()
+    };
+    let (r, at) = tokio::join!(m.open_forward(&c, target(sshd.port), "127.0.0.1", 22, "tunnel-d", &attempt), stop);
+    let f = r.err().expect("cancelled");
+    assert_eq!((f.kind, &f.data["reason"]), ("forward_failed", &serde_json::json!("cancelled_by_user")), "{}", f.message);
+    assert_eq!(script.dismissed.lock().unwrap().len(), gone + 1, "the question is off the screen");
+    assert!(at.elapsed() < Duration::from_secs(8), "{:?}", at.elapsed());
+    assert_eq!(fx.terminals().await, 0);
+
     // The password window never answered: the wait ends with a timeout of its own kind.
     script.push(PromptKind::Password, Answer::Hang);
-    let f = m.open_forward(&c, target(sshd.port), "127.0.0.1", 22, "tunnel-t").await.err().expect("times out");
+    let f = m.open_forward(&c, target(sshd.port), "127.0.0.1", 22, "tunnel-t", &Attempt::default()).await.err().expect("times out");
     assert_eq!(f.kind, "forward_timed_out", "{}", f.message);
     assert_eq!(f.data["reason"], "timed_out", "{}", f.message);
     assert!(f.message.contains("not ready within 15 s"), "{}", f.message);
     assert_eq!(fx.terminals().await, 0);
 
     let failed = fx.audit_records("ssh_forward_failed");
-    assert_eq!(failed.len(), 3, "{failed:?}");
+    assert_eq!(failed.len(), 4, "{failed:?}");
     assert!(fx.audit_records("ssh_forward_opened").is_empty());
     assert!(m.forwards().is_empty());
     assert!(tunnel_sockets(&fx.dir.path().join("ap")).is_empty(), "a failed tunnel leaves no socket");
