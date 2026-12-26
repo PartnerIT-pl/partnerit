@@ -438,6 +438,155 @@ async fn a_plan_with_an_open_question_does_not_run() {
     assert_eq!(i.plan_as("p1", "ssh", None, None, Some("root_please"), None, None).await.unwrap_err().code, "install_install_invalid");
 }
 
+/// Whether a process with `pid` exists (a zombie counts too: a cancelled probe waits for its `ssh`).
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 sends nothing; it only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Waits up to 10 s for `ready`.
+async fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..500 {
+        if let Some(t) = ready() {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("not seen: {what}");
+}
+
+fn pid_in(file: &Path) -> Option<i32> {
+    std::fs::read_to_string(file).ok().filter(|s| s.ends_with('\n')).and_then(|s| s.trim().parse().ok())
+}
+
+/// The error of a cancelled probe, which must end within seconds.
+async fn cancelled(probe: tokio::task::JoinHandle<Result<Value, PageError>>) {
+    let ended = tokio::time::timeout(Duration::from_secs(5), probe).await.expect("the cancelled probe ends").unwrap();
+    assert_eq!(ended.unwrap_err().code, "install_probe_cancelled");
+}
+
+/// A cancelled SSH probe ends at once and its `ssh` is gone, not even a zombie (job-37qq).
+#[tokio::test]
+async fn a_cancelled_ssh_probe_leaves_no_process() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let (i, _events, _logs) = installs(base.path(), vec![], "sudo_password", Route::Repository, None);
+    // In place of the stand-in: a login that never answers.
+    let pid = base.path().join("pid");
+    script(base.path(), "ssh", &format!("#!/bin/sh\ncase \" $* \" in *\" -G \"*) exit 0;; esac\necho $$ > '{}'\nexec sleep 600\n", pid.display()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let probe = tokio::spawn({
+        let i = i.clone();
+        async move { i.probe_attempt(Some("a1"), "127.0.0.1", Some("op"), Some(port), Some(1), false, &[]).await }
+    });
+    let pid = until("the login", || pid_in(&pid)).await;
+    assert!(alive(pid));
+    assert!(!i.cancel_probe("a2"), "another attempt");
+    assert!(i.cancel_probe("a1"));
+    cancelled(probe).await;
+    assert!(!alive(pid), "the ssh of the cancelled probe is still there");
+    assert!(!i.cancel_probe("a1"), "a finished attempt");
+    assert_eq!(lock(&i.probes).len(), 1, "a cancelled probe is not kept (p1 is the fixture's)");
+    assert!(lock(&i.attempts).running.is_empty());
+}
+
+/// A cancel that is faster than its probe still stops it (job-37qq): nothing is started, and only that probe.
+#[tokio::test]
+async fn a_cancel_before_its_probe_ends_it_at_once() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let (i, _events, _logs) = installs(base.path(), vec![], "sudo_password", Route::Repository, None);
+    assert!(!i.cancel_probe("a1"), "nothing was stopped");
+    assert!(!i.cancel_probe("r1"));
+    let e = i.probe_attempt(Some("a1"), "127.0.0.1", Some("op"), Some(1), Some(1), false, &[]).await.unwrap_err();
+    assert_eq!(e.code, "install_probe_cancelled");
+    let e = i.probe_rdp_attempt(Some("r1"), "p1", "User").await.unwrap_err();
+    assert_eq!(e.code, "install_probe_cancelled");
+    assert!(!base.path().join("argv").exists(), "no ssh was started");
+    assert_eq!(lock(&i.probes).len(), 1);
+    // The cancel was for that one probe.
+    i.probe_attempt(Some("a1"), "127.0.0.1", Some("op"), Some(1), Some(1), false, &[]).await.unwrap();
+    // The list of early cancels is bounded, the newest kept.
+    for n in 0..100 {
+        i.cancel_probe(&format!("x{n}"));
+    }
+    let attempts = lock(&i.attempts);
+    assert_eq!(attempts.early.len(), EARLY_MAX);
+    assert_eq!(attempts.early.back().map(|(n, _)| n.as_str()), Some("x99"));
+}
+
+/// Cancelling a probe whose login asks the person withdraws the question, and the askpass program ends.
+#[tokio::test]
+async fn a_cancelled_probe_withdraws_its_ssh_question() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let pids = (base.path().join("ssh.pid"), base.path().join("askpass.pid"));
+    let ssh_program = script(
+        base.path(),
+        "ssh",
+        &format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = -V ] && {{ echo 'OpenSSH_9.9p1 stand-in' >&2; exit 0; }}\n\
+             case \" $* \" in *\" -G \"*) exit 0;; esac\n\
+             echo $$ > '{}'\n\
+             \"$SSH_ASKPASS\" \"op@db1's password: \" >/dev/null &\n\
+             echo $! > '{}'\n\
+             wait\n",
+            pids.0.display(),
+            pids.1.display()
+        ),
+    );
+    let events: Events = Arc::default();
+    let sink = events.clone();
+    let emit: Emit = Arc::new(move |name, payload| lock(&sink).push((name.to_string(), payload)));
+    let ssh = SshLinks::new(emit.clone(), base.path().join("a"), crate::ssh_link::tests::window_program()).with_program(ssh_program.to_str().unwrap());
+    let rdp = RdpLinks::new(emit.clone(), base.path().join("known.json"));
+    let i = Installs::with(emit, Arc::new(|_: &str| {}), ssh, rdp, "0.2.2".into());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let probe = tokio::spawn({
+        let i = i.clone();
+        async move { i.probe_attempt(Some("a1"), "127.0.0.1", Some("op"), Some(port), Some(1), true, &[]).await }
+    });
+    let id = until("the question", || lock(&events).iter().find(|(n, _)| n == "ssh-link-prompt").map(|(_, p)| p["id"].clone())).await;
+    let (ssh_pid, askpass_pid) = (pid_in(&pids.0).unwrap(), until("the askpass program", || pid_in(&pids.1)).await);
+    assert!(i.cancel_probe("a1"));
+    cancelled(probe).await;
+    until("the question withdrawn", || lock(&events).iter().any(|(n, p)| n == "ssh-link-prompt-withdrawn" && p["id"] == id).then_some(())).await;
+    assert!(!alive(ssh_pid));
+    // The askpass program is `ssh`'s child, not the window's: it ends when the endpoint closes its connection, and
+    // whoever adopted it reaps it.
+    until("the askpass program ended", || std::fs::read_to_string(format!("/proc/{askpass_pid}/stat")).map(|s| s.contains(") Z ")).unwrap_or(true).then_some(())).await;
+}
+
+/// A cancelled RDP probe ends at once, closes its connection and keeps none (job-37qq). The computer is a listener that
+/// takes the connection and says nothing.
+#[tokio::test]
+async fn a_cancelled_rdp_probe_keeps_no_connection() {
+    use tokio::io::AsyncReadExt as _;
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let (i, _events, _logs) = installs(base.path(), vec![], "sudo_password", Route::Repository, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    {
+        let mut probes = lock(&i.probes);
+        let p = probes.get_mut("p1").unwrap();
+        p.target.host = "127.0.0.1".into();
+        p.view["rdp"]["port"] = json!(port);
+    }
+    let probe = tokio::spawn({
+        let i = i.clone();
+        async move { i.probe_rdp_attempt(Some("r1"), "p1", "User").await }
+    });
+    let (mut peer, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.expect("the logon connects").unwrap();
+    assert!(i.cancel_probe("r1"));
+    cancelled(probe).await;
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), peer.read_to_end(&mut rest)).await.expect("the connection is closed").unwrap();
+    let target = RdpTarget { host: "127.0.0.1".into(), port, account: "User".into() };
+    assert!(!i.rdp.has_kept(&target));
+    assert!(!i.rdp.prompts().has("install:rdp:127.0.0.1"));
+    assert!(lock(&i.probes)["p1"].windows.is_none());
+}
+
 struct PrintSink;
 
 impl Sink for PrintSink {
@@ -482,7 +631,7 @@ async fn win11_the_probe_reads_the_logon_and_an_unelevated_install_stops_before_
         }
     };
     inventory("before").await;
-    let facts = windows::probe(&links, "p-win11", "core-install-win11", &target).await.unwrap_or_else(|e| panic!("probe: {e:?}"));
+    let facts = windows::probe(&links, "p-win11", "core-install-win11", &target, std::future::pending()).await.unwrap_or_else(|e| panic!("probe: {e:?}"));
     println!("PIT-WIN11 facts {}", serde_json::to_string(&facts).unwrap());
     let offered = plan::plan(Target::Windows(Some(&facts)), "0.2.2", &Inputs::default());
     println!("PIT-WIN11 offered {:?} default {:?} question {:?}", offered.installs, offered.install, offered.question.as_ref().map(|q| q.admin));

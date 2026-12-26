@@ -58,10 +58,24 @@ pub enum After {
 /// The RDP probe: one logon to the account's Windows session with the worker and the read-only job
 /// (`plan::windows_probe`). The account's password goes only into the RDP client. The connection is then kept for the
 /// run of the same wizard (`owner`, [`KEPT_AFTER_PROBE`]), so the run does not ask for the password again (job-ds8r);
-/// a failed job closes it.
-pub async fn probe(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTarget) -> Result<WindowsFacts, (String, Option<String>)> {
-    let ws = rdp.worker_session(session, target).await.map_err(|e| (e.code().to_string(), Some(e.to_string())))?;
-    let job = ws.run(&windows_probe().join("\r\n"), PROBE_LIMIT).await;
+/// a failed job closes it. `stop` ends the logon or the job early (the person cancelled): a logon dropped half-way
+/// withdraws its questions and closes its connection.
+pub async fn probe(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTarget, stop: impl std::future::Future<Output = ()>) -> Result<WindowsFacts, (String, Option<String>)> {
+    let cancelled = || ("install_probe_cancelled".to_string(), None);
+    tokio::pin!(stop);
+    let ws = tokio::select! {
+        r = rdp.worker_session(session, target) => r.map_err(|e| (e.code().to_string(), Some(e.to_string())))?,
+        _ = &mut stop => return Err(cancelled()),
+    };
+    let command = windows_probe().join("\r\n");
+    let job = tokio::select! {
+        r = ws.run(&command, PROBE_LIMIT) => Some(r),
+        _ = &mut stop => None,
+    };
+    let Some(job) = job else {
+        ws.close().await;
+        return Err(cancelled());
+    };
     let facts = job.as_ref().ok().and_then(|(_, out)| parse_windows_probe(out.expose()));
     match facts {
         Some(_) => rdp.keep(owner, target, ws, KEPT_AFTER_PROBE),

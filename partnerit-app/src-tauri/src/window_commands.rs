@@ -78,6 +78,7 @@ macro_rules! window_commands {
             cores::core_link_retry,
             core_install::core_install_probe,
             core_install::core_install_probe_rdp,
+            core_install::core_install_probe_cancel,
             core_install::core_install_plan,
             core_install::core_install_file,
             core_install::core_install_run,

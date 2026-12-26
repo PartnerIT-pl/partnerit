@@ -393,10 +393,12 @@ enum Answer {
     Whole(std::process::Output),
     /// One of its streams was longer than the limit; the program was ended.
     TooLarge,
+    /// The person cancelled; the program was ended.
+    Stopped,
 }
 
-/// Runs `c` and reads at most `max` bytes of each of its two streams.
-async fn output_within(c: &mut Command, max: usize) -> std::io::Result<Answer> {
+/// Runs `c` and reads at most `max` bytes of each of its two streams, until `stop` ends.
+async fn output_within(c: &mut Command, max: usize, stop: impl std::future::Future<Output = ()>) -> std::io::Result<Answer> {
     async fn read(stream: Option<impl tokio::io::AsyncRead + Unpin>, max: usize) -> std::io::Result<Option<Vec<u8>>> {
         let Some(stream) = stream else { return Ok(Some(Vec::new())) };
         let mut b = Vec::new();
@@ -409,7 +411,16 @@ async fn output_within(c: &mut Command, max: usize) -> std::io::Result<Answer> {
     }
     let mut child = c.spawn()?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
-    match tokio::try_join!(whole(read(out, max)), whole(read(err, max))) {
+    let both = async { tokio::try_join!(whole(read(out, max)), whole(read(err, max))) };
+    let both = tokio::select! {
+        r = both => r,
+        _ = stop => {
+            // Killed and waited for: nothing of the login stays behind.
+            let _ = child.kill().await;
+            return Ok(Answer::Stopped);
+        }
+    };
+    match both {
         Ok((stdout, stderr)) => Ok(Answer::Whole(std::process::Output { status: child.wait().await?, stdout, stderr })),
         Err(None) => {
             let _ = child.kill().await;
@@ -420,8 +431,9 @@ async fn output_within(c: &mut Command, max: usize) -> std::io::Result<Answer> {
 }
 
 /// The login and the script. `env`: the askpass variables of a login that may ask the person; without them the login
-/// is `BatchMode` and asks nothing (the person's keys, agent and `~/.ssh/config` only).
-pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<String, String>>) -> SshProbe {
+/// is `BatchMode` and asks nothing (the person's keys, agent and `~/.ssh/config` only). `stop` ends it early (the
+/// person cancelled; the caller then discards the answer).
+pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<String, String>>, stop: impl std::future::Future<Output = ()>) -> SshProbe {
     let mut c = Command::new(program);
     c.args(target.args(env.is_none(), &wrap(&probe_script()))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     no_console(&mut c);
@@ -430,8 +442,9 @@ pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<St
     }
     let limit = if env.is_some() { ASKING_LIMIT } else { QUIET_LIMIT };
     let mut p = SshProbe { login: "failed", ..SshProbe::default() };
-    let out = match tokio::time::timeout(limit, output_within(&mut c, ANSWER_MAX)).await {
+    let out = match tokio::time::timeout(limit, output_within(&mut c, ANSWER_MAX, stop)).await {
         Ok(Ok(Answer::Whole(o))) => o,
+        Ok(Ok(Answer::Stopped)) => return p,
         Ok(Ok(Answer::TooLarge)) => {
             p.code = Some("output_too_large".into());
             p.detail = Some(format!("the computer answered with more than {} KiB", ANSWER_MAX / 1024));
@@ -482,10 +495,10 @@ mod tests {
             c
         };
         for endless in ["while :; do echo xxxxxxxxxxxxxxxx; done", "while :; do echo xxxxxxxxxxxxxxxx >&2; done"] {
-            let r = tokio::time::timeout(Duration::from_secs(20), output_within(&mut sh(endless), 4096)).await.expect("it ends").unwrap();
+            let r = tokio::time::timeout(Duration::from_secs(20), output_within(&mut sh(endless), 4096, std::future::pending())).await.expect("it ends").unwrap();
             assert!(matches!(r, Answer::TooLarge), "{r:?}");
         }
-        match output_within(&mut sh("echo out; echo err >&2; exit 3"), 4096).await.unwrap() {
+        match output_within(&mut sh("echo out; echo err >&2; exit 3"), 4096, std::future::pending()).await.unwrap() {
             Answer::Whole(o) => assert_eq!((o.stdout.as_slice(), o.stderr.as_slice(), o.status.code()), (&b"out\n"[..], &b"err\n"[..], Some(3))),
             r => panic!("{r:?}"),
         }
@@ -495,7 +508,7 @@ mod tests {
         std::fs::write(&ssh, "#!/bin/sh\nwhile :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done\n").unwrap();
         std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let target = SshTarget { host: "db1".into(), user: None, port: None, options: vec![] };
-        let p = login(ssh.as_os_str(), &target, None).await;
+        let p = login(ssh.as_os_str(), &target, None, std::future::pending()).await;
         assert_eq!((p.login, p.code.as_deref()), ("failed", Some("output_too_large")));
     }
 

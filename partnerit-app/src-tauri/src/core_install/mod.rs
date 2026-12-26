@@ -1,13 +1,13 @@
 //! Installing `partnerit-core` on another computer from the core wizard (job-uxx7; plan, "Several cores": the core
 //! registration wizard). Status: the backend; the wizard's screens are the designer's.
 //!
-//! 1. **Probe** ([`Installs::probe`]): which ports answer (SSH as the person's `~/.ssh/config` resolves it, RDP), then
+//! 1. **Probe** ([`Installs::probe_attempt`]): which ports answer (SSH as the person's `~/.ssh/config` resolves it, RDP), then
 //!    over SSH a login that asks nothing (`BatchMode`: keys, agent, config), or, when the person agrees, a login whose
 //!    questions go to the page as `ssh-link-prompt` (the window's askpass endpoint, `ssh_link.rs`). The login runs a
 //!    read-only script (`probe.rs`): system, architecture, package manager, glibc, the core (found as the link finds it:
 //!    the login's `PATH`, then `~/.local/bin`, `/usr/local/bin`, `/usr/bin`; its scope and recorded version), how root
 //!    is reached (`admin`: yes, unknown, no) and whether the computer reaches the internet. RDP: whether the port
-//!    answers; [`Installs::probe_rdp`] then logs on once with the person's account and reads whether it is an
+//!    answers; [`Installs::probe_rdp_attempt`] then logs on once with the person's account and reads whether it is an
 //!    administrator, whether the session is elevated, and the cores in the per-account and all-users folders.
 //! 2. **Plan** ([`Installs::plan`]): first who installs (`Install`): with the account's own rights, for the account
 //!    only (`~/.local`, no root), or for the whole computer through elevated rights (sudo as the account, a second
@@ -47,6 +47,11 @@
 //! ([`Installs::close`], `core_install_close`). A logon as an administrator's account (`elevated_login`) is its own
 //! sign-in and is closed after the run.
 //!
+//! **Cancelling a probe** (job-37qq): the page may give a probe an `attempt` of its own, and
+//! `core_install_probe_cancel` stops it: the probe's `ssh` is killed or its RDP connection closed, its open questions
+//! are withdrawn and the command ends with `install_probe_cancelled`. A cancel that arrives before its probe
+//! registered is remembered for a short time ([`EARLY_KEPT`]), and that probe ends as it starts.
+//!
 //! Limits: cancel ends the window's `ssh`; a package manager already running on the computer may finish its
 //! transaction there (stopping dpkg or rpm half-way would break the computer's package database). An SSH login with a
 //! password asks for it at the probe and again at the run (two logins).
@@ -70,13 +75,13 @@ use run::{Outcome, Sink};
 use view::{Message, Opened, UserInput, ViewSink, Views};
 use script::{Programs, Root};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 use tokio::sync::{oneshot, watch};
@@ -145,6 +150,76 @@ struct Planned {
     running: Option<watch::Sender<bool>>,
 }
 
+/// The probes that can be cancelled.
+#[derive(Default)]
+struct AttemptList {
+    /// The page's `attempt` to the sender that stops it, and the number that tells an attempt from a later one of the
+    /// same name.
+    running: BTreeMap<String, (u64, watch::Sender<bool>)>,
+    /// The cancelled names no probe had registered under, and when: the two commands of the page run on their own, so
+    /// the cancel can be the first. At most [`EARLY_MAX`], each for [`EARLY_KEPT`].
+    early: VecDeque<(String, Instant)>,
+}
+
+type Attempts = Mutex<AttemptList>;
+
+/// How long, and how many, early cancels are remembered.
+const EARLY_KEPT: Duration = Duration::from_secs(30);
+const EARLY_MAX: usize = 32;
+
+/// One probe's side of [`Attempts`]: its entry lives as long as the probe.
+struct Attempt<'a> {
+    attempts: &'a Attempts,
+    /// `None`: the page gave no `attempt`, so nothing cancels this probe.
+    own: Option<(String, u64)>,
+    stop: watch::Receiver<bool>,
+}
+
+impl Attempt<'_> {
+    /// Ends when the person cancels this attempt; never otherwise.
+    fn stopped(&self) -> impl Future<Output = ()> {
+        let mut stop = self.stop.clone();
+        async move {
+            // The sender gone without a cancel (no `attempt`, or a later probe took its name).
+            if stop.wait_for(|c| *c).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// `install_probe_cancelled` when the attempt was cancelled before it began.
+    fn check(&self) -> Result<(), PageError> {
+        if *self.stop.borrow() {
+            return Err(err(CANCELLED));
+        }
+        Ok(())
+    }
+
+    /// Ends the attempt: `install_probe_cancelled` when it was cancelled. Checked under the lock the cancel holds, so
+    /// a cancel that answered `true` always ends its probe with that error.
+    fn finish(&mut self) -> Result<(), PageError> {
+        let mut attempts = lock(self.attempts);
+        if *self.stop.borrow() {
+            return Err(err(CANCELLED));
+        }
+        if let Some((name, n)) = self.own.take() {
+            if attempts.running.get(&name).is_some_and(|(m, _)| *m == n) {
+                attempts.running.remove(&name);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+/// The error of a probe the person cancelled.
+const CANCELLED: &str = "install_probe_cancelled";
+
 /// Where the window reads a release's signed checksum file, and the key it must be signed with.
 pub struct Release {
     base: String,
@@ -172,6 +247,7 @@ pub struct Installs {
     probes: Mutex<BTreeMap<String, Probed>>,
     plans: Mutex<BTreeMap<String, Planned>>,
     sudo: Mutex<BTreeMap<u64, oneshot::Sender<Option<Secret>>>>,
+    attempts: Attempts,
     next: AtomicU64,
     /// The RDP connection of each Windows run while it is open, which the page may show (`core_install_view_*`).
     shown: Mutex<BTreeMap<String, Shown>>,
@@ -199,16 +275,59 @@ impl Installs {
     }
 
     fn with_release(emit: Emit, log: Log, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String, release: Release, programs: Programs) -> Arc<Installs> {
-        Arc::new(Installs { emit, log, ssh, rdp, version, release, programs, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), next: AtomicU64::new(1), shown: Mutex::default(), views: Views::default() })
+        Arc::new(Installs { emit, log, ssh, rdp, version, release, programs, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), attempts: Mutex::default(), next: AtomicU64::new(1), shown: Mutex::default(), views: Views::default() })
     }
 
     fn id(&self, prefix: &str) -> String {
         format!("{prefix}{}", self.next.fetch_add(1, Ordering::Relaxed))
     }
 
+    fn attempt(&self, name: Option<&str>) -> Attempt<'_> {
+        let (tx, stop) = watch::channel(false);
+        let own = name.and_then(|name| {
+            let mut attempts = lock(&self.attempts);
+            attempts.early.retain(|(_, at)| at.elapsed() < EARLY_KEPT);
+            if let Some(i) = attempts.early.iter().position(|(e, _)| e == name) {
+                attempts.early.remove(i);
+                // Cancelled before it began: the value stays readable after the sender is gone.
+                let _ = tx.send(true);
+                return None;
+            }
+            let n = self.next.fetch_add(1, Ordering::Relaxed);
+            attempts.running.insert(name.to_string(), (n, tx));
+            Some((name.to_string(), n))
+        });
+        Attempt { attempts: &self.attempts, own, stop }
+    }
+
+    /// Cancels the probe of the page's `attempt`; `false` when none of that name is running (the name is then
+    /// remembered, for a probe that has not registered yet).
+    pub fn cancel_probe(&self, attempt: &str) -> bool {
+        let mut attempts = lock(&self.attempts);
+        if let Some((_, stop)) = attempts.running.remove(attempt) {
+            return stop.send(true).is_ok();
+        }
+        if attempts.early.len() >= EARLY_MAX {
+            attempts.early.pop_front();
+        }
+        attempts.early.push_back((attempt.to_string(), Instant::now()));
+        false
+    }
+
+    /// [`Installs::probe_attempt`] that nothing cancels.
+    #[cfg(test)]
+    pub async fn probe(&self, host: &str, user: Option<&str>, port: Option<u16>, rdp_port: Option<u16>, interactive: bool, options: &[String]) -> Result<Value, PageError> {
+        self.probe_attempt(None, host, user, port, rdp_port, interactive, options).await
+    }
+
     /// Probes `host`: its SSH and RDP ports, and over SSH its system. `interactive`: the login may ask the person
     /// (`ssh-link-prompt` under the session `install:<host>`); otherwise it asks nothing.
-    pub async fn probe(&self, host: &str, user: Option<&str>, port: Option<u16>, rdp_port: Option<u16>, interactive: bool, options: &[String]) -> Result<Value, PageError> {
+    ///
+    /// [`Installs::cancel_probe`] stops it by the page's `attempt`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn probe_attempt(&self, attempt: Option<&str>, host: &str, user: Option<&str>, port: Option<u16>, rdp_port: Option<u16>, interactive: bool, options: &[String]) -> Result<Value, PageError> {
+        let mut attempt = self.attempt(attempt);
+        attempt.check()?;
         let host = host.trim();
         if !probe::valid_host(host) {
             return Err(err("install_host_invalid"));
@@ -223,7 +342,10 @@ impl Installs {
         let options = crate::cores::clean_options(options)?;
         let target = SshTarget { host: host.into(), user: user.map(str::to_string), port, options };
         let program = self.ssh.program().to_owned();
-        let resolved = probe::resolve(&program, &target).await;
+        let resolved = tokio::select! {
+            r = probe::resolve(&program, &target) => r,
+            _ = attempt.stopped() => return Err(err(CANCELLED)),
+        };
         let rdp_port = rdp_port.unwrap_or(probe::RDP_PORT);
         let ssh_open = async {
             if resolved.via_proxy {
@@ -232,18 +354,22 @@ impl Installs {
                 Some(probe::port_open(&resolved.hostname, resolved.port).await)
             }
         };
-        let (ssh_open, rdp_open) = tokio::join!(ssh_open, probe::port_open(&resolved.hostname, rdp_port));
+        let (ssh_open, rdp_open) = tokio::select! {
+            r = async { tokio::join!(ssh_open, probe::port_open(&resolved.hostname, rdp_port)) } => r,
+            _ = attempt.stopped() => return Err(err(CANCELLED)),
+        };
         let mut ssh = if ssh_open == Some(false) {
             SshProbe { login: "not_tried", code: Some("ssh_unreachable".into()), ..SshProbe::default() }
         } else if interactive {
             let session = format!("install:{host}");
             match self.ssh.askpass_launch(&session, &format!("PartnerIT core installation ssh {host}")).await {
-                Ok(launch) => probe::login(&program, &target, Some(&launch.env())).await,
+                Ok(launch) => probe::login(&program, &target, Some(&launch.env()), attempt.stopped()).await,
                 Err(e) => SshProbe { login: "not_tried", code: Some(e.code().to_string()), ..SshProbe::default() },
             }
         } else {
-            probe::login(&program, &target, None).await
+            probe::login(&program, &target, None, attempt.stopped()).await
         };
+        attempt.finish()?;
         ssh.resolved = resolved;
         ssh.port_open = ssh_open;
         let id = self.id("p");
@@ -269,11 +395,21 @@ impl Installs {
         Ok(view)
     }
 
+    /// [`Installs::probe_rdp_attempt`] that nothing cancels.
+    #[cfg(test)]
+    pub async fn probe_rdp(&self, probe: &str, account: &str) -> Result<Value, PageError> {
+        self.probe_rdp_attempt(None, probe, account).await
+    }
+
     /// The RDP probe of the probe `probe` for the Windows `account`: one logon (the certificate and the password are
     /// asked in the page as for a link, under the session `install:rdp:<host>`), a read-only job: whether the account
     /// is an administrator and its session elevated, UAC, and the cores at the installation's places with their
     /// versions. The plans of this probe over RDP use it.
-    pub async fn probe_rdp(&self, probe: &str, account: &str) -> Result<Value, PageError> {
+    ///
+    /// [`Installs::cancel_probe`] stops it by the page's `attempt`.
+    pub async fn probe_rdp_attempt(&self, attempt: Option<&str>, probe: &str, account: &str) -> Result<Value, PageError> {
+        let mut attempt = self.attempt(attempt);
+        attempt.check()?;
         let probed = lock(&self.probes).get(probe).cloned().ok_or_else(|| err("install_probe_not_found"))?;
         let account = account.trim();
         if !probe::valid_user(account) {
@@ -283,7 +419,13 @@ impl Installs {
         let session = format!("install:rdp:{}", probed.target.host);
         // A probe again (another account, or the same once more) replaces what this wizard kept.
         self.rdp.close_kept(probe).await;
-        let facts = windows::probe(&self.rdp, probe, &session, &target).await.map_err(|(code, detail)| err_with(&code, json!({ "detail": detail })))?;
+        let facts = windows::probe(&self.rdp, probe, &session, &target, attempt.stopped()).await;
+        if let Err(cancelled) = attempt.finish() {
+            // A cancel that came as the job ended finds the connection already kept for the run.
+            self.rdp.close_kept(probe).await;
+            return Err(cancelled);
+        }
+        let facts = facts.map_err(|(code, detail)| err_with(&code, json!({ "detail": detail })))?;
         let found = facts.found().cloned();
         let installed = found.as_ref().and_then(|c| c.version().map(str::to_string));
         let offered = plan::plan(plan::Target::Windows(Some(&facts)), &self.version, &Inputs::default());
@@ -812,16 +954,22 @@ impl Sink for PageSink {
 
 // ---- the page's commands
 
-/// Probes a computer for the core wizard; see [`Installs::probe`].
+/// Probes a computer for the core wizard; see [`Installs::probe_attempt`].
 #[tauri::command]
-pub async fn core_install_probe(installs: State<'_, Arc<Installs>>, host: String, user: Option<String>, port: Option<u16>, rdp_port: Option<u16>, interactive: Option<bool>, options: Option<Vec<String>>) -> Result<Value, PageError> {
-    installs.probe(&host, user.as_deref(), port, rdp_port, interactive.unwrap_or(false), &options.unwrap_or_default()).await
+pub async fn core_install_probe(installs: State<'_, Arc<Installs>>, host: String, user: Option<String>, port: Option<u16>, rdp_port: Option<u16>, interactive: Option<bool>, options: Option<Vec<String>>, attempt: Option<String>) -> Result<Value, PageError> {
+    installs.probe_attempt(attempt.as_deref(), &host, user.as_deref(), port, rdp_port, interactive.unwrap_or(false), &options.unwrap_or_default()).await
 }
 
-/// The RDP probe of a probe for a Windows account; see [`Installs::probe_rdp`].
+/// The RDP probe of a probe for a Windows account; see [`Installs::probe_rdp_attempt`].
 #[tauri::command]
-pub async fn core_install_probe_rdp(installs: State<'_, Arc<Installs>>, probe: String, account: String) -> Result<Value, PageError> {
-    installs.probe_rdp(&probe, &account).await
+pub async fn core_install_probe_rdp(installs: State<'_, Arc<Installs>>, probe: String, account: String, attempt: Option<String>) -> Result<Value, PageError> {
+    installs.probe_rdp_attempt(attempt.as_deref(), &probe, &account).await
+}
+
+/// Cancels a running probe (of either kind) by the `attempt` the page gave it; see [`Installs::cancel_probe`].
+#[tauri::command]
+pub fn core_install_probe_cancel(installs: State<'_, Arc<Installs>>, attempt: String) -> bool {
+    installs.cancel_probe(&attempt)
 }
 
 /// The found core's state with where it is (`path`, `scope`).

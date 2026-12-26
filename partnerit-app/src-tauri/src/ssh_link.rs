@@ -268,7 +268,7 @@ pub fn ssh_link_prompts_open(links: State<'_, Arc<SshLinks>>) -> Vec<Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use partnerit_ssh::askpass::PromptKind;
 
@@ -415,7 +415,7 @@ mod tests {
     /// in the same run because the crate has an integration test (`tests/askpass_mode.rs`); a run of the unit tests
     /// alone (`--bin`) may find none or an old one, so the test refuses a missing one with the way to build it.
     #[cfg(unix)]
-    fn window_program() -> PathBuf {
+    pub(crate) fn window_program() -> PathBuf {
         let test_exe = std::env::current_exe().unwrap();
         let name = format!("partnerit-app{}", std::env::consts::EXE_SUFFIX);
         let found = test_exe.ancestors().skip(1).map(|dir| dir.join(&name)).find(|p| p.is_file());
