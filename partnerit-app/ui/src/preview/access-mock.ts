@@ -24,6 +24,7 @@
 //                          tunnel's row is there and its forward is being opened; waiting: it is open, the page is not there;
 //                          ended: as an older core sends it; restarted: the core started the forward again just now, or a
 //                          minute ago; gone, failed: the kept row of a session whose tunnel ended or did not open)
+//   webtunnelcore=old      a core that does not say that the session of an open tunnel is still being opened
 //   webtunnelpage=none     with gone: the browser had no page when the tunnel ended
 //   webtunnelreason=<code>, webtunnelcause=<code>  with gone and failed: the core's codes
 //   accessrace=1           an agent adds a route (`via`) to the entry while its confirmation is on its way, and the ways in
@@ -289,7 +290,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       const tunnel: SessionRow = {
         kind: 'tunnel', name: r.name, target: t.binding, host: t.tunnelKind === 'ssh' ? 'jump.example.test' : t.remote.split('/').pop()!, systems: [], system_assigned: false, account: t.tunnelKind === 'ssh' ? 'deploy' : '',
         ...(state === 'opening' && t.tunnelKind !== 'ssh' ? { phase: 'connecting' as const, state: 'CONNECTING' as const } : { phase: 'ready' as const, state: 'OPEN' as const }),
-        holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null, tunnel: { kind: t.tunnelKind, local: state === 'opening' && t.tunnelKind !== 'ssh' ? '' : '127.0.0.1:41873', remote: t.remote },
+        holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null, tunnel: { kind: t.tunnelKind, local: state === 'opening' && t.tunnelKind !== 'ssh' ? '' : '127.0.0.1:41873', remote: t.remote, ...(q.get('webtunnelcore') === 'old' ? {} : { session_opening: state === 'opening' || state === 'waiting' }) },
       }
       if (state === 'opening' || state === 'waiting') out.push(tunnel)
       else if (state === 'ended') out.push(row)

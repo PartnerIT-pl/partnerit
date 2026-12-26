@@ -980,6 +980,7 @@ const VIEWS = [
   ['tun-sess-ended', 'person=1&panel=sessions&webtunnel=gcp_iap&webtunnelstate=ended'],
   ['tun-sess-opening-menu', 'person=1&panel=sessions&webtunnel=kubernetes&webtunnelstate=opening'],
   ['tun-sess-restarted', 'person=1&panel=sessions&webtunnel=kubernetes&webtunnelstate=restarted'],
+  ['tun-sess-waiting', 'person=1&panel=sessions&webtunnel=ssh&webtunnelstate=waiting'],
   ['tun-sess-gone', 'person=1&panel=sessions&webtunnel=kubernetes&webtunnelstate=gone&webtunnelcause=unreachable'],
   ['tun-sess-gone-ssh', 'person=1&panel=sessions&webtunnel=ssh&webtunnelstate=gone&webtunnelreason=ended'],
   ['tun-sess-failed', 'person=1&panel=sessions&webtunnel=aws_ssm&webtunnelstate=failed'],
@@ -7192,7 +7193,20 @@ async function keyChecks(mode, extra) {
       ok(await evaluate(`Boolean(document.activeElement?.closest('[data-testid=sessions-panel]'))`), 'and the keyboard stays in the panel', await active())
       await show('webtunnel=ssh&webtunnelstate=waiting', tunnel)
       await evaluate(`${tunnel}.querySelector('[data-testid=session-menu]')?.click()`)
-      ok((await items(tunnel)) === 'session-audit', 'the SSH tunnel of a web session, which the core cannot end alone, has the audit only', await items(tunnel))
+      ok((await items(tunnel)) === 'session-audit', 'an older core does not say that the session is being opened: the audit only', await items(tunnel))
+      // Disconnect asks first; its row goes then, and the keyboard stays in the panel too.
+      await show('webtunnel=kubernetes', own)
+      await evaluate(`${own}.querySelector('[data-testid=session-menu]')?.focus()`)
+      await key('Enter')
+      await key('End')
+      await key('Enter')
+      await waitFor(`document.querySelector('[data-testid=confirm-ok]')`)
+      await sleep(900)
+      await evaluate(`document.querySelector('[data-testid=confirm-ok]').focus()`)
+      await key('Enter')
+      await waitFor(`!${own}`, 3000)
+      await waitFor(`document.activeElement?.closest('[data-testid=sessions-panel]')`, 2000).catch(() => {})
+      ok(await evaluate(`Boolean(document.activeElement?.closest('[data-testid=sessions-panel]'))`), 'after Disconnect with its question the keyboard stays in the panel', await active())
     })
     // 3. A restart, told about for a short time; and why a tunnel ended or did not open.
     await group(mode, 'the tunnels in the Sessions panel: a restart and an end', async (ok) => {
@@ -7205,6 +7219,14 @@ async function keyChecks(mode, extra) {
         ['webtunnel=ssh&webtunnelstate=gone&webtunnelreason=ended', /^The tunnel ended, .*SSH host deploy@jump\.example\.test answers/],
         ['webtunnel=azure_bastion&webtunnelstate=gone&webtunnelreason=restart_failed&webtunnelcause=login_expired', /az could not be started again.*“az login”/],
         ['webtunnel=aws_ssm&webtunnelstate=failed', /^The tunnel did not open\..*“aws sso login --profile shop-sso”/],
+      await evaluate(`${tunnel}.querySelector('[data-testid=session-menu]')?.focus()`)
+      await key('Enter')
+      ok((await items(tunnel)) === 'session-audit,session-stop-opening', 'the SSH tunnel, open at once, offers to stop the opening of its session too', await items(tunnel))
+      await key('End')
+      await key('Enter')
+      await waitFor(`!${tunnel}`, 3000)
+      ok(!(await shown('confirm-disconnect')) && (await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'web_session_disconnect').length`)) === 1, 'it is stopped without a question', 'other')
+      await show('webtunnel=ssh&webtunnelstate=waiting&webtunnelcore=old', tunnel)
         ['webtunnel=gcp_iap&webtunnelstate=failed&webtunnelreason=new_code', /^The tunnel did not open\. gcloud gave a reason this window does not know \(new_code\)/],
       ]) {
         await show(query, kept)

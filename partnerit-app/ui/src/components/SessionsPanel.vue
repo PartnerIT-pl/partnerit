@@ -181,6 +181,9 @@ const webTunnelRow = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel 
 /** A forward the core runs itself (kubectl, aws, gcloud, az): its own row can be stopped, also while it is being opened. */
 const coreForward = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel?.kind && s.tunnel.kind !== 'ssh')
 const opening = (s: SessionRow) => s.kind === 'tunnel' && s.state === 'CONNECTING'
+/** The web session of a tunnel's row is still being opened, also once the tunnel itself is open (that of ssh is at once): its
+ *  opening can be stopped, with the tunnel. */
+const sessionOpening = (s: SessionRow) => opening(s) || (s.kind === 'tunnel' && s.tunnel?.session_opening === true)
 /** What a tunnel row of its own reaches, in the shape of a web row's tunnel. */
 const ownTunnel = (s: SessionRow): RowTunnel | null =>
   s.kind === 'tunnel' && s.tunnel?.kind && s.tunnel.kind !== 'ssh' ? { kind: s.tunnel.kind, through: s.target, remote: s.tunnel.remote } : null
@@ -300,11 +303,12 @@ const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
   ...(isDesktopKind(s.kind) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
   ...endAction(s),
 ]
-/** How the row's session is ended. Stopping a tunnel that is still being opened ends nothing anyone works in, so it does not
+/** How the row's session is ended. Stopping a web session that is still being opened ends nothing anyone works in, so it does not
  *  ask (P17); a kept row has its Dismiss as a button. */
 function endAction(s: SessionRow): RowAction[] {
-  if (isKept(s) || (s.kind === 'tunnel' && !coreForward(s))) return []
-  if (opening(s)) return [{ label: t('web.tunnel.stop'), icon: 'power', testid: 'session-stop-opening', apart: true, run: () => void letGo(s) }]
+  if (isKept(s)) return []
+  if (sessionOpening(s)) return [{ label: t('web.tunnel.stop'), icon: 'power', testid: 'session-stop-opening', apart: true, run: () => void letGo(s) }]
+  if (s.kind === 'tunnel' && !coreForward(s)) return []
   return [{ label: t('sessions.disconnect'), icon: 'power', testid: 'session-disconnect', dialog: true, apart: true, run: () => askDisconnect(s) }]
 }
 
@@ -511,15 +515,13 @@ function askDisconnect(s: SessionRow): void {
 }
 
 /**
- * Stops the opening of a tunnel, or takes the row of a session that is gone away. The row then goes with its button, so the
+ * Stops the opening of a web session, or takes the row of a session that is gone away. The row then goes with its button, so the
  * keyboard goes to the row that takes its place, or to the panel's first button. When the row went by itself meanwhile,
  * what was asked for has happened.
  */
 let goneAt: { key: string; index: number } | null = null
 async function letGo(s: SessionRow): Promise<void> {
-  const key = sessionKey(s)
-  goneAt = { key, index: groups.value.flatMap((g) => g.rows).findIndex((r) => sessionKey(r.s) === key) }
-  const ok = await act(async () => {
+  await rowGoes(sessionKey(s), async () => {
     try {
       await api.webSessionDisconnect(s.name, s.core)
     } catch (e) {
@@ -527,8 +529,12 @@ async function letGo(s: SessionRow): Promise<void> {
       if (!(err.code === 'session_failed' && err.data?.kind === 'no_session')) throw e
     }
   })
-  if (!ok) goneAt = null
-  else void afterGone()
+}
+/** Does what takes a row away, and keeps the keyboard in the panel when the row goes. */
+async function rowGoes(key: string, what: () => Promise<unknown>): Promise<void> {
+  goneAt = { key, index: groups.value.flatMap((g) => g.rows).findIndex((r) => sessionKey(r.s) === key) }
+  if (await act(what)) void afterGone()
+  else goneAt = null
 }
 async function afterGone(): Promise<void> {
   if (!goneAt || rows.value.some(({ s }) => sessionKey(s) === goneAt?.key)) return
@@ -545,7 +551,7 @@ watch(rows, () => void afterGone())
 async function disconnect(): Promise<void> {
   const c = confirming.value
   confirming.value = null
-  if (c) await act(() => (isDesktopKind(c.kind) ? DESKTOP[c.kind].disconnect(c.name, c.core) : c.kind === 'tunnel' ? api.webSessionDisconnect(c.name, c.core) : api.sessionDisconnect(c.name, c.core)))
+  if (c) await rowGoes(sessionKey({ ...c, core: c.core ?? undefined }), () => (isDesktopKind(c.kind) ? DESKTOP[c.kind].disconnect(c.name, c.core) : c.kind === 'tunnel' ? api.webSessionDisconnect(c.name, c.core) : api.sessionDisconnect(c.name, c.core)))
 }
 
 /** What ending the session ends, by kind. */
