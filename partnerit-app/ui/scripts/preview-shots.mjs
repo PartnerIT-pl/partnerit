@@ -3088,8 +3088,21 @@ async function keyChecks(mode, extra) {
     await sleep(300)
     const page = await box('.kb-detail')
     const answers = await box('.host-question[data-place=page] .actions')
-    const under = await evaluate(`(() => { const row = document.querySelector('.host-question[data-place=page] .actions'), r = row.getBoundingClientRect(), y = (r.bottom + ${page.bottom}) / 2; return [0.05, 0.3, 0.6, 0.9].every((x) => row.contains(document.elementFromPoint(r.left + r.width * x, y))) })()`)
-    ok(under, 'nothing of a question shows under its docked answers', JSON.stringify({ page, answers }))
+    const under = await evaluate(`parseFloat(getComputedStyle(document.querySelector('.host-question[data-place=page] .actions')).boxShadow.match(/0px ([\\d.]+)px 0px 0px/)?.[1] ?? 0)`)
+    ok(under >= page.bottom - answers.bottom - 1, 'nothing of a question shows under its docked answers', JSON.stringify({ page, answers, under }))
+    // The whole question, a view at a time; then both answers are there.
+    await setup({ width: 800, height: 600, scale: 2 })
+    await open(`view=kb&kbsel=web01&hostq=key_changed${extra}`)
+    await waitFor(`document.querySelector('[data-testid=host-question-below]')`)
+    await evaluate(`document.querySelector('[data-testid=host-question-below]').click()`)
+    await sleep(300)
+    let shows = 0
+    while (shows < 20 && (await evaluate(`Boolean(document.querySelector('.host-question[data-place=page] .actions [data-step=show]:not([hidden])'))`))) {
+      await evaluate(`document.querySelector('.host-question[data-place=page] .actions [data-step=show]').click()`)
+      await sleep(80)
+      shows++
+    }
+    ok(shows > 0 && shows <= 6 && (await shown('host-question-another')), 'Show the rest reaches the end of the question in a few presses, and then both answers are there', `${shows} presses`)
     await setup({})
   })
 

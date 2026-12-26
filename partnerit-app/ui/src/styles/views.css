@@ -4989,14 +4989,9 @@
 
 /* On a page the view that scrolls has a padding at its end, and the question would show through under the docked answers: the
    strip is covered while there is more of the question below. The answers themselves do not move there, where the line that
-   leads to the next question lies. */
-.host-question[data-place='page'] > .handover-card[data-more='row'] > .actions::after {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  inset-block-start: 100%;
-  block-size: var(--space-4);
-  background: var(--surface-2);
+   leads to the next question lies. A solid shadow and not a box: a box would count as more of the card to scroll. */
+.host-question[data-place='page'] > .handover-card[data-more='row'] > .actions {
+  box-shadow: 0 var(--space-4) 0 var(--surface-2);
 }
 
 /* The panel's own parts stand closer in a short window: the room goes to what a question says, under its title. */

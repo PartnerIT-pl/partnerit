@@ -24,8 +24,8 @@ const overlap = (): number => parseFloat(getComputedStyle(document.documentEleme
  *  change takes nothing back that was read. */
 const LOADING_MS = 2000
 
-/** What a person scrolls with. */
-const ACTS = ['keydown', 'pointerdown', 'wheel'] as const
+/** What a person scrolls with; a press of a screen reader is a click alone. */
+const ACTS = ['keydown', 'pointerdown', 'click', 'wheel'] as const
 
 export const regionOf = (button: Element | null): HTMLElement | null => button?.closest<HTMLElement>('.prompt-question') ?? button?.closest<HTMLElement>(REGIONS) ?? null
 
