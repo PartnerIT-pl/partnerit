@@ -382,6 +382,37 @@ async fn an_unknown_machine_is_recorded_in_the_workspace_of_the_agent_before_any
 }
 
 #[tokio::test]
+async fn a_machine_behind_an_allowed_address_stays_outside_and_the_next_agent_is_asked() {
+    // The host is known by its SSH key alone; the same address by RDP shows a certificate that no record has.
+    for placed in [true, false] {
+        let f = fx();
+        if !placed {
+            f.registry.set_host_workspace(&f.theirs.id, None).unwrap();
+        }
+        let a = f.agent("a");
+        let call = f.connect(&a, "db01.example.test:3389");
+        let q = f.question().await;
+        f.handover.answer(q.id, HandoverChoice::Allow, None).unwrap();
+        call.await.unwrap().unwrap();
+        let shown = Evidence::new("db01.example.test", 3389, None, vec![Fingerprint::new(FingerprintKind::RdpCertificate, "x509", "SHA256:fakeCertificateOfTheGateTests").unwrap()]);
+        f.session("rdp", "s", own(&a, "db01.example.test:3389", Some(shown.clone()), true));
+        f.gate.identified(&a, "rdp", "s").await.unwrap();
+        let partnerit_systems::Lookup::Known { host } = f.registry.lookup(&shown) else { panic!("recorded") };
+        assert_eq!(host.workspace, placed.then(|| f.other.clone()), "beside the host the person allowed");
+        assert_eq!(f.announced.lock().unwrap().as_slice(), [host.id.clone()]);
+        assert!(f.gate.usable(&a, "rdp", "s"));
+        f.gate.before_connect(&a, &[Address::new("db01.example.test:3389", None)], "rdp").await.unwrap();
+        f.gate.identified(&a, "rdp", "s").await.unwrap();
+        assert_eq!(f.records().len(), 2, "one question, one answer");
+        let b = f.agent("b");
+        let call = f.connect(&b, "db01.example.test:3389");
+        let q = f.question().await;
+        f.handover.answer(q.id, HandoverChoice::Refuse, None).unwrap();
+        call.await.unwrap().unwrap_err();
+    }
+}
+
+#[tokio::test]
 async fn which_sessions_an_agent_may_use() {
     let f = fx();
     let (a, b, person) = (f.agent("a"), f.agent("b"), conv("free"));

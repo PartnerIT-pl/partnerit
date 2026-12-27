@@ -383,7 +383,7 @@ impl WindowGate {
         }
         if let (Some(view), Some(facts)) = (self.view(who), self.sessions.facts(protocol, session)) {
             // The session's own recorder may be first; then the host is outside below, and granted.
-            let _ = self.record_unknown(&view, &facts);
+            let _ = self.record_unknown(who, &view, &facts);
         }
         let ids: Vec<String> = self.hosts_of_person_session(who, protocol, session, host_id).into_iter().map(|h| h.id).filter(|id| shown.contains(id)).collect();
         if !ids.is_empty() && self.grant(who, &ids) {
@@ -421,13 +421,27 @@ impl WindowGate {
     }
 
     /// Records the machines that nobody knows in the agent's workspace. `Err`: somebody recorded one outside meanwhile.
-    fn record_unknown(&self, view: &View, f: &Facts) -> Result<(), ()> {
+    ///
+    /// A machine reached at the address of a host outside that the person allowed goes into the workspace of that host, and the
+    /// permission covers it. This is the usual case of a host known by SSH that is now reached by RDP or HTTPS: its record has no
+    /// such certificate. In the agent's workspace the new record would make the address one of the workspace, and no later agent
+    /// there would be asked about it, although the person allowed it to this one until it ends.
+    fn record_unknown(&self, who: &ConversationId, view: &View, f: &Facts) -> Result<(), ()> {
         for evidence in f.evidence.iter().chain(f.through.iter().filter_map(|t| t.evidence.as_ref())) {
             if !matches!(view.recognise(evidence), Ok(Recognised::Unknown)) {
                 continue;
             }
-            match view.observe(evidence) {
-                Ok(Observation::New { host }) => (self.recorded)(&host),
+            let beside = view.allowed_at(&evidence.address).zip(self.systems.as_ref()).map(|(id, systems)| {
+                let of = systems.person().host_workspaces();
+                systems.view(of.get(&id).and_then(|w| w.first()).map(|w| w.as_ref()), &[])
+            });
+            match beside.as_ref().unwrap_or(view).observe(evidence) {
+                Ok(Observation::New { host }) => {
+                    if beside.is_some() {
+                        self.grant(who, std::slice::from_ref(&host.id));
+                    }
+                    (self.recorded)(&host);
+                }
                 Ok(_) => {}
                 Err(Error::OutsideWorkspace) => return Err(()),
                 Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
@@ -525,7 +539,7 @@ impl WindowGate {
             let Some(view) = self.view(who).filter(|_| f.standing.delegate.as_ref() != Some(who)) else { return Ok(()) };
             let hosts = self.outside_now(&view, &f);
             if hosts.is_empty() {
-                if self.record_unknown(&view, &f).is_ok() {
+                if self.record_unknown(who, &view, &f).is_ok() {
                     return Ok(());
                 }
                 continue;

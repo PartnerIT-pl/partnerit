@@ -312,6 +312,20 @@ impl View {
         })
     }
 
+    /// The record outside the workspace that the person allowed and that is known at `address` (the port does not count); `None`
+    /// when a confirmed machine of the workspace has the address, by which [`View::outside`] asks nothing. A machine reached there
+    /// that no record matches is what the person allowed, not a new machine of the workspace.
+    pub fn allowed_at(&self, address: &str) -> Option<String> {
+        let wanted = host_part(address)?;
+        self.read(|st, sight| {
+            let there = || st.hosts.iter().filter(|h| h.is_host() && h.addresses.iter().any(|a| host_part(&a.address).as_deref() == Some(wanted.as_str())));
+            if there().any(|h| sight.standing(st, h) == Some(Standing::InScope) && (h.added_by_agent.is_none() || !h.awaits_identity())) {
+                return None;
+            }
+            there().find(|h| sight.standing(st, h) == Some(Standing::Granted)).map(|h| h.id.clone())
+        })
+    }
+
     /// Which record a session's evidence is about, by the rules of [`Registry::observe`] and without its changes. With several
     /// candidates one outside is enough for [`Recognised::Outside`].
     pub fn recognise(&self, evidence: &Evidence) -> Result<Recognised> {
