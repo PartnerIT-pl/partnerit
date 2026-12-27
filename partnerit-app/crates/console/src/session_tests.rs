@@ -267,7 +267,11 @@ async fn no_key_is_pressed_below_a_warning() {
     let v = fx.send("wipe").await;
     assert_eq!(v["ended_by"], "question", "{v:#}");
     assert_eq!(ok(fx.m.read(&fx.who, None, Wanted::default()).await)["ended_by"], "question");
-    fx.held(fx.keys(&["Space"]).await);
+    // Any key is the yes, so also the keys that say no elsewhere.
+    for key in [&["Space"][..], &["n"], &["q"], &["Escape"], &["C-z"], &["n", "Enter"]] {
+        fx.held(fx.keys(key).await);
+    }
+    fx.held(fx.m.send(&fx.who, None, "n", None, Wanted::default()).await);
     assert!(!seen.has("wiped"));
     ok(fx.keys(&["C-c"]).await);
     assert!(seen.has("wipe left"), "{:?}", seen.all());
@@ -286,6 +290,30 @@ async fn an_unknown_prompt_may_be_a_shells() {
     ok(fx.keys(&["C-c"]).await);
     fx.send("shutdown").await;
     assert!(seen.has("shutdown") && !seen.all().iter().any(|l| l.contains("systemctl")), "{:?}", seen.all());
+}
+
+/// At a prompt that is not recognised nothing says that the approved command has ended: the next command does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_covers_the_questions_of_its_command_and_not_a_later_one() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    fx.open(telnet(port)).await;
+    fx.send("strange shell").await;
+    let line = "rm -rf /srv/fake";
+    let id = fx.held(fx.m.send(&fx.who, None, line, None, Wanted::default()).await);
+    fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+    assert_eq!(ok(fx.m.send(&fx.who, None, line, Some(&id), Wanted::default()).await)["ended_by"], "question");
+    // An answer with another command typed ahead is more than the answer.
+    fx.held(fx.keys(&["y", "Enter", "wipe", "Enter", "y"]).await);
+    // Both questions of the command, and reading between them.
+    assert_eq!(ok(fx.keys(&["y"]).await)["ended_by"], "question");
+    ok(fx.m.read(&fx.who, None, Wanted::default()).await);
+    assert_eq!(ok(fx.keys(&["y"]).await)["ended_by"], "silence");
+    assert!(seen.has("first yes") && seen.has("second yes"), "{:?}", seen.all());
+    assert_eq!(fx.send("wipe").await["ended_by"], "question");
+    fx.held(fx.keys(&["y"]).await);
+    ok(fx.keys(&["C-c"]).await);
+    assert!(seen.has("wipe left") && !seen.has("wiped"), "{:?}", seen.all());
 }
 
 /// The answers to an approved command's question belong to the approval only as long as nobody else had the console.

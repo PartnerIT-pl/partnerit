@@ -184,6 +184,14 @@ impl<R: Read, W: Write> Switch<R, W> {
                     self.seen.push(if k == 3 { "wipe left" } else { "wiped" });
                     self.say("\n")?;
                 }
+                "rm -rf /srv/fake" => {
+                    for (question, yes) in [("Erase all files below /srv/fake? [y/n] ", "first yes"), ("The image is on it. Erase it too? [confirm]", "second yes")] {
+                        self.say(question)?;
+                        let k = self.key()?;
+                        self.seen.push(if k == b'y' { yes } else { "removal refused" });
+                        self.say("\n")?;
+                    }
+                }
                 "strange shell" => prompt = "root@board ~ # ",
                 "configure terminal" => prompt = "sw-fake(config)#",
                 "end" => prompt = "sw-fake#",

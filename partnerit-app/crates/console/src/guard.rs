@@ -7,8 +7,9 @@
 
 use crate::prompt::{self, PromptKind};
 use crate::rules;
-use partnerit_classify::guard::assess_typed_text;
+use partnerit_classify::guard::{assess_powershell, assess_typed_text, Assessment};
 use partnerit_classify::posix::PosixRisk;
+use partnerit_classify::{detect_with, Detection, PsRisk};
 use partnerit_desktop_tools::guard::{decide_powershell, Block};
 use partnerit_term_proto::{Before, TypedInput};
 
@@ -45,13 +46,33 @@ fn commands(text: &str) -> impl Iterator<Item = &str> {
     text.split([';', '&', '|']).map(str::trim)
 }
 
-/// Whether a command exists only in a shell, whatever the prompt looks like: `sudo` and `doas`, a program that destroys data, also with
-/// its path, and `shutdown` with an option or a time (alone, or with a VLAN, it is the command of a switch).
-fn of_a_shell(command: &str) -> bool {
-    let mut words = command.split_whitespace();
-    let first = words.next().unwrap_or("");
-    let name = first.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
-    matches!(name, "sudo" | "doas" | "rm" | "dd" | "mkfs" | "wipefs" | "shred" | "blkdiscard") || name == "shutdown" && words.next().is_some_and(|w| w == "now" || w.starts_with(['-', '+']) || w.contains(':'))
+/// Whether a line has a command that exists only in a shell, whatever the prompt looks like ([`only_in_a_shell`]). It is found
+/// behind a backslash, quotes, assignments and the programs that carry another command (`env`, `nohup`, `timeout`, `sh -c`), as
+/// `partnerit-classify` reads a line of a shell; what that cannot read is not known, and passes.
+fn of_a_shell(text: &str) -> bool {
+    let runs = |line: &str, first: Option<&str>| matches!(detect_with(line, &|words: &[&str]| only_in_a_shell(words, first).then(String::new)), Detection::Runs(_));
+    // A device cuts its line at another place than a shell, for example inside a quote that is none to it.
+    runs(text, None) || commands(text).any(|c| runs(c, c.split_whitespace().next()))
+}
+
+/// `sudo` and `doas`, a program that destroys data, also with its path, `shutdown` with an option or a time (alone, or with a VLAN, it
+/// is the command of a switch), and what restarts a machine in a spelling that no device has. `first`: the first word of the command that
+/// carries this one, when it is known (`include reboot|shutdown` of a device has none).
+fn only_in_a_shell(words: &[&str], first: Option<&str>) -> bool {
+    let (Some(command), args) = (words.first(), words.get(1..).unwrap_or_default()) else { return false };
+    let (dir, name) = command.rsplit_once('/').unwrap_or(("", command));
+    let arg = args.first().copied().unwrap_or("");
+    match name.split('.').next().unwrap_or("") {
+        "sudo" | "doas" | "rm" | "dd" | "mkfs" | "wipefs" | "shred" | "blkdiscard" => true,
+        "busybox" | "toybox" => only_in_a_shell(args, first),
+        "shutdown" if arg == "now" || arg.starts_with(['-', '+', '/']) || arg.contains(':') => true,
+        // `/sbin/reboot`, `nohup reboot`. The bare words are for the rules of the devices, also behind the `do` of IOS and the
+        // `exec` of FortiOS, and `/system/reboot` is a menu of RouterOS.
+        "reboot" | "poweroff" | "halt" | "shutdown" => dir.ends_with("bin") || dir.is_empty() && first.is_some_and(|f| f != *command && !matches!(f, "do" | "exec")),
+        "systemctl" => args.iter().find(|a| !a.starts_with('-')).is_some_and(|verb| matches!(*verb, "reboot" | "poweroff" | "halt")),
+        "init" | "telinit" => matches!(arg, "0" | "6"),
+        _ => false,
+    }
 }
 
 /// At a prompt that is not recognised: the rules of the shells, without what they say of the words of a device (`no shutdown`,
@@ -70,18 +91,35 @@ pub fn line(text: &str, at: &At) -> Option<Block> {
     if text.is_empty() {
         return None;
     }
-    if at.prompt == Some(PromptKind::PowerShell) {
+    let powershell = at.prompt == Some(PromptKind::PowerShell);
+    if powershell && !at.unrecognised {
         return decide_powershell(text);
     }
     // `host# ` is the prompt of a switch and of many a root shell.
-    let by_shell = if at.prompt == Some(PromptKind::Posix) || commands(text).any(of_a_shell) {
+    let by_shell = if at.prompt == Some(PromptKind::Posix) || of_a_shell(text) {
         shell(text)
     } else if at.unrecognised || at.prompt.is_none() {
         maybe_a_shell(text)
     } else {
         None
     };
-    by_shell.or_else(|| rules::dangerous(text, at.prompt).and_then(held))
+    by_shell.or_else(|| rules::dangerous(text, at.prompt).and_then(held)).or_else(|| if powershell { maybe_powershell(text) } else { None })
+}
+
+/// At a prompt that is not recognised, after one of PowerShell: it may still be PowerShell (a prompt of the person's own), so what its
+/// rules know as dangerous is held beside what the other rules hold. As in [`maybe_a_shell`], not what they say of the `shutdown`
+/// of a device or of a line that they cannot read.
+fn maybe_powershell(text: &str) -> Option<Block> {
+    const UNREAD: &str = "ps.destructive.port.unread-command";
+    let known = match assess_powershell(text, false) {
+        Assessment::Pass => false,
+        Assessment::Refused(r) => match r.rule().as_str() {
+            "ps.destructive.computer-shutdown" => text.to_ascii_lowercase().contains("-computer"),
+            rule => rule != UNREAD,
+        },
+        Assessment::Hold { risks, .. } => risks.iter().any(|r| !matches!(r, PsRisk::Destructive { rule, .. } if rule.as_str() == UNREAD)),
+    };
+    known.then(|| decide_powershell(text)).flatten()
 }
 
 /// Several lines that are typed one after another.
@@ -130,7 +168,7 @@ pub fn typed(typed: &TypedInput, ends: bool, at: &At) -> Option<Block> {
 /// data is a dangerous command too, unless the command that asks was approved.
 pub fn answer(text: &str, at: &At) -> Option<Block> {
     let q = at.question.as_deref()?;
-    if at.approved || rules::says_no(text) || !rules::dangerous_question(q) {
+    if at.approved || rules::says_no(text, q) || !rules::dangerous_question(q) {
         return None;
     }
     held("device-confirm")
@@ -175,6 +213,44 @@ mod tests {
             for at in [Some(Device), None] {
                 assert_eq!(rule(line(free, at)), None, "{free} at {at:?}");
             }
+        }
+    }
+
+    /// The usual spellings of a shell's dangerous commands, and what a device's own lines look like beside them.
+    #[test]
+    fn a_shells_command_in_another_spelling() {
+        use PromptKind::*;
+        let unknown = |prompt| At { prompt, unrecognised: true, ..At::default() };
+        let places = [At { prompt: Some(Device), ..At::default() }, At { prompt: Some(Boot), ..At::default() }, At::default(), unknown(Some(Device)), unknown(Some(Boot)), unknown(Some(PowerShell))];
+        for held in [
+            "\\rm -rf /srv", "'rm' -rf /srv", "env rm -rf /srv", "env -i A=b rm -rf /srv", "nohup rm -rf /srv &", "LC_ALL=C rm -rf /srv", "A=b nohup nice -n 5 rm -rf /srv", "exec rm -rf /srv", "command rm -rf /srv", "time rm -rf /srv", "timeout 60 rm -rf /srv",
+            "busybox rm -rf /srv", "cd /srv; env dd if=/dev/zero of=/dev/sda", "systemctl reboot", "systemctl poweroff", "systemctl halt", "systemctl --force reboot", "/usr/bin/systemctl reboot", "init 0", "init 6", "/sbin/init 0", "/sbin/reboot", "/usr/sbin/poweroff", "/sbin/halt -p",
+            "rm -rf \"/srv", "sudo rm -rf $(cat /srv/list", "/bin/rm -rf '/srv", "(rm -rf /srv)", "/sbin/shutdown", "nohup reboot", "\\reboot", "env shutdown -h now", "LC_ALL=C shutdown now", "sudo systemctl reboot", "sync && systemctl reboot",
+        ] {
+            for at in &places {
+                assert!(super::line(held, at).is_some(), "{held} at {at:?}");
+            }
+        }
+        for free in [
+            "shutdown", "no shutdown", "do shutdown", "shutdown vlan 10", "undo shutdown", "show reboot history", "show reload", "show env", "show init 0", "description env rm", "description \\rm \"x", "logging host 192.0.2.1", "exec-timeout 0 0", "time-range fake", "env print", "show system init",
+            "systemctl status reboot.target", "init 3", "banner motd ^ nohup reboot ^", "ls /sbin/reboot", "env", "interface Gi0/1", "show run | include reboot|shutdown", "show run | include reboot | shutdown", "reboot cancel", "clock timezone CET 1",
+        ] {
+            for at in &places {
+                assert_eq!(rule(super::line(free, at)), None, "{free} at {at:?}");
+            }
+        }
+    }
+
+    /// The rules of PowerShell alone count only at its prompt; behind it may be a switch again, or PowerShell with a prompt of its own.
+    #[test]
+    fn after_powershell() {
+        let at = |unrecognised| At { prompt: Some(PromptKind::PowerShell), unrecognised, ..At::default() };
+        assert_eq!(rule(super::line("reload", &at(true))).as_deref(), Some("device-reload"));
+        for held in ["rm -rf /srv", "write erase", "systemctl stop nginx", "Remove-Item -Recurse C:\\data", "Stop-Computer", "Restart-Computer -Force", "shutdown /r /t 0"] {
+            assert!(super::line(held, &at(true)).is_some(), "{held}");
+        }
+        for (line, held) in [("Remove-Item -Recurse C:\\data", true), ("shutdown /r /t 0", true), ("Get-ChildItem", false), ("reload", false)] {
+            assert_eq!(super::line(line, &at(false)).is_some(), held, "{line}");
         }
     }
 

@@ -286,8 +286,8 @@ struct Judge {
     prompt: Mutex<Option<(PromptKind, String)>>,
     /// The last thing the cursor stood at was no recognised prompt ([`At::unrecognised`]).
     unrecognised: AtomicBool,
-    /// Whose command was approved, from the command until the next prompt or until the control changes: the answers to its
-    /// questions belong to that approval.
+    /// Whose command was approved, from the command until the next prompt, the next input that answers no question of the device
+    /// ([`Judge::before_typing`]) or a change of the control: the answers to its questions belong to that approval.
     approved: Mutex<Option<ConversationId>>,
     /// The running call has an approval for what it types.
     permit: AtomicBool,
@@ -302,7 +302,17 @@ impl Judge {
         At { prompt: lock(&self.prompt).as_ref().map(|p| p.0), unrecognised: self.unrecognised.load(Ordering::SeqCst), question, approved }
     }
 
-    /// The control changed: what the device asks now may have another cause than the approved command.
+    /// An input is about to be typed. One that needed no approval ends the last one, unless it answers what the device asks: at a
+    /// prompt that is not recognised nothing else tells that the approved command has ended, and what is typed there may be the next
+    /// command, whose questions nobody approved. `turns_a_page`: a single key at a page of the command's output.
+    fn before_typing(&self, approved: bool, waits: &Waits, turns_a_page: bool) {
+        if !approved && *waits != Waits::Question && !(*waits == Waits::Pager && turns_a_page) {
+            self.end_approval();
+        }
+    }
+
+    /// The control changed, or another input than an answer follows: what the device asks now may have another cause than the
+    /// approved command.
     fn end_approval(&self) {
         *lock(&self.approved) = None;
     }
@@ -1381,6 +1391,7 @@ impl ConsoleManager {
             };
             let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "send", field: "text", text: &judged, sent: Some(text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref() };
             let approved = self.judge(&s, &call, block, &mut sh).await?;
+            s.judge.before_typing(approved, &waits, false);
             let mut notes = t.notes.clone();
             if s.interface().over_network() && lines.iter().any(|l| rules::may_cut_the_path(l)) {
                 notes.push("This line can take an interface or an address down. The console runs over the network: if it uses that path, the session ends here.".into());
@@ -1475,10 +1486,12 @@ impl ConsoleManager {
             if waits == Waits::Password && !brk && !names.iter().all(|k| matches!(k.as_str(), "C-c" | "C-d" | "C-z")) {
                 return Err(password_line(&s));
             }
-            let at = s.judge.at(s.question(), Some(who));
+            let mut at = s.judge.at(s.question(), Some(who));
             // What the device gets counts, not how a key is written: `C-m` is Enter, and a text may hold a control character.
             let bytes = |k: &str| partnerit_term_proto::keys::key_bytes(k, false);
             let sent: Vec<u8> = names.iter().flat_map(|k| bytes(k)).collect();
+            // Behind the answer's Enter stands the next line, typed ahead: maybe another command and the answer to it.
+            at.approved &= !sent.trim_ascii_end().iter().any(|b| matches!(b, b'\r' | b'\n'));
             // `C-z` runs the line and leaves the configuration mode on IOS.
             let ctrl_z = |b: &[u8]| b.contains(&0x1a);
             let runs = ctrl_z(&sent);
@@ -1496,6 +1509,7 @@ impl ConsoleManager {
             };
             let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "keys", field: "keys", text: &judged, sent: Some(&text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref() };
             let approved = self.judge(&s, &call, block, &mut sh).await?;
+            s.judge.before_typing(approved, &waits, sent.len() == 1);
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();

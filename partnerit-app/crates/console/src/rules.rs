@@ -13,6 +13,8 @@
 //! ([`crate::guard`]).
 
 use crate::prompt::{PromptKind, Waits};
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// Whether `word` is `full` or a beginning of it with at least `least` characters.
 fn is(word: &str, full: &str, least: usize) -> bool {
@@ -238,18 +240,47 @@ pub fn may_cut_the_path(line: &str) -> bool {
 /// Whether the text around a confirmation names a restart or a loss of data, so that a "yes" is a dangerous command too.
 /// Only for a question that no approved command brought up ([`crate::manager`]).
 pub fn dangerous_question(text: &str) -> bool {
-    static WORDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(reload|reboot|restart(ing)? the (system|device|switch|router)|power(ed|ing)?[ -]?(off|down|cycle)|eras(e|ed|es|ing)|format(ted|ting)?\b.{0,40}\b(flash|disk|drive|partition|all)|factory|zeroi[sz]e|wip(e|ed|es|ing)|all (data|files|configuration)|(reset|remove|delete|destroy)\b.{0,40}\b(system|device|switch|router|configuration|config|settings|flash|image|default|all))\b").expect("a pattern of this module")
+    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(reload|reboot|restart(ing)? the (system|device|switch|router)|power(ed|ing)?[ -]?(off|down|cycle)|eras(e|ed|es|ing)|format(ted|ting)?\b.{0,40}\b(flash|disk|drive|partition|all)|factory|zeroi[sz]e|wip(e|ed|es|ing)|all (data|files|configuration)|(reset|remove|delete|destroy)\b.{0,40}\b(system|device|switch|router|configuration|config|settings|flash|image|default|all))\b").expect("a pattern of this module")
     });
     WORDS.is_match(text)
 }
 
-/// Whether what the keys send (`answer`, control characters included) is clearly a no: the word, with or without Enter, on a line
-/// that `C-u` may have cleared, or nothing but `C-c`, `C-z` and Escape. Everything else may be a yes: which keys a device takes as one
-/// is not known, Enter alone is one for `[confirm]`, and an editing key can leave another answer than the letters say.
-pub fn says_no(answer: &str) -> bool {
-    let word = answer.trim_start_matches('\u{15}').trim_end_matches(['\r', '\n']);
-    matches!(word.to_ascii_lowercase().as_str(), "n" | "no" | "q") || !answer.is_empty() && answer.chars().all(|c| matches!(c, '\u{3}' | '\u{1a}' | '\u{1b}'))
+/// Whether what the keys send (`answer`, control characters included) is clearly a no to `question`: the word, with or without
+/// Enter, on a line that `C-u` may have cleared, or nothing but `C-c`, `C-z` and Escape. Everything else may be a yes: which keys a
+/// device takes as one is not known, Enter alone is one for `[confirm]`, and an editing key can leave another answer than the letters
+/// say.
+///
+/// At a question that asks for a key ([`any_key_is_a_yes`]) `n`, `q` and Escape are keys like any other, so only `C-c` is a no, and a
+/// key that the question itself names as the way out: `Press any key to continue (Q to quit)` stands under the pages of some
+/// switches, and leaving such a page is no yes.
+pub fn says_no(answer: &str, question: &str) -> bool {
+    let word = answer.trim_start_matches('\u{15}').trim_end_matches(['\r', '\n']).to_ascii_lowercase();
+    if any_key_is_a_yes(question) {
+        return !answer.is_empty() && answer.chars().all(|c| c == '\u{3}') || leaves_by(&word, last_line(question));
+    }
+    matches!(word.as_str(), "n" | "no" | "q") || !answer.is_empty() && answer.chars().all(|c| matches!(c, '\u{3}' | '\u{1a}' | '\u{1b}'))
+}
+
+/// The line the cursor stands at: the last one of what is around a question.
+fn last_line(question: &str) -> &str {
+    question.trim_end().lines().last().unwrap_or("")
+}
+
+/// Whether the question asks for a key or Enter and not for a word: `Press any key to continue`, `Hit <Enter> to erase`. One that
+/// offers yes and no (`[y/n]`) is answered with these.
+fn any_key_is_a_yes(question: &str) -> bool {
+    static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bany key\b|\b(press|hit|strike|push)\s+(the\s+)?[\[<('\x22]?(enter|return)\b").expect("a pattern of this module"));
+    static CHOICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[(]\s*(y(es)?|no?)\s*[/|,]\s*(y(es)?|no?)\b").expect("a pattern of this module"));
+    let line = last_line(question);
+    KEY.is_match(line) && !CHOICE.is_match(line)
+}
+
+/// Whether `line` names the key `word` as the one that leaves: `Q to quit`, `or ESC to cancel`.
+fn leaves_by(word: &str, line: &str) -> bool {
+    static WAY_OUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(q|n|no|esc|escape)\b['\x22\])>]*\s*(key\s+)?(to|=|:|-)\s*(quit|exit|abort|cancel|stop)\b").expect("a pattern of this module"));
+    let key = if word == "\u{1b}" { "esc" } else { word };
+    !key.is_empty() && WAY_OUT.captures_iter(line).any(|c| c[1].to_ascii_lowercase().replace("escape", "esc") == key)
 }
 
 /// The prompt kind of what the device waits for.
@@ -324,11 +355,31 @@ mod tests {
         for q in ["Destination filename [startup-config]? ", "Do you want to log the session (y/n)? ", "Overwrite file? [confirm]", "Clear counters on all interfaces [confirm]"] {
             assert!(!dangerous_question(q), "{q}");
         }
+        let yes_or_no = "Erase flash:? [y/n]";
         for no in ["n", "No", "q", "n\r", "\u{15}no\r", "\u{3}", "\u{1b}", "\u{1a}"] {
-            assert!(says_no(no), "{no:?}");
+            assert!(says_no(no, yes_or_no) && says_no(no, "Proceed with reload? [confirm]"), "{no:?}");
         }
         for other in ["", "\r", "\n", "y", "Y\r", "\u{15}y\r", "n\u{7f}\r", "n\u{8}y", "\u{3}\r", "n\ry", " ", "ok", "startup-config"] {
-            assert!(!says_no(other), "{other:?}");
+            assert!(!says_no(other, yes_or_no), "{other:?}");
         }
+    }
+
+    /// Where any key is the yes, `n` is one too.
+    #[test]
+    fn a_question_that_asks_for_a_key_knows_only_one_no() {
+        for q in ["All data will be erased.\nPress any key to continue", "Press Enter to reboot", "The system will reboot. Hit <Enter> to continue", "Erase all [y/n]\nPress the RETURN key to erase the disk", "Strike any key when ready to format"] {
+            for yes in ["n", "n\r", "no", "q", "\u{1b}", "\u{1a}", "\r", " ", "\u{3}n", ""] {
+                assert!(!says_no(yes, q), "{yes:?} at {q}");
+            }
+            assert!(says_no("\u{3}", q) && says_no("\u{3}\u{3}", q), "{q}");
+        }
+        // The last line decides, and one that offers yes and no is answered with these.
+        for q in ["Press any key to stop\nErase all data? [y/n]", "Erase all data? Press Enter after your answer [yes/no]"] {
+            assert!(says_no("n", q) && says_no("q", q), "{q}");
+        }
+        // The question's own way out.
+        let page = "reload reason: fake\nPress any key to continue (Q to quit)";
+        assert!(says_no("q", page) && says_no("Q", page) && !says_no("n", page) && !says_no("\u{1b}", page));
+        assert!(says_no("\u{1b}", "Press any key to erase, or <Esc> to cancel") && !says_no("q", "Press any key to erase, or <Esc> to cancel"));
     }
 }
