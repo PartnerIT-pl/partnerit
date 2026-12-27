@@ -13,7 +13,7 @@ import { syncFlag, syncItem, syncStream } from '../db/schema'
 import { SYNC_MAX_ITEMS_PER_BATCH, SYNC_MAX_ITEM_BYTES, SYNC_STREAMS, type SyncStream } from './constants'
 import { applyToModels } from './models/rebuild'
 import { canonicalIds, isRecord } from './models/util'
-import { HOSTS_MERGED } from './models/registry'
+import { HOSTS_MERGED, HOSTS_MOVED } from './models/registry'
 import { checkAuditHash, type HashCheck } from './audit-hash'
 import { ensureAllowed } from './resource-auth'
 import { findSecret } from './secret-check'
@@ -126,11 +126,14 @@ export function indexOf(stream: SyncStream, item: BatchItem): Indexed {
   }
   switch (stream) {
     case 'audit': {
-      // A merge of two host records is looked up by both of them when one is deleted (server/lib/models/registry.ts `mergesOf`).
-      const data = text(p.kind) === HOSTS_MERGED && isRecord(p.data) ? p.data : null
-      const absorbed = text(data?.absorbed)?.toLowerCase()
-      const kept = text(data?.kept)?.toLowerCase()
-      return absorbed && kept ? { kind: HOSTS_MERGED, subject: absorbed, object: kept } : { kind: text(p.kind), subject: null, object: text(p.seq) }
+      // Two records are looked up by the two identifiers they join: a merge of host records when one is deleted
+      // (server/lib/models/registry.ts `mergesOf`), a move of hosts when an issue it took is shown (server/lib/manager/issues.ts).
+      const kind = text(p.kind)
+      const data = isRecord(p.data) ? p.data : null
+      const [from, to] = kind === HOSTS_MERGED ? [data?.absorbed, data?.kept] : kind === HOSTS_MOVED ? [data?.from, data?.to] : []
+      const subject = text(from)?.toLowerCase()
+      const object = text(to)?.toLowerCase()
+      return subject && object ? { kind, subject, object } : { kind, subject: null, object: text(p.seq) }
     }
     case 'beads': // one item per journal event of one Beads database; kind "snapshot" restarts the server's copy of it
       return { kind: text(p.kind) ?? 'event', subject: need(text(p.database_id), 'database_id'), object: text(p.seq) }

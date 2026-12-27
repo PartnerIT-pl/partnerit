@@ -1,9 +1,10 @@
 // Queries of the issue views (GET /api/manager/issues...). The model is the table `beads_issue`, folded from the events and
 // full exports of every database (server/lib/models/beads.ts); the events of one issue are read from `sync_item`.
-import { and, asc, desc, eq, gte, ilike, lte, sql } from 'drizzle-orm'
-import { beadsDatabase, beadsIssue, syncItem } from '../../db/schema'
+import { and, asc, desc, eq, gte, ilike, isNull, lte, sql } from 'drizzle-orm'
+import { beadsDatabase, beadsIssue, registrySystem, syncItem } from '../../db/schema'
+import { HOSTS_MOVED } from '../models/registry'
 import { isRecord } from '../models/util'
-import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
+import { namesOf, NotFound, own, refNamesOf, registryVisible, type Scope } from './common'
 import { systemIn, workspaceParam } from '../workspaces'
 import { contains, flag, integer, iso, known, listParams, pageOf, text, time, timeEnd, type Query } from './params'
 
@@ -81,6 +82,32 @@ export async function listIssues(scope: Scope, query: Query) {
   return pageOf(rows.map((r) => present(r, who, refs)), count?.n ?? 0, p)
 }
 
+/**
+ * Where a deleted issue went when its host was moved to another system: from the pairs `[old, new]` of the latest `hosts_moved`
+ * record of the same device that names it. Null when no move took it, or when the caller may not read the system it went to
+ * (nothing then says that it went anywhere). `available`: the server holds the new issue and the caller may read it.
+ */
+async function movedTo(scope: Scope, row: Row) {
+  if (!row.deleted || !row.systemId) return null
+  const records = await scope.db.select({ payload: syncItem.payload }).from(syncItem)
+    .where(and(eq(syncItem.stream, 'audit'), eq(syncItem.subject, row.systemId), eq(syncItem.kind, HOSTS_MOVED), eq(syncItem.deviceId, row.deviceId), isNull(syncItem.rejectedRule)))
+    .orderBy(desc(syncItem.number))
+  for (const { payload } of records) {
+    const data = isRecord(payload) && isRecord(payload.data) ? payload.data : null
+    const to = typeof data?.to === 'string' ? data.to.toLowerCase() : null
+    const pair = Array.isArray(data?.issues) ? data.issues.find((p): p is [string, string] => Array.isArray(p) && p[0] === row.issueId && typeof p[1] === 'string') : undefined
+    if (!to || !pair) continue
+    const [system] = await scope.db.select({ id: registrySystem.systemId }).from(registrySystem).where(and(eq(registrySystem.systemId, to), registryVisible(scope)))
+    if (!system) return null
+    const databaseId = `system:${to}`
+    const [copy] = await scope.db.select({ id: beadsIssue.issueId }).from(beadsIssue)
+      .where(and(eq(beadsIssue.deviceId, row.deviceId), eq(beadsIssue.databaseId, databaseId), eq(beadsIssue.issueId, pair[1]), own(scope, beadsIssue.userId)))
+    const refs = await refNamesOf(scope, [to], [])
+    return { system_id: to, system_name: refs.system(to), ...refs.systemMark(to), database_id: databaseId, issue_id: pair[1], available: !!copy }
+  }
+  return null
+}
+
 /** One issue with its events (oldest first), a page of them: `page` and `limit` page the events. */
 export async function issueDetail(scope: Scope, deviceId: string, databaseId: string, issueId: string, query: Query) {
   known(query, [])
@@ -101,6 +128,8 @@ export async function issueDetail(scope: Scope, deviceId: string, databaseId: st
   return {
     v: 1,
     issue: present(row, who, refs),
+    // For a deleted issue whose host was moved; null otherwise (see `movedTo`).
+    moved_to: await movedTo(scope, row),
     database: database ? { database_id: database.databaseId, system_id: database.systemId, scope: database.scope, prefix: database.prefix, journal_position: database.lastSeq, last_export_id: database.lastExportId } : null,
     events: pageOf(
       events.map((e) => {

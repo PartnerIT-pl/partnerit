@@ -14,7 +14,8 @@ import { collisionsOf, describe, listRegistry, lookup, parseLookup } from '../se
 import { applyOwners } from '../server/lib/models/apply'
 import { listAudit } from '../server/lib/manager/audit'
 import { incidentSummary, listIncidents } from '../server/lib/manager/incidents'
-import { listIssues } from '../server/lib/manager/issues'
+import { issueDetail, listIssues } from '../server/lib/manager/issues'
+import { indexOf } from '../server/lib/sync'
 import { listSystems, systemDetail } from '../server/lib/manager/knowledge'
 import { downloadWorkspaces, listWorkspaces, workspaceFilter } from '../server/lib/workspaces'
 import { NotFound } from '../server/lib/manager/common'
@@ -1035,6 +1036,19 @@ await inRollback(async (tx) => {
     await tx.update(registrySystem).set({ createdUserId: 'user-of-another' }).where(eq(registrySystem.systemId, SW2))
     await tx.delete(kbSystemUser).where(eq(kbSystemUser.systemId, SW2))
     check((await marked(uploader)) === JSON.stringify(['Shop', false, WB]), 'a namesake the reader may not read is not told of', await marked(uploader))
+
+    // An issue that left with its host says where it went, to a reader who may read that system.
+    const moved = (id: string, systemId: string, userId: string, deleted: boolean) => ({ deviceId: 'dev-ws-audit', databaseId: `system:${systemId}`, issueId: id, userId, systemId, title: id, deleted })
+    await tx.insert(beadsIssue).values([moved('old-1', SW1, 'user-of-dev-ws-audit', true), moved('old-2', SW1, 'user-of-dev-ws-audit', true), moved('new-1', SW2, 'user-of-dev-ws-audit', false)])
+    const payload = { kind: 'hosts_moved', seq: 900, data: { from: SW1, to: SW2, issues: [['old-1', 'new-1']] } }
+    await tx.insert(syncItem).values({ deviceId: 'dev-ws-audit', userId: 'user-of-dev-ws-audit', stream: 'audit', number: 900, sha256: 'e'.repeat(64), ...indexOf('audit', { number: 900, sha256: 'e'.repeat(64), payload }), payload })
+    const wentTo = async (who: { db: Db; userId: string; all: boolean }, id: string) => ((await issueDetail(who, 'dev-ws-audit', `system:${SW1}`, id, {})) as { moved_to: Record<string, unknown> | null }).moved_to
+    const there = await wentTo(scopeOf(tx), 'old-1')
+    check(there?.system_id === SW2 && there.issue_id === 'new-1' && there.database_id === `system:${SW2}` && there.available === true && there.system_name === 'shop', 'a deleted issue says the system and the issue it became', JSON.stringify(there))
+    check((await wentTo(scopeOf(tx), 'old-2')) === null, 'an issue that no move names says nothing')
+    check((await wentTo(uploader, 'old-1')) === null, 'nor does one that went to a system the reader may not read')
+    await tx.insert(kbSystemUser).values({ systemId: SW2, userId: 'user-of-dev-ws-audit' })
+    check((await wentTo(uploader, 'old-1'))?.issue_id === 'new-1', 'and says it to one who may')
 
     // The tree for the pages, and what a device downloads.
     const tree = (await listWorkspaces(db)) as { items: Array<{ workspace_id: string; name: string; parent_id: string | null; path: string[] }> }

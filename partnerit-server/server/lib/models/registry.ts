@@ -748,6 +748,9 @@ const MANAGER_ROLES = ['manager', 'admin']
 /** The audit record of a merge of two host records (crates/kb-tools/src/add.rs and collect.rs). */
 export const HOSTS_MERGED = 'kb_host_merged'
 
+/** The audit record of hosts that moved to another system with their notes and issues (crates/services/src/host_move.rs). */
+export const HOSTS_MOVED = 'hosts_moved'
+
 /** One stored merge: the record `absorbed` was joined into `kept`, by the word of `userId`. */
 interface Merge {
   kept: string
