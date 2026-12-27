@@ -54,6 +54,9 @@ impl Account {
             return Err(io::Error::other(format!("the account's home {} is not an absolute path", home.display())));
         }
         let shell = text(pwd.pw_shell);
+        // A test build's account lives in the test's directory (job-52v5).
+        #[cfg(feature = "test-fence")]
+        let home = crate::fence::root().join("home");
         Ok(Account { uid, name: text(pwd.pw_name), home, shell: (!shell.is_empty()).then(|| PathBuf::from(shell)) })
     }
 
@@ -65,14 +68,26 @@ impl Account {
     /// `/run/user/<uid>`, when it exists as this account's private directory. Tested directly: `XDG_RUNTIME_DIR` is
     /// not read, since its presence depends on how the starter logged in.
     pub fn runtime_dir(&self) -> Option<PathBuf> {
-        let dir = PathBuf::from(format!("/run/user/{}", self.uid));
+        #[cfg(feature = "test-fence")]
+        return self.private(crate::fence::root().join("run"));
+        #[cfg(not(feature = "test-fence"))]
+        self.system_runtime_dir()
+    }
+
+    /// The system's `/run/user/<uid>`. A test build uses it only for the user manager's bus, to start a core in a scope.
+    fn system_runtime_dir(&self) -> Option<PathBuf> {
+        self.private(PathBuf::from(format!("/run/user/{}", self.uid)))
+    }
+
+    /// `dir`, when it is a directory of this account, closed to others.
+    fn private(&self, dir: PathBuf) -> Option<PathBuf> {
         let m = std::fs::symlink_metadata(&dir).ok()?;
         (m.file_type().is_dir() && m.uid() == self.uid && m.mode() & 0o077 == 0).then_some(dir)
     }
 
     /// The bus socket of the account's user manager, when it exists.
     pub fn user_bus(&self) -> Option<PathBuf> {
-        let bus = self.runtime_dir()?.join("bus");
+        let bus = self.system_runtime_dir()?.join("bus");
         let m = std::fs::symlink_metadata(&bus).ok()?;
         (m.file_type().is_socket() && m.uid() == self.uid).then_some(bus)
     }
@@ -228,12 +243,15 @@ pub fn core_environment(account: &Account) -> Vec<(OsString, OsString)> {
     env.push(("LANG".into(), system_lang()));
     if let Some(run) = account.runtime_dir() {
         env.push(("XDG_RUNTIME_DIR".into(), run.into()));
-        if let Some(bus) = account.user_bus() {
-            let mut addr = OsString::from("unix:path=");
-            addr.push(bus);
-            env.push(("DBUS_SESSION_BUS_ADDRESS".into(), addr));
-        }
     }
+    // Lies in the runtime directory, so there is none without it.
+    if let Some(bus) = account.user_bus() {
+        let mut addr = OsString::from("unix:path=");
+        addr.push(bus);
+        env.push(("DBUS_SESSION_BUS_ADDRESS".into(), addr));
+    }
+    #[cfg(feature = "test-fence")]
+    env.push((crate::fence::ROOT.into(), crate::fence::root().into()));
     env
 }
 
@@ -324,7 +342,7 @@ mod tests {
         let env = core_environment(&account);
         let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
         for k in &names {
-            assert!(["HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"].contains(&k.as_str()), "{k}");
+            assert!(["HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PARTNERIT_TEST_ROOT"].contains(&k.as_str()), "{k}");
         }
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("HOME"), Some(account.home.clone().into()));
@@ -334,5 +352,8 @@ mod tests {
     #[test]
     fn the_accounts_lock_is_under_its_home() {
         assert!(Places::Account.lock_dir().unwrap().ends_with(".local/state/partnerit-core"));
+        // The tests' account is not the person's (job-52v5): its lock, and so its core, are in the test's directory.
+        assert!(Places::Account.lock_dir().unwrap().starts_with(crate::fence::root()));
+        assert_eq!(probe(&Places::Account.lock_dir().unwrap()).unwrap(), Holder::None);
     }
 }

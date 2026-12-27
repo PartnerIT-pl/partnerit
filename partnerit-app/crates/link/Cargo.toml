@@ -44,6 +44,9 @@ tokio-tungstenite = { version = "=0.29.0", default-features = false, features = 
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 
 [features]
+# Test builds only, turned on by the dev-dependencies of the crates with tests: the account and the search for a core
+# stay in the test's directory (src/fence.rs, job-52v5).
+test-fence = []
 wss = ["dep:tokio-rustls", "dep:rcgen", "dep:tokio-tungstenite", "dep:futures-util"]
 
 [[test]]
@@ -73,5 +76,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+# The fence of the tests: no test reaches the person's own core (job-52v5). Dev-dependencies only, so no release has it.
+partnerit-link = { path = ".", features = ["test-fence"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
 tempfile = "3"

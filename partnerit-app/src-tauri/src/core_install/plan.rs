@@ -3,7 +3,7 @@
 
 use super::probe::System;
 use crate::updates::signature;
-use partnerit_link::process::CORE_SEARCH;
+use partnerit_link::process::core_search;
 use serde::Serialize;
 
 /// Where the release files are published: one GitHub release per version (`README.md`, "Releases").
@@ -695,7 +695,7 @@ fn repository(b: &mut Builder, s: &System, file: &ReleaseFile, version: &str, sh
 fn finish(b: &mut Builder, s: &System, format: Format, version: &str, install: Install) {
     if s.core.is_some() && s.core_version() != Some(version) {
         if install != Install::ElevatedLogin {
-            b.push("stop_old_core", Place::Remote, None, vec![CORE_SEARCH.to_string(), "[ -z \"$c\" ] || \"$c\" stop || true".into()]);
+            b.push("stop_old_core", Place::Remote, None, vec![core_search(), "[ -z \"$c\" ] || \"$c\" stop || true".into()]);
         } else if let Some(person) = s.account.as_deref().filter(|a| super::probe::valid_user(a)) {
             // The second login is the administrator's, and the old core is the person's: root stops it as the person
             // (`stop` ends the core that holds the account's lock, whatever its version). The program is the package's,
@@ -712,7 +712,7 @@ fn finish(b: &mut Builder, s: &System, format: Format, version: &str, install: I
         Place::Remote,
         None,
         vec![
-            CORE_SEARCH.to_string(),
+            core_search(),
             "printf 'found %s\\n' \"$c\"".into(),
             format!("printf 'expected %s\\n' {expected}"),
             // `-ef`: the same file (`/bin` and `/usr/bin` are one directory on many systems).
@@ -992,7 +992,7 @@ fn windows_check_elevation() -> Vec<String> {
 /// The lines that leave in `$__pitCore` the core of the installation's places the RDP worker runs, or `$null`: the
 /// newest one this window can link with (job-grsi: an older per-user core hid a newer system one); equal ones, per-user
 /// first; a single one is not asked anything. The same choice as [`WindowsFacts::found`] and, for Linux,
-/// `partnerit_link::process::CORE_SEARCH`.
+/// `partnerit_link::process::core_search`.
 pub fn windows_find_core() -> Vec<String> {
     let (current, oldest) = (partnerit_link::PROTOCOL, partnerit_link::MIN_PROTOCOL);
     vec![
@@ -1437,7 +1437,7 @@ mod tests {
             assert!(!c.contains("apt-get") && !c.contains("dnf ") && !c.contains("pacman "), "no package manager: {c}");
             let verify = p.steps.last().unwrap();
             assert_eq!(verify.kind, "verify");
-            assert!(verify.commands[0] == CORE_SEARCH && verify.commands.iter().any(|l| l.contains("\"$HOME/.local/bin/partnerit-core\" --version")));
+            assert!(verify.commands[0] == core_search() && verify.commands.iter().any(|l| l.contains("\"$HOME/.local/bin/partnerit-core\" --version")));
             assert!(verify.commands.iter().any(|l| l.contains("cat \"$HOME/.local/lib/partnerit-core/version\"")));
         }
         // Without a downloader the computer's own download is not offered; the window's is.

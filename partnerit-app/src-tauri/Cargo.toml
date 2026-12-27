@@ -90,6 +90,8 @@ tauri-plugin-dialog = "=2.9.0"
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
 
 [dev-dependencies]
+# The fence of the tests: no test reaches the person's own core (job-52v5). Dev-dependencies only, so no release has it.
+partnerit-link = { path = "../crates/link", features = ["test-fence"] }
 # The mock runtime: the windows of display sessions are tested without a screen (src/display_windows.rs).
 tauri = { version = "2", features = ["test"] }
 tempfile = "=3.27.0"

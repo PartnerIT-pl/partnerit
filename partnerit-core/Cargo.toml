@@ -84,6 +84,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 sha1 = "0.10"
 
 [dev-dependencies]
+# The fence of the tests: no test reaches the person's own core (job-52v5). Dev-dependencies only, so no release has it.
+partnerit-link = { path = "../partnerit-app/crates/link", features = ["test-fence"] }
 # The small X program of the display sessions' tests (tests/display.rs).
 partnerit-display = { path = "../partnerit-app/crates/display", features = ["test-program"] }
 # The rules of the Windows front are tested on every system (src/front/rules.rs).

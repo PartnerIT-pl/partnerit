@@ -4711,6 +4711,7 @@ dependencies = [
  "hmac 0.13.0",
  "libc",
  "partnerit-credentials",
+ "partnerit-link",
  "partnerit-local-owner",
  "partnerit-pipe",
  "rcgen",

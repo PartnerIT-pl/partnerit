@@ -52,6 +52,8 @@ pub mod answer;
 mod conn;
 mod core;
 pub mod early;
+#[cfg(feature = "test-fence")]
+pub mod fence;
 pub mod files;
 mod flow;
 pub mod frame;

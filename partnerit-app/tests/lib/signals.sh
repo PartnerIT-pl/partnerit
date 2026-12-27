@@ -24,6 +24,19 @@ fg_run() { # fg_run <command…>: the command runs in the background and the scr
 
 in_dir() { cd "$1" && shift && "$@"; }   # in_dir <directory> <command…>: for fg_run, whose background copy keeps its own directory
 
+# The person's own core on this computer is never part of a test (job-52v5): a window under test that found it once paired
+# its key with it. The windows and cores of the tests have directories of their own; this only notices when one does not.
+# The hash of the core's list of windows is taken when the script starts and compared at its end. Nothing else is read.
+OWN_CORE_WINDOWS="$HOME/.local/share/partnerit-core/authorized_windows"
+_own_core_hash() { sha256sum "$OWN_CORE_WINDOWS" 2>/dev/null | cut -d' ' -f1; }
+OWN_CORE_HASH=
+_own_core_unchanged() {
+  [ "$(_own_core_hash)" = "$OWN_CORE_HASH" ] && return 0
+  echo "FAIL the list of windows of your own PartnerIT core changed during this test: $OWN_CORE_WINDOWS" >&2
+  echo "     (unless you connected or removed a window yourself meanwhile, a window under test reached your core)" >&2
+  return 1
+}
+
 SIGNALS_CLEANED=0
 SIGNALS_CLEANUP=true
 _signals_cleanup() { # runs the script's cleanup once: the signal handler runs it, and the EXIT trap after it must not run it again
@@ -31,6 +44,7 @@ _signals_cleanup() { # runs the script's cleanup once: the signal handler runs i
   SIGNALS_CLEANED=1
   trap '' INT TERM HUP
   "$SIGNALS_CLEANUP"
+  _own_core_unchanged || exit 1
 }
 _signals_stop_children() {
   local c
@@ -39,6 +53,7 @@ _signals_stop_children() {
 }
 signals_install() { # signals_install <cleanup function>
   SIGNALS_CLEANUP="$1"
+  OWN_CORE_HASH=$(_own_core_hash)
   trap _signals_cleanup EXIT
   trap '_signals_stop_children; _signals_cleanup; exit 130' INT
   trap '_signals_stop_children; _signals_cleanup; exit 143' TERM

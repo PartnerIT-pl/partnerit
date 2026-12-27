@@ -78,6 +78,19 @@ pub struct Account {
 
 impl Account {
     pub fn current() -> io::Result<Account> {
+        // A test build's account lives in the test's directory (job-52v5).
+        #[cfg(feature = "test-fence")]
+        {
+            let root = crate::fence::root();
+            Ok(Account { home: root.join("home"), local_app_data: root.join("local"), app_data: root.join("roaming"), program_data: root.join("program-data") })
+        }
+        #[cfg(not(feature = "test-fence"))]
+        Account::of_the_system()
+    }
+
+    /// The account as the system names it.
+    #[cfg_attr(feature = "test-fence", allow(dead_code))]
+    fn of_the_system() -> io::Result<Account> {
         Ok(Account {
             home: known_folder(&FOLDERID_Profile)?,
             local_app_data: known_folder(&FOLDERID_LocalAppData)?,
@@ -380,7 +393,7 @@ mod tests {
 
     #[test]
     fn the_accounts_places_are_the_systems_folders() {
-        let a = Account::current().unwrap();
+        let a = Account::of_the_system().unwrap();
         assert!(a.home.is_dir() && a.local_app_data.is_dir());
         assert!(Places::Account.lock_dir().unwrap().ends_with(r"PartnerIT\core"));
         assert!(pairing_dir(&Places::Account, Path::new(r"\\.\pipe\x")).unwrap().ends_with(r"PartnerIT\core\runtime"));

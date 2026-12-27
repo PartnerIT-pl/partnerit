@@ -104,6 +104,11 @@ check_package() {
     printf '  %s\n' "$features"
     bad=1
   fi
+  # The fence of the tests (partnerit-link's `test-fence`, crates/link/src/fence.rs, job-52v5) belongs to test builds.
+  if printf '%s\n' "$tree" | grep -q 'feature "test-fence"'; then
+    echo "FAIL: the release graph of $pkg turns on the test-fence feature of partnerit-link"
+    bad=1
+  fi
   # The package's own test features must be off in a default-feature build. Its own features show up only in the
   # inverted tree.
   own="$(cd "$here" && cargo tree -p "$pkg" -e features --target all --prefix none -i "$pkg" 2>&1)" || {
@@ -131,6 +136,10 @@ check_package() {
   if [ ! -f "$binary" ]; then
     echo "FAIL: no executable to search: $binary" >&2
     exit 2
+  fi
+  if grep -a -q -e 'PARTNERIT_TEST_ROOT' "$binary"; then
+    echo "FAIL: the executable $binary contains the fence of the tests (PARTNERIT_TEST_ROOT)"
+    bad=1
   fi
   # The window client and its scripted answers: its program name, its askpass-answer option and the variables its tests use.
   if grep -a -q -e 'partnerit-test-window' -e 'askpass-answer' -e 'PARTNERIT_TEST_SSH_PASSWORD' -e 'PARTNERIT_TEST_TARGET_PASSWORD' "$binary"; then

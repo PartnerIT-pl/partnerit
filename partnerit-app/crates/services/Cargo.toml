@@ -73,6 +73,8 @@ tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "m
 libc = "0.2"
 
 [dev-dependencies]
+# The fence of the tests: no test reaches the person's own core (job-52v5). Dev-dependencies only, so no release has it.
+partnerit-link = { path = "../link", features = ["test-fence"] }
 # A disk that is full (src/tools_status.rs); test builds only.
 partnerit-audit = { path = "../audit", features = ["test-sync"] }
 # `call_tool_direct`: the tunnelled web session's test calls `tmux_web_open` as an agent does (src/web_tunnel.rs). Test

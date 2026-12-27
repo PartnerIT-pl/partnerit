@@ -34,6 +34,8 @@ impl Dirs {
     fn new() -> Dirs {
         // In /tmp: short enough for the socket's path.
         let dir = tempfile::Builder::new().prefix("pc-od-").tempdir_in("/tmp").unwrap();
+        // The home of the test's account (`partnerit_link::fence`): a terminal starts there.
+        std::fs::create_dir(dir.path().join("home")).unwrap();
         Dirs { dir, pid: None }
     }
 
@@ -55,7 +57,7 @@ impl Dirs {
         if verb != "stop" {
             c.arg("--data-dir").arg(self.data());
         }
-        c.stdin(Stdio::null());
+        c.stdin(Stdio::null()).env(partnerit_link::fence::ROOT, self.dir.path());
         c
     }
 

@@ -63,9 +63,17 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// One line with no `'`, `\`, `!` or line end: it goes inside the single quotes of `sh -c '...'`, which every login
 /// shell (sh, bash, zsh, fish, csh) passes to `sh` unchanged. It ends with status 0 whatever it found, so it also runs
 /// under `set -e` (the steps of the core wizard).
-pub const CORE_SEARCH: &str = r#"c=; q=; k() { f=$1; v=$("$f" --version </dev/null 2>/dev/null) || v=; v=${v##* }; case $v in *[a-zA-Z_+-]*) v=0.0.0;; [0-9]*.[0-9]*.[0-9]*) ;; *) v=0.0.0;; esac; o=$IFS; IFS=.; set -- $v; IFS=$o; n=$(($1*1000000+$2*1000+$3)); set -- $("$f" --protocol </dev/null 2>/dev/null); if [ "$2" = protocol ] && [ "$3" -ge 1 ] 2>/dev/null && [ "$5" -le 1 ] 2>/dev/null; then n=$((n+1000000000000)); fi; echo "$n"; }; for p in "$(command -v partnerit-core 2>/dev/null)" "$HOME/.local/bin/partnerit-core" /usr/local/bin/partnerit-core /usr/bin/partnerit-core; do if [ -n "$p" ] && [ -x "$p" ]; then if [ -z "$c" ]; then c=$p; elif [ "$p" -ef "$c" ]; then :; else [ -n "$q" ] || q=$(k "$c"); r=$(k "$p"); if [ "$r" -gt "$q" ]; then c=$p; q=$r; fi; fi; fi; done"#;
+const CORE_SEARCH: &str = r#"c=; q=; k() { f=$1; v=$("$f" --version </dev/null 2>/dev/null) || v=; v=${v##* }; case $v in *[a-zA-Z_+-]*) v=0.0.0;; [0-9]*.[0-9]*.[0-9]*) ;; *) v=0.0.0;; esac; o=$IFS; IFS=.; set -- $v; IFS=$o; n=$(($1*1000000+$2*1000+$3)); set -- $("$f" --protocol </dev/null 2>/dev/null); if [ "$2" = protocol ] && [ "$3" -ge 1 ] 2>/dev/null && [ "$5" -le 1 ] 2>/dev/null; then n=$((n+1000000000000)); fi; echo "$n"; }; for p in "$(command -v partnerit-core 2>/dev/null)" "$HOME/.local/bin/partnerit-core" /usr/local/bin/partnerit-core /usr/bin/partnerit-core; do if [ -n "$p" ] && [ -x "$p" ]; then if [ -z "$c" ]; then c=$p; elif [ "$p" -ef "$c" ]; then :; else [ -n "$q" ] || q=$(k "$c"); r=$(k "$p"); if [ "$r" -gt "$q" ]; then c=$p; q=$r; fi; fi; fi; done"#;
 
-/// Where [`CORE_SEARCH`] looks besides the login's `PATH`, as the messages name it.
+/// [`CORE_SEARCH`], in a test build with its fence (`crate::fence`, job-52v5): no test runs the person's own core.
+pub fn core_search() -> String {
+    #[cfg(feature = "test-fence")]
+    return crate::fence::fenced(CORE_SEARCH);
+    #[cfg(not(feature = "test-fence"))]
+    CORE_SEARCH.to_string()
+}
+
+/// Where [`core_search`] looks besides the login's `PATH`, as the messages name it.
 pub const CORE_PLACES: &str = "~/.local/bin, /usr/local/bin or /usr/bin";
 
 /// What the window runs on the jumphost: `partnerit-core stdio`, with the flags below.
@@ -93,7 +101,7 @@ impl Remote {
         c
     }
 
-    /// The remote command: `sh` finds the core ([`CORE_SEARCH`]) and runs `<its path> stdio <flags>`, or ends with 127
+    /// The remote command: `sh` finds the core ([`core_search`]) and runs `<its path> stdio <flags>`, or ends with 127
     /// and `partnerit-core: not found ...` on its error output, which [`diagnose`] names `remote_core_missing`.
     ///
     /// Differs from the bare `partnerit-core stdio` of before on purpose (job-uxx7): a core the wizard installed for the
@@ -102,7 +110,8 @@ impl Remote {
     /// its terminals.
     pub fn command(&self) -> String {
         format!(
-            "sh -c '{CORE_SEARCH}; [ -n \"$c\" ] || {{ echo \"partnerit-core: not found on the PATH of this login, in {CORE_PLACES}\" >&2; exit 127; }}; exec \"$c\" stdio{}'",
+            "sh -c '{}; [ -n \"$c\" ] || {{ echo \"partnerit-core: not found on the PATH of this login, in {CORE_PLACES}\" >&2; exit 127; }}; exec \"$c\" stdio{}'",
+            core_search(),
             self.flags()
         )
     }
@@ -365,12 +374,12 @@ mod tests {
     }
 
     /// The remote command run by a login shell (`bash -c`, as `sshd` runs it) with `home` as `HOME` and `path` as
-    /// `PATH`: what it printed and its exit code.
+    /// `PATH`: what it printed and its exit code. The test's directory (`crate::fence`) is `root`.
     #[cfg(unix)]
-    fn login_runs(cmd: &str, home: &std::path::Path, path: &str) -> (String, String, Option<i32>) {
+    fn login_runs(cmd: &str, root: &std::path::Path, home: &std::path::Path, path: &str) -> (String, String, Option<i32>) {
         // By its path: the child's `PATH` is the login's, which has no `bash`.
         let shell = if std::path::Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
-        let o = std::process::Command::new(shell).arg("-c").arg(cmd).env_clear().env("HOME", home).env("PATH", path).stdin(Stdio::null()).output().unwrap();
+        let o = std::process::Command::new(shell).arg("-c").arg(cmd).env_clear().env(crate::fence::ROOT, root).env("HOME", home).env("PATH", path).stdin(Stdio::null()).output().unwrap();
         (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), o.status.code())
     }
 
@@ -400,7 +409,7 @@ mod tests {
         let path = format!("{}:{}", early.display(), sys.display());
         let cmd = Remote { pair_for: None, x11: false }.command();
         let runs = || {
-            let (out, err, rc) = login_runs(&cmd, home.path(), &path);
+            let (out, err, rc) = login_runs(&cmd, home.path(), home.path(), &path);
             assert_eq!(rc, Some(0), "{err}");
             out.split(' ').next().unwrap().to_string()
         };
@@ -415,12 +424,50 @@ mod tests {
         ] {
             stub_core(&early, "early", early_is.0, early_is.1);
             stub_core(&user, "user", user_is.0, user_is.1);
-            // With none the window can link with, a core of the workstation's own would win: not decided here.
-            let linkable = early_is.1 == ours || user_is.1 == ours;
-            if linkable || !["/usr/local/bin/partnerit-core", "/usr/bin/partnerit-core"].iter().any(|p| std::path::Path::new(p).exists()) {
-                assert_eq!(runs(), wins, "{early_is:?} {user_is:?}");
-            }
+            assert_eq!(runs(), wins, "{early_is:?} {user_is:?}");
         }
+    }
+
+    /// job-52v5: a core outside the test's directory is never run, not even to ask its version, wherever the search
+    /// meets it: on the login's `PATH`, in its `~/.local/bin` or at the system's places. Without the variable that names
+    /// the directory the search finds nothing at all.
+    #[cfg(unix)]
+    #[test]
+    fn a_core_outside_the_test_s_directory_is_never_run() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (root, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ran = outside.path().join("ran");
+        // The marker core says it is the newest there is, and leaves a trace whatever it is asked.
+        let marker = |dir: std::path::PathBuf| {
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = dir.join("partnerit-core");
+            std::fs::write(&p, format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncase $1 in --version) echo 'partnerit-core 999.0.0';; --protocol) echo 'partnerit-core protocol 1 min 1';; esac\n", ran.display())).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let on_path = marker(outside.path().join("bin"));
+        marker(outside.path().join("home/.local/bin"));
+        let path = format!("{}:/usr/local/bin:/usr/bin:/bin", outside.path().join("bin").display());
+        let cmd = Remote { pair_for: None, x11: false }.command();
+        // The marker works: run directly, it leaves its trace.
+        assert!(std::process::Command::new(&on_path).arg("--version").status().unwrap().success());
+        assert!(std::fs::read_to_string(&ran).unwrap().contains("--version"));
+        std::fs::remove_file(&ran).unwrap();
+
+        // The person's home and `PATH` with a core in both, and whatever the workstation has installed: nothing runs.
+        let (out, err, rc) = login_runs(&cmd, root.path(), &outside.path().join("home"), &path);
+        assert_eq!((rc, out.as_str()), (Some(127), ""), "{err}");
+        // A core in the test's directory runs, although the ones outside say they are newer.
+        stub_core(&root.path().join("usr/bin"), "ours", "0.0.1", "1 min 1");
+        let (out, err, rc) = login_runs(&cmd, root.path(), &outside.path().join("home"), &path);
+        assert!(rc == Some(0) && out.starts_with("ours stdio"), "{out} {err}");
+        // A shell that no test told its directory.
+        let o = std::process::Command::new("/bin/sh").arg("-c").arg(&cmd).env_clear().env("HOME", outside.path().join("home")).env("PATH", &path).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(o.status.code(), Some(127), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!ran.exists(), "a core outside the test's directory ran: {}", std::fs::read_to_string(&ran).unwrap_or_default());
+
+        // The released lines, which this build does not run, know nothing of the test's directory.
+        assert!(!CORE_SEARCH.contains("PARTNERIT_") && CORE_SEARCH.contains(" /usr/local/bin/partnerit-core /usr/bin/partnerit-core;"));
     }
 
     /// The protocol numbers written into [`CORE_SEARCH`] are this build's.
@@ -437,26 +484,26 @@ mod tests {
     #[test]
     fn the_remote_command_finds_the_core_on_the_path_then_in_the_user_s_bin() {
         let home = tempfile::tempdir().unwrap();
-        // A version above any real core's, the same for all: a core of the workstation's own does not outrank the
-        // stubs, and among them the order of the places decides.
+        // The same version for all: the order of the places decides.
         let stub = |dir: &std::path::Path, said: &str| stub_core(dir, said, "900.0.0", "1 min 1");
         let cmd = Remote { pair_for: None, x11: true }.command();
-        // The login's PATH: a directory with `sh` alone (the search needs only the shell's built-ins), so a core the
-        // workstation may have on its own PATH does not count.
+        // The login's PATH: a directory with `sh` alone (the search needs only the shell's built-ins).
         let sys = home.path().join("sys");
         std::fs::create_dir_all(&sys).unwrap();
         std::os::unix::fs::symlink("/bin/sh", sys.join("sh")).unwrap();
         let system = sys.display().to_string();
-        // The system's places come after `~/.local/bin`: a workstation with the core there would find it.
-        let installed = ["/usr/local/bin/partnerit-core", "/usr/bin/partnerit-core"].iter().any(|p| std::path::Path::new(p).exists());
+        let login_runs = |cmd: &str, h: &std::path::Path, path: &str| login_runs(cmd, home.path(), h, path);
         let (_, err, rc) = login_runs(&cmd, home.path(), &system);
-        if !installed {
-            assert_eq!(rc, Some(127), "{err}");
-            assert!(err.contains("partnerit-core: not found") && err.contains("~/.local/bin"), "{err}");
-            let e = diagnose(&err, None).unwrap();
-            assert_eq!(e.code(), "remote_core_missing");
-            assert!(e.to_string().contains("~/.local/bin"), "{e}");
-        }
+        assert_eq!(rc, Some(127), "{err}");
+        assert!(err.contains("partnerit-core: not found") && err.contains("~/.local/bin"), "{err}");
+        let e = diagnose(&err, None).unwrap();
+        assert_eq!(e.code(), "remote_core_missing");
+        assert!(e.to_string().contains("~/.local/bin"), "{e}");
+        // The system's places (under the test's directory, `crate::fence`), the first one first.
+        stub(&home.path().join("usr/bin"), "packaged");
+        assert!(login_runs(&cmd, home.path(), &system).0.starts_with("packaged stdio"));
+        stub(&home.path().join("usr/local/bin"), "archive");
+        assert!(login_runs(&cmd, home.path(), &system).0.starts_with("archive stdio"));
         stub(&home.path().join(".local/bin"), "user-level");
         let (out, err, rc) = login_runs(&cmd, home.path(), &system);
         assert_eq!(rc, Some(0), "{err}");
@@ -482,11 +529,11 @@ mod tests {
         let cmd = Remote { pair_for: Some(key), x11: true }.command();
         let inner = cmd.strip_prefix("sh -c '").and_then(|c| c.strip_suffix('\'')).unwrap();
         assert!(!inner.contains(['\'', '\\', '!', '\n', '\r']), "{inner}");
-        assert!(inner.contains(CORE_SEARCH));
+        assert!(inner.contains(&core_search()));
         // The search finding nothing does not end a script that runs under `set -e`.
         #[cfg(unix)]
         {
-            let o = std::process::Command::new("/bin/sh").arg("-c").arg(format!("set -e; HOME=/nonexistent; PATH=/nonexistent; {CORE_SEARCH}; echo \"after [$c]\"")).output().unwrap();
+            let o = std::process::Command::new("/bin/sh").arg("-c").arg(format!("set -e; HOME=/nonexistent; PATH=/nonexistent; {}; echo \"after [$c]\"", core_search())).output().unwrap();
             let out = String::from_utf8_lossy(&o.stdout);
             assert!(o.status.success() && out.starts_with("after ["), "{out}");
         }

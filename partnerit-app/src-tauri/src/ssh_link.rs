@@ -371,17 +371,15 @@ pub(crate) mod tests {
     /// is wrong), then runs the core's end of the link in place of the remote command (the last argument). The remote
     /// command of a real `ssh` runs on another host without `ssh`'s environment; here it would inherit the askpass
     /// selector and refuse to run, so the stand-in drops it first. The remote command itself runs (`sh` finds the core,
-    /// `partnerit_link::process::Remote::command`): the core it finds is a wrapper that adds the test's directories.
+    /// `partnerit_link::process::Remote::command`): the core it finds is a wrapper that adds the test's directories, and
+    /// the fence of the test build (`partnerit_link::fence`, job-52v5) keeps every core outside `dir` from being run.
     // The stand-in `ssh` is a shell script, so this test and its helpers are Unix-only (job-j5cv).
     #[cfg(unix)]
     fn fake_ssh(dir: &std::path::Path, core: &std::path::Path, state: &std::path::Path, data: &std::path::Path) -> PathBuf {
         let bin = dir.join("remote-bin");
         std::fs::create_dir_all(&bin).unwrap();
         let wrapper = bin.join("partnerit-core");
-        // The search for the core runs the newest one the window can link with, and this machine may have an installed
-        // core: the wrapper says it is newer than any, so a test never reaches the person's own core (job-grsi).
-        let answers = format!("case $1 in --version) echo 'partnerit-core 900.0.0'; exit 0;; --protocol) echo 'partnerit-core protocol {} min {}'; exit 0;; esac", partnerit_link::PROTOCOL, partnerit_link::MIN_PROTOCOL);
-        std::fs::write(&wrapper, format!("#!/bin/sh\n{answers}\n[ \"$1\" = stdio ] || exit 126\nexec '{}' \"$@\" --state-dir '{}' --data-dir '{}'\n", core.display(), state.display(), data.display())).unwrap();
+        std::fs::write(&wrapper, format!("#!/bin/sh\n[ \"$1\" = stdio ] || exit 126\nexec '{}' \"$@\" --state-dir '{}' --data-dir '{}'\n", core.display(), state.display(), data.display())).unwrap();
         std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let script = format!(
             "#!/bin/sh\n\
@@ -391,8 +389,11 @@ pub(crate) mod tests {
              answer=$(\"$SSH_ASKPASS\" \"op@jump's password: \") || exit 5\n\
              [ \"$answer\" = fake-password-0001 ] || exit 6\n\
              unset PARTNERIT_ASKPASS_MODE\n\
-             PATH='{bin}':$PATH exec sh -c \"$last\"\n",
+             export HOME='{dir}/home' XDG_RUNTIME_DIR='{dir}/run' XDG_DATA_HOME='{dir}/data' XDG_CONFIG_HOME='{dir}/config' {root}='{dir}'\n\
+             PATH='{bin}':/usr/bin:/bin exec sh -c \"$last\"\n",
             bin = bin.display(),
+            dir = dir.display(),
+            root = partnerit_link::fence::ROOT,
         );
         let path = dir.join("ssh");
         std::fs::write(&path, script).unwrap();

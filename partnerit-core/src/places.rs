@@ -114,8 +114,9 @@ mod tests {
         let home = Account::current().unwrap().home;
         assert_eq!(p.lock_dir, home.join(".local/state/partnerit-core"));
         assert_eq!(p.data_dir, home.join(".local/share/partnerit-core"));
-        assert!(p.state_dir.starts_with("/run/user") || p.state_dir == home.join(".local/state/partnerit-core/runtime"), "{p:?}");
-        assert!(!p.state_dir.starts_with("/tmp"));
+        // The account of a test build is in the test's directory (job-52v5), where nobody made a runtime directory.
+        assert!(home.starts_with(partnerit_link::fence::root()), "{home:?}");
+        assert_eq!(p.state_dir, home.join(".local/state/partnerit-core/runtime"));
     }
 
     #[cfg(windows)]

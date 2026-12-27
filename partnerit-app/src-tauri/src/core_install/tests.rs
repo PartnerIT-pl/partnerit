@@ -43,9 +43,11 @@ fn stand_ins(dir: &Path, version: &str) -> PathBuf {
              for a; do last=$a; done\n\
              printf '%s\\n' \"$@\" >> '{d}/argv'\n\
              env >> '{d}/env'\n\
+             export HOME='{d}/home' XDG_RUNTIME_DIR='{d}/run' XDG_DATA_HOME='{d}/data' XDG_CONFIG_HOME='{d}/config' {root}='{d}'\n\
              PATH='{bin}':$PATH exec sh -c \"$last\"\n",
             d = dir.display(),
-            bin = bin.display()
+            bin = bin.display(),
+            root = partnerit_link::fence::ROOT,
         ),
     )
 }

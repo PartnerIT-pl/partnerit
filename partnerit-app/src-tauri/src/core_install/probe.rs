@@ -2,7 +2,7 @@
 //! system it runs, whether the core is there and how root is reached. Asks nothing unless told to.
 
 use super::script::{marker_free_line, wrap};
-use partnerit_link::process::{diagnose, CORE_SEARCH};
+use partnerit_link::process::{core_search, diagnose};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -153,7 +153,7 @@ pub struct System {
     pub core: Option<String>,
     /// The version of the installed `partnerit-core` package (dpkg, rpm or pacman), the version the release stamped.
     pub core_package: Option<String>,
-    /// The core a link would run: what the link's own search found (`partnerit_link::process::CORE_SEARCH`: the
+    /// The core a link would run: what the link's own search found (`partnerit_link::process::core_search`: the
     /// login's `PATH`, then `~/.local/bin`, `/usr/local/bin`, `/usr/bin`).
     pub core_path: Option<String>,
     /// Where that core is: `user` (below the account's home: the per-user installation), `system` (below `/usr`), `other`.
@@ -229,10 +229,10 @@ impl System {
 /// know, sudo reports the attempt (a log line and, on many systems, a mail to root), which a quiet probe must not
 /// cause. Such an account is `sudo_unknown`, and the installation finds out when sudo is asked.
 ///
-/// The core is looked for as the link looks for it (`partnerit_link::process::CORE_SEARCH`), so the probe reports the
+/// The core is looked for as the link looks for it (`partnerit_link::process::core_search`), so the probe reports the
 /// core a link would run.
 pub fn probe_script() -> String {
-    PROBE_SCRIPT.replace("@CORE_SEARCH@", CORE_SEARCH)
+    PROBE_SCRIPT.replace("@CORE_SEARCH@", &core_search())
 }
 
 const PROBE_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
@@ -594,7 +594,7 @@ mod tests {
         std::fs::write(bin.join("partnerit-core"), "#!/bin/sh\n[ \"$1\" = --version ] && echo 'partnerit-core 0.1.0'\n[ \"$1\" = --protocol ] && echo 'partnerit-core protocol 3 min 1'\nexit 0\n").unwrap();
         std::fs::set_permissions(bin.join("partnerit-core"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(home.path().join(".local/lib/partnerit-core/version"), "0.2.2\n").unwrap();
-        let out = std::process::Command::new("/bin/sh").arg("-c").arg(probe_script()).env("HOME", home.path()).env("PATH", "/usr/bin:/bin").output().unwrap();
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(probe_script()).env("HOME", home.path()).env(partnerit_link::fence::ROOT, home.path()).env("PATH", "/usr/bin:/bin").output().unwrap();
         let s = parse_system(&String::from_utf8_lossy(&out.stdout)).expect("the script ran to its end");
         assert_eq!(s.core_path.as_deref(), Some(bin.join("partnerit-core").to_str().unwrap()));
         assert_eq!((s.core_scope.as_deref(), s.core_recorded.as_deref(), s.core.as_deref()), (Some("user"), Some("0.2.2"), Some("partnerit-core 0.1.0")));
