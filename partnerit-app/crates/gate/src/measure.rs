@@ -20,7 +20,7 @@ use crate::git::GIT_REFUSED;
 use crate::limits::{Limits, GIT_SHORT_TIMEOUT, GIT_TIMEOUT, POWERSHELL_TIMEOUT, RM_TIMEOUT};
 use crate::powershell::{ps_measure_command, read_ps_measure};
 use crate::remote::{find_dry_run_args, find_script, rm_script};
-use crate::report::{Note, Outcome, Report, Section, Unavailable, UnmeasuredAction};
+use crate::report::{ClusterDoubt, Note, Outcome, Report, Section, Unavailable, UnmeasuredAction};
 
 /// One held fragment (the original's `item`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +127,7 @@ pub struct ClusterName {
     /// The person's confirmed mark.
     pub production: bool,
     /// Why the name may be wrong, for example that the context points at another server now.
-    pub doubt: Option<String>,
+    pub doubt: Option<ClusterDoubt>,
     /// The name is of an AWS account behind a profile, not of a cluster.
     pub account: bool,
 }
@@ -148,7 +148,7 @@ pub fn name_clusters(report: &mut Report, risks: &[PosixRisk], names: &[(CloudRi
             let of = if name.systems.is_empty() { String::new() } else { format!(" (system {})", name.systems.join(", ")) };
             *place = Some(format!("{what} on {cluster}{of}"));
         }
-        section.notes.insert(0, Note::CloudCluster { cluster: name.cluster.clone(), systems: name.systems.clone(), production: name.production, doubt: name.doubt.clone(), account: name.account });
+        section.notes.insert(0, Note::CloudCluster { cluster: name.cluster.clone(), systems: name.systems.clone(), production: name.production, doubt: name.doubt, account: name.account });
     }
 }
 

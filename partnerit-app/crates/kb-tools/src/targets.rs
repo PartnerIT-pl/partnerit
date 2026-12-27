@@ -18,6 +18,7 @@ use std::sync::Arc;
 use partnerit_classify::cloud::{kube_commands, Choice, CloudRisk, CloudTool, KubeCommand, Scope};
 use partnerit_classify::{detect_in, program_named, Detection, Dialect};
 use partnerit_gate::measure::ClusterName;
+use partnerit_gate::ClusterDoubt;
 use partnerit_kb::{kubernetes as k8s, rights_in_scope, Fact, Value};
 use partnerit_mcp::{ClusterKnowledge, Correction, LaunchScope};
 use partnerit_systems::{Host, View};
@@ -812,11 +813,11 @@ impl ClusterKnowledge for ClusterGuide {
                     production: k.production,
                     account: false,
                     doubt: match k.state.as_deref() {
-                        Some("ok") if k.current => Some("The command names no context; this is the current one, and it can change before the command runs.".into()),
+                        Some("ok") if k.current => Some(ClusterDoubt::Current),
                         Some("ok") => None,
-                        Some("moved") => Some("The context points at another server than the one that was checked, so it may be another cluster now.".into()),
-                        Some("ambiguous") => Some("It is not certain that this is still the recorded cluster.".into()),
-                        _ => Some("The last check of this context did not succeed, so the name is from an earlier one.".into()),
+                        Some("moved") => Some(ClusterDoubt::Moved),
+                        Some("ambiguous") => Some(ClusterDoubt::Ambiguous),
+                        _ => Some(ClusterDoubt::Earlier),
                     },
                 });
                 Some((c.risk?, known.unwrap_or_default()))

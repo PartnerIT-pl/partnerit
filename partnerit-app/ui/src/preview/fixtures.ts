@@ -349,7 +349,7 @@ export const holdCluster: HoldView = {
     {
       title: 'kubectl --context prod-eu delete namespace checkout', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 'namespace checkout', place: 'namespace checkout on prod-eu (system Shop)' }, summary: '', items: [], more: 0,
       notes: [
-        { kind: 'cloud_cluster', text: '', cluster: 'prod-eu', systems: ['Shop'], production: true, doubt: 'The context points at another server than the one that was checked, so it may be another cluster now.', account: false },
+        { kind: 'cloud_cluster', text: '', cluster: 'prod-eu', systems: ['Shop'], production: true, doubt: 'moved', account: false },
         { kind: 'cloud_scope', text: '', scope: 'context', value: 'prod-eu' },
         { kind: 'cloud_warning', text: '', about: 'namespace' },
         { kind: 'cloud_unmeasured', text: '', preview: 'kubectl --context prod-eu get all -n checkout' },

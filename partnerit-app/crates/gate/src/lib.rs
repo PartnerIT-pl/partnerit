@@ -60,4 +60,4 @@ pub use exec::{DesktopState, ExecError, ExecOutput, LocalExecutor, PosixCommand,
 pub use hold::{ApprovalId, Clock, Decision, Gate, GateEvent, GateEventKind, HoldRequest, ManualClock, Observer, State, Status, SystemClock};
 pub use limits::Limits;
 pub use measure::{measure_all, Executors, HoldItem};
-pub use report::{Note, Outcome, Report, Section};
+pub use report::{ClusterDoubt, Note, Outcome, Report, Section};

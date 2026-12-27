@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use partnerit_classify::cloud::{cloud_risks, CloudRisk, CloudTool, Scope};
 use partnerit_classify::Dialect;
 use partnerit_gate::measure::ClusterName;
+use partnerit_gate::ClusterDoubt;
 use partnerit_kb::{aws as aws_kb, azure as azure_kb, gcp as gcp_kb, Fact, PlacementScope};
 use partnerit_mcp::{CallContext, ToolError, ToolOutput};
 use partnerit_systems::{Adder, Error as RegistryError, Host, Provider, RecordKind, ScopeChange, System, View};
@@ -697,9 +698,9 @@ impl KnowledgeLayer {
                 let production = account.is_production(None) || systems.iter().any(|s| account.is_production(Some(&s.id)));
                 let doubt = match l.state.as_deref() {
                     Some("ok") => None,
-                    Some("moved") => Some("The profile reaches another account than the one that was checked, so it may be another account now.".to_string()),
-                    Some("ambiguous") => Some("It is not certain that this is still the recorded account.".to_string()),
-                    _ => Some("The last check of this profile did not succeed, so the name is from an earlier one.".to_string()),
+                    Some("moved") => Some(ClusterDoubt::Moved),
+                    Some("ambiguous") => Some(ClusterDoubt::Ambiguous),
+                    _ => Some(ClusterDoubt::Earlier),
                 };
                 Some((risk, ClusterName { cluster: Some(name(&l.label)), systems: systems.iter().map(|s| name(&s.name)).collect(), production, doubt, account: true }))
             })

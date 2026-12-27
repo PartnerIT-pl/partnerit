@@ -197,7 +197,7 @@ async fn every_state_tells_the_agent_what_to_do() {
     let c = guide.correct("kubectl --context prod-admin -n shop delete pod x", Dialect::Posix, None, &Default::default()).unwrap();
     assert!(c.reason == "context_moved" && w.commands().iter().all(|c| c.starts_with("config view")), "{c:?}");
     let names = guide.clusters("kubectl --context prod-admin -n shop delete pod x", Dialect::Posix, None);
-    assert!(names[0].1.doubt.as_deref().unwrap().contains("may be another cluster now"));
+    assert!(names[0].1.doubt == Some(partnerit_gate::ClusterDoubt::Moved));
     let d = digest().await;
     assert!(d.contains("Do not use this context") && !d.contains("Use:"), "{d}");
 

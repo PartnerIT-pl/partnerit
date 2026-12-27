@@ -284,26 +284,29 @@ let antigravity = 0
   }
 }
 
-// Why the name of the cluster or the account of a held command may be wrong: the `doubt: match` of the clusters and the
-// `let doubt = match` of the accounts.
+// Why the name of the cluster or the account of a held command may be wrong: the codes of `ClusterDoubt`, each with a text for a
+// cluster and one for an account, and its English sentence, which an older core sends in the code's place.
 let doubts = 0
-for (const [file, start] of [['kb-tools/src/targets.rs', 'doubt: match k.state'], ['kb-tools/src/accounts.rs', 'let doubt = match l.state']]) {
-  const source = read(file)
-  const at = source.indexOf(start)
-  if (at < 0) {
-    fail(`${file}: the doubts about a cluster's name were not found`)
-    continue
-  }
-  const block = source.slice(at, source.indexOf('};', at) > 0 && file.includes('accounts') ? source.indexOf('};', at) : source.indexOf('});', at))
-  for (const m of block.matchAll(/=> Some\("/g)) {
-    const text = literal(block, m.index + m[0].length - 1)
-    if (text === 'ok') continue
+{
+  const source = read('gate/src/report.rs')
+  const list = source.match(/pub enum ClusterDoubt \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const text = (key) => key !== null && typeof catalogue.approvals?.cluster?.doubt?.[key] === 'string'
+  for (const [, name] of list.matchAll(/^ {4}([A-Z][a-z]+),$/gm)) {
     doubts++
-    const key = doubtKey(text)
-    if (key === null || typeof catalogue.approvals?.cluster?.doubt?.[key] !== 'string') fail(`${file}: the page does not know the doubt "${text}" (key ${key})`)
+    for (const account of [false, true]) {
+      const key = doubtKey(name.toLowerCase(), account)
+      if (!text(key) || (name !== 'Ambiguous' && key.startsWith('ambiguous'))) fail(`gate/src/report.rs: the page has no text for the doubt ${name} (key ${key})`)
+    }
   }
+  const sentences = source.slice(source.indexOf('impl ClusterDoubt'), source.indexOf('pub enum Note'))
+  for (const m of sentences.matchAll(/ClusterDoubt::([A-Z][a-z]+), (_|true|false)\) => "/g)) {
+    const sentence = literal(sentences, m.index + m[0].length - 1)
+    const account = m[2] === 'true'
+    if (doubtKey(sentence, account) !== doubtKey(m[1].toLowerCase(), account)) fail(`gate/src/report.rs: the page does not know the sentence "${sentence}" of an older core`)
+  }
+  if (!text(doubtKey('a_newer_code', false))) fail('cluster-doubts.ts: a code of a newer core has no text')
 }
-if (doubts !== 7) fail(`${doubts} doubts about a cluster's name were read from the Rust sources, not 7`)
+if (doubts !== 4) fail(`${doubts} doubts about a cluster's name were read from the Rust sources, not 4`)
 
 if (failed) process.exit(1)
 console.log(`launch texts: ${warnings} warnings and ${refusals.length} refusals of the Rust sources, ${groks} refusals and reasons of Grok Build, ${antigravity} of Antigravity CLI, and ${doubts} doubts about a cluster, are known to the page`)

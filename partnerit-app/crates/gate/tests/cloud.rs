@@ -3,7 +3,7 @@
 
 use partnerit_classify::guard::{assess_local, assess_posix, assess_powershell, Assessment, Context};
 use partnerit_gate::exec::BoxFuture;
-use partnerit_gate::{agent_text, measure, measure_all, DesktopState, ExecError, ExecOutput, Executors, HoldItem, Limits, Note, Outcome, PosixCommand, PosixExecutor, PowerShellExecutor};
+use partnerit_gate::{agent_text, measure, measure_all, ClusterDoubt, DesktopState, ExecError, ExecOutput, Executors, HoldItem, Limits, Note, Outcome, PosixCommand, PosixExecutor, PowerShellExecutor};
 use std::time::Duration;
 
 /// Fails the test when a measurement would run.
@@ -74,10 +74,12 @@ fn a_known_cluster_is_named_and_an_unknown_one_is_never_shown_as_safe() {
     let risk = |i: usize| if let PosixRisk::Cloud(c) = &risks[i] { c.clone() } else { unreachable!() };
     let known = |c: &str, s: &[&str]| ClusterName { cluster: Some(c.into()), systems: s.iter().map(|s| s.to_string()).collect(), ..ClusterName::default() };
     let mut r = measure::cloud_report(line, &risks);
-    let marked = ClusterName { production: true, doubt: Some("It may be another one now.".into()), ..known("prod-eu", &["Web shop"]) };
+    let marked = ClusterName { production: true, doubt: Some(ClusterDoubt::Moved), ..known("prod-eu", &["Web shop"]) };
     name_clusters(&mut r, &risks, &[(risk(0), marked), (risk(1), known("lab", &[])), (risk(2), ClusterName::default())]);
     assert_eq!(r.sections[0].summary_en(), "kubectl delete: deletes namespace shop on prod-eu (system Web shop)");
-    assert!(r.sections[0].notes_en().starts_with("Cluster: prod-eu (system Web shop). Marked as production. It may be another one now."), "{}", r.sections[0].notes_en());
+    assert!(r.sections[0].notes_en().starts_with("Cluster: prod-eu (system Web shop). Marked as production. The context points at another server"), "{}", r.sections[0].notes_en());
+    // The window gets the code; the sentence is for the agent and the audit log.
+    assert_eq!(serde_json::to_value(&r.sections[0].notes[0]).unwrap()["doubt"], "moved");
     assert_eq!(r.sections[1].summary_en(), "kubectl drain: ends the pods that run on the node: node-1 on lab");
     assert!(r.sections[1].notes_en().starts_with("Cluster: lab (in no known system)."));
     assert_eq!(r.sections[2].summary_en(), "kubectl delete: deletes what it names in the cluster or the cloud account");

@@ -344,6 +344,35 @@ impl Unavailable {
     }
 }
 
+/// Why the name of the cluster or the account of a held command may be wrong ([`Note::CloudCluster`]). A code for the window, which
+/// has its own text for it; [`ClusterDoubt::en`] is the sentence for the agent and the audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClusterDoubt {
+    /// The command names no context, so the current one applies (never of an account: a command without a profile is not named).
+    Current,
+    /// The context or the profile leads to another server or account than the one that was checked.
+    Moved,
+    /// More than one record fits.
+    Ambiguous,
+    /// The last check did not succeed; the name is from an earlier one.
+    Earlier,
+}
+
+impl ClusterDoubt {
+    pub fn en(self, account: bool) -> &'static str {
+        match (self, account) {
+            (ClusterDoubt::Current, _) => "The command names no context; this is the current one, and it can change before the command runs.",
+            (ClusterDoubt::Moved, false) => "The context points at another server than the one that was checked, so it may be another cluster now.",
+            (ClusterDoubt::Moved, true) => "The profile reaches another account than the one that was checked, so it may be another account now.",
+            (ClusterDoubt::Ambiguous, false) => "It is not certain that this is still the recorded cluster.",
+            (ClusterDoubt::Ambiguous, true) => "It is not certain that this is still the recorded account.",
+            (ClusterDoubt::Earlier, false) => "The last check of this context did not succeed, so the name is from an earlier one.",
+            (ClusterDoubt::Earlier, true) => "The last check of this profile did not succeed, so the name is from an earlier one.",
+        }
+    }
+}
+
 /// A remark under a section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -398,9 +427,9 @@ pub enum Note {
     /// none, so the current one applies.
     CloudScope { scope: String, value: Option<String> },
     /// The cluster that a command of the agent's own shell acts on, from the knowledge base (job-iwj4.5); without `cluster` it is not known,
-    /// which is never shown as harmless. `doubt`: why the name may be wrong, an English sentence.
+    /// which is never shown as harmless. `doubt`: why the name may be wrong.
     /// `account`: an AWS account behind a profile, not a cluster (job-iwj4.11).
-    CloudCluster { cluster: Option<String>, systems: Vec<String>, production: bool, doubt: Option<String>, account: bool },
+    CloudCluster { cluster: Option<String>, systems: Vec<String>, production: bool, doubt: Option<ClusterDoubt>, account: bool },
     /// What goes along with a deleted object of this kind ([`partnerit_classify::cloud::Warning::name`]).
     CloudWarning { about: String },
     /// Why a cluster or cloud command is not measured, and the command that shows the effect without changing anything.
@@ -476,7 +505,7 @@ impl Note {
             Note::CloudCluster { cluster: Some(c), systems, production, doubt, account } => {
                 let of = if systems.is_empty() { "in no known system".to_string() } else { format!("system {}", systems.join(", ")) };
                 let mark = if *production { " Marked as production." } else { "" };
-                let doubt = doubt.as_ref().map(|d| format!(" {d}")).unwrap_or_default();
+                let doubt = doubt.map(|d| format!(" {}", d.en(*account))).unwrap_or_default();
                 format!("{}: {c} ({of}).{mark}{doubt}", if *account { "Account" } else { "Cluster" })
             }
             Note::CloudWarning { about } => match about.as_str() {
