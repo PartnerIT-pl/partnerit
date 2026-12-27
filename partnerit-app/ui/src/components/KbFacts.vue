@@ -3,7 +3,9 @@
 // document and the notes. For a system, one section per host (by name, as the application orders them); for a host,
 // its own facts with those agents recorded in each of its systems.
 //
-// Per host, two parts:
+// Per host, up to three parts:
+//   - what a person entered or confirmed (the ways into the host), only where there is any. Such a fact is listed like an
+//     agent's; its author is the person's name, and a connection uses its value before every other (crates/kb/src/access.rs);
 //   - what agents recorded (kb_fact), each with its source (the agent and conversation, the channel and session), its
 //     date and its basis. Facts that disagree with a collector's value of the same key come first and carry a
 //     "Conflict" mark, in a word and an icon, not in colour alone; under it the collected value, which counts, and
@@ -39,7 +41,8 @@ const counts = computed(() => {
   const hosts = view.value?.hosts ?? []
   return {
     collected: hosts.reduce((n, h) => n + h.collected.length, 0),
-    agent: hosts.reduce((n, h) => n + h.agent.length, 0),
+    person: hosts.reduce((n, h) => n + h.agent.filter(byPerson).length, 0),
+    agent: hosts.reduce((n, h) => n + h.agent.filter((f) => !byPerson(f)).length, 0),
     conflicts: hosts.reduce((n, h) => n + h.agent.filter((f) => f.conflict).length, 0),
   }
 })
@@ -48,11 +51,19 @@ const hostName = (h: HostFacts) => h.machine_name ?? h.short_id ?? shortId(h.hos
 /** A row's element id: fact ids are the knowledge base's own, the host keeps them apart in a system's view. */
 const rowId = (h: HostFacts, factId: string) => `kb-fact-${h.host_id}-${factId}`
 
-/** Agents' facts, those in conflict first, then the newest first. */
-const agentFacts = (h: HostFacts) =>
-  [...h.agent].sort((a, b) => Number(b.conflict) - Number(a.conflict) || b.recorded_at.localeCompare(a.recorded_at))
+/** The author of a fact a person entered or confirmed (`PERSON_AUTHOR_PREFIX` in crates/kb/src/model.rs). */
+const PERSON = /^user:/
+const byPerson = (f: AgentFact) => PERSON.test(f.author)
+/** The facts that were recorded, not collected: the people's, where there are any, and the agents'. Those in conflict come
+ *  first, then the newest. */
+const recordedParts = (h: HostFacts) => [
+  ...(h.agent.some(byPerson) ? [{ who: 'person', facts: sorted(h.agent.filter(byPerson)) }] : []),
+  { who: 'agent', facts: sorted(h.agent.filter((f) => !byPerson(f))) },
+]
+const sorted = (facts: AgentFact[]) =>
+  [...facts].sort((a, b) => Number(b.conflict) - Number(a.conflict) || b.recorded_at.localeCompare(a.recorded_at))
 const collectedOf = (h: HostFacts, f: AgentFact) => (f.collected_fact_id ? h.collected.find((c) => c.id === f.collected_fact_id) : undefined)
-/** Whether an agent recorded another value for this collected fact. */
+/** Whether an agent or a person recorded another value for this collected fact. */
 const disputed = (h: HostFacts, c: CollectedFact) => h.agent.some((f) => f.conflict && f.collected_fact_id === c.id)
 
 const MARKER = /(\[REDACTED:[^\]\s]*\])/g
@@ -70,8 +81,13 @@ const SUBJECTS = ['os', 'version', 'service', 'port', 'role', 'dependency', 'net
 const subjectName = (subject: string) => (SUBJECTS.includes(subject) ? t(`kb.facts.subject.${subject}`) : subject)
 
 const CHANNELS = ['ssh', 'rdp', 'vnc', 'web', 'telnet', 'serial', 'local', 'other']
-/** How an agent learned a fact: the channel, and the session where there was one. */
+/** Which value counts where a collector read another one. The document shows the collected value; a connection uses what the
+ *  person entered here. Whose word a person's fact from another core is, the page does not know, so nothing is said of it. */
+const conflictHint = (f: AgentFact) => t(`kb.facts.${!byPerson(f) ? 'conflictHint' : f.origin ? 'conflictHintElsewhere' : 'conflictHintPerson'}`)
+
+/** How a fact was learned: the channel, and the session where there was one. A person's entry has none. */
 function channel(f: AgentFact): string {
+  if (byPerson(f) && f.protocol === 'other' && !f.session) return ''
   const via = CHANNELS.includes(f.protocol) ? t(`kb.facts.channel.${f.protocol}`) : f.protocol
   return f.session ? t('kb.facts.inSession', { channel: via, session: f.session }) : via
 }
@@ -124,6 +140,7 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
   <template v-else-if="view">
     <p class="kb-facts-summary" data-testid="kb-facts-summary" :data-conflicts="counts.conflicts">
       <span>{{ t('kb.facts.countCollected', { n: counts.collected }) }}</span>
+      <span v-if="counts.person" data-testid="kb-facts-count-person">{{ t('kb.facts.countPerson', { n: counts.person }) }}</span>
       <span>{{ t('kb.facts.countAgent', { n: counts.agent }) }}</span>
       <span v-if="counts.conflicts" class="kb-facts-conflicts"><Icon name="alert" />{{ t('kb.facts.countConflicts', { n: counts.conflicts }) }}</span>
     </p>
@@ -137,16 +154,16 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
     >
       <h4 v-if="isSystem" :id="`kb-facts-host-${h.host_id}`" class="kb-facts-host-title"><Icon name="server" />{{ hostName(h) }}</h4>
 
-      <!-- What agents recorded -->
-      <section class="kb-facts-part" :aria-labelledby="`kb-facts-agent-${h.host_id}`">
-        <h5 :id="`kb-facts-agent-${h.host_id}`" class="kb-facts-part-title">{{ t('kb.facts.agentTitle') }} <span class="muted">{{ h.agent.length }}</span></h5>
-        <p v-if="!h.agent.length" class="field-hint" data-testid="kb-facts-agent-none">{{ t('kb.facts.agentNone') }}</p>
+      <!-- What people and agents recorded -->
+      <section v-for="part in recordedParts(h)" :key="part.who" class="kb-facts-part" :aria-labelledby="`kb-facts-${part.who}-${h.host_id}`" :data-testid="`kb-facts-${part.who}`">
+        <h5 :id="`kb-facts-${part.who}-${h.host_id}`" class="kb-facts-part-title">{{ t(`kb.facts.${part.who}Title`) }} <span class="muted">{{ part.facts.length }}</span></h5>
+        <p v-if="!part.facts.length" class="field-hint" data-testid="kb-facts-agent-none">{{ t('kb.facts.agentNone') }}</p>
         <ol v-else class="kb-agent-facts">
           <li
-            v-for="f in agentFacts(h)"
+            v-for="f in part.facts"
             :key="f.id"
             class="kb-agent-fact"
-            data-testid="kb-agent-fact"
+            :data-testid="`kb-${part.who}-fact`"
             :data-id="f.id"
             :data-conflict="f.conflict || undefined"
           >
@@ -166,7 +183,7 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
                   {{ ' ' }}<template v-for="(p, i) in valueParts(collectedOf(h, f)!.value)" :key="i"><span v-if="p.marker" class="redacted">{{ p.text }}</span><template v-else>{{ p.text }}</template></template>
                 </template>
               </p>
-              <p class="field-hint">{{ t('kb.facts.conflictHint') }}</p>
+              <p class="field-hint">{{ conflictHint(f) }}</p>
               <button
                 v-if="collectedOf(h, f)"
                 type="button"
@@ -179,9 +196,9 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
             </div>
             <p v-else-if="collectedOf(h, f) && !isClearedAccess(f.key, f.value)" class="kb-fact-agrees muted" data-testid="kb-agent-fact-agrees"><Icon name="check" />{{ t('kb.facts.agrees') }}</p>
             <p class="kb-fact-meta">
-              <span data-testid="kb-agent-fact-author">{{ authorText(t, te, f.author) }}</span>
+              <span data-testid="kb-agent-fact-author">{{ authorText(t, te, f.author.replace(PERSON, '')) }}</span>
               <span class="muted">{{ when(f.recorded_at) }}</span>
-              <span class="muted" data-testid="kb-agent-fact-channel">{{ channel(f) }}</span>
+              <span v-if="channel(f)" class="muted" data-testid="kb-agent-fact-channel">{{ channel(f) }}</span>
               <span v-if="f.system_id && !isSystem" class="muted">{{ t('kb.notes.inSystem', { system: systemRow(f.system_id)?.name ?? shortId(f.system_id) }) }}</span>
             </p>
             <p v-if="f.basis" class="kb-fact-basis"><span class="muted">{{ t('kb.facts.basis') }}</span> {{ f.basis }}</p>

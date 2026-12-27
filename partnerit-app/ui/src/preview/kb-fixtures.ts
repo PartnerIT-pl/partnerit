@@ -357,7 +357,8 @@ export function attachReport(systemId: string, name: string, secrets: boolean): 
 }
 
 // ---- the facts as data (kb_facts): web01 has collected facts and agents' facts (one in conflict, one agreeing, one
-// only an agent knows, one imported with a secret's marker); db01 only collected ones; every other host none.
+// only an agent knows, one imported with a secret's marker) and one of a person; db01 collected ones and two of people, both in
+// conflict (one entered here, one that came from the server); every other host none.
 
 const collected = (id: string, key: string, value: FactValue, collector: string, command: string, at: number, extra: Partial<CollectedFact> = {}): CollectedFact => ({
   id,
@@ -389,6 +390,8 @@ const COLLECTED: Record<string, CollectedFact[]> = {
     collected('fact-d01-01', 'os.release.pretty_name', 'Rocky Linux 9.5 (Blue Onyx)', 'linux.identity', 'cat /etc/os-release', 40),
     collected('fact-d01-02', 'linux.listening', ['22/tcp', '5432/tcp'], 'linux.listening', 'ss -H -tulpn', 20),
     collected('fact-d01-03', 'linux.services', ['postgresql-16', 'sshd', 'chronyd'], 'linux.services', 'systemctl list-units --type=service --state=running --no-legend', 20),
+    collected('fact-d01-04', 'access.ssh.main.port', 22, 'linux.sshd', 'sshd -T', 20),
+    collected('fact-d01-05', 'access.ssh.main.account', 'root', 'connection.ssh', 'ssh login', 20),
   ],
 }
 
@@ -465,6 +468,35 @@ const AGENT: Record<string, AgentFact[]> = {
       session: null,
       author: 'user:alice.example',
       recorded_at: ago(2),
+    }),
+  ],
+  [DB01]: [
+    agentFact({
+      id: 'afact-0006',
+      key: 'access.ssh.main.port',
+      subject: 'network',
+      value: 2222,
+      basis: 'entered in the Systems view',
+      protocol: 'other',
+      session: null,
+      author: 'user:alice.example',
+      recorded_at: ago(2),
+      conflict: true,
+      collected_fact_id: 'fact-d01-04',
+    }),
+    agentFact({
+      id: 'afact-0007',
+      key: 'access.ssh.main.account',
+      subject: 'network',
+      value: 'deploy',
+      basis: 'entered in the Systems view',
+      protocol: 'other',
+      session: null,
+      author: 'user:bob.example',
+      recorded_at: ago(30),
+      origin: { from: 'server', device: 'd3v1ce00-0000-4000-8000-000000000002', remote_host: REMOTE, imported_at: ago(28) },
+      conflict: true,
+      collected_fact_id: 'fact-d01-05',
     }),
   ],
 }
