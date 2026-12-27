@@ -40,6 +40,8 @@ const where = computed(() => {
   const tag = coreTag(t, props.q.core)
   return [protocol.value, props.q.address, props.q.account ? t('sessions.account', { account: props.q.account }) : '', tag ? t('cores.tag.line', { core: tag }) : ''].filter(Boolean).join(' · ')
 })
+/** A cluster or a cloud account is known by its record before anything is sent, so there is no login and no session to close. */
+const remote = computed(() => ['kubernetes', 'cloud'].includes(props.q.protocol))
 const several = computed(() => props.q.hosts.length > 1)
 
 function takeFocus(): void {
@@ -98,7 +100,7 @@ watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(o
       <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="workspace" /><span><PlainText :text="t('workspaces.ask.title', { agent: askerWords(t, { ...q.agent, workspace: null }, q.core) })" /></span></component>
       <p class="muted handover-where" data-testid="connect-ask-where">{{ where }}</p>
       <OutsideHosts :of="q" />
-      <p v-if="q.stage === 'identity'" class="handover-gets" data-testid="connect-ask-identity">{{ t('workspaces.ask.identity') }}</p>
+      <p v-if="q.stage === 'identity'" class="handover-gets" data-testid="connect-ask-identity">{{ t(remote ? 'workspaces.ask.notSent' : 'workspaces.ask.identity') }}</p>
       <p :id="`${id}-means`" class="handover-gets" data-testid="connect-ask-means">{{ t(several ? 'workspaces.ask.meansMany' : 'workspaces.ask.means') }}</p>
       <p v-if="problem" class="message" data-tone="warning" role="alert" data-testid="connect-ask-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">

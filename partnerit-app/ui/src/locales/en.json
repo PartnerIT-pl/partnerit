@@ -5479,6 +5479,7 @@
       "agentIn": "The agent works in",
       "tabTip": "The agent asks to connect outside its workspace",
       "identity": "The address was not known. The agent is logged in already, and the host was recognised by its key. If you refuse, the session is closed.",
+      "notSent": "Nothing has been sent there yet. If you refuse, the agent does not connect.",
       "means": "If you allow it, the agent can use this host in any way and with any account until the agent ends. Risky commands still wait for your approval.",
       "meansMany": "If you allow it, the agent can use all these hosts in any way and with any account until the agent ends. Risky commands still wait for your approval.",
       "allow": "Allow the host",

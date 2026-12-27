@@ -5479,6 +5479,7 @@
       "agentIn": "Obszar agenta",
       "tabTip": "Agent pyta o połączenie poza swoim obszarem roboczym",
       "identity": "Adres nie był znany. Agent jest już zalogowany, a hosta rozpoznano po jego kluczu. Odmowa zamknie sesję.",
+      "notSent": "Nic tam jeszcze nie wysłano. Po odmowie agent się nie połączy.",
       "means": "Po zgodzie agent może korzystać z tego hosta w dowolny sposób i na dowolnym koncie, aż zakończy pracę. Ryzykowne polecenia nadal czekają na Twoje zatwierdzenie.",
       "meansMany": "Po zgodzie agent może korzystać z tych wszystkich hostów w dowolny sposób i na dowolnym koncie, aż zakończy pracę. Ryzykowne polecenia nadal czekają na Twoje zatwierdzenie.",
       "allow": "Zezwól na host",

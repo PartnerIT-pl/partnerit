@@ -14,7 +14,7 @@ const place = (h: OutsideHost) => [h.systems.length ? t(h.systems.length > 1 ? '
 <template>
   <dl class="facts" data-testid="outside-hosts" :data-count="of.hosts.length">
     <dt>{{ t('workspaces.ask.agentIn') }}</dt>
-    <dd data-testid="outside-agent-workspace"><PlainText :text="pathText(of.agent_workspace)" /></dd>
+    <dd data-testid="outside-agent-workspace"><PlainText :text="pathText(of.agent_workspace) || t('workspaces.deletedOne')" /></dd>
     <template v-for="h in of.hosts" :key="h.id">
       <dt>{{ t('issues.field.host') }}</dt>
       <dd data-testid="outside-host" :data-host="h.id"><strong><PlainText :text="h.name" /></strong><span class="muted outside-place"><PlainText :text="place(h)" /></span></dd>
