@@ -164,6 +164,8 @@ pub struct System {
     /// The link protocols the found core speaks (`partnerit-core --protocol`, [`protocols_of`]); `None` for a core before
     /// v0.2.10, which does not know the option, and when no core was found.
     pub core_protocol: Option<partnerit_link::Protocols>,
+    /// The account that logged in (`id -un`): whose core `elevated_login` stops.
+    pub account: Option<String>,
 }
 
 /// The protocols a core printed for `--protocol` (`partnerit-core protocol 1 min 1`, the last such line). A core before
@@ -258,6 +260,7 @@ p=$(dpkg-query -W -f='${Version}' partnerit-core 2>/dev/null)
 [ -n "$p" ] || p=$(rpm -q --qf '%{VERSION}' partnerit-core 2>/dev/null) || p=
 [ -n "$p" ] || p=$(pacman -Q partnerit-core 2>/dev/null | sed 's/^partnerit-core //; s/-[0-9]*$//')
 [ -n "$p" ] && printf 'core_package=%s\n' "$p"
+printf 'account=%s\n' "$(id -un 2>/dev/null)"
 printf 'glibc=%s\n' "$(getconf GNU_LIBC_VERSION 2>/dev/null)"
 if [ "$(id -u)" = 0 ]; then
   printf 'privilege=root\n'
@@ -337,6 +340,7 @@ pub fn parse_system(out: &str) -> Option<System> {
         core_scope: one("core_scope").filter(|s| matches!(s.as_str(), "user" | "system" | "other")),
         core_recorded: one("core_recorded").filter(|v| super::plan::valid_version(v)),
         core_protocol: one("core_protocol").as_deref().and_then(protocols_of),
+        account: one("account"),
         tools,
     })
 }

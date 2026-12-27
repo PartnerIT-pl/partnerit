@@ -25,7 +25,8 @@
 #   user-fedora  fedora:latest    install user, route release_download (curl; rpm2cpio or rpm2archive)
 #   user-arch    archlinux:latest install user, route release_download (curl; bsdtar)
 #   admin        debian:12        install elevated_login: a second login as the account `pitadmin` (sudo group, its own
-#                                 visibly fake password for sudo), route repository
+#                                 visibly fake password for sudo), route repository; before it the computer has the older
+#                                 package PIT_INSTALL_OLD with op's core running, which the run must stop (job-p4gc)
 #   bastion      debian:12        install user through a bastion (job-j5m1): the computer sits on a docker network the
 #                                 host cannot resolve; a second container (the bastion, SSH published on 127.0.0.1) is on
 #                                 the same network, and the window's SSH step carries `ProxyJump=op@127.0.0.1:<port>`.
@@ -36,12 +37,14 @@
 # Usage: scripts/run-limited.sh bash partnerit-app/tests/e2e-core-install.sh
 #   PARTNERIT_E2E_ONLY="debian offline"   run only these cases
 #   PIT_INSTALL_VERSION=0.2.11             the published version to install (default 0.2.11)
+#   PIT_INSTALL_OLD=0.2.10                 the published version `admin` updates from (default 0.2.10)
 set -u
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="$(cd "$HERE/.." && pwd)"
 RUN=$$
 VERSION="${PIT_INSTALL_VERSION:-0.2.11}"
+OLD="${PIT_INSTALL_OLD:-0.2.10}"
 # Visibly fake: the test accounts' passwords (op's, which sudo asks for in the part 1 cases; pitadmin's for its sudo;
 # root's for su).
 PASSWORD="fake-sudo-pw-0001"
@@ -114,6 +117,29 @@ package_version() { # <container>
   docker exec "$1" sh -c "dpkg-query -W -f='\${Version}' partnerit-core 2>/dev/null || rpm -q --qf '%{VERSION}' partnerit-core 2>/dev/null || pacman -Q partnerit-core 2>/dev/null | sed 's/^partnerit-core //; s/-[0-9]*\$//'"
 }
 
+# The process ids of the cores that serve in the container. By command line: the core is not dumpable, so its `exe` link
+# cannot be read. (`serv[e]` keeps the search from matching its own shell.)
+cores() { # <container>
+  docker exec "$1" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " <$p/cmdline 2>/dev/null | grep -q "partnerit-core serv[e]" && echo ${p#/proc/}; done'
+}
+# Prints the process id of op's core, once one serves: the one that runs, or one started here.
+start_core() { # <container> <core program>
+  local pid
+  pid=$(cores "$1")
+  if [ -z "$pid" ]; then
+    docker exec -d -u op -e HOME=/home/op "$1" sh -c "exec $2 serve >/tmp/serve.log 2>&1" || return 1
+    for _ in $(seq 1 100); do
+      docker exec "$1" grep -q serving /tmp/serve.log 2>/dev/null && pid=$(cores "$1") && break
+      sleep 0.2
+    done
+  fi
+  [ -n "$pid" ] && echo "$pid" || { docker exec "$1" cat /tmp/serve.log >&2; return 1; }
+}
+# Whether that process serves no longer.
+core_ended() { # <container> <pid>
+  ! cores "$1" | grep -qx "$2"
+}
+
 run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker args]
   local case=$1 image=$2 family=$3 mode=$4 route=$5 install=$6; shift 6
   local name="partnerit-install-$RUN-$case" port
@@ -125,8 +151,17 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
       echo "FAIL: $case: the container still reaches the internet"; FAILED=1; return
     fi
   fi
-  local admin= host=127.0.0.1 options= via=()
+  local admin= host=127.0.0.1 options= via=() old_pid=
   [ "$install" = elevated_login ] && admin=pitadmin
+  if [ "$case" = admin ]; then
+    # An older package installed by an administrator earlier, its core running in op's account.
+    curl -fsSL -o "$WORK/old.deb" "https://github.com/PartnerIT-pl/partnerit/releases/download/v$OLD/partnerit-core_${OLD}_amd64.deb" \
+      && docker cp "$WORK/old.deb" "$name:/tmp/old.deb" \
+      && docker exec "$name" sh -c 'apt-get update -qq && apt-get install -y -qq /tmp/old.deb >/dev/null 2>&1' \
+      && old_pid=$(start_core "$name" /usr/bin/partnerit-core) \
+      || { echo "FAIL: $case: the older core $OLD was not installed and started"; FAILED=1; return; }
+    echo "  op's core $OLD runs as process $old_pid"
+  fi
   if [ "$case" = bastion ]; then
     # The computer by its container name (only the docker network resolves it), reached through the bastion.
     local jump
@@ -162,17 +197,19 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
     detail="bd $bd; login PATH $path; bare partnerit-core over ssh: exit $bare"
     if [ "$case" = user ] && [ $rc -eq 0 ] && [ $ok = 1 ]; then
       # An update over the installed core, as of another version: the recorded version says 0.2.1, a leftover of a
-      # cancelled run lies beside it; the same way again, no question. (The core the link started has ended with the
-      # link, so `stop_old_core` finds none running; the count is printed.)
-      local cores='for p in /proc/[0-9]*; do readlink "$p/exe"; done 2>/dev/null | grep -c partnerit-core'
-      echo "  again: core processes before the update: $(docker exec "$name" sh -c "$cores")"
+      # cancelled run lies beside it; the same way again, no question. The old core runs meanwhile (the one the link
+      # above started), so `stop_old_core` has one to stop (job-p4gc).
       docker exec -u op "$name" sh -c 'echo 0.2.1 > ~/.local/lib/partnerit-core/version; mkdir -p ~/.local/lib/partnerit-core.new/stale'
+      local running
+      running=$(start_core "$name" /home/op/.local/bin/partnerit-core) || { echo "  the core to be updated did not start"; ok=0; }
+      echo "  again: before the update op's core runs as process $running"
       PIT_INSTALL_OPTIONS=$options PIT_INSTALL_HOST=$host PIT_INSTALL_PORT=$port PIT_INSTALL_USER=op PIT_INSTALL_SUDO=$PASSWORD PIT_INSTALL_VERSION=$VERSION PIT_INSTALL_ROUTE=$route \
         PIT_INSTALL_SSH="$WORK/ssh" PIT_INSTALL_INSTALL=user PIT_INSTALL_AGAIN=1 \
         cargo test --manifest-path "$APP/src-tauri/Cargo.toml" -p partnerit-app core_install::tests::install_on_a_container -- --ignored --nocapture \
         > "$WORK/$case-again.log" 2>&1 || { echo "  the update failed"; tail -40 "$WORK/$case-again.log"; ok=0; }
-      grep -E "PIT-AGAIN|PIT-RESULT|PIT-LINK" "$WORK/$case-again.log" | sed 's/^/  again: /'
-      echo "  again: core processes after the update: $(docker exec "$name" sh -c "$cores")"
+      grep -E "PIT-AGAIN|PIT-RESULT|PIT-LINK|stopped [0-9]+|No core runs" "$WORK/$case-again.log" | sed 's/^/  again: /'
+      { grep -q "stopped $running\$" "$WORK/$case-again.log" && core_ended "$name" "$running"; } || { echo "  stop_old_core did not stop the running core $running"; ok=0; }
+      echo "  again: cores serving after the update: $(cores "$name" | grep -c .)"
       pkg=$(docker exec -u op "$name" sh -c 'cat ~/.local/lib/partnerit-core/version' 2>&1)
       local bds left
       bds=$(docker exec -u op "$name" sh -c 'find ~/.local/lib -name bd -type f | wc -l' 2>&1)
@@ -185,6 +222,12 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
     got=$(docker exec -u op "$name" sh -c 'partnerit-core --version' 2>&1)
     pkg=$(package_version "$name")
     detail="package $pkg"
+    if [ "$case" = admin ]; then
+      grep -E "stopped [0-9]+|No core runs" "$WORK/$case.log" | sed 's/^/  /'
+      grep -q "stop_old_core:done" "$WORK/$case.log" || { echo "  the run has no finished stop_old_core step"; ok=0; }
+      core_ended "$name" "$old_pid" || { echo "  op's old core $old_pid still runs"; ok=0; }
+      detail="$detail; op's core $OLD (process $old_pid) was stopped"
+    fi
   fi
   # The program must answer; the version is the package's or the recorded one (every binary up to v0.2.2 reports the
   # workspace's 0.1.0, the release stamps its version into the packages only).

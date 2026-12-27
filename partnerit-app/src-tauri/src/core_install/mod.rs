@@ -748,9 +748,11 @@ impl Installs {
                 // The new core runs in the person's own session, so only the connection of the person's account serves
                 // its first link; an administrator's logon is closed after the run.
                 let after = if admin.is_none() { windows::After::KeepForLink } else { windows::After::Close };
-                let target = RdpTarget { host: probed.target.host.clone(), port: probed.view["rdp"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(probe::RDP_PORT), account: admin.or(account).unwrap_or_default() };
+                let target = RdpTarget { host: probed.target.host.clone(), port: probed.view["rdp"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(probe::RDP_PORT), account: admin.clone().or_else(|| account.clone()).unwrap_or_default() };
                 let session = format!("install:rdp:{}", probed.target.host);
-                windows::run(&self.rdp, probe_id, &session, &target, after, &steps.steps, &file, version, sink, cancel).await
+                // Under `elevated_login` the person's own connection, for what only the person's session can do.
+                let person = admin.is_some().then(|| RdpTarget { account: account.clone().unwrap_or_default(), ..target.clone() });
+                windows::run(&self.rdp, probe_id, &session, &target, person.as_ref(), after, &steps.steps, &file, version, sink, cancel).await
             }
             _ => {
                 let root = match (steps.install, probed.system.as_ref().map(|s| s.privilege.as_str())) {

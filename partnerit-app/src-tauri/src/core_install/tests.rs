@@ -727,7 +727,7 @@ async fn win11_the_probe_reads_the_logon_and_an_unelevated_install_stops_before_
         let steps = plan::plan(Target::Windows(Some(&facts)), "0.2.2", &Inputs { install: Some(Install::ElevatedLogin), sha256: Some(sha), ..Inputs::default() });
         assert_eq!(steps.install, Some(Install::ElevatedLogin), "offered to a logon that is not elevated: {:?}", steps.installs);
         let (_tx, cancel) = watch::channel(false);
-        let outcome = windows::run(&links, "p-win11", "core-install-win11", &target, windows::After::Close, &steps.steps, &file, "0.2.2", Arc::new(PrintSink), cancel).await;
+        let outcome = windows::run(&links, "p-win11", "core-install-win11", &target, None, windows::After::Close, &steps.steps, &file, "0.2.2", Arc::new(PrintSink), cancel).await;
         let outcome = serde_json::to_value(&outcome).unwrap();
         println!("PIT-WIN11 outcome {outcome}");
         let expected = if facts.admin { "windows_elevation_needs_consent" } else { "windows_not_administrator" };
@@ -1427,6 +1427,75 @@ async fn win11_an_installation_leaves_the_core_running_for_the_links_after_it() 
     }
     ws.close().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The win11 VM, job-p4gc: `elevated_login` stops the person's own old core. `pitstd` (the person, a standard account)
+/// installs the published core 0.2.10 for itself, which leaves it running; then the update to the core of [`win11_core`]
+/// is installed by `User` through a second logon. The person's core is stopped over the person's kept connection before
+/// that logon. On the VM `User`'s RDP logon is not elevated (UAC), so the run is expected to end at `check_elevation`,
+/// after the stop; where the logon is elevated it installs into Program Files, which the test then tells to remove.
+///
+/// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_a_second_login -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the win11 VM"]
+async fn win11_a_second_login_stops_the_person_s_old_core() {
+    let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+    let (links, dir) = crate::rdp_link::tests::win11_links();
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let lines = said.clone();
+    let emit: Emit = Arc::new(move |name, p| {
+        if name == "core-install-output" || name == "core-install-step" {
+            println!("PIT-P4GC {name} {p}");
+            lock(&lines).push(p["line"].as_str().unwrap_or_default().to_string());
+        }
+    });
+    let (version, local) = win11_core();
+    let target = SshTarget { host: host.clone(), user: None, port: None, options: Vec::new() };
+    let installs = |version: String| {
+        let i = Installs::with(emit.clone(), Arc::new(|l: &str| println!("PIT-P4GC log: {l}")), SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper")), links.clone(), version);
+        lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target: target.clone(), system: None, windows: None });
+        i
+    };
+    let person = RdpTarget { host: host.clone(), port: 3389, account: "pitstd".into() };
+
+    // The old core, installed by the person for themselves.
+    let old = installs("0.2.10".into());
+    old.probe_rdp("p1", "pitstd").await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
+    let plan = win11_plan(&old, "pitstd", "user", &None).await;
+    let outcome = old.run(plan["id"].as_str().unwrap(), true).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
+    assert_eq!(outcome["state"], "installed", "{outcome}");
+    let cores = win11_kept_job(&links, &person, WIN11_CORES).await;
+    println!("PIT-P4GC the old core: {}", cores.replace('\n', " | "));
+    let running: Vec<&str> = cores.lines().filter_map(|l| l.strip_prefix("core pid=")).filter_map(|l| l.split_whitespace().next()).collect();
+    assert_eq!(running.len(), 1, "one core runs: {cores}");
+    let pid = running[0].to_string();
+
+    // The update by another account.
+    let new = installs(version);
+    new.probe_rdp("p1", "pitstd").await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
+    let route = local.as_ref().map(|_| "window_file");
+    let mut plan = new.plan_as("p1", "rdp", route, Some("pitstd"), Some("elevated_login"), Some("User"), None).await.unwrap_or_else(|e| panic!("plan: {} {}", e.code, e.data));
+    if let Some((file, _)) = &local {
+        plan = new.choose_file(plan["id"].as_str().unwrap(), file, None).await.unwrap_or_else(|e| panic!("file: {} {}", e.code, e.data))["plan"].clone();
+    }
+    let kinds: Vec<&str> = plan["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains(&"stop_old_core"), "{kinds:?}");
+    lock(&said).clear();
+    let outcome = new.run(plan["id"].as_str().unwrap(), true).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
+    println!("PIT-P4GC outcome {outcome}");
+    assert!(outcome["state"] == "installed" || outcome["code"] == "windows_elevation_needs_consent", "{outcome}");
+    assert!(!lock(&said).iter().any(|l| l.contains("was not stopped")), "the person's connection served the stop");
+
+    let ws = links.worker_session("core-install-win11", &person).await.unwrap_or_else(|e| panic!("clean-up logon: {} {e}", e.code()));
+    let left = ws.run(&format!("'running ' + [bool](Get-Process -Id {pid} -ErrorAction SilentlyContinue)"), Duration::from_secs(60)).await.unwrap().1.expose().trim().to_string();
+    let r = ws.run(WIN11_REMOVE_USER_CORE, Duration::from_secs(120)).await;
+    println!("PIT-P4GC clean-up: {}", r.map(|r| r.1.expose().trim().replace('\n', " | ")).unwrap_or_else(|e| e.to_string()));
+    ws.close().await;
+    if outcome["state"] == "installed" {
+        println!("PIT-P4GC installed for all users: remove C:\\Program Files\\PartnerIT on the VM");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(left, "running False", "the person's old core (process {pid}) was stopped");
 }
 
 /// The win11 VM, job-a7bf: logons that alternate between `pitstd` and `User`, each right after the other account's

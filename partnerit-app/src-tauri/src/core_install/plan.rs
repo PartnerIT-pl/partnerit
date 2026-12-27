@@ -693,9 +693,15 @@ fn repository(b: &mut Builder, s: &System, file: &ReleaseFile, version: &str, sh
 /// Differs from part 1 (bare `partnerit-core` on the login's `PATH`) on purpose: a per-user core is in `~/.local/bin`,
 /// which that `PATH` usually lacks, and the check must see what the link sees.
 fn finish(b: &mut Builder, s: &System, format: Format, version: &str, install: Install) {
-    // A second login as an administrator stops nothing: the old core is the person's, not that account's.
-    if s.core.is_some() && s.core_version() != Some(version) && install != Install::ElevatedLogin {
-        b.push("stop_old_core", Place::Remote, None, vec![CORE_SEARCH.to_string(), "[ -z \"$c\" ] || \"$c\" stop || true".into()]);
+    if s.core.is_some() && s.core_version() != Some(version) {
+        if install != Install::ElevatedLogin {
+            b.push("stop_old_core", Place::Remote, None, vec![CORE_SEARCH.to_string(), "[ -z \"$c\" ] || \"$c\" stop || true".into()]);
+        } else if let Some(person) = s.account.as_deref().filter(|a| super::probe::valid_user(a)) {
+            // The second login is the administrator's, and the old core is the person's: root stops it as the person
+            // (`stop` ends the core that holds the account's lock, whatever its version). The program is the package's,
+            // which root just installed, never one the person could have written.
+            b.push("stop_old_core", Place::RemoteRoot, None, vec![format!("runuser -u {} -- /usr/bin/partnerit-core stop || true", sq(person))]);
+        }
     }
     let (expected, recorded) = match install {
         Install::User => ("\"$HOME/.local/bin/partnerit-core\"".to_string(), "cat \"$HOME/.local/lib/partnerit-core/version\"".to_string()),
@@ -847,6 +853,15 @@ fn windows(version: &str, inputs: &Inputs, facts: Option<&WindowsFacts>) -> Step
     if install == Install::ElevatedUac {
         b.push("uac_install", Place::RemoteWindows, None, windows_uac_install(&file, &sha, version));
     } else {
+        // `elevated_login` is another account's logon, which cannot stop the person's core: the person's own connection
+        // does (`windows.rs`), and before that logon, which on a client Windows ends the person's connection. A core
+        // stopped for an installation that then fails starts again at the next link. `elevated_uac` stops it in its own
+        // job; the other installs as their own account.
+        if install == Install::ElevatedLogin {
+            if let Some(old) = facts.and_then(WindowsFacts::found).filter(|c| c.version() != Some(version)) {
+                b.push("stop_old_core", Place::RemoteWindows, None, windows_stop_core(&old.path));
+            }
+        }
         if install.system_wide() {
             b.push("check_elevation", Place::RemoteWindows, None, windows_check_elevation());
         }
@@ -993,6 +1008,11 @@ pub fn windows_find_core() -> Vec<String> {
         "  }".into(),
         "}".into(),
     ]
+}
+
+/// The job that stops the core of the account it runs as, with the program at `path`.
+fn windows_stop_core(path: &str) -> Vec<String> {
+    vec![format!("$__pitOld = {}", ps_word(path)), "if (Test-Path -LiteralPath $__pitOld) { & $__pitOld stop 2>&1 }".into()]
 }
 
 /// The job that tells what the RDP worker would run (`found`, [`windows_find_core`]), the one this installation put in
@@ -1158,6 +1178,7 @@ mod tests {
             core_scope: None,
             core_recorded: None,
             core_protocol: None,
+            account: Some("op".into()),
         }
     }
 
@@ -1448,6 +1469,43 @@ mod tests {
         assert_eq!(plan(Target::Ssh(&admin), "0.2.2", &Inputs::default()).install, Some(Install::User));
     }
 
+    /// job-p4gc: the old core of the person who logged in is stopped also when an administrator's login installs: by
+    /// root, as that account, with the package's program. An account name that could not be one stops nothing.
+    #[test]
+    fn a_second_login_stops_the_person_s_old_core_as_the_person() {
+        let old = with(system(Some("apt"), &["dpkg", "curl", "sha256sum"]), |s| {
+            s.privilege = "sudo_unknown".into();
+            s.core = Some("partnerit-core 0.2.1".into());
+            s.core_package = Some("0.2.1".into());
+            s.core_scope = Some("system".into());
+        });
+        let inputs = Inputs { install: Some(Install::ElevatedLogin), window_online: true, ..Inputs::default() };
+        let p = plan(Target::Ssh(&old), "0.2.2", &inputs);
+        assert_eq!(&kinds(&p)[kinds(&p).len() - 2..], ["stop_old_core", "verify"]);
+        let stop = &p.steps[p.steps.len() - 2];
+        assert_eq!((stop.place, stop.commands.as_slice()), (Place::RemoteRoot, &["runuser -u 'op' -- /usr/bin/partnerit-core stop || true".to_string()][..]));
+        let same = plan(Target::Ssh(&old), "0.2.1", &inputs);
+        assert!(!kinds(&same).contains(&"stop_old_core"), "the same version: nothing to stop");
+        for bad in [None, Some("a b".to_string()), Some("-x".to_string())] {
+            let s = with(old.clone(), |s| s.account = bad.clone());
+            assert!(!kinds(&plan(Target::Ssh(&s), "0.2.2", &inputs)).contains(&"stop_old_core"), "{bad:?}");
+        }
+    }
+
+    /// job-p4gc, Windows: an administrator's logon cannot stop the person's core; the person's connection does, before
+    /// the administrator logs on.
+    #[test]
+    fn a_windows_second_login_stops_the_person_s_old_core_before_the_copy() {
+        let core = |scope: &str, version: &str| WindowsCore { scope: scope.into(), path: format!("C:\\Users\\O'Brien\\{scope}\\partnerit-core.exe"), recorded: None, reports: Some(format!("partnerit-core {version}")), protocol: Some(partnerit_link::Protocols::OURS) };
+        let facts = WindowsFacts { cores: vec![core("user", "0.2.1")], uac: Some(true), ..WindowsFacts::default() };
+        let inputs = Inputs { install: Some(Install::ElevatedLogin), window_online: true, ..Inputs::default() };
+        let p = plan(Target::Windows(Some(&facts)), "0.2.2", &inputs);
+        assert_eq!(kinds(&p), ["download", "stop_old_core", "check_elevation", "install_file", "verify"]);
+        assert_eq!(p.steps[1].commands[0], "$__pitOld = 'C:\\Users\\O''Brien\\user\\partnerit-core.exe'");
+        assert!(p.steps[1].commands[1].contains("& $__pitOld stop"));
+        assert!(!kinds(&plan(Target::Windows(Some(&facts)), "0.2.1", &inputs)).contains(&"stop_old_core"));
+    }
+
     /// job-grsi: of the cores at the two places, the newest the window can link with is the one the facts name; the
     /// worker's job and the check choose the same way on the computer.
     #[test]
@@ -1467,7 +1525,7 @@ mod tests {
     }
 
     /// The elevated installs: the same root steps as the account's own rights; `su` receives the file as the account by
-    /// its size and root checks it again; a second login stops no old core (it is the person's).
+    /// its size and root checks it again; a second login stops the person's core as the person.
     #[test]
     fn the_elevated_installs_run_the_system_steps() {
         let s = with(system(Some("apt"), &["dpkg", "curl", "sha256sum", "su", "script"]), |s| {
@@ -1483,7 +1541,7 @@ mod tests {
         assert_eq!(su.steps[2].commands[0], check_sha(&"cd".repeat(32), "partnerit-core_0.2.2_amd64.deb"), "root checks its copy");
         assert!(su.steps[4].commands.iter().any(|l| l == "/usr/bin/partnerit-core --version"));
         let login = plan(Target::Ssh(&s), "0.2.2", &Inputs { install: Some(Install::ElevatedLogin), window_online: true, ..Inputs::default() });
-        assert_eq!(kinds(&login), ["download", "receive", "install_file", "verify"], "no stop of the person's core");
+        assert_eq!(kinds(&login), ["download", "receive", "install_file", "stop_old_core", "verify"]);
         assert_eq!(login.steps[1].place, Place::RemoteRoot);
         let online = with(s.clone(), |s| s.internet = Some(true));
         let repo = plan(Target::Ssh(&online), "0.2.2", &Inputs { install: Some(Install::ElevatedSu), ..Inputs::default() });

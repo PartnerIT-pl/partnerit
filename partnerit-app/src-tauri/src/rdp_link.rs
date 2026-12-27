@@ -1067,17 +1067,24 @@ impl RdpLinks {
     /// The connection kept for `target` ([`RdpLinks::keep`]) with its worker running, or else a new logon
     /// ([`RdpLinks::worker_session`]). The flag says whether the kept one served.
     pub(crate) async fn kept_or_worker_session(&self, session: &str, target: &RdpTarget) -> Result<(WorkerSession, bool), HandshakeError> {
-        if let Some(ws) = self.take_kept(target) {
-            // Its worker normally still runs; one that stopped is started again in the same connection (no password).
-            match ws.connection.start_worker().await {
-                Ok(()) => return Ok((ws, true)),
-                Err(e) => {
-                    crate::log_file::window_log!("rdp: the kept connection's worker is gone ({e}); logging on again");
-                    ws.close().await;
-                }
-            }
+        if let Some(ws) = self.kept_worker_session(target).await {
+            return Ok((ws, true));
         }
         Ok((self.worker_session(session, target).await?, false))
+    }
+
+    /// The connection kept for `target` ([`RdpLinks::keep`]) with its worker running, or `None`: never a new logon.
+    pub(crate) async fn kept_worker_session(&self, target: &RdpTarget) -> Option<WorkerSession> {
+        let ws = self.take_kept(target)?;
+        // Its worker normally still runs; one that stopped is started again in the same connection (no password).
+        match ws.connection.start_worker().await {
+            Ok(()) => Some(ws),
+            Err(e) => {
+                crate::log_file::window_log!("rdp: the kept connection's worker is gone ({e})");
+                ws.close().await;
+                None
+            }
+        }
     }
 
     /// Keeps the live connection `ws` to `target` for the next step of the same person on the same account (job-ds8r:

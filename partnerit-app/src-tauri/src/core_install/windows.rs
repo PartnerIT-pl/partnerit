@@ -93,11 +93,21 @@ pub async fn probe(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &Rdp
 /// account, the time ran out, the wizard was closed meanwhile). `after`: whether the connection is kept for the new
 /// core's link once the core is installed.
 #[allow(clippy::too_many_arguments)]
-pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTarget, after: After, steps: &[Step], file: &Path, version: &str, sink: Arc<dyn Sink>, mut cancel: watch::Receiver<bool>) -> Outcome {
+pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTarget, person: Option<&RdpTarget>, after: After, steps: &[Step], file: &Path, version: &str, sink: Arc<dyn Sink>, mut cancel: watch::Receiver<bool>) -> Outcome {
     let name = match file.file_name() {
         Some(n) => n.to_owned(),
         None => return Outcome::failed("file_unreadable", None, None),
     };
+    // `stop_old_core` of `elevated_login` runs first, over the person's connection: on a client Windows the
+    // administrator's logon below ends it.
+    for s in steps.iter().filter(|s| s.place == Place::RemoteWindows && s.kind == "stop_old_core") {
+        sink.step(s.id, "running", None);
+        let command = s.commands.join("\r\n");
+        tokio::select! {
+            _ = stop_persons_core(rdp, owner, person, &command, s.id, sink.as_ref()) => {}
+            _ = cancel.changed() => return Outcome::Cancelled { step: Some(s.id) },
+        }
+    }
     let opened = tokio::select! {
         s = rdp.kept_or_worker_session(session, target) => s,
         _ = cancel.changed() => return Outcome::Cancelled { step: None },
@@ -115,7 +125,7 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
         let mut found = None;
         let (mut runs, mut expected) = (None, None);
         let mut uac_told = false;
-        for s in steps.iter().filter(|s| s.place == Place::RemoteWindows) {
+        for s in steps.iter().filter(|s| s.place == Place::RemoteWindows && s.kind != "stop_old_core") {
             sink.step(s.id, "running", None);
             let command = s.commands.join("\r\n");
             let job = if s.kind == "uac_install" {
@@ -224,6 +234,35 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
         sink.session(None);
     }
     outcome
+}
+
+/// The `stop_old_core` step of `elevated_login`: the person's core stops through the person's own connection, which
+/// the probe kept; the administrator's logon cannot reach it. Never a new logon, which would ask for the person's
+/// password again and, on a client Windows, end the administrator's session. Without that connection the step says so
+/// and the run goes on: the installation then reports the file in use when the core still runs.
+async fn stop_persons_core(rdp: &Arc<RdpLinks>, owner: &str, person: Option<&RdpTarget>, command: &str, id: usize, sink: &dyn Sink) {
+    let kept = match person {
+        Some(p) => rdp.kept_worker_session(p).await.map(|ws| (p, ws)),
+        None => None,
+    };
+    let Some((person, ws)) = kept else {
+        sink.output(id, "the connection of your account is closed, so its core was not stopped");
+        sink.step(id, "skipped", None);
+        return;
+    };
+    match ws.run(command, JOB_LIMIT).await {
+        Ok((rc, out)) => {
+            for l in out.expose().lines().filter(|l| !l.trim().is_empty()) {
+                sink.output(id, l);
+            }
+            sink.step(id, "done", Some(rc));
+        }
+        Err(e) => {
+            sink.output(id, &format!("the core of your account was not stopped: {e}"));
+            sink.step(id, "failed", None);
+        }
+    }
+    rdp.keep(owner, person, ws, KEPT_AFTER_RUN);
 }
 
 /// Starts the installed core in the person's session while the installation's worker is there (job-jyjg): the core
