@@ -21,10 +21,11 @@
 // without the buttons' names. After the question is confirmed, and after Cancel, the keyboard goes to the line that
 // says what happens (the button it came from is gone by then). The computer is the one the window names for the
 // connection; before it has said one, the core's row names it.
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreErrorText, coreRow } from '../cores'
 import { cancelWindowsSession, closeWindowsSession, dismissWindowsSessionOutcome, openWindowsSession, windowsSession } from '../windows-session'
+import { showWhole } from '../into-view'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import WindowsSessionConfirm from './WindowsSessionConfirm.vue'
@@ -61,6 +62,11 @@ const outcomeText = computed(() => {
   const key = `windowsSession.closed.${o.reason}`
   return te(key) ? t(key) : t('windowsSession.closed.connection_ended')
 })
+
+// The outcome comes under the line that says what happened: in a small window at a large text size it starts at the lower
+// edge of the tab, so the tab scrolls to it.
+const outcomeEl = ref<HTMLElement | null>(null)
+watch(outcomeText, (now) => now && void showWhole(() => outcomeEl.value))
 
 /** A button of this line goes away with what it did: the keyboard moves to the bar's action, not to the page. */
 function handOff(e: Event): void {
@@ -122,6 +128,7 @@ async function confirm(): Promise<void> {
   </div>
   <div
     v-if="view.outcome && phase !== 'ended'"
+    ref="outcomeEl"
     class="display-line"
     :data-tone="view.outcome.kind === 'error' ? 'danger' : 'neutral'"
     data-testid="windows-session-outcome"

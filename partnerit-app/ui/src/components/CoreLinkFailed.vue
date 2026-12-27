@@ -33,6 +33,7 @@ import DetailText from './ui/DetailText.vue'
 import Icon from './ui/Icon.vue'
 import PlainText from './ui/PlainText.vue'
 import { focusHeir } from '../focus-heir'
+import { showWhole } from '../into-view'
 import { offerOf, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, updates, windowState } from '../update-state'
 import { checkedText, checkOffered } from '../updates'
 import UpdateCheckButton from './UpdateCheckButton.vue'
@@ -68,7 +69,16 @@ const retrying = ref(false)
 const problem = ref<string | null>(null)
 const pairing = ref(false)
 
-onMounted(() => heading.value?.focus())
+const reasonEl = ref<HTMLElement | null>(null)
+onMounted(() => {
+  heading.value?.focus()
+  void showWhole(() => reasonEl.value)
+})
+// The core's name and address are read after the screen opens and stand above the reason; another reason can come too.
+watch(
+  () => [failed.value?.code, core.value?.id],
+  () => void showWhole(() => reasonEl.value),
+)
 
 // A core whose version is not compatible: what each side runs, and the updates that make them compatible.
 const mismatch = computed(() => failed.value.code === 'version_mismatch')
@@ -144,7 +154,7 @@ function openCores(): void {
           {{ transportText(t, core) }}<template v-if="address"><span aria-hidden="true"> · </span><span class="core-literal">{{ address }}</span></template>
         </dd>
       </dl>
-      <div class="message" :data-tone="ended ? 'warning' : 'danger'" data-testid="core-failed-reason">
+      <div ref="reasonEl" class="message" :data-tone="ended ? 'warning' : 'danger'" data-testid="core-failed-reason">
         <Icon name="alert" />
         <div class="stack">
           <p data-testid="core-failed-why">{{ linkReasonOf(t, te, failed, core?.transport) }}</p>

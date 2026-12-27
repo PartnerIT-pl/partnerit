@@ -1316,6 +1316,8 @@ const VIEWS = [
   ['sshlink-failed-transport-off', 'screen=core-failed&cores=ssh&link=transport_off'],
   ['sshlink-cores-list', 'dialog=cores&cores=ssh'],
   // PowerShell did not start in the core's Windows session (job-28ir): a link, a check, an installation.
+  ['rdplink-failed-ended', 'screen=core-failed&cores=rdp&link=rdp_logon_ended'],
+  ['install-rdp-logon-ended', 'screen=core-setup&setup=install-rdp-logon-ended'],
   ['rdplink-failed-shell', 'screen=core-failed&cores=rdp&link=rdp_shell_not_answering'],
   ['rdplink-failed-runbox', 'screen=core-failed&cores=rdp&link=rdp_run_box_missing'],
   ['rdplink-failed-worker', 'screen=core-failed&cores=rdp&link=rdp_worker_unavailable'],
@@ -5483,6 +5485,38 @@ async function keyChecks(mode, extra) {
     }
   })
 
+  // A failed sign-in to Windows in the smallest window at 200 % text (into-view.ts): what happened is read whole where it
+  // appears, without scrolling, in both languages. The check, the link's screen, and the line of a display session.
+  await group(mode, 'the reason of a failed Windows sign-in in a small window', async (ok) => {
+    await setup({ width: 800, height: 600, scale: 2 })
+    try {
+      for (const lang of ['en', 'pl'])
+        for (const [query, id] of [
+          ['screen=core-setup&setup=install-rdp-logon-ended', 'core-install-check-error'],
+          ['screen=core-setup&setup=install-rdp-start-failed', 'core-install-check-error'],
+          ['dialog=core-add&cores=many&setup=install-rdp-logon-ended', 'core-install-check-error'],
+          ['screen=core-failed&cores=rdp&link=rdp_logon_ended', 'core-failed-reason'],
+          ['screen=core-failed&cores=rdp&link=rdp_auth_failed', 'core-failed-reason'],
+          ['cores=windows&display=disconnected&winsession=error-logon_held', 'windows-session-outcome'],
+          ['cores=windows&display=disconnected&winsession=error-auth', 'windows-session-outcome'],
+          ['cores=windows&display=window-disconnected&winsession=error-logon_held', 'windows-session-outcome'],
+        ]) {
+          await open(`${query}&lang=${lang}${extra}`)
+          await waitFor(`document.querySelector('[data-testid=${id}]')`)
+          await sleep(200)
+          const at = JSON.parse(await evaluate(`(() => {
+            const e = document.querySelector('[data-testid=${id}]'), r = e.getBoundingClientRect()
+            let [top, bottom] = [0, innerHeight]
+            for (let p = e.parentElement; p; p = p.parentElement) if (/(auto|scroll|hidden)/.test(getComputedStyle(p).overflowY)) { const b = p.getBoundingClientRect(); top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom) }
+            return JSON.stringify({ whole: r.height > 0 && r.top >= top - 0.5 && r.bottom <= bottom + 0.5, said: [r.top, r.bottom, top, bottom].map(Math.round).join(' ') })
+          })()`))
+          ok(at.whole, `${lang} ${query}: the reason is whole in view`, at.said)
+        }
+    } finally {
+      await setup({})
+    }
+  })
+
   // A check that waits can be stopped (install-check.ts, job-37qq): by Cancel, Escape and Back, in the settings' dialog and
   // on the first-start screen. The window is told which check, the form or the stage is usable at once, the first press
   // closes nothing, and an answer that still comes is not used: nothing is added, and what it kept open is closed.
@@ -6006,6 +6040,8 @@ async function keyChecks(mode, extra) {
     const row = await evaluate(`(() => { const a = document.activeElement; return a?.dataset.testid === 'kb-collected-fact' ? a.dataset.id + '/' + a.dataset.target : String(a?.dataset.testid) })()`)
     ok(row === 'fact-w01-04/true', 'Enter on "Show the collected fact" moves the keyboard to that row, marked', row)
     const regions = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-collected]')].every((r) => r.tabIndex === 0 && r.getAttribute('aria-label'))`)
+    const by = await evaluate(`[...document.querySelectorAll('[data-testid^=kb-facts-person], [data-testid=kb-facts-agent]')].map((s) => s.dataset.testid + ':' + [...s.querySelectorAll('[data-testid=kb-agent-fact-author]')].filter((a) => /alice/.test(a.textContent)).length).join()`)
+    ok(by === 'kb-facts-person:1,kb-facts-agent:0', "a person's fact stands in a part of its own, not among the agents'", by)
     ok(regions, 'the table of collected facts is a named region the keyboard can scroll', 'no name or tab stop')
     await open(`view=kb&kb=failonce${extra}`)
     await waitFor(`document.querySelector('[data-testid=kb-retry]')`)
@@ -6040,8 +6076,6 @@ async function keyChecks(mode, extra) {
   // Two entries of the list lead to one core (job-9fpc): the entry in use stopped its sign-in because of the other one.
   await group(mode, 'a copy of a login on a revoked window', async (ok) => {
     const says = () => evaluate(`document.querySelector('[data-testid=core-row-revoked-copy]')?.textContent.trim() ?? null`)
-    const by = await evaluate(`[...document.querySelectorAll('[data-testid^=kb-facts-person], [data-testid=kb-facts-agent]')].map((s) => s.dataset.testid + ':' + [...s.querySelectorAll('[data-testid=kb-agent-fact-author]')].filter((a) => /alice/.test(a.textContent)).length).join()`)
-    ok(by === 'kb-facts-person:1,kb-facts-agent:0', "a person's fact stands in a part of its own, not among the agents'", by)
     for (const [why, part] of [['needs_login', 'sign this core in again'], ['network', 'cannot reach the server'], ['storage', 'could not end it']]) {
       await open(`dialog=cores&cores=many&login=through&revokedcopy=${why}${extra}`)
       await waitFor(`document.querySelector('[data-testid=core-row-login]')`)
@@ -7783,6 +7817,16 @@ async function keyChecks(mode, extra) {
     await menuItem('[data-testid=target-web] .kb-part-head', 'access-retired-toggle')
     await waitFor(`document.querySelector('${row('https-8443')}[data-retired]')`)
     ok(true, 'Show retired brings it back into view')
+    // The last one retired: nothing is left to go on to but the button that adds a panel.
+    await menuItem('[data-testid=target-web] .kb-part-head', 'access-retired-toggle')
+    await waitFor(`!document.querySelector('${row('https-8443')}')`)
+    for (let left = 9; left && (await evaluate(`Boolean(document.querySelector('[data-testid=target-web] [data-testid=access-entry]'))`)); left--) {
+      const id = await evaluate(`document.querySelector('[data-testid=target-web] [data-testid=access-entry]').dataset.id`)
+      await menuItem(row(id), 'access-retire')
+      await waitFor(`!document.querySelector('${row(id)}')`)
+      await sleep(200)
+    }
+    ok((await shown('target-web-none')) && (await active()) === 'target-web-add', 'after the last one is retired the keyboard goes to the button that adds a panel', await active())
 
     await open(`view=kb&kbsel=web01&accessdialog=add&accessproto=web${extra}`)
     await waitFor(`document.querySelector('[data-testid=web-way-choice] input:checked')`)
@@ -7820,16 +7864,6 @@ async function keyChecks(mode, extra) {
     const invalid = await evaluate(`(() => { const f = document.querySelector('[data-testid=web-way-context]'); const e = document.querySelector('[data-testid=web-way-context-error]'); return f.getAttribute('aria-invalid') === 'true' && Boolean(e) && (f.getAttribute('aria-describedby') ?? '').split(' ').includes(e.id) })()`)
     ok(invalid, 'an empty field is marked invalid and its error is tied to it', 'not tied')
     ok((await active()) === 'web-way-context', 'the keyboard is on the first field with an error', await active())
-    // The last one retired: nothing is left to go on to but the button that adds a panel.
-    await menuItem('[data-testid=target-web] .kb-part-head', 'access-retired-toggle')
-    await waitFor(`!document.querySelector('${row('https-8443')}')`)
-    for (let left = 9; left && (await evaluate(`Boolean(document.querySelector('[data-testid=target-web] [data-testid=access-entry]'))`)); left--) {
-      const id = await evaluate(`document.querySelector('[data-testid=target-web] [data-testid=access-entry]').dataset.id`)
-      await menuItem(row(id), 'access-retire')
-      await waitFor(`!document.querySelector('${row(id)}')`)
-      await sleep(200)
-    }
-    ok((await shown('target-web-none')) && (await active()) === 'target-web-add', 'after the last one is retired the keyboard goes to the button that adds a panel', await active())
     ok(!(await call('user_web_open')), 'and nothing was sent', 'it was')
     await set('web-way-context', 'prod-eu')
     await set('web-way-namespace', 'monitoring')

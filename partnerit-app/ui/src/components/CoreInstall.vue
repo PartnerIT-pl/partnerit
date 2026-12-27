@@ -69,6 +69,7 @@ import { showRunning, useInstallCheck } from '../install-check'
 import { forgetRun, installRun, listenInstall, watchRun, type StepState } from '../core-install'
 import { SILENT_WAIT_MS, uacPromptKind, uacText, uacWords } from '../uac-prompt'
 import { pickOneFile } from '../dialogs'
+import { showWhole } from '../into-view'
 import { useShortWindow } from '../short-window'
 import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
@@ -238,6 +239,7 @@ function decide(): void {
   void toStage('probe', why)
 }
 
+const checkErrorEl = ref<HTMLElement | null>(null)
 async function toStage(next: Stage, why?: Reason): Promise<void> {
   if (why) reason.value = why
   if (next === 'probe') checkShown.value = true
@@ -247,6 +249,8 @@ async function toStage(next: Stage, why?: Reason): Promise<void> {
   // A step is read from its top: the one before may have been scrolled to its end, and its heading can have the keyboard already.
   heading.value?.closest('.core-setup, .modal-body')?.scrollTo({ top: 0 })
   heading.value?.focus()
+  // What stopped the check is read whole, also where the heading and the intro fill a small window.
+  await showWhole(() => checkErrorEl.value)
 }
 
 /** Back: the stage before this one, with its answers; out of this view from the first. */
@@ -929,7 +933,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
 
     <!-- What stopped the check: said under the intro, with the hint for a Windows computer. -->
     <template v-if="stage === 'probe'">
-      <p v-if="reason === 'rdp_failed' || reason === 'other'" class="message" data-tone="danger" data-testid="core-install-check-error">
+      <p v-if="reason === 'rdp_failed' || reason === 'other'" ref="checkErrorEl" class="message" data-tone="danger" data-testid="core-install-check-error">
         <Icon name="alert" /><span><PlainText :text="checkError" /></span>
       </p>
       <p v-if="rdpAnswers || reason === 'shell'" class="message" data-tone="info" data-testid="core-install-rdp-hint">

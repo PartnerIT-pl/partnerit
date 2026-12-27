@@ -2622,6 +2622,11 @@
   color: var(--danger);
 }
 
+/* What into-view.ts brings in keeps a little room to the edge it stops at. */
+:is(.display-line, .core-failed > .message, .core-install > .message) {
+  scroll-margin-block: var(--space-2);
+}
+
 /* The bar keeps one height whether or not it has a button (an ended session in a window has none). */
 .display-bar {
   min-block-size: calc(var(--target-size) + 2 * var(--space-1));
