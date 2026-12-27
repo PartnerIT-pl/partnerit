@@ -11,10 +11,18 @@
 //! against the user's configuration): `-N` (no remote command), `ExitOnForwardFailure=yes` (a forward that cannot be set
 //! up ends `ssh`), `ForwardAgent=no`, `ForwardX11=no`, `ControlMaster=no` and `ControlPath=none` (the forward must not
 //! live in, or start, a multiplexing master that outlives this process), `PermitLocalCommand=no`, `Tunnel=no`,
-//! `GatewayPorts=no`, and for the Unix socket `StreamLocalBindUnlink=yes` and `StreamLocalBindMask=0177`. No remote
-//! forward is added; forwards
-//! from the user's own configuration file cannot be removed without removing this one too (`ClearAllForwardings`
-//! also clears command-line forwards), which is a limit, not a setting.
+//! `GatewayPorts=no`, and for the Unix socket `StreamLocalBindUnlink=yes` and `StreamLocalBindMask=0177`.
+//!
+//! The forwards of the user's own configuration (job-rrg.3). A `RemoteForward`, `DynamicForward` or `LocalForward` there
+//! would open with the tunnel, where nobody asked for it, and with `ExitOnForwardFailure` a port of it that is taken (by
+//! the user's own session to that host) would end the tunnel. `ClearAllForwardings=yes` drops them, but also a `-L` of the command line. So on
+//! Unix `ssh` starts without one, as the master of a control socket in the private directory, and the one forward is
+//! added over that socket (`ssh -F none -O forward`) once the login is done. The login itself is the one of before: the same `ssh` with the
+//! same configuration. A configuration made from `ssh -G` was not chosen, because it could break one: a jump host is reached by a
+//! second `ssh` that reads the same file, and it would get the settings of the target. The control socket would let any
+//! program of this user open a shell without a login, so its name is removed as soon as the forward is there.
+//! The way before (`-L`, with the forwards of the configuration) stays on Windows, whose `ssh` has no control sockets,
+//! and where the path of the control socket would be too long.
 //!
 //! The local end (job-rrg.3). On Unix it is a Unix stream socket `tunnel-<pid>-<id>.sock` in the application's private
 //! directory of the password window (mode 0700, owned by the user; [`AskpassService::private_dir`]), and `ssh` creates
@@ -58,6 +66,14 @@ const BIND: &str = "127.0.0.1";
 /// terminating zero, and `ssh` refuses a longer path ("path too long"); a few bytes are kept in reserve.
 #[cfg_attr(not(unix), allow(dead_code))] // Windows: no Unix socket path to check (job-8vg.26)
 const MAX_SOCKET_PATH: usize = 100;
+
+/// What `ssh` appends to the path of a control socket while it makes it: a dot and 16 characters.
+#[cfg(unix)]
+const CONTROL_SUFFIX: usize = 17;
+
+/// How long the master may take to answer the request for the forward.
+#[cfg(unix)]
+const ADD_LIMIT: Duration = Duration::from_secs(20);
 
 /// Where the tunnel's local end is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +249,54 @@ fn unix_local_end(askpass: &crate::askpass::AskpassService, id: u64) -> Result<L
     Ok(LocalEnd::Unix(path))
 }
 
+/// The path of the control socket beside the tunnel's socket, `None` where `ssh` could not make it (its name would be too
+/// long) and on Windows.
+fn control_path(local: &LocalEnd) -> Option<PathBuf> {
+    #[cfg(unix)]
+    if let LocalEnd::Unix(p) = local {
+        let path = p.with_extension("ctl");
+        // `ssh` replaces %-sequences in `ControlPath`.
+        let text = path.to_str().filter(|t| t.len() + CONTROL_SUFFIX <= MAX_SOCKET_PATH && !t.contains('%'))?;
+        // A stale file would make `ssh` go on without a control socket.
+        return match std::fs::remove_file(text) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => None,
+            _ => Some(path),
+        };
+    }
+    let _ = local;
+    None
+}
+
+/// Asks the `ssh` that listens on `control` for the forward `spec` (`<local end>:<host>:<port>`). The error is what
+/// `ssh` said.
+#[cfg(unix)]
+async fn add_forward(program: PathBuf, env: std::collections::BTreeMap<String, String>, control: PathBuf, spec: String, destination: String) -> Result<(), String> {
+    let mut cmd = tokio::process::Command::new(program);
+    // `-F none`: this client would ask for the forwards of the configuration too.
+    cmd.args(["-F", "none", "-S"]).arg(&control).args(["-O", "forward", "-L", &spec, "--", &destination]);
+    cmd.envs(env).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    match tokio::time::timeout(ADD_LIMIT, cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => Ok(()),
+        Ok(Ok(o)) => Err(String::from_utf8_lossy(&o.stderr).trim().chars().take(300).collect()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(format!("ssh did not answer within {} s", ADD_LIMIT.as_secs())),
+    }
+}
+
+#[cfg(not(unix))]
+async fn add_forward(_: PathBuf, _: std::collections::BTreeMap<String, String>, _: PathBuf, _: String, _: String) -> Result<(), String> {
+    Err("not available on this system".into())
+}
+
+/// Removes the file of a control socket when it is dropped, so every way out of [`SshManager::open_forward`] does.
+struct Control(PathBuf);
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl Forward {
     pub fn name(&self) -> String {
         self.0.ctx.name()
@@ -362,8 +426,6 @@ impl SshManager {
             "ExitOnForwardFailure=yes",
             "ForwardAgent=no",
             "ForwardX11=no",
-            "ControlMaster=no",
-            "ControlPath=none",
             "PermitLocalCommand=no",
             "Tunnel=no",
             "GatewayPorts=no",
@@ -373,8 +435,18 @@ impl SshManager {
             pre.push("-o".into());
             pre.push(o.into());
         }
-        pre.push("-L".into());
-        pre.push(format!("{local}:{remote}"));
+        let spec = format!("{local}:{remote}");
+        let mut control = control_path(&local).map(Control);
+        match &control {
+            Some(c) => {
+                // `ControlPersist=no`: with the user's own `yes`, `ssh` would go to the background after the login.
+                for o in ["ClearAllForwardings=yes".to_string(), "ControlMaster=yes".into(), "ControlPersist=no".into(), format!("ControlPath={}", c.0.display())] {
+                    pre.push("-o".into());
+                    pre.push(o);
+                }
+            }
+            None => pre.extend(["-o", "ControlMaster=no", "-o", "ControlPath=none", "-L", &spec].map(String::from)),
+        }
         let (term, address, launch) = self
             .launch_ssh(&ctx, &target, name, id, "ssh-forward", &pre, launch, "ssh_forward_start", "ssh_forward_failed")
             .await
@@ -385,6 +457,8 @@ impl SshManager {
             Closed,
             Cancelled,
             Timeout,
+            /// The master refused the forward, with its words.
+            Refused(String),
         }
         let mut cancelled = launch.watch_cancelled();
         let wait = self.settings.connect_wait;
@@ -392,6 +466,13 @@ impl SshManager {
         let out = loop {
             if closed(&term) {
                 break Out::Closed;
+            }
+            // The control socket appears after the login, in one step (`ssh` links it into place once it listens).
+            if control.as_ref().is_some_and(|c| c.0.exists()) {
+                let c = control.take().expect("just seen");
+                if let Err(why) = add_forward(self.settings.program.clone(), self.settings.env.clone(), c.0.clone(), spec.clone(), target.destination()).await {
+                    break Out::Refused(why);
+                }
             }
             if listening(&local).await {
                 break Out::Ready;
@@ -416,6 +497,7 @@ impl SshManager {
             let reason = match out {
                 Out::Cancelled => "cancelled_by_user",
                 Out::Timeout => "timed_out",
+                Out::Refused(_) => "forward_failed",
                 _ => ssh_error_reason(&lines),
             };
             let reason = if reason == "ssh_ended" && lines.iter().any(|l| l.contains("forwarding failed") || l.contains("cannot listen")) { "forward_failed" } else { reason };
@@ -426,6 +508,10 @@ impl SshManager {
                 "host_key_changed" => "the server's host key CHANGED since the last connection (possible man-in-the-middle, or a reinstalled server). Tell the user; only they can decide and fix known_hosts".to_string(),
                 "host_key_not_accepted" => "the host key was not accepted".to_string(),
                 "authentication_failed" => "authentication failed (wrong password, code or key)".to_string(),
+                "forward_failed" if matches!(&out, Out::Refused(w) if !w.is_empty()) => {
+                    let Out::Refused(w) = &out else { unreachable!() };
+                    format!("forward failed ({w})")
+                }
                 r => r.replace('_', " "),
             };
             let (c, kind) = if matches!(out, Out::Timeout) { (code::TIMEOUT, "forward_timed_out") } else { (code::NOT_READY, "forward_failed") };

@@ -38,5 +38,5 @@ partnerit-pipe = { path = "../pipe" }
 
 [dev-dependencies]
 partnerit-audit = { path = "../audit", features = ["test-sync"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "test-util"] }
 tempfile = "3"

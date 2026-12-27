@@ -31,6 +31,7 @@ pub mod images;
 pub mod jsonc;
 pub mod launch;
 pub mod launch_files;
+mod order;
 pub mod pending;
 pub mod placeholder;
 pub mod project_trust;

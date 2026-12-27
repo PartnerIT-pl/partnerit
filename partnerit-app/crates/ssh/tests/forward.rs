@@ -109,8 +109,10 @@ async fn a_tunnel_carries_traffic_and_is_closed_once() {
     assert_eq!(banner(&sock).await, "SSH-", "the socket reaches the remote service");
 
     // ...and ssh opens no TCP listener for it.
-    let (procs, held) = sockets_of_processes_with_argument(&format!("{}:127.0.0.1:22", sock.display()));
-    assert_eq!(procs, 1, "the ssh process of the tunnel is found by its -L argument");
+    let control = sock.with_extension("ctl");
+    let (procs, held) = sockets_of_processes_with_argument(&format!("ControlPath={}", control.display()));
+    assert_eq!(procs, 1, "the ssh process of the tunnel is found by its control socket");
+    assert!(!control.exists(), "nothing else can use the login of the tunnel");
     let listening = tcp_listener_inodes();
     assert!(!held.is_empty() && held.iter().all(|i| !listening.contains(i)), "no TCP listener of ssh: {held:?}");
 
@@ -132,6 +134,41 @@ async fn a_tunnel_carries_traffic_and_is_closed_once() {
     assert_eq!(closed.len(), 1, "closed once: {closed:?}");
     assert!(closed[0].to_string().contains("test closes it"), "{}", closed[0]);
     assert_eq!(fx.terminals().await, 0, "the tunnel's terminal is removed");
+    fx.finish().await;
+}
+
+/// job-rrg.3: the login is the one of the user's configuration, its forwards are not opened. One of them is on a port that is
+/// taken, which ended the whole tunnel when the forwards of the configuration opened with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_forwards_of_the_users_configuration_do_not_open_with_a_tunnel() {
+    let Some(sshd) = Sshd::start("the_forwards_of_the_users_configuration_do_not_open_with_a_tunnel") else { return };
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    // `Port` and the host name are read from the configuration; `ControlPersist` would send ssh to the background.
+    let text = format!(
+        "Host tunnel-alias\n  HostName 127.0.0.1\nHost *\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n  IdentityAgent none\n  PubkeyAuthentication no\n  ControlMaster auto\n  ControlPath {}/user-%C\n  ControlPersist yes\n  LocalForward {} 127.0.0.1:22\n  DynamicForward 127.0.0.1:{free}\n  RemoteForward 47813 127.0.0.1:22\n",
+        dir.path().join("known_hosts").display(),
+        dir.path().display(),
+        taken.local_addr().unwrap().port(),
+    );
+    std::fs::write(&config, text).unwrap();
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |s| s.extra_args = vec!["-F".into(), config.display().to_string()]).await;
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let alias = Target::parse("tester@tunnel-alias", Some(i64::from(sshd.port))).unwrap();
+    let f = fx.mgr().open_forward(&conv(1), alias, "127.0.0.1", 22, "tunnel-config", &Attempt::default()).await.expect("the tunnel opens with the user's configuration");
+    let LocalEnd::Unix(sock) = f.local_end().clone() else { panic!("{}", f.local_address()) };
+    assert_eq!(banner(&sock).await, "SSH-");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", free)).is_err(), "the dynamic forward is not open");
+    // Port 47813 is BAC5: the remote forward would listen in the container.
+    let remote = sshd.exec("cat /proc/net/tcp /proc/net/tcp6 | grep -ic ':BAC5 ' || true");
+    assert_eq!(remote.trim(), "0", "the remote forward is not open");
+    assert!(f.ended().is_none());
+    f.close("done").await;
+    assert_eq!(tunnel_sockets(&fx.dir.path().join("ap")), Vec::<String>::new());
     fx.finish().await;
 }
 

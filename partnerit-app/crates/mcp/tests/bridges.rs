@@ -1692,6 +1692,44 @@ async fn an_attached_image_becomes_an_image_content_block_after_the_text() {
     b.finish().await;
 }
 
+/// job-rrg.3: input calls sent without waiting for an answer run in the order in which they were written. Without the
+/// turns of `order.rs` they start in the order in which the tasks of the runtime happen to run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_input_calls_of_a_session_run_in_the_order_they_were_sent() {
+    use partnerit_mcp::{ToolHandler, ToolOutput, ToolSpec};
+    let app = App::start(PeerCheck::default());
+    let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+    for tool in ["tmux_vnc_click", "tmux_vnc_type", "tmux_vnc_key"] {
+        let ran = ran.clone();
+        let handler: ToolHandler = Arc::new(move |_, a| {
+            let ran = ran.clone();
+            Box::pin(async move {
+                let n = a["n"].as_u64().unwrap();
+                // The earlier a call, the longer it takes before it does its work.
+                tokio::time::sleep(Duration::from_millis(30 - n)).await;
+                ran.lock().unwrap().push(n);
+                Ok(ToolOutput::text("done"))
+            })
+        });
+        let spec = ToolSpec { name: tool.into(), description: "test".into(), input_schema: json!({"type": "object", "properties": {"n": {"type": "integer"}, "session": {"type": "string"}}}), reach: partnerit_mcp::Reach::Session };
+        app.host.registry().register(spec, handler).unwrap();
+    }
+    let (_, token, _) = app.launch("conv-fake-mcp-order", CliKind::Copilot);
+    let mut b = Bridge::spawn(&app.socket(), &token);
+    b.handshake().await;
+    for n in 0..30u64 {
+        let tool = ["tmux_vnc_click", "tmux_vnc_type", "tmux_vnc_key"][n as usize % 3];
+        // Some name the session, some leave it out.
+        let args = if n % 4 == 0 { json!({"n": n}) } else { json!({"n": n, "session": "a"}) };
+        b.send(json!({"jsonrpc":"2.0","id":100 + n,"method":"tools/call","params":{"name":tool,"arguments":args}})).await;
+    }
+    for _ in 0..30 {
+        assert_eq!(b.recv().await["result"]["isError"].as_bool().unwrap_or(false), false);
+    }
+    assert_eq!(*ran.lock().unwrap(), (0..30).collect::<Vec<u64>>());
+    b.finish().await;
+}
+
 /// job-8vg.25: Claude Code 2.1.x sends no `initialize`; the protocol version rides in the first request. The guarded
 /// check must count whatever the first request is, and the tools must work.
 #[tokio::test(flavor = "multi_thread")]

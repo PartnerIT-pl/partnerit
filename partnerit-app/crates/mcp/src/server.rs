@@ -26,11 +26,13 @@
 
 use crate::host::Host;
 use crate::launch::{Alive, CliKind};
+use crate::order::{Ordered, Turn};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, Implementation, InitializeRequestParams,
     InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
+use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -371,7 +373,7 @@ where
                     let launch = claim.launch.clone();
                     let handler = McpConnection { host: host.clone(), conversation: claim.conversation.clone(), cli: claim.cli, launch: launch.clone() };
                     let serve = async {
-                        if let Ok(running) = handler.serve((reader, write)).await {
+                        if let Ok(running) = handler.serve(Ordered::new(AsyncRwTransport::new_server(reader, write))).await {
                             let _ = running.waiting().await;
                         }
                     };
@@ -540,9 +542,15 @@ impl ServerHandler for McpConnection {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         self.arrived()?;
+        // An input call waits for the earlier ones of its session, and ends for the later ones when `turn` is dropped.
+        let turn = context.extensions.get::<Arc<Turn>>().cloned();
+        if let Some(turn) = &turn {
+            turn.come().await;
+            self.arrived()?;
+        }
         // Images a handler attached go after the text block of a successful result (work package 2.2, crate::images).
         let ((text, is_error), images) =
             crate::images::collect_images(self.host.call_tool(&self.conversation, self.cli, &request.name, request.arguments)).await;
