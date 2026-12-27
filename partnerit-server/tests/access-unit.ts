@@ -285,6 +285,21 @@ for (const [field, value] of [
 ] as const) refused(`access.web[p].${field}`, value, 'agent', `${field} of the form ${value} is refused`)
 ok('access.web[p].via', 'jump@gw.example:22', 'person', 'jump@gw.example:22', 'a web panel behind an SSH host has its SSH end')
 refused('access.ssh[22].via', 'jump@gw.example:22', 'person', 'an ssh entry has no via')
+{
+  // The time of the check grows with the length only: a name that fails at its end is refused at once.
+  const port = (value: string) => checkAccessFact('access.serial[slow].serial_port', value, 'person')
+  const long = `/dev${'/!'.repeat(148)}`
+  const from = performance.now()
+  // The value is trimmed before the check, so the space stands before a last character.
+  const refused = [`/dev${'/!'.repeat(25)} x`, `/dev${'/!'.repeat(147)} x`].every((v) => port(v) === null)
+  const took = performance.now() - from
+  check(refused && took < 50, 'a long name of a serial port that fails at its end is refused at once', `${Math.round(took)} ms`)
+  check(port(long) === long && port(`${long}/!!`) === null, 'a name of 300 characters is taken and a longer one is not')
+  const names: Array<[string, boolean]> = [['/dev/ttyUSB0', true], ['/dev/serial/by-id/usb-A_B-if00', true], ['/dev/a/b/c', true], ['COM3', true], ['COM999', true], ['/dev', false], ['/dev/', false], ['/dev//a', false], ['/dev/a/', false], ['/dev/./a', false], ['/dev/a/..', false],
+    ['/devx/a', false], ['x/dev/a', false], ['/dev/a b', false], ['/dev/ą', false], ['/dev/a\u007f', false], ['/dev/a\n', false], ['/dev/$a', false], ['/dev/a|b', false], ['COM0', false], ['COM1000', false]]
+  const wrong = names.filter(([name, ok]) => (port(name) === name) !== ok)
+  check(wrong.length === 0, 'the names of serial ports that are taken are those of the application (`valid_serial_port`)', JSON.stringify(wrong))
+}
 const adapter = '/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_TEST0001-if00-port0'
 for (const writer of ['person', 'agent', 'connection'] as const) {
   ok('access.serial[a].serial_port', adapter, writer, adapter, `${writer}: a serial port by its stable name is taken`)

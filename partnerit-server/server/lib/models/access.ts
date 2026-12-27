@@ -223,9 +223,9 @@ const FORWARDS: Record<string, (s: string) => boolean> = {
   },
 }
 
-/** The name of a serial port of a core's computer: `COM3` or a path under `/dev/` (`valid_serial_port`). */
+/** The name of a serial port of a core's computer: `COM3` or a path under `/dev/` (`valid_serial_port`). The characters are checked in one pass and the parts by the split: one expression for both would try every way to divide the name. */
 const serialPort = (s: string): boolean =>
-  /^COM[1-9]\d{0,2}$/.test(s) || (s.length <= 300 && /^\/dev(\/[!-~]+)+$/.test(s) && !/['"`\\$;|&<>]/.test(s) && s.slice(5).split('/').every((p) => p !== '' && p !== '.' && p !== '..'))
+  /^COM[1-9]\d{0,2}$/.test(s) || (s.length <= 300 && s.startsWith('/dev/') && /^[!-~]+$/.test(s) && !/['"`\\$;|&<>]/.test(s) && s.slice(5).split('/').every((p) => p !== '' && p !== '.' && p !== '..'))
 /** The settings of a serial line: `9600 8N1`, with ` rtscts` or ` xonxoff` (`valid_serial_line`). */
 const serialLine = (s: string): boolean => {
   const found = /^([1-9]\d{0,7}) [5-8][NOE][12](?: (?:rtscts|xonxoff))?$/.exec(s)
