@@ -665,4 +665,38 @@ mod tests {
         assert_eq!(open_device("no", Path::new("/dev/null"), Line::default()).err().unwrap().code(), "serial_not_a_port");
     }
 
+    /// The computer's real ports: the test machine has none, or `COM1` of its virtual hardware.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_com_port_is_opened_for_one_program_and_a_missing_one_is_refused() {
+        let ports = list();
+        println!("ports: {ports:?}");
+        assert!(ports.iter().all(|p| p.port == p.device && p.port.starts_with("COM") && p.allowed));
+        assert_eq!(open("COM251", Line::default()).err().expect("no such port").code(), "serial_port_missing");
+        // The adapter that was pulled out after the list was read.
+        assert_eq!(open_device("COM251", Path::new("COM251"), Line::default()).err().expect("no such port").code(), "serial_port_missing");
+        for p in ports {
+            // Another program of this computer may have it.
+            let first = match open(&p.port.to_ascii_lowercase(), Line::default()) {
+                Ok(f) => f,
+                Err(e) => {
+                    println!("{} is refused: {}", p.port, e.advice());
+                    continue;
+                }
+            };
+            assert_eq!(first.name, p.port);
+            assert_eq!(open(&p.port, Line::default()).err().expect("the port is taken").code(), "serial_port_busy");
+            drop(first);
+            // Windows closes the handle once the runtime has seen the end of the reading that was under way.
+            let closed = std::time::Instant::now();
+            let again = loop {
+                match open(&p.port, Line { baud: 115_200, ..Line::default() }) {
+                    Ok(o) => break o,
+                    Err(e) => assert!(e.code() == "serial_port_busy" && closed.elapsed() < std::time::Duration::from_secs(1), "{}", e.advice()),
+                }
+                tokio::task::yield_now().await;
+            };
+            println!("{} opened, refused to a second program, and opened again after {:?}", again.name, closed.elapsed());
+        }
+    }
 }
