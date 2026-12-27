@@ -248,10 +248,15 @@ fn a_killed_core_leaves_no_program() {
     // The job ignored the hangup and is in a process group of its own. The next start on these directories ends it
     // before anything else (the session record; the previous scope too, when there was one).
     assert!(alive(job), "the job outlived the hangup, as a job that ignores it does");
+    // Its socket's file is still there (job-bzn): nobody takes it for a core, and the next start replaces it.
+    assert!(core.socket.exists() && std::os::unix::net::UnixStream::connect(&core.socket).is_err());
     let again = d.start();
     assert!(again.started && again.pid != core.pid, "{again:?}");
+    assert_eq!(again.socket, core.socket);
+    assert!(std::os::unix::net::UnixStream::connect(&again.socket).is_ok(), "the same path leads to the new core");
     assert!(until(Duration::from_secs(5), || !alive(job)), "the next start swept what the killed core left");
     assert!(d.stop().status.success());
+    assert!(!again.socket.exists(), "a core that is stopped takes its socket with it");
 }
 
 /// `start --server` passes the server mode to the `serve` it starts.
