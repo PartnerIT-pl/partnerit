@@ -56,6 +56,7 @@ const failure = ref<string | null>(null)
 /** The start-up screen names the core being linked, once there is one: "Linking the PartnerIT core Rdzeń…". */
 const startingText = computed(() => {
   const core = activeCore()
+  if (app.state?.core?.state === 'connecting' && app.state.core.waiting_for === 'key_store') return t('cores.waitingKeyStore')
   if (app.state?.core?.state !== 'connecting' || !core) return t('login.starting')
   return core.transport === 'local' ? t('cores.linkingLocal') : t('cores.linking', { name: coreLabel(t, core) })
 })

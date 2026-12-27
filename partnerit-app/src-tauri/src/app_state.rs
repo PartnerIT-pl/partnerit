@@ -641,8 +641,9 @@ impl Controller {
     }
 
     /// The window's public key in its text form.
-    pub fn window_key(&self) -> String {
-        self.links.shared().window_key_text()
+    pub async fn window_key(&self) -> Result<String, ApiErrorOut> {
+        self.links.shared().ready().await.map_err(api)?;
+        Ok(self.links.shared().window_key_text())
     }
 
     /// The list of cores as the page reads it: every row with the state of its link and its login.
@@ -752,6 +753,7 @@ impl Controller {
             self.links.end(&id);
         }
         let shared = self.links.shared();
+        shared.ready().await.map_err(api)?;
         let paired = cores::pair_wss(shared.dialer(), &target, &code, &shared.remote_hello()).await.map_err(|e| api(cores::handshake_error(&e)))?;
         let entry = cores::wss_entry(&target, name, paired, request.connect_at_start);
         self.cores.put_pairing(entry, request.name.as_deref().is_some_and(|n| !n.trim().is_empty())).map_err(api)?;
@@ -888,6 +890,10 @@ impl Controller {
         }
         let entry = self.cores.entry(id).ok_or_else(|| api(PageError::new("core_not_found")))?;
         let shared = self.links.shared().clone();
+        if !force {
+            // "Remove anyway" opens no link, so it does not wait for the key store either.
+            shared.ready().await.map_err(api)?;
+        }
         let revoked = match (self.links.get(id).filter(|l| l.is_linked()), entry.endpoint()) {
             (Some(link), _) => link.call_json(cores::UNPAIR, Value::Null).await.map(|v| v["revoked"].as_bool().unwrap_or(false)),
             // "Remove anyway" follows an attempt that has just failed: another one would only sign in and wait again.

@@ -3197,6 +3197,7 @@
     "setup_settings": "Tryb pracy zmienisz w ustawieniach.",
     "linking": "Łączenie z rdzeniem PartnerIT „{name}”…",
     "linkingLocal": "Łączenie z rdzeniem PartnerIT na tym komputerze…",
+    "waitingKeyStore": "Czekam na systemowy magazyn kluczy, w którym jest klucz tego okna. Jeśli prosi o hasło, odblokuj go.",
     "unknown": "Nieznany rdzeń",
     "local": {
       "name": "Ten komputer"
@@ -3222,6 +3223,7 @@
       "core_mode_unknown": "Rdzeń nie podał, w jakim trybie pracuje, więc okno go nie używa.",
       "untrusted_certificate": "Certyfikat rdzenia nie jest tym, któremu ufa to okno. Jeśli certyfikat jumphosta został wymieniony, sparuj okno z rdzeniem ponownie.",
       "window_key_not_accepted": "Rdzeń nie przyjmuje już klucza tego okna.",
+      "window_key_unreadable": "W systemowym magazynie kluczy zamiast klucza tego okna jest coś innego, więc okno nie może połączyć się z rdzeniem.",
       "link_lost": "Połączenie urwało się, zanim okno połączyło się z rdzeniem. Sprawdź, czy jumphost jest osiągalny.",
       "handshake_timeout": "Rdzeń nie odpowiedział na czas.",
       "version_mismatch": "Rdzeń i to okno nie mogą się połączyć: ich wersje PartnerIT za bardzo się różnią.",

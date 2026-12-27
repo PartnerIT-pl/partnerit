@@ -162,7 +162,7 @@ fn main() {
                 Arc::new(move |event, payload| page::emit(&app, event, payload))
             };
             let shared = core_link::Shared::new(emit.clone(), iso, test_core(iso, selftest_dir.as_deref(), &user), &config_dir)
-                .map_err(|e| format!("the window key could not be read or made: {e}"))?;
+                .map_err(|e| format!("the thread that reads the window key could not be started: {e}"))?;
             app.manage(shared.ssh().clone());
             // Installing the core on another computer from the core wizard: its SSH logins use the window's askpass
             // endpoint, its RDP logons the RDP links' questions.

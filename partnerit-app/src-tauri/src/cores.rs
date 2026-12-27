@@ -831,8 +831,8 @@ pub fn cores_list(controller: State<'_, Arc<Controller>>) -> View {
 /// This window's own public key as a core lists it (`partnerit-core windows list`, and the question of another window that
 /// confirms the pairing), so that the person can compare the two.
 #[tauri::command]
-pub fn window_key(controller: State<'_, Arc<Controller>>) -> String {
-    controller.window_key()
+pub async fn window_key(controller: State<'_, Arc<Controller>>) -> Result<String, ApiErrorOut> {
+    controller.window_key().await
 }
 
 /// Looks for the local core again (it may have been installed or started since); links the chosen core when none was.

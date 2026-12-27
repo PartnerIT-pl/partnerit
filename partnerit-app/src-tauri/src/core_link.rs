@@ -7,7 +7,8 @@
 //!   link reaches the page as `{core, payload}` with that id ([`CoreLink::emit`]), so the page routes terminals, views
 //!   and questions per core; the page names the core of a command by `coreId` (`forward.rs`).
 //! - **The window key.** One Ed25519 pair per window installation, made at first use; its secret half is in the
-//!   workstation's key store (`partnerit_auth::WindowKeyEntry`). Development builds and the self-test keep it in
+//!   workstation's key store (`partnerit_auth::WindowKeyEntry`), which is read beside the window's start: a link waits for it
+//!   and says so ([`WaitingFor::KeyStore`]), the window is there meanwhile. Development builds and the self-test keep it in
 //!   memory, so every run of theirs pairs anew with its own core. The window's id is derived from the public key.
 //! - **A remote core** ([`Endpoint::Wss`]) is linked over TLS to the jumphost's front with the authority the window
 //!   pinned when it paired (`partnerit_link::wss`); a certificate of any other authority ends the link with
@@ -173,7 +174,11 @@ impl CoreMode {
 pub enum LinkState {
     /// Nothing is linked yet (no work mode, or the server mode without an address).
     None,
-    Connecting,
+    Connecting {
+        /// What the window waits for before it can link: a person may have to act on it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        waiting_for: Option<WaitingFor>,
+    },
     Linked {
         instance: String,
         host: String,
@@ -223,6 +228,14 @@ pub enum LinkState {
     },
 }
 
+/// What a link waits for before it can be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingFor {
+    /// The workstation's key store has not given the window's key yet: it may be asking the person to unlock it.
+    KeyStore,
+}
+
 /// What came of the X11 forwarding an SSH link asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -250,6 +263,10 @@ pub struct Reconnect {
 }
 
 impl LinkState {
+    pub fn connecting() -> LinkState {
+        LinkState::Connecting { waiting_for: None }
+    }
+
     pub fn failed(code: impl Into<String>, detail: impl Into<String>) -> LinkState {
         let (code, detail) = (code.into(), detail.into());
         let update = if code == "version_mismatch" { partnerit_link::mismatch_update(&detail) } else { None };
@@ -473,11 +490,19 @@ pub type Emit = crate::ssh_link::Emit;
 /// Called whenever a link's state, its core's work mode or its login changes, with the core's id.
 pub type OnChange = Arc<dyn Fn(&str, Change) + Send + Sync>;
 
+/// The window's key pair and the id made from it, or why there is none.
+type Identity = tokio::sync::SetOnce<Result<(WindowKeyPair, String), String>>;
+
+/// How long the key store may take before the window says that it waits for it.
+const KEY_STORE_PATIENCE: Duration = Duration::from_secs(1);
+/// The code of a link that cannot be made because the key store holds something that is no window key.
+pub const WINDOW_KEY_UNREADABLE: &str = "window_key_unreadable";
+
 /// What every link of the window shares.
 pub struct Shared {
     emit: Emit,
-    key: WindowKeyPair,
-    window_id: String,
+    /// The window's key, set once the key store gave it ([`Shared::ready`]).
+    identity: Arc<Identity>,
     places: Places,
     serve_args: Vec<OsString>,
     test_core: Option<TestCore>,
@@ -612,7 +637,8 @@ fn desktop() -> Option<Box<RawValue>> {
 }
 
 /// The window's key pair: the workstation's key store for the installed window, memory otherwise (and when the key
-/// store cannot be used: the window then pairs again at its next start).
+/// store cannot be used: the window then pairs again at its next start). It blocks for as long as the key store does: a
+/// Secret Service that asks the person to unlock it answers when they did, and one that hangs never (job-84xe).
 fn window_key(iso: Isolation) -> std::io::Result<WindowKeyPair> {
     use partnerit_auth::{KeyringTokenStore, MemoryTokenStore, TokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};
     if iso == Isolation::User {
@@ -625,10 +651,25 @@ fn window_key(iso: Isolation) -> std::io::Result<WindowKeyPair> {
     WindowKeyPair::load_or_create(&WindowKeyEntry(MemoryTokenStore::new()))
 }
 
+fn identity(key: std::io::Result<WindowKeyPair>) -> Result<(WindowKeyPair, String), String> {
+    let key = key.map_err(|e| {
+        window_log!("the window key could not be read or made: {e}");
+        e.to_string()
+    })?;
+    let id = format!("w-{}", &key.public().to_text()[..12]);
+    Ok((key, id))
+}
+
 impl Shared {
-    /// `config_dir`: the window's configuration directory, where it keeps the RDP certificates it accepted.
+    /// `config_dir`: the window's configuration directory, where it keeps the RDP certificates it accepted. The window
+    /// key is read beside the window's start, which used to wait for the key store without a window to be seen; the links
+    /// wait for it instead ([`Shared::ready`]).
     pub fn new(emit: Emit, iso: Isolation, test_core: Option<TestCore>, config_dir: &std::path::Path) -> std::io::Result<Arc<Shared>> {
-        let key = window_key(iso)?;
+        let key = Arc::new(Identity::new());
+        let loaded = key.clone();
+        std::thread::Builder::new().name("window-key".into()).spawn(move || {
+            let _ = loaded.set(identity(window_key(iso)));
+        })?;
         let (places, serve_args) = match &test_core {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
@@ -639,14 +680,19 @@ impl Shared {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn with(emit: Emit, key: WindowKeyPair, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
-        let window_id = format!("w-{}", &key.public().to_text()[..12]);
-        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None), web_local: Mutex::default(), held: Default::default() })
+    fn with(emit: Emit, identity: Arc<Identity>, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
+        Arc::new(Shared { emit, identity, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None), web_local: Mutex::default(), held: Default::default() })
     }
 
     /// The links of a test: its own key and events, WSS cores reached through `dialer`, no local core.
     #[cfg(test)]
     pub fn for_test(emit: Emit, key: WindowKeyPair, dialer: Dialer) -> Arc<Shared> {
+        Shared::for_test_waiting(emit, Arc::new(Identity::new_with(Some(identity(Ok(key))))), dialer)
+    }
+
+    /// [`Shared::for_test`] with a key that the test's key store gives when it likes.
+    #[cfg(test)]
+    fn for_test_waiting(emit: Emit, key: Arc<Identity>, dialer: Dialer) -> Arc<Shared> {
         let dir = std::env::temp_dir().join(format!("pit-test-{}", std::process::id()));
         let ssh = SshLinks::new(emit.clone(), dir.join("ssh"), None);
         let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
@@ -700,6 +746,19 @@ impl Shared {
         }
     }
 
+    /// Waits until the window key is there; `window_key_unreadable` when the key store holds something else. Everything
+    /// that opens a link waits here first; what runs on an open link has the key.
+    pub async fn ready(&self) -> Result<(), PageError> {
+        match self.identity.wait().await {
+            Ok(_) => Ok(()),
+            Err(detail) => Err(PageError { code: WINDOW_KEY_UNREADABLE.into(), data: json!({ "detail": detail }) }),
+        }
+    }
+
+    fn own(&self) -> &(WindowKeyPair, String) {
+        self.identity.get().and_then(|i| i.as_ref().ok()).expect("a link is opened after `Shared::ready`")
+    }
+
     /// The window's hello to a remote core: no desktop (a remote core gives its programs display sessions), no session
     /// to resume (pairing).
     pub fn remote_hello(&self) -> WindowHello<'_> {
@@ -707,7 +766,8 @@ impl Shared {
     }
 
     fn remote_hello_resuming<'a>(&'a self, resume: Option<&'a Resume>) -> WindowHello<'a> {
-        WindowHello { id: &self.window_id, key: &self.key, resume, desktop: None }
+        let (key, id) = self.own();
+        WindowHello { id, key, resume, desktop: None }
     }
 
     /// How a WSS link reaches the jumphost.
@@ -742,13 +802,13 @@ impl Shared {
 
     /// The window's key pair: the single sign-on signs every delegation with it (`sso.rs`).
     pub fn key(&self) -> &WindowKeyPair {
-        &self.key
+        &self.own().0
     }
 
     /// The window's public key as the authorization request carries it (`window_key`: the 32 bytes in URL-safe base64
     /// without padding).
     pub fn window_key_text(&self) -> String {
-        self.key.public().to_text()
+        self.key().public().to_text()
     }
 
     pub fn on_change(&self, f: OnChange) {
@@ -968,7 +1028,7 @@ impl CoreLink {
     /// failed or the link ended).
     /// While a broken link is being linked again it waits at most [`RECONNECTING_WAIT`].
     async fn end_when_linked(&self) -> Result<WindowEnd, PageError> {
-        let start = tokio::time::Instant::now();
+        let mut start = tokio::time::Instant::now();
         loop {
             // Registered before the state is read, so a change in between still wakes this wait.
             let changed = self.state_changed.notified();
@@ -978,7 +1038,13 @@ impl CoreLink {
                 return Ok(end);
             }
             let deadline = match self.state() {
-                LinkState::Connecting => start + CONNECTING_WAIT,
+                LinkState::Connecting { waiting_for: Some(_) } => {
+                    // A person has to act first, for as long as that takes; the time for connecting starts after it.
+                    changed.await;
+                    start = tokio::time::Instant::now();
+                    continue;
+                }
+                LinkState::Connecting { waiting_for: None } => start + CONNECTING_WAIT,
                 s if s.reconnecting() => start + RECONNECTING_WAIT,
                 _ => return self.end_now(),
             };
@@ -1012,7 +1078,7 @@ impl CoreLink {
                     LinkState::Linked { .. } if inner.generation > mark.generation && inner.end.as_ref().is_some_and(|e| !e.is_closed()) => {
                         return Some(LinkMark { epoch: inner.epoch, generation: inner.generation });
                     }
-                    LinkState::Linked { .. } | LinkState::Connecting => {}
+                    LinkState::Linked { .. } | LinkState::Connecting { .. } => {}
                     s if s.reconnecting() => {}
                     _ => return None,
                 }
@@ -1064,7 +1130,19 @@ impl CoreLink {
             inner.wanted = Some(wanted.clone());
             inner.generation
         };
-        self.set_state(LinkState::Connecting);
+        self.set_state(LinkState::connecting());
+        if tokio::time::timeout(KEY_STORE_PATIENCE, self.shared.identity.wait()).await.is_err() {
+            window_log!("the core {}: waiting for the system key store, which has not given the window key yet", self.core);
+            self.set_state_of(generation, LinkState::Connecting { waiting_for: Some(WaitingFor::KeyStore) });
+            self.shared.identity.wait().await;
+            if !self.set_state_of(generation, LinkState::connecting()) {
+                return;
+            }
+        }
+        if let Err(e) = self.shared.ready().await {
+            self.set_state_of(generation, LinkState::failed(e.code, e.data["detail"].as_str().unwrap_or_default()));
+            return;
+        }
         match self.open(&wanted, false).await {
             Ok(opened) => self.take(generation, opened).await,
             Err((code, detail)) => {
@@ -1151,7 +1229,7 @@ impl CoreLink {
             let attached = partnerit_link::attach_or_start(&program, &shared.places, &shared.serve_args, START_TIME_LIMIT).await.map_err(|e| failed("core_not_started", e.to_string()))?;
             let desktop = desktop();
             let resume = lock(&self.inner).resume.clone();
-            let hello = WindowHello { id: &shared.window_id, key: &shared.key, resume: resume.as_ref(), desktop: desktop.as_deref() };
+            let hello = WindowHello { desktop: desktop.as_deref(), ..shared.remote_hello_resuming(resume.as_ref()) };
             let linked = if again {
                 // A key revoked while the link was down stays revoked: linking again never pairs.
                 partnerit_link::link_local_paired_only(&attached.socket, &hello, Options::default()).await
@@ -1833,6 +1911,53 @@ mod tests {
         assert_eq!(leftovers(&t.places()), (0, false), "no core runs there");
     }
 
+    /// The key store that has not answered yet (it asks the person to unlock it, or hangs): the link says what it waits
+    /// for, a command of the page waits with it, and the link goes on once the key is there (job-84xe).
+    #[test]
+    fn a_link_says_that_it_waits_for_the_key_store_and_goes_on_when_the_key_is_there() {
+        let key = Arc::new(Identity::new());
+        let dialled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = dialled.clone();
+        let dialer: Dialer = Arc::new(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)) })
+        });
+        let shared = Shared::for_test_waiting(Arc::new(|_, _| {}), key.clone(), dialer);
+        let target = cores::wss_target(&serde_json::from_value(json!({ "host": "a.test", "port": 7443, "account": "op" })).unwrap()).unwrap().0;
+        let link = CoreLink::new("wss:a", Endpoint::Wss { target, authority: Vec::new() }, shared);
+        tauri::async_runtime::block_on(async {
+            let going = tokio::spawn({
+                let link = link.clone();
+                async move { link.connect(Wanted { server: None, key_store: false }).await }
+            });
+            let waiting = LinkState::Connecting { waiting_for: Some(WaitingFor::KeyStore) };
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while link.state() != waiting {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the link says what it waits for");
+            assert_eq!(serde_json::to_value(link.state()).unwrap(), json!({ "state": "connecting", "waiting_for": "key_store" }));
+            assert!(tokio::time::timeout(Duration::from_millis(200), link.end_when_linked()).await.is_err(), "a command of the page waits too");
+            assert_eq!(dialled.load(std::sync::atomic::Ordering::SeqCst), 0, "no link without the key");
+            assert!(key.set(identity(Ok(WindowKeyPair::generate().unwrap()))).is_ok());
+            going.await.unwrap();
+            assert!(matches!(link.state(), LinkState::Failed { .. }) || link.state().reconnecting(), "{:?}", link.state());
+        });
+        assert_eq!(dialled.load(std::sync::atomic::Ordering::SeqCst), 1, "the link was tried once the key was there");
+    }
+
+    /// A stored value that is no key stops the links with its reason, not the whole window.
+    #[test]
+    fn a_key_store_that_holds_something_else_fails_the_link_with_its_own_code() {
+        let bad = identity(Err(std::io::Error::other("the stored window key is not a key")));
+        let shared = Shared::for_test_waiting(Arc::new(|_, _| {}), Arc::new(Identity::new_with(Some(bad))), cores::tcp_dialer());
+        let e = tauri::async_runtime::block_on(shared.ready()).unwrap_err();
+        assert_eq!((e.code.as_str(), &e.data["detail"]), (WINDOW_KEY_UNREADABLE, &json!("the stored window key is not a key")));
+        assert!(!retryable(WINDOW_KEY_UNREADABLE));
+    }
+
     #[test]
     fn a_broken_link_is_tried_again_after_1_2_4_up_to_30_seconds() {
         let pauses: Vec<u64> = (1..=8).map(|a| reconnect_pause(a).as_secs()).collect();
@@ -1865,7 +1990,7 @@ mod tests {
         );
         assert!(!by_other.keeps_workspace());
         assert_eq!(serde_json::to_value(LinkState::taken_over(&json!({}))).unwrap()["taken_over"], json!({ "window": "?", "transport": "?" }));
-        assert!(!LinkState::Connecting.keeps_workspace());
+        assert!(!LinkState::connecting().keeps_workspace());
     }
 
     /// A refusal for incompatible protocols tells the page which end to update; a linked core's state carries its own

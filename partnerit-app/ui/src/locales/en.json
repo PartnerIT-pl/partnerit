@@ -3197,6 +3197,7 @@
     "setup_settings": "The work mode can be changed in the settings.",
     "linking": "Linking the PartnerIT core “{name}”…",
     "linkingLocal": "Linking the PartnerIT core on this computer…",
+    "waitingKeyStore": "Waiting for the system key store, which holds this window's key. If it asks for its password, unlock it.",
     "unknown": "Unknown core",
     "local": {
       "name": "This computer"
@@ -3222,6 +3223,7 @@
       "core_mode_unknown": "The core did not say which work mode it works in, so the window does not use it.",
       "untrusted_certificate": "The core's certificate is not the one this window trusts. If the jumphost's certificate was replaced, pair with the core again.",
       "window_key_not_accepted": "The core no longer accepts this window's key.",
+      "window_key_unreadable": "The system key store holds something else in place of this window's key, so the window cannot link a core.",
       "link_lost": "The connection ended while the window was linking the core. Check that the jumphost can be reached.",
       "handshake_timeout": "The core did not answer in time.",
       "version_mismatch": "The core and this window cannot link: their versions of PartnerIT are too far apart.",

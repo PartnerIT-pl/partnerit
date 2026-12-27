@@ -104,7 +104,11 @@ export interface Delegation {
  */
 export type CoreLinkState =
   | { state: 'none' }
-  | { state: 'connecting' }
+  | {
+      state: 'connecting'
+      /** What the window waits for before it can link: `key_store`, the system key store, which may ask to be unlocked. */
+      waiting_for?: 'key_store'
+    }
   | {
       state: 'linked'
       instance: string
