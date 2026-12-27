@@ -54,8 +54,9 @@
 //! The actor of a change is the person: `user:<account>` in `created_by`, in the journal and in the comments. A write
 //! takes its turn on the write queue of the databases (the tool's own: one writer per database, in arrival order; after 60 s
 //! `issue_busy` and nothing was changed). Every text passes `partnerit_secrets::scan` first, as the agents' texts do: a
-//! hit refuses the call (`issue_secret_refused`, `data = {field, rule, hits: [{field, rule}]}`, never the text) and the
-//! audit log gets a `secret_detected` record by rule, route `user_prompt` and place only. All answer with the changed
+//! hit refuses the call (`issue_secret_refused`, `data = {field, rule, hits: [{field, rule}]}`, never the text), and each
+//! secret becomes an incident with its `secret_detected` record in the audit log, as a text of the tool does (job-pxv3):
+//! route `user_prompt`, field `issue.<field>`, the origin the tool `issues` (this view; no agent has the text). All answer with the changed
 //! `IssueDetail`.
 //!
 //! - `issue_create {target, title, description?, issueType?, priority?, host?, parent?}`. `target` is a system (its
@@ -117,10 +118,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use partnerit_audit::{Context, Event, Reach, Reached, SecretRoute};
+use partnerit_audit::{Context, Event, Reach};
 use partnerit_beads::{place, tool, Beads, Database, Filter, Issue, IssueUpdate, NewIssue, Target as DbTarget};
 use partnerit_feed::partnerit_systems::{Host, Registry, System};
 use partnerit_mcp::CliKind;
+use partnerit_secrets::{Detected, Origin, Route, Who};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -130,6 +132,8 @@ use crate::rt;
 use crate::services::{Running, Services};
 
 pub const EVENT: &str = "issues_changed";
+/// The origin of an incident from a text the person wrote here (`ui/src/incident-text.ts` knows it).
+const VIEW_ORIGIN: &str = "issues";
 pub const CREATED: &str = "issue_created";
 pub const CHANGED: &str = "issue_changed";
 pub const COMMENTED: &str = "issue_commented";
@@ -840,8 +844,7 @@ fn check_texts(fields: &[Field<'_>]) -> Result<(), ApiError> {
     let mut hits = Vec::new();
     for f in fields {
         for hit in partnerit_secrets::scan(f.text) {
-            let range = hit.range();
-            hits.push(json!({ "field": f.name, "rule": hit.rule().id(), "position": range.start, "length": range.len(), "format": hit.format(f.text.as_bytes()) }));
+            hits.push(json!({ "field": f.name, "rule": hit.rule().id() }));
         }
     }
     match hits.first() {
@@ -1364,28 +1367,24 @@ fn append(services: &Services, running: &Running, n: &Note) {
     }
 }
 
-/// A refused secret is a record by rule and place, as the tool writes it; the error goes on to the page.
-fn refused(services: &Services, e: ApiError) -> ApiError {
+/// The incidents of the secrets in the texts of a refused request, by the names of their fields. Only the texts that were
+/// checked: `check_texts` is what refuses.
+fn secret_incidents(user: &str, texts: &[(&str, Option<&str>)]) -> Vec<Detected> {
+    let from = tool::Sender {
+        who: Who { user: Some(user.to_string()), conversation: None },
+        route: Route::UserPrompt,
+        origin: Origin::ToolCall { tool: VIEW_ORIGIN.into(), call_id: "window".into() },
+        model: Reach::No,
+    };
+    tool::refused_secrets(texts.iter().filter_map(|(name, t)| t.map(|t| (format!("issue.{name}"), t))), &from)
+}
+
+/// The error of a refused request goes on to the page; when a secret refused it, each secret becomes an incident first.
+fn refused(services: &Services, e: ApiError, texts: &[(&str, Option<&str>)]) -> ApiError {
     if e.code == "issue_secret_refused" {
-        if let (Some(running), Some(hits)) = (services.running(), e.data.get("hits").and_then(Value::as_array)) {
-            let ctx = Context { user_id: Some(services.user_label()), ..Context::default() };
-            for h in hits {
-                let format = h.get("format").and_then(|f| serde_json::from_value(f.clone()).ok());
-                let event = Event::SecretDetected {
-                    rule: h["rule"].as_str().unwrap_or("").to_string(),
-                    route: SecretRoute::UserPrompt,
-                    field: Some(format!("issue.{}", h["field"].as_str().unwrap_or(""))),
-                    position: h["position"].as_u64().unwrap_or(0),
-                    length: h["length"].as_u64().unwrap_or(0),
-                    reached: Reached { model: Reach::No, host: Reach::No, disk: Reach::No },
-                    format,
-                };
-                let _ = running.audit().append(&ctx, event);
-            }
+        if let Some(running) = services.running() {
+            running.incident_sink().record_all(secret_incidents(&services.user_label(), texts));
         }
-        // The positions are for the audit log only.
-        let hits: Vec<Value> = e.data.get("hits").and_then(Value::as_array).map(|a| a.iter().map(|h| json!({ "field": h["field"], "rule": h["rule"] })).collect()).unwrap_or_default();
-        return ApiError::with("issue_secret_refused", json!({ "field": e.data["field"], "rule": e.data["rule"], "hits": hits }));
     }
     e
 }
@@ -1440,27 +1439,27 @@ pub async fn issue_show(services: &Arc<Services>, target: TargetRef, id: String)
 }
 
 pub async fn issue_create(services: &Arc<Services>, a: CreateArgs) -> Result<IssueDetail, ApiError> {
-    let checked = a.check().map_err(|e| refused(services, e))?;
+    let checked = a.check().map_err(|e| refused(services, e, &[("title", Some(&a.title)), ("description", a.description.as_deref())]))?;
     change(services, &checked.target.clone(), true, move |c, db| create(c, db, checked)).await
 }
 
 pub async fn issue_update(services: &Arc<Services>, a: UpdateArgs) -> Result<IssueDetail, ApiError> {
-    let checked = a.check().map_err(|e| refused(services, e))?;
+    let checked = a.check().map_err(|e| refused(services, e, &[("title", a.title.as_deref()), ("description", a.description.as_deref())]))?;
     change(services, &checked.target.clone(), false, move |c, db| update(c, db, checked)).await
 }
 
 pub async fn issue_comment(services: &Arc<Services>, a: CommentArgs) -> Result<IssueDetail, ApiError> {
-    let checked = a.check().map_err(|e| refused(services, e))?;
+    let checked = a.check().map_err(|e| refused(services, e, &[("text", Some(&a.text))]))?;
     change(services, &checked.target.clone(), false, move |c, db| comment(c, db, checked)).await
 }
 
 pub async fn issue_close(services: &Arc<Services>, a: CloseArgs) -> Result<IssueDetail, ApiError> {
-    let checked = a.check(true).map_err(|e| refused(services, e))?;
+    let checked = a.check(true).map_err(|e| refused(services, e, &[("reason", a.reason.as_deref())]))?;
     change(services, &checked.target.clone(), false, move |c, db| close(c, db, checked)).await
 }
 
 pub async fn issue_reopen(services: &Arc<Services>, a: CloseArgs) -> Result<IssueDetail, ApiError> {
-    let checked = a.check(false).map_err(|e| refused(services, e))?;
+    let checked = a.check(false).map_err(|e| refused(services, e, &[("reason", a.reason.as_deref())]))?;
     change(services, &checked.target.clone(), false, move |c, db| reopen(c, db, checked)).await
 }
 
@@ -1573,6 +1572,14 @@ mod tests {
         let (c, d) = code(CreateArgs { description: Some(format!("see {}", fake_secret())), ..new_args(&t, "x") }.check());
         assert_eq!((c, d["field"].as_str()), ("issue_secret_refused", Some("description")));
         assert!(!d.to_string().contains("fake-not-secret"), "{d}");
+        assert_eq!(d["hits"].as_array().map(Vec::len), Some(1), "{d}");
+        // What its command records: an incident of the person's, without the text.
+        let secret = fake_secret();
+        let found = secret_incidents(BY, &[("title", Some("x")), ("description", Some(&format!("see {secret}")))]);
+        assert_eq!(found.len(), 1);
+        let i = &found[0].incident;
+        assert_eq!((i.location.field.as_deref(), i.route, i.who.user.as_deref(), i.who.conversation.is_none(), i.reached.model), (Some("issue.description"), Route::UserPrompt, Some(BY), true, Reach::No));
+        assert!(!serde_json::to_string(i).unwrap().contains("fake-not-secret"));
         assert_eq!(code(CreateArgs { description: Some("x".repeat(70 * 1024)), ..new_args(&t, "x") }.check()).0, "issue_invalid");
 
         // Change: values, the host moves and goes; a closed issue takes no status.

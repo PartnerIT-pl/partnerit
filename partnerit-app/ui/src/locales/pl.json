@@ -1630,6 +1630,7 @@
     },
     "where": {
       "tool": "narzędzie {tool}",
+      "issues": "widok zadań",
       "stream": "wyjście terminala {stream}",
       "hook": "hook {event} programu {cli}",
       "route": "droga: {route}",
@@ -1679,6 +1680,7 @@
       "result": "w wyniku narzędzia",
       "terminal": "w treści terminala",
       "prompt": "w Twoim prompcie",
+      "issue": "w tekście zadania",
       "localCall": "w wywołaniu własnego narzędzia agenta",
       "localOutput": "w wyniku własnego narzędzia agenta"
     },

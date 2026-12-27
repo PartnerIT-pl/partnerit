@@ -36,8 +36,10 @@
 //!
 //! 1. The shape of the arguments is checked (`invalid_argument`).
 //! 2. Every string (`system`, `host`, each item of `args`) goes through `partnerit_secrets::scan`. A hit refuses the call
-//!    (`secret_refused`): the error names the rule and the argument (its position and option), never the text, and the
-//!    audit log gets a `secret_detected` record by rule only. Nothing of the text is written anywhere.
+//!    (`secret_refused`): the error names the rule and the argument (its position and option), never the text, and
+//!    each secret becomes an incident, as in `kb_note` (job-pxv3: the agent had it, whatever became of the issue), with its
+//!    `secret_detected` record in the audit log. Neither has the text; the window may show it from memory until the person
+//!    decides ([`partnerit_secrets::Detected`]).
 //! 3. The subcommand and flags go through the allow list (`not_allowed`, with the list of allowed subcommands).
 //! 4. The target is resolved (`unknown_system`, with the known systems; `unknown_host`).
 //! 5. A read runs at once on the library's read-only handle. A write first waits for its turn: one write at a time
@@ -64,8 +66,9 @@
 
 use std::{sync::Arc, time::Duration};
 
-use partnerit_audit::{Context, Event, Reach, Reached, SecretFormat, SecretRoute, Writer};
+use partnerit_audit::{Reach, Reached, Writer};
 use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
+use partnerit_secrets::{incident_id, AuditSink, Detected, IncidentSink, Occurrence, Origin, Route, Where as Place, Who, MAX_GROUPS};
 use partnerit_systems::{AgentRegistry, Standing, View};
 use serde_json::{json, Map, Value};
 
@@ -117,7 +120,7 @@ pub fn area_prefix(area: &str) -> String {
 struct Tool {
     beads: Beads,
     systems: AgentRegistry,
-    audit: Arc<Writer>,
+    incidents: Arc<dyn IncidentSink>,
     user_id: Option<String>,
     options: Options,
 }
@@ -125,7 +128,8 @@ struct Tool {
 /// Registers the tool `bd` on `registry`, with the default [`Options`].
 ///
 /// `beads` is the set of databases (one data root), `systems` the registry of hosts and systems (prefixes, hosts),
-/// `audit` the log the host writes to (for the secret record).
+/// `audit` the log the host writes to (for the secret record: the incidents are in it alone; the application keeps them
+/// with [`register_tools_reporting`]).
 pub fn register_tools(
     registry: &Registry,
     beads: Beads,
@@ -145,7 +149,22 @@ pub fn register_tools_with(
     user_id: Option<String>,
     options: Options,
 ) -> Result<(), RegistryError> {
-    let tool = Arc::new(Tool { beads, systems, audit, user_id, options });
+    register(registry, Tool { beads, systems, incidents: Arc::new(AuditSink::new(audit)), user_id, options })
+}
+
+/// [`register_tools`] with the store of the incidents, which writes their audit records too.
+pub fn register_tools_reporting(
+    registry: &Registry,
+    beads: Beads,
+    systems: AgentRegistry,
+    incidents: Arc<dyn IncidentSink>,
+    user_id: Option<String>,
+) -> Result<(), RegistryError> {
+    register(registry, Tool { beads, systems, incidents, user_id, options: Options::default() })
+}
+
+fn register(registry: &Registry, tool: Tool) -> Result<(), RegistryError> {
+    let tool = Arc::new(tool);
     let handler: ToolHandler = Arc::new(move |ctx, args| {
         let tool = tool.clone();
         Box::pin(async move { tool.call(ctx, args).await })
@@ -253,60 +272,77 @@ fn option_of(argv: &[String], i: usize) -> Option<String> {
     (i > 0 && !argv[i - 1].contains('=')).then(|| flag_name(&argv[i - 1])).flatten()
 }
 
-/// Scans every string of the call. Returns, for each hit, where it was and the rule, in order.
-fn scan_call(call: &Call<'_>) -> Vec<(Where, &'static str, usize, usize, SecretFormat)> {
-    let mut out = Vec::new();
-    let mut scan = |field: String, shown: String, text: &str| {
-        for hit in partnerit_secrets::scan(text) {
-            let range = hit.range();
-            out.push((Where { field: field.clone(), shown: shown.clone() }, hit.rule().id(), range.start, range.len(), hit.format(text.as_bytes())));
-        }
-    };
-    scan("system".into(), "`system`".into(), call.system);
-    if let Some(h) = call.host {
-        scan("host".into(), "`host`".into(), h);
-    }
+/// The strings of the call, each with its place.
+fn texts_of<'a>(call: &'a Call<'_>) -> Vec<(Where, &'a str)> {
+    let mut out = vec![(Where { field: "system".into(), shown: "`system`".into() }, call.system)];
+    out.extend(call.host.map(|h| (Where { field: "host".into(), shown: "`host`".into() }, h)));
     for (i, a) in call.argv.iter().enumerate() {
         let shown = match option_of(&call.argv, i) {
             Some(o) => format!("`args` item {i} (option {o})"),
             None => format!("`args` item {i}"),
         };
-        scan(format!("args[{i}]"), shown, a);
+        out.push((Where { field: format!("args[{i}]"), shown }, a.as_str()));
     }
     out
 }
 
-impl Tool {
-    fn context(&self, ctx: &CallContext) -> Context {
-        Context {
-            user_id: self.user_id.clone(),
-            conversation: Some(ctx.conversation.clone()),
-            ..Context::default()
+/// Who sent a refused text, and by what.
+#[derive(Clone)]
+pub struct Sender {
+    pub who: Who,
+    pub route: Route,
+    pub origin: Origin,
+    /// Whether a model has the text.
+    pub model: Reach,
+}
+
+/// The incidents of the secrets in the texts of one refused call, each text with the name of its field. The same secret
+/// several times is one incident, at its first place, and there are at most [`MAX_GROUPS`]. Also for the window's Issues view
+/// (`partnerit-services`), whose texts are refused by the same rules.
+pub fn refused_secrets<'a>(texts: impl IntoIterator<Item = (String, &'a str)>, from: &Sender) -> Vec<Detected> {
+    let mut found: Vec<(&'static str, &'a str, Detected)> = Vec::new();
+    for (field, text) in texts {
+        for hit in partnerit_secrets::scan(text) {
+            let (rule, value) = (hit.rule().id(), text.get(hit.range()).unwrap_or(text));
+            if let Some((.., same)) = found.iter_mut().find(|(r, v, _)| *r == rule && *v == value) {
+                same.incident.occurrences = same.incident.occurrences.saturating_add(1);
+                continue;
+            }
+            if found.len() == MAX_GROUPS {
+                continue;
+            }
+            let occurrence = Occurrence {
+                id: incident_id(),
+                who: from.who.clone(),
+                where_: Place::default(),
+                at: time::OffsetDateTime::now_utc(),
+                route: from.route,
+                origin: from.origin.clone(),
+                field: Some(field.clone()),
+                // Nothing was run, so nothing was stored.
+                reached: Reached { model: from.model, host: Reach::No, disk: Reach::No },
+            };
+            found.push((rule, value, Detected::from_command(&hit.command_secret(text), text, None, occurrence)));
         }
     }
+    found.into_iter().map(|(.., d)| d).collect()
+}
 
+impl Tool {
     async fn call(&self, ctx: CallContext, args: Map<String, Value>) -> Result<ToolOutput, ToolError> {
         let call = parse(&args)?;
 
         // 2. Secrets: before anything else looks at the text, and before anything echoes it.
-        let hits = scan_call(&call);
-        if let Some((first, rule, ..)) = hits.first() {
-            let audit_ctx = self.context(&ctx);
-            for (w, rule, position, length, format) in &hits {
-                // The rule and the place only (the same route as a secret in an SSH command).
-                let _ = self.audit.append(
-                    &audit_ctx,
-                    Event::SecretDetected {
-                        rule: (*rule).to_string(),
-                        route: SecretRoute::Command,
-                        field: Some(w.field.clone()),
-                        position: *position as u64,
-                        length: *length as u64,
-                        reached: Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No },
-                        format: Some(*format),
-                    },
-                );
-            }
+        let texts = texts_of(&call);
+        let first = texts.iter().find_map(|(w, text)| partnerit_secrets::scan(text).first().map(|hit| (w, hit.rule().id())));
+        if let Some((first, rule)) = first {
+            let from = Sender {
+                who: Who { user: self.user_id.clone(), conversation: Some(ctx.conversation.clone()) },
+                route: Route::Command,
+                origin: Origin::ToolCall { tool: TOOL_NAME.into(), call_id: ctx.call_id.clone() },
+                model: Reach::Yes,
+            };
+            self.incidents.record_all(refused_secrets(texts.iter().map(|(w, text)| (w.field.clone(), *text)), &from));
             return Err(fail(
                 "secret_refused",
                 format!(
@@ -919,11 +955,35 @@ mod tests {
         let secret = fake_secret();
         let args = m(json!({"system": "web1", "args": ["create", "--title=ok", "--description", secret]}));
         let call = parse(&args).unwrap();
-        let hits = scan_call(&call);
-        assert_eq!(hits.len(), 1, "{}", hits.len());
-        assert_eq!(hits[0].0.field, "args[3]");
-        assert_eq!(hits[0].0.shown, "`args` item 3 (option --description)");
-        assert!(hits[0].1.starts_with("text.secret."));
+        let texts = texts_of(&call);
+        let hit: Vec<&Where> = texts.iter().filter(|(_, t)| !partnerit_secrets::scan(t).is_empty()).map(|(w, _)| w).collect();
+        assert_eq!(hit.len(), 1);
+        assert_eq!((hit[0].field.as_str(), hit[0].shown.as_str()), ("args[3]", "`args` item 3 (option --description)"));
+    }
+
+    #[test]
+    fn a_refused_secret_is_one_incident_without_its_text() {
+        let (secret, other) = (fake_secret(), fake_secret().replace("0001", "0002"));
+        let from = Sender { who: Who { user: Some("alice".into()), conversation: None }, route: Route::Command, origin: Origin::ToolCall { tool: "bd".into(), call_id: "c-1".into() }, model: Reach::Yes };
+        let found = refused_secrets([("args[1]".to_string(), "--title=ok"), ("args[2]".to_string(), secret.as_str()), ("args[3]".to_string(), secret.as_str()), ("args[4]".to_string(), other.as_str())], &from);
+        assert_eq!(found.iter().map(|d| (d.incident.location.field.as_deref().unwrap(), d.incident.occurrences)).collect::<Vec<_>>(), [("args[2]", 2), ("args[4]", 1)]);
+        let i = &found[0].incident;
+        assert!(i.rule.starts_with("text.secret.") && i.reached == Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No });
+        let stored = serde_json::to_string(&found.iter().map(|d| &d.incident).collect::<Vec<_>>()).unwrap();
+        assert!(!stored.contains("fake-not-secret"), "{stored}");
+        // More than a person can decide about one by one.
+        let many: Vec<String> = (0..MAX_GROUPS + 20).map(|n| fake_secret().replace("0001", &format!("{n:04}"))).collect();
+        assert_eq!(refused_secrets(many.iter().map(|t| ("args[0]".to_string(), t.as_str())), &from).len(), MAX_GROUPS);
+    }
+
+    #[test]
+    fn a_refusal_of_bd_has_its_reason_as_the_code() {
+        let code = |sub: &str, text: &str| lib_error(&Error::Failed { subcommand: sub.into(), code: Some(1), stderr: crate::Captured::new(text.into()) }, false).code;
+        assert_eq!(code("close", "cannot close web1-1: 2 open children; use --force"), "open_children");
+        assert_eq!(code("close", "cannot close web1-1: blocked by web1-2"), "issue_blocked");
+        assert_eq!(code("unclaim", "web1-1 assignee is claude:conv-example, not you"), "issue_claimed");
+        assert_eq!(code("update", "use --force to do it"), "bd_failed");
+        assert_eq!(code("create", "blocked by a full disk"), "bd_failed", "only what bd refuses about an issue");
     }
 
     #[test]

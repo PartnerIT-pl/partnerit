@@ -221,6 +221,14 @@ impl Running {
         &self.incidents
     }
 
+    /// Where an incident is written: through the queue of the synchronisation when it runs, and into the store.
+    pub(crate) fn incident_sink(&self) -> Arc<dyn IncidentSink> {
+        match &self.sync {
+            Ok(run) => run.sink.clone(),
+            Err(_) => self.incidents.clone(),
+        }
+    }
+
     pub fn audit(&self) -> &Arc<Writer> {
         &self.audit
     }
@@ -658,12 +666,13 @@ impl Services {
         Ok(store)
     }
 
-    /// The `bd` tool on the bundled `bd`, with the Beads root under the data directory. Its absence is one log line.
-    async fn register_beads(&self, host: &Host, systems: Option<&Arc<Registry>>, audit: &Arc<Writer>, user: Option<String>) -> Option<partnerit_beads::Beads> {
-        let Some(systems) = systems else {
+    /// The Beads databases on the bundled `bd`, with their root under the data directory, for the `bd` tool, the Issues view
+    /// and the synchronisation. Their absence is one log line.
+    async fn open_beads(&self, systems: Option<&Arc<Registry>>, user: Option<String>) -> Option<partnerit_beads::Beads> {
+        if systems.is_none() {
             eprintln!("[PartnerIT] the bd tool is not offered: the registry of hosts and systems is not open");
             return None;
-        };
+        }
         let bd = match self.verified_bd().await {
             Ok(bd) => bd,
             Err(e) => {
@@ -682,11 +691,6 @@ impl Services {
         // The window's issue panel is told after every write (the tool's, the person's, the synchronisation's): `issues.rs`.
         let ui = self.ui().clone();
         beads.set_change_hook(move |revision| crate::ui::emit(&*ui, crate::issues::EVENT, serde_json::json!({ "revision": revision })));
-        // The feeder reads the journals of the same databases (a clone shares them).
-        if let Err(e) = partnerit_beads::tool::register_tools(host.registry(), beads.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), audit.clone(), user) {
-            eprintln!("[PartnerIT] the bd tool is not offered: {e}");
-            return None;
-        }
         Some(beads)
     }
 
@@ -1076,7 +1080,7 @@ impl Services {
                 None
             }
         };
-        let beads = self.register_beads(&host, systems.as_ref(), &audit, user.clone()).await;
+        let beads = self.open_beads(systems.as_ref(), user.clone()).await;
         let kb = match self.open_kb().await {
             Ok(k) => Some(k),
             Err(OpenError::Locked(e)) => return Err(StartFailure::store_locked("the knowledge base", e)),
@@ -1116,6 +1120,13 @@ impl Services {
         vnc.mgr.set_incident_sink(sink.clone());
         display_tools.set_incident_sink(sink.clone());
         web.mgr.set_incident_sink(sink.clone());
+        // After the sink, so that the incident of a refused secret reaches the server too (job-pxv3). The feeder reads the
+        // journals of the same databases (a clone shares them).
+        if let (Some(b), Some(r)) = (&beads_store, &systems) {
+            if let Err(e) = partnerit_beads::tool::register_tools_reporting(host.registry(), b.clone(), partnerit_systems::AgentRegistry::new(r.clone()), sink.clone(), user.clone()) {
+                eprintln!("[PartnerIT] the bd tool is not offered: {e}");
+            }
+        }
 
         // The knowledge tools of the agents (and the digest after a connect). They need the registry and the knowledge
         // base; the Beads handle is optional (the layer then says the issue databases are not available).

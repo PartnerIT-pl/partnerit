@@ -13,6 +13,8 @@ partnerit-mcp = { path = "../mcp" }
 partnerit-audit = { path = "../audit" }
 partnerit-secrets = { path = "../secrets" }
 partnerit-systems = { path = "../systems" }
+# The time of an incident (`tool::refused_secrets`), as the incident record has it.
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -1630,6 +1630,7 @@
     },
     "where": {
       "tool": "tool {tool}",
+      "issues": "Issues view",
       "stream": "terminal output {stream}",
       "hook": "hook {event} of {cli}",
       "route": "route: {route}",
@@ -1679,6 +1680,7 @@
       "result": "in a tool's result",
       "terminal": "in the terminal output",
       "prompt": "in your prompt",
+      "issue": "in the text of an issue",
       "localCall": "in a call of the agent's own tool",
       "localOutput": "in the output of the agent's own tool"
     },

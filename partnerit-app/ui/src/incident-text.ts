@@ -24,9 +24,13 @@ function hostWords(t: T, i: Incident): string {
   return audit.places[h]?.name ?? (/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(h) ? h.slice(0, 8) : h)
 }
 
+/** A text the person wrote in the Issues view (`VIEW_ORIGIN` of crates/services/src/issues.rs): no agent and no tool had it. */
+export const inIssuesView = (i: Incident): boolean => i.route === 'user_prompt' && i.location.origin.kind === 'tool_call' && i.location.origin.tool === 'issues'
+
 /** In what it was found: a command, an output, a prompt. */
 function placeKey(i: Incident): string {
   const o = i.location.origin
+  if (inIssuesView(i)) return 'issue'
   if (i.route === 'user_prompt') return 'prompt'
   if (i.route === 'command') return 'command'
   if (o.kind === 'hook') return /^pre/i.test(o.event) ? 'localCall' : 'localOutput'
@@ -81,6 +85,7 @@ export const beforeRun = (i: Incident): boolean => i.route === 'command' || (i.l
  *  (`command`), and an older record, or a word of a later version, says only that the tool was given it. Empty when the record names neither tool nor subject.
  *  The subject's own text stands after it. */
 export function didWords(t: T, i: Incident): string {
+  if (inIssuesView(i)) return ''
   const tool = i.agent_tool ?? (i.location.origin.kind === 'tool_call' ? i.location.origin.tool : null)
   const kind = i.subject?.kind
   if (tool && kind !== 'file' && (i.command === 'ran' || i.command === 'held' || i.command === 'refused')) {

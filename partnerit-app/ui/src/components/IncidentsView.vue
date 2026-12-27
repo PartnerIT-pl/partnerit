@@ -18,7 +18,7 @@ import { asApiError, type Incident } from '../api'
 import { app } from '../state'
 import { loadPlaces } from '../audit'
 import { closeInbox, decide, inbox, reloadInbox, undoDecision, type InboxFilter } from '../inbox'
-import { agentOf, isUnchecked, moreWords, needsAttention, reachWords, whatWords } from '../incident-text'
+import { agentOf, inIssuesView, isUnchecked, moreWords, needsAttention, reachWords, whatWords } from '../incident-text'
 import { focusActiveTerminal } from '../workspace'
 import { closeView, showView } from '../panels'
 import { services } from '../services'
@@ -58,7 +58,8 @@ function who(i: Incident): string {
 function where(i: Incident): string {
   const o = i.location.origin
   const parts: string[] = []
-  if (o.kind === 'tool_call') parts.push(t('incidents.where.tool', { tool: o.tool }))
+  if (inIssuesView(i)) parts.push(t('incidents.where.issues'))
+  else if (o.kind === 'tool_call') parts.push(t('incidents.where.tool', { tool: o.tool }))
   else if (o.kind === 'hook') parts.push(t('incidents.where.hook', { event: o.event, cli: o.cli }))
   else parts.push(t('incidents.where.stream', { stream: o.stream }))
   parts.push(t('incidents.where.route', { route: word('route', i.route) }))
