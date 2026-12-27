@@ -3372,7 +3372,7 @@
       "rdp_input_not_seen": "Wpisany tekst nie pojawił się w oknie Uruchamianie w sesji Windows tego konta, więc nie naciśnięto Enter.",
       "rdp_no_picture": "Windows nie przysłał obrazu sesji tego konta, więc niczego tam nie wpisano.",
       "output_too_large": "Sesja Windows odpowiedziała większą ilością danych, niż okno przyjmuje, więc połączenie zakończono.",
-      "rdp_logon_ended": "Windows zakończył nową sesję zaraz po zalogowaniu. Zdarza się to tuż po tym, jak na komputerze skończyła się sesja innego konta.",
+      "rdp_logon_ended": "Windows zakończył nową sesję, zanim była gotowa do użycia. Zdarza się to, gdy na tym komputerze jest zalogowane inne konto albo gdy jego sesja właśnie się skończyła.",
       "ssh_client_missing": "Okno nie znalazło na tym komputerze klienta OpenSSH (ssh), więc nie mogło połączyć się z rdzeniem przez SSH.",
       "ssh_client_unsupported": "ssh na tym komputerze nie jest klientem OpenSSH w wersji 8.4 lub nowszej, którego okno potrzebuje, żeby pytać Cię o hasła, więc nie połączyło się z rdzeniem przez SSH.",
       "windowKeyPair": "Rdzeń nie przyjmuje już klucza tego okna: został tam unieważniony. Sparuj okno z rdzeniem ponownie.",
@@ -3630,7 +3630,7 @@
         "rdp_input_not_seen": "Spróbuj ponownie i nie korzystaj w tym czasie z tamtej sesji.",
         "rdp_no_picture": "Spróbuj ponownie.",
         "rdp_logon_held": "Wyloguj tamto konto lub tamtą sesję przy komputerze albo poproś o to osobę, która przy nim jest, a potem spróbuj ponownie.",
-        "rdp_logon_ended": "Zwykle wystarczy zalogować się ponownie.",
+        "rdp_logon_ended": "Spróbuj ponownie. Jeśli to się powtórzy, najpierw wyloguj tamto konto przy komputerze.",
         "ssh_client_missing": "Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej (w Windows: funkcja opcjonalna „Klient OpenSSH” w Ustawieniach, w części Funkcje opcjonalne; w Linuksie: pakiet openssh-client z repozytorium dystrybucji) i spróbuj ponownie. Możesz też połączyć się z rdzeniem przez sieć (WSS) albo RDP.",
         "ssh_client_unsupported": "Zaktualizuj klienta OpenSSH do wersji 8.4 lub nowszej (w Windows: funkcja opcjonalna „Klient OpenSSH” w Ustawieniach, w części Funkcje opcjonalne; w Linuksie: pakiet openssh-client z repozytorium dystrybucji) i spróbuj ponownie. Możesz też połączyć się z rdzeniem przez sieć (WSS) albo RDP."
       },
@@ -4137,7 +4137,7 @@
           "windows_uac_timeout_silent": "Spróbuj ponownie i kliknij Tak, jeśli pojawi się okno UAC, albo zainstaluj tylko dla tego konta.",
           "windows_uac_unavailable": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy okna UAC nie blokują zasady. Komunikat Windows jest powyżej.",
           "windows_uac_unavailable_silent": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy zasady nie blokują programów wymagających uprawnień administratora. Komunikat Windows jest powyżej.",
-          "rdp_logon_ended": "Spróbuj ponownie: kolejne logowanie zwykle się udaje.",
+          "rdp_logon_ended": "Spróbuj ponownie. Jeśli to się powtórzy, najpierw wyloguj tamto konto przy komputerze.",
           "rdp_run_box_missing": "Win+R mogą wyłączać zasady. Poproś administratora komputera {host} o włączenie okna Uruchamianie albo zainstaluj tam partnerit-core samodzielnie."
         },
         "shadowed": {
