@@ -109,6 +109,11 @@ check_package() {
     echo "FAIL: the release graph of $pkg turns on the test-fence feature of partnerit-link"
     bad=1
   fi
+  # The points where the tests stop the audit log's writer (partnerit-audit's `test-sync`).
+  if printf '%s\n' "$tree" | grep -q 'feature "test-sync"'; then
+    echo "FAIL: the release graph of $pkg turns on the test-sync feature of partnerit-audit"
+    bad=1
+  fi
   # The package's own test features must be off in a default-feature build. Its own features show up only in the
   # inverted tree.
   own="$(cd "$here" && cargo tree -p "$pkg" -e features --target all --prefix none -i "$pkg" 2>&1)" || {
