@@ -415,7 +415,7 @@ async fn not_entered(mgr: &Arc<RdpManager>, who: &ConversationId, host: &str, po
     }
     assert_eq!(exec(mgr, who, PS_VERSION).await.0, 0);
     assert_eq!((status().state, status().reason), (State::Idle, None));
-    mgr.end_all("test finished").await;
+    mgr.end_all("ended_all", "test finished").await;
 }
 
 /// A manager as the tools use it, and what it asked.
