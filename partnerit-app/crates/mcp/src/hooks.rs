@@ -19,6 +19,7 @@
 //!   ([`crate::secret_hooks`]) and run whatever filters are set.
 
 use crate::launch::CliKind;
+use partnerit_classify::cloud::{tunnel_launch, TUNNELS};
 use partnerit_classify::{browser_launch, detect_in, program_named, Detection, Dialect};
 use serde_json::Value;
 
@@ -377,13 +378,13 @@ pub trait PreToolPolicy: Send + Sync {
 
 /// The first policy: shell commands that run one of [`GUARDED_PROGRAMS`], or start a web browser or browser automation
 /// (work package 8.5: a browser, Playwright, a WebDriver, a debugging port, a DevTools endpoint, a web address opened
-/// in the user's browser), are denied.
+/// in the user's browser), or open a tunnel with the client of a cluster or a cloud ([`tunnel_launch`]), are denied.
 #[derive(Debug, Clone, Default)]
 pub struct ShellProgramPolicy;
 
-/// Whether a command line runs a guarded program or starts a browser: the matcher of [`ShellProgramPolicy`].
+/// Whether a command line runs a guarded program, starts a browser or opens a tunnel: the matcher of [`ShellProgramPolicy`].
 pub fn guarded_command(words: &[&str]) -> Option<String> {
-    program_named(words, GUARDED_PROGRAMS).or_else(|| browser_launch(words)).or_else(|| display_access(words))
+    program_named(words, GUARDED_PROGRAMS).or_else(|| browser_launch(words)).or_else(|| display_access(words)).or_else(|| tunnel_launch(words))
 }
 
 /// Programs that drive or capture an X display or read its cookie: the agent's shell has the `DISPLAY` and
@@ -546,13 +547,14 @@ pub fn interactive_program(words: &[&str]) -> Option<String> {
 }
 
 /// The message the agent sees when a command is denied (English). `programs` are the labels of the detection: names
-/// from [`GUARDED_PROGRAMS`], what [`browser_launch`] found, an [`interactive_program`] label, or a name of [`SECOND_SESSION_PROGRAMS`] and
+/// from [`GUARDED_PROGRAMS`], what [`browser_launch`] or [`tunnel_launch`] found, an [`interactive_program`] label, or a name of [`SECOND_SESSION_PROGRAMS`] and
 /// [`SECOND_SESSION_VARIABLES`].
 pub fn denial_message(programs: &[String]) -> String {
     let (interactive, programs): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| p.starts_with(INTERACTIVE_LABEL));
     let (guarded, rest): (Vec<&String>, Vec<&String>) = programs.into_iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
     let (session, rest): (Vec<&String>, Vec<&String>) =
         rest.into_iter().partition(|p| SECOND_SESSION_PROGRAMS.contains(&p.as_str()) || SECOND_SESSION_VARIABLES.contains(&p.as_str()));
+    let (tunnels, rest): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| TUNNELS.iter().any(|(label, _)| label == p));
     let (display, browser): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| DISPLAY_PROGRAMS.contains(&p.as_str()) || p.as_str() == DISPLAY_PATH_LABEL);
     let list = |v: &[&String]| v.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
     let mut text = String::from("Denied by the PartnerIT application:");
@@ -578,6 +580,16 @@ pub fn denial_message(programs: &[String]) -> String {
              tmux_display_open, tmux_display_run, tmux_display_screenshot, tmux_display_click, tmux_display_type and \
              tmux_display_key (server `partnerit`).",
             list(&display)
+        ));
+    }
+    if !tunnels.is_empty() {
+        let arguments: Vec<String> = TUNNELS.iter().filter(|(label, _)| tunnels.iter().any(|t| t == label)).map(|(_, a)| format!("`{a}`")).collect();
+        text.push_str(&format!(
+            " this command opens a tunnel with {}. The agent's own shell must not open one, just as it must not run `ssh -L`. For a \
+             web panel use the MCP tool tmux_web_open (server `partnerit`) with its argument {}: the application runs the same tunnel, \
+             supervises it and closes it with the session. For a port that is no web page, tell the user which one you need and why.",
+            list(&tunnels),
+            arguments.join(" and ")
         ));
     }
     if !browser.is_empty() {
@@ -922,6 +934,30 @@ mod tests {
         let d = decide(CliKind::Claude, claude_bash("ssh -V"));
         let Decision::Deny { reason } = d.decision else { panic!() };
         assert!(reason.contains("application's MCP tools") && !reason.contains("tmux_web_open"), "{reason}");
+    }
+
+    /// job-xsm5: a tunnel of a cluster or cloud client is refused like `ssh`, with the argument of `tmux_web_open` that does the same;
+    /// the forms of the commands are tested in `partnerit-classify` (`cloud/tunnels.rs`).
+    #[test]
+    fn tunnels_are_denied_with_their_replacement() {
+        for (cmd, label, argument) in [
+            ("kubectl --context prod port-forward svc/grafana 3000:80 &", "kubectl port-forward", "`kubernetes`"),
+            ("aws ssm start-session --target i-0 --document-name AWS-StartPortForwardingSession", "aws ssm start-session (port forwarding)", "`aws_ssm`"),
+            ("gcloud compute start-iap-tunnel vm-1 443", "gcloud compute start-iap-tunnel", "`gcp_iap`"),
+            ("az network bastion tunnel --name b", "az network bastion tunnel", "`azure_bastion`"),
+        ] {
+            for (cli, p) in [(CliKind::Claude, claude_bash(cmd)), (CliKind::Copilot, copilot_bash(cmd)), (CliKind::Codex, claude_bash(cmd)), (CliKind::Antigravity, agy_command(cmd))] {
+                let d = decide(cli, p);
+                assert_eq!(d.basis, Basis::Runs(vec![label.to_string()]), "{cmd}");
+                let Decision::Deny { reason } = &d.decision else { panic!("{cmd}: {d:?}") };
+                assert!(reason.contains("tmux_web_open") && reason.contains(argument) && reason.contains(label), "{reason}");
+                assert!(!reason.contains("web browser") && !reason.contains("must not run ssh"), "{reason}");
+                assert_eq!(TUNNELS.iter().filter(|(_, a)| reason.contains(&format!("`{a}`"))).count(), 1, "{reason}");
+            }
+        }
+        for cmd in ["kubectl get pods", "aws ssm start-session --target i-0", "echo kubectl port-forward x 1", "az network bastion list"] {
+            assert_eq!(decide(CliKind::Claude, claude_bash(cmd)).decision, Decision::Allow, "{cmd}");
+        }
     }
 
     /// Work package 9.17c: the agent's shell has the `DISPLAY` and `XAUTHORITY` of its conversation's display session, so
