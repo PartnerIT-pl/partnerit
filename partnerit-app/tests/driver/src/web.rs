@@ -107,7 +107,7 @@ impl Web {
 
     /// Ends every session and reports what is left (profiles and download directories).
     pub(crate) async fn finish(self) -> Value {
-        let ended = self.mgr.end_all("test driver finished").await;
+        let ended = self.mgr.end_all("ended", "test driver finished").await;
         let left = |d: &str| std::fs::read_dir(self.runtime.join(d)).map(|d| d.count()).unwrap_or(0);
         json!({
             "ended": ended, "asked": self.script.asked.lock().unwrap().clone(),
