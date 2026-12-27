@@ -894,6 +894,44 @@ pub async fn settle_web(changes: &mut tokio::sync::watch::Receiver<u64>, quiet: 
     changes.borrow_and_update();
 }
 
+/// The addresses of a web session's tabs: the session, the current tab, and each tab with its whole address.
+type WebAddresses = Vec<(String, Option<String>, Vec<(String, String)>)>;
+
+/// [`WebAddresses`] of every web session. They only say that something changed and leave the core in no row (a row has the
+/// origin and the path); the window reads them with `web_tabs` when the rows arrive.
+fn web_addresses(web: &WebManager) -> WebAddresses {
+    web.list()
+        .into_iter()
+        .filter_map(|i| {
+            let (current, tabs) = web.user_tabs(&i.name)?;
+            Some((i.name, current, tabs.into_iter().map(|t| (t.tab, t.url)).collect()))
+        })
+        .collect()
+}
+
+/// What [`watch`] sent last.
+#[derive(Default)]
+struct LastRows {
+    rows: Option<Vec<SessionRow>>,
+    addresses: WebAddresses,
+}
+
+impl LastRows {
+    /// Whether `now` has to be sent; it is the last then. The countdown of a lease is no change; a page's address is one also
+    /// where the row does not show it (the query, the fragment, a tab above the row's limit).
+    fn differ(&mut self, now: &[SessionRow], addresses: WebAddresses) -> bool {
+        let mut rows = now.to_vec();
+        for r in &mut rows {
+            r.lease_left_secs = None;
+        }
+        if self.rows.as_ref() == Some(&rows) && self.addresses == addresses {
+            return false;
+        }
+        (self.rows, self.addresses) = (Some(rows), addresses);
+        true
+    }
+}
+
 /// Sends the `sessions` event whenever the list changes (the countdown of a lease is not a change). Holds weak
 /// handles, so it never keeps the services alive.
 // Each argument is a different layer of the services; a parameter struct would only move the list (job-g26).
@@ -913,7 +951,7 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
     let vnc: Weak<VncLayer> = Arc::downgrade(vnc);
     let web: Weak<WebLayer> = Arc::downgrade(web);
     crate::rt::spawn(async move {
-        let mut last: Option<Vec<SessionRow>> = None;
+        let mut last = LastRows::default();
         let mut tick = tokio::time::interval(TICK);
         loop {
             tokio::select! {
@@ -949,12 +987,7 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
             now.extend(web_rows(&web.mgr, &agents));
             now.extend(tunnel_rows(&ssh, |n| web.mgr.is_opening(n)));
             now.extend(kube_tunnel_rows(&web.mgr));
-            let mut compare = now.clone();
-            for r in &mut compare {
-                r.lease_left_secs = None;
-            }
-            if last.as_ref() != Some(&compare) {
-                last = Some(compare);
+            if last.differ(&now, web_addresses(&web.mgr)) {
                 emit(&ui, now);
             }
         }
@@ -1199,9 +1232,33 @@ mod tests {
         assert_eq!((t.state, t.tunnel.unwrap().session_opening), ("OPEN", true));
     }
 
+    /// The window reads the tabs again when rows arrive, so a change the rows do not show has to send them (job-n6b7).
+    #[test]
+    fn rows_are_sent_for_an_address_that_only_the_tabs_show() {
+        let rows = |left| vec![SessionRow { lease_left_secs: Some(left), ..ssh_row() }];
+        let at = |url: &str| vec![("ai-panel".to_string(), Some("T1".to_string()), vec![("T1".to_string(), url.to_string())])];
+        let mut last = LastRows::default();
+        assert!(last.differ(&rows(100), at("https://panel.example.test/a?x=1")), "the first list");
+        assert!(!last.differ(&rows(99), at("https://panel.example.test/a?x=1")), "a countdown is no change");
+        assert!(last.differ(&rows(99), at("https://panel.example.test/a?x=2")));
+        assert!(last.differ(&rows(99), at("https://panel.example.test/a?x=2#tab")));
+        assert!(!last.differ(&rows(99), at("https://panel.example.test/a?x=2#tab")));
+        assert!(last.differ(&[], vec![]));
+    }
+
     #[test]
     fn a_row_serialises_without_output_or_secrets() {
-        let row = SessionRow {
+        let row = ssh_row();
+        let v = serde_json::to_value(&row).unwrap();
+        assert_eq!(v["holder"]["cli"], "claude");
+        assert_eq!(v["last_command"]["state"], "ok");
+        assert!(v.get("output").is_none());
+        assert_eq!(v["systems"], json!([]));
+        assert!(v.get("system").is_none(), "the single `system` field is gone");
+    }
+
+    fn ssh_row() -> SessionRow {
+        SessionRow {
             kind: "ssh",
             name: "ai-host".into(),
             target: "tester@127.0.0.1:2222".into(),
@@ -1223,13 +1280,7 @@ mod tests {
             person: None,
             powershell: None,
             workspaces: vec![],
-        };
-        let v = serde_json::to_value(&row).unwrap();
-        assert_eq!(v["holder"]["cli"], "claude");
-        assert_eq!(v["last_command"]["state"], "ok");
-        assert!(v.get("output").is_none());
-        assert_eq!(v["systems"], json!([]));
-        assert!(v.get("system").is_none(), "the single `system` field is gone");
+        }
     }
 
     #[test]
