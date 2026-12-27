@@ -355,7 +355,7 @@
    * A narrow window, or large text: the links move into a panel under a "Menu" button. The breakpoint is in em, so it
    * follows the reader's text size, not only the window's width.
    */
-  @media (max-width: 68em) {
+  @media (max-width: 70em) {
     .nav-toggle {
       display: inline-flex;
     }
@@ -428,7 +428,7 @@
   }
 
   /* A wide window: the same list is laid out in the bar. The popover attribute stays, its closed state is overridden. */
-  @media (min-width: 68.0625em) {
+  @media (min-width: 70.0625em) {
     .nav-list.popover {
       display: flex;
       position: static;
@@ -438,6 +438,26 @@
       background: none;
       overflow: visible;
       max-block-size: none;
+    }
+  }
+
+  /* Just above that width the links of an administrator, in Polish, are wider than the bar: they stand closer together. */
+  @media (70.0625em <= width < 74em) {
+    .nav-list {
+      gap: 0;
+    }
+
+    .nav-link {
+      padding-inline: var(--space-2);
+    }
+
+    .nav-group-start {
+      margin-inline-start: var(--space-2);
+      padding-inline-start: var(--space-2);
+    }
+
+    .app-header {
+      column-gap: var(--space-2);
     }
   }
 

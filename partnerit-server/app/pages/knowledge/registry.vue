@@ -30,7 +30,10 @@ const { data, state, detail, busy, reload } = useApi<Page<RegistryRow>>(() => ({
 const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VIEWS.map((view) => ({ to: view.to, label: t(view.label) })) }))
 
 /** The other system of a collision, by its name when one of the rows of this page or the registry knows it. */
-const nameOf = (id: string) => systemWords(id, data.value?.items.find((row) => row.system_id === id)?.name)
+const nameOf = (id: string) => {
+  const row = data.value?.items.find((item) => item.system_id === id)
+  return systemWords(id, row?.name, row)
+}
 /** The machines of a system, then its clusters and accounts. */
 const membersOf = (row: RegistryRow) => [...row.hosts.filter((host) => !isTarget(host)), ...row.hosts.filter(isTarget)]
 const othersOf = (row: RegistryRow, host: RegistryHost) => alsoIn(row, host).length + (host.hidden_systems ?? 0)
@@ -100,7 +103,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
                       <StateBadge v-if="host.identity === 'not_confirmed'" group="recordIdentity" :value="host.identity" />
                     </template>
                     <template v-else>
-                      <span v-if="host.machine_name"><strong>{{ host.machine_name }}</strong><HostClones :of="host.duplicate_of" mark /></span>
+                      <span v-if="host.given_name || host.machine_name"><strong>{{ recordLabel(host) }}</strong><HostClones :of="host.duplicate_of" mark /></span>
                       <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="10rem" />
                       <HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" />
                       <HostClones :of="host.duplicate_of" />

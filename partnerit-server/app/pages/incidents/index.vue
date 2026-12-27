@@ -45,7 +45,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
       </template>
       <template #more="{ form }">
         <FieldSelect v-model="form.device" name="device" :label="t('common.device')" :options="devices" :span="2" />
-        <FieldText v-model="form.host" name="host" :label="t('incidents.host')" :hint="t('filters.identifier')" mono />
+        <FieldText v-model="form.host" name="host" :label="t('incidents.hostOrRecord')" :hint="t('filters.identifier')" mono />
         <FieldText v-model="form.conversation" name="conversation" :label="t('incidents.conversation')" mono />
         <FieldSelect v-model="form.reached_model" name="reached_model" :label="t('incidents.reachedModel')" :options="reach" />
         <FieldSelect v-model="form.reached_host" name="reached_host" :label="t('incidents.reachedHost')" :options="reach" />
@@ -91,7 +91,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
               </td>
               <!-- The tool, and under it the file or the command. -->
               <td :data-label="t('incidents.toolAndSubject')"><IncidentSubject :incident="row" brief /></td>
-              <td :data-label="t('incidents.system')"><SystemRef :id="row.system" :name="row.system_name" :hidden="row.system_name_hidden" :with-id="false" /></td>
+              <td :data-label="t('incidents.system')"><SystemRef :id="row.system" :name="row.system_name" :hidden="row.system_name_hidden" :namesake="row.system_namesake" :workspace="row.system_workspace" :with-id="false" /></td>
               <td :data-label="t('incidents.reached')"><IncidentReach :reached="row.state === 'rejected' ? null : row.reached" /></td>
               <td class="num" :data-label="t('incidents.occurrences')"><template v-if="row.occurrences !== null && row.state !== 'rejected'">{{ n(row.occurrences) }}</template><NoValue v-else /></td>
             </tr>

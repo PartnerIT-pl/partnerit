@@ -2,8 +2,16 @@
 // hold only the identifier; the names are in the registry of systems (GET /api/manager/knowledge/registry), which the
 // pages read once per page load (its first 200 systems, the most recently seen). A system or a host without a registry
 // entry has no name, and the pages show its identifier. For an operator the registry holds their own systems only.
-// Names and prefixes may repeat in different workspaces: a system that shares its name is named with its workspace.
+// Names and prefixes may repeat in different workspaces: a system that shares its name is named with its workspace. Whether it
+// does is the server's answer for the row (`NameMark`); the directory is asked only where a row carries none (the
+// suggestions of a filter, "also in").
 import type { Page, RecordKind, RegistryRow } from '~/utils/api-types'
+
+/** What a row says beside the name of its system: whether another readable system has the same one, and its workspace. */
+export interface NameMark {
+  namesake?: boolean
+  workspace?: string | null
+}
 
 interface Directory {
   systems: Record<string, string>
@@ -34,7 +42,7 @@ export function useDirectory() {
             if (isTarget(host)) {
               found.targets[host.host_id] = host.kind!
               found.hosts[host.host_id] = recordLabel(host)
-            } else if (host.machine_name) found.hosts[host.host_id] = host.machine_name
+            } else if (host.given_name || host.machine_name) found.hosts[host.host_id] = recordLabel(host)
           }
         }
       } catch {
@@ -56,11 +64,13 @@ export function useDirectory() {
     for (const name of Object.values(directory.value?.systems ?? {})) n.set(name.toLowerCase(), (n.get(name.toLowerCase()) ?? 0) + 1)
     return n
   })
-  /** "Shop", or "Shop · Client Aurora / Test" when another system has the same name. `name`: the one a row carries. */
-  const systemWords = (id: string | null | undefined, name?: string | null): string | null => {
+  /** "Shop", or "Shop · Client Aurora / Test" when another system has the same name. `name` and `mark`: what a row carries. */
+  const systemWords = (id: string | null | undefined, name?: string | null, mark?: NameMark): string | null => {
     const own = name || (id && lookup(directory.value?.systems, id)) || null
-    if (!id || !own || !workspaces.any.value || (shared.value.get(own.toLowerCase()) ?? 0) < 2) return own
-    return `${own} · ${workspaces.path(lookup(directory.value?.workspaces, id)) ?? t('workspaces.none')}`
+    if (!id || !own || !workspaces.any.value) return own
+    const said = mark?.namesake !== undefined
+    if (!(said ? mark.namesake : (shared.value.get(own.toLowerCase()) ?? 0) > 1)) return own
+    return `${own} · ${workspaces.path(said ? mark.workspace : lookup(directory.value?.workspaces, id)) ?? t('workspaces.none')}`
   }
 
   return {

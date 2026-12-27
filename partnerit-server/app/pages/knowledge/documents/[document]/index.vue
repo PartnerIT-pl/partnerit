@@ -20,7 +20,7 @@ const versions = computed(() => [...(data.value?.versions ?? [])].reverse())
 
 <template>
   <div class="page page-narrow">
-    <PageHead :title="documentName(id, data?.system_name)" :crumbs="crumbs" />
+    <PageHead :title="documentName(id, data?.system_name, { namesake: data?.system_namesake, workspace: data?.system_workspace })" :crumbs="crumbs" />
 
     <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :back="{ to: '/knowledge', label: t('knowledge.backToList') }" @retry="reload" />
     <template v-else-if="data">
@@ -31,7 +31,7 @@ const versions = computed(() => [...(data.value?.versions ?? [])].reverse())
           <dd><CopyValue :value="data.document_id" :what="t('knowledge.documentId')" /></dd>
           <template v-if="systemId">
             <dt>{{ t('common.system') }}</dt>
-            <dd><SystemRef :id="systemId" :name="data.system_name" :hidden="data.system_name_hidden" /></dd>
+            <dd><SystemRef :id="systemId" :name="data.system_name" :hidden="data.system_name_hidden" :namesake="data.system_namesake" :workspace="data.system_workspace" /></dd>
           </template>
         </dl>
         <p class="muted">{{ t('knowledge.noText') }}</p>

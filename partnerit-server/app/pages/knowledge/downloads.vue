@@ -47,7 +47,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
               <td :data-label="t('knowledge.downloadedAt')"><TimeUtc :value="row.at" /></td>
               <td :data-label="t('common.user')"><NamedRef :value="row.user" :what="t('common.userId')" /></td>
               <td :data-label="t('common.device')"><NamedRef :value="row.device" :what="t('common.deviceId')" /></td>
-              <td :data-label="t('common.system')"><SystemRef :id="row.system_id" :name="row.system_name" :with-id="false" /></td>
+              <td :data-label="t('common.system')"><SystemRef :id="row.system_id" :name="row.system_name" :namesake="row.system_namesake" :workspace="row.system_workspace" :with-id="false" /></td>
             </tr>
           </tbody>
         </table>

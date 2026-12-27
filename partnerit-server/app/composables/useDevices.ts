@@ -32,7 +32,12 @@ export function useDevices() {
           }
           // A device of a deleted user keeps the user's identifier but not the name: the option says so instead.
           const whose = (device: AdminDevice) => device.userName ?? (device.userId ? t('devices.deletedUser') : null)
-          found = devices.map((device) => ({ value: device.id, label: whose(device) ? `${device.name} (${whose(device)})` : device.name }))
+          // The same name on two computers: the one the device reported tells them apart, where the name does not say it.
+          const where = (device: AdminDevice) => (device.host && !device.name.toLowerCase().includes(device.host.toLowerCase()) ? device.host : null)
+          found = devices.map((device) => {
+            const more = [whose(device), where(device)].filter(Boolean).join(', ')
+            return { value: device.id, label: more ? `${device.name} (${more})` : device.name }
+          })
         } else {
           const chains = await $fetch<Page<ChainRow>>('/api/manager/audit/chains', { query: { limit: 200 } })
           found = chains.items.flatMap((chain) => (chain.device ? [{ value: chain.device.id, label: chain.device.name ?? chain.device.id }] : []))

@@ -17,11 +17,12 @@ import type { ModelItem } from '../server/lib/models/util'
 import { collisionsOf, describe, duplicateOf, hostsOf, lookup, parseLookup, BadRequest } from '../server/lib/registry'
 import { coversKey, identityOf, placementsOf, relation, relatedOf, rightsInScope, routeInScope, scopesIn } from '../server/lib/clusters'
 import { listRecords, recordDetail } from '../server/lib/clusters'
+import { incidentDetail, listIncidents } from '../server/lib/manager/incidents'
 import { listAccess, listFacts, listSystems, systemDetail } from '../server/lib/manager/knowledge'
 import { indexOf } from '../server/lib/sync'
 import { NotFound, type Scope } from '../server/lib/manager/common'
 import {
-  kbAgentFact, kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, readModelState, syncItem,
+  incident, kbAgentFact, kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, readModelState, syncItem,
 } from '../server/db/schema'
 
 let fails = 0
@@ -529,6 +530,24 @@ for (const how of ['the deletion first', 'every item alone'] as const) {
   check(checkAccessFact('access.cloud[p-1].profile', 'shop-readonly', 'configuration') === 'shop-readonly' && checkAccessFact('access.cloud[p-1].login', 'sso', 'configuration') === 'sso' && checkAccessFact('access.cloud[p-1].login', 'password', 'configuration') === null, 'a profile of a cloud account has its fields and a fixed set of logins')
   check(checkAccessFact('access.ssh[22].context', 'x', 'agent') === null, 'a machine\'s entry has none of a binding\'s fields')
 }
+
+// ---- an incident says what its host is, to those who may read the record
+await inRollback(async (tx) => {
+  await applyItems(tx, await store(tx, drafts('dev-fx')))
+  const hosts = [M, C, `host:${A}`, 'a0990000-0000-4000-8000-0000000000ff', null]
+  // Uploaded by a person who may read none of these records.
+  await tx.insert(incident).values(hosts.map((hostRef, i) => ({ deviceId: 'dev-kinds', incidentId: `kind-${i}`, userId: 'user-of-kinds', receivedAt: new Date(), hostRef })))
+  const kinds = async (scope: Scope) => {
+    const byId = new Map((await listIncidents(scope, { device: 'dev-kinds' })).items.map((r) => [r.incident_id, r.host_kind]))
+    return hosts.map((_, i) => byId.get(`kind-${i}`)).join()
+  }
+  const all = await kinds({ db: tx, userId: 'user-of-manager', all: true })
+  check(all === 'host,cluster,cloud_account,,', 'an incident says whether its host is a machine, a cluster or an account, and nothing for an unknown one', all)
+  const hidden = await kinds({ db: tx, userId: 'user-of-kinds', all: false })
+  check(hidden === ',,,,', 'and nothing to a reader who may not read the record', hidden)
+  const one = (await incidentDetail({ db: tx, userId: 'user-of-manager', all: true }, 'dev-kinds', 'kind-1')).incident
+  check(one.host_kind === 'cluster', 'the detail of an incident says it too', String(one.host_kind))
+})
 
 // ---- the upgrade: models of the version before are rebuilt, and nothing needs a manual step
 await inRollback(async (tx) => {

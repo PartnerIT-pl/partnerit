@@ -62,8 +62,13 @@ export interface IncidentRow {
   system_name?: string | null
   /** The caller may not read the system, so its name is not given. */
   system_name_hidden?: boolean
+  /** Another system the caller may read has the same name; `system_workspace` (an identifier, null: none) tells them apart. */
+  system_namesake?: boolean
+  system_workspace?: string | null
   host: string | null
   host_name?: string | null
+  /** What `host` is, from the registry; null when unknown or when the caller may not read it. */
+  host_kind?: RecordKind | null
   session: string | null
   origin: { kind: string | null; tool: string | null } | null
   occurrences: number | null
@@ -138,6 +143,9 @@ export interface AuditRow {
   system_name?: string | null
   /** The caller may not read the system, so its name is not given. */
   system_name_hidden?: boolean
+  /** Another system the caller may read has the same name; `system_workspace` (an identifier, null: none) tells them apart. */
+  system_namesake?: boolean
+  system_workspace?: string | null
   host: string | null
   host_name?: string | null
   /** The server the record is about: `host` or `host:port`; null for a record written before the field existed. */
@@ -182,6 +190,9 @@ export interface IssueRow {
   system_name?: string | null
   /** The caller may not read the system, so its name is not given. */
   system_name_hidden?: boolean
+  /** Another system the caller may read has the same name; `system_workspace` (an identifier, null: none) tells them apart. */
+  system_namesake?: boolean
+  system_workspace?: string | null
   prefix: string | null
   issue_id: string
   /** Null when the application withheld the issue's content. */
@@ -211,9 +222,22 @@ export interface IssueEvent {
   rejected_rule: string | null
 }
 
+/** Where a deleted issue went with its moved host. `available`: its copy is on this server and the caller may read it. */
+export interface IssueMovedTo {
+  system_id: string
+  system_name: string | null
+  system_namesake: boolean
+  system_workspace: string | null
+  database_id: string
+  issue_id: string
+  available: boolean
+}
+
 export interface IssueDetail {
   v: number
   issue: IssueRow
+  /** Null when no move took the issue, or when the caller may not read the system it went to; absent from an older server. */
+  moved_to?: IssueMovedTo | null
   database: { database_id: string; system_id: string | null; scope: string | null; prefix: string | null; journal_position: number | null; last_export_id: string | null } | null
   events: { items: IssueEvent[]; page: number; limit: number; total: number; order: 'asc' | 'desc' }
 }
@@ -234,6 +258,8 @@ export interface SystemRow {
   system_id: string
   /** From the registry of systems; absent or null when no application uploaded a registry entry for the system. */
   name?: string | null
+  /** Another system the caller may read has the same name. */
+  namesake?: boolean
   prefix?: string | null
   /** The system groups (areas), in the system's order; absent when no application uploaded a registry entry. */
   areas?: string[]
@@ -474,6 +500,9 @@ export interface DocumentDetail {
   system_name: string | null
   /** The caller may not read the system, so its name is not given. */
   system_name_hidden: boolean
+  /** Another system the caller may read has the same name; `system_workspace` (an identifier, null: none) tells them apart. */
+  system_namesake?: boolean
+  system_workspace?: string | null
   versions: DocumentVersion[]
   notes: Note[]
 }
@@ -511,7 +540,7 @@ export interface RecordRow {
   fingerprints: Fingerprint[]
   authorities: string[]
   production: { record: Mark; confirmed: boolean }
-  placements: Array<{ system_id: string; name: string | null; prefix: string | null; scope: RecordScope; mark: Mark; production: boolean }>
+  placements: Array<{ system_id: string; name: string | null; namesake?: boolean; workspace?: string | null; prefix: string | null; scope: RecordScope; mark: Mark; production: boolean }>
   /** How many more systems hold the record that the reader may not read. */
   hidden_placements: number
   first_seen_at: string | null
@@ -557,6 +586,8 @@ export interface RegistryShared {
 export interface RegistryRow {
   system_id: string
   name: string | null
+  /** Another system the caller may read has the same name. */
+  namesake?: boolean
   prefix: string | null
   /** The system groups (areas), in the system's order; `[]`: none. */
   areas: string[]
@@ -582,6 +613,9 @@ export interface DownloadRow {
   device: Named | null
   system_id: string
   system_name: string | null
+  /** Another system the caller may read has the same name; `system_workspace` (an identifier, null: none) tells them apart. */
+  system_namesake?: boolean
+  system_workspace?: string | null
 }
 
 // ---- synchronisation flags ----

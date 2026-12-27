@@ -21,7 +21,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
 
     <FilterForm :list="list" :label="t('knowledge.filters')">
       <template #default="{ form }">
-        <FieldText v-model="form.q" name="q" type="search" :label="t('knowledge.searchId')" :hint="t('knowledge.searchIdHint')" mono :span="3" />
+        <FieldText v-model="form.q" name="q" type="search" :label="t('knowledge.search')" :span="3" />
         <FieldWorkspace v-model="form.workspace" />
       </template>
     </FilterForm>

@@ -18,7 +18,7 @@ const crumbs = computed(() => [
   { to: '/knowledge/records', label: t('knowledge.records.title') },
 ])
 const account = computed(() => data.value?.kind === 'cloud_account')
-const nameOfSystem = (place: RecordDetail['placements'][number]) => systemWords(place.system_id, place.name) ?? t('knowledge.otherSystem')
+const nameOfSystem = (place: RecordDetail['placements'][number]) => systemWords(place.system_id, place.name, place) ?? t('knowledge.otherSystem')
 /** One sentence about the mark: what it is and that a suggestion does nothing. */
 const production = computed(() => {
   if (!data.value) return ''
@@ -108,9 +108,8 @@ const evidence = (kinds: string[]) => kinds.map((kind) => t(`knowledge.records.e
             </template>
           </dl>
         </details>
-        <p>
+        <p class="facts-links">
           <NuxtLink :to="{ path: '/incidents', query: { host: id } }">{{ t('knowledge.records.incidents') }}</NuxtLink>
-          ·
           <NuxtLink :to="{ path: '/audit', query: { host: id } }">{{ t('knowledge.records.audit') }}</NuxtLink>
         </p>
       </section>

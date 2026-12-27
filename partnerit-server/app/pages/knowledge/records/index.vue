@@ -56,7 +56,7 @@ const providers = computed(() => PROVIDERS.map((value) => ({ value, label: t(`kn
               <td :data-label="t('knowledge.records.systems')">
                 <ul v-if="row.placements.length" class="plain-list record-placements">
                   <li v-for="place in row.placements" :key="place.system_id">
-                    <NuxtLink :to="systemPage(place.system_id)">{{ systemWords(place.system_id, place.name) ?? t('knowledge.otherSystem') }}</NuxtLink>
+                    <NuxtLink :to="systemPage(place.system_id)">{{ systemWords(place.system_id, place.name, place) ?? t('knowledge.otherSystem') }}</NuxtLink>
                     <span class="cell-sub"><RecordPart :scope="place.scope" :kind="row.kind" /></span>
                   </li>
                 </ul>
@@ -67,7 +67,7 @@ const providers = computed(() => PROVIDERS.map((value) => ({ value, label: t(`kn
                 <span class="cell-lines">
                   <RecordProduction :record="row.production.record" :placement="row.placements.some((place) => place.mark === 'confirmed') ? 'confirmed' : row.placements.some((place) => place.mark === 'suggested') ? 'suggested' : null" />
                   <span v-if="!row.production.confirmed && row.placements.some((place) => place.production)" class="cell-sub">
-                    {{ t('knowledge.records.onlyIn', { systems: row.placements.filter((place) => place.production).map((place) => place.name ?? t('knowledge.otherSystem')).join(', ') }) }}
+                    {{ t('knowledge.records.onlyIn', { systems: row.placements.filter((place) => place.production).map((place) => systemWords(place.system_id, place.name, place) ?? t('knowledge.otherSystem')).join(', ') }) }}
                   </span>
                 </span>
               </td>

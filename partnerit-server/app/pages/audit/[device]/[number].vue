@@ -81,7 +81,7 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
             <dt>{{ t('audit.user') }}</dt>
             <dd><bdi v-if="record.user"><PlainText :text="record.user" /></bdi><NoValue v-else /></dd>
             <dt>{{ t('common.system') }}</dt>
-            <dd><SystemRef :id="record.system" :name="record.system_name" :hidden="record.system_name_hidden" /></dd>
+            <dd><SystemRef :id="record.system" :name="record.system_name" :hidden="record.system_name_hidden" :namesake="record.system_namesake" :workspace="record.system_workspace" /></dd>
             <dt>{{ targetKind(record.host) ? t(`knowledge.kind.${targetKind(record.host)}`) : t('common.host') }}</dt>
             <dd><HostRef :id="record.host" :name="record.host_name" /></dd>
             <dt>{{ t('audit.server') }}</dt>

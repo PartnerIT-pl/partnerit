@@ -133,11 +133,12 @@ export async function refNamesOf(scope: Scope, systemRefs: Iterable<string | nul
   const [readable, systemRows, hostRows] = await Promise.all([
     readableAmong(scope, systemIds),
     systemIds.length ? scope.db.select({ id: registrySystem.systemId, name: registrySystem.name }).from(registrySystem).where(and(inArray(registrySystem.systemId, systemIds), registryVisible(scope))) : [],
-    hostIds.length ? scope.db.select({ id: registryHost.hostId, name: sql<string | null>`coalesce(${registryHost.givenName}, ${registryHost.machineName})` }).from(registryHost).where(and(inArray(registryHost.hostId, hostIds), hostRecordsVisible(scope))) : [],
+    hostIds.length ? scope.db.select({ id: registryHost.hostId, name: sql<string | null>`coalesce(${registryHost.givenName}, ${registryHost.machineName})`, kind: registryHost.kind }).from(registryHost).where(and(inArray(registryHost.hostId, hostIds), hostRecordsVisible(scope))) : [],
   ])
   const marks = await namesakesOf(scope, systemRows.map((r) => r.id))
   const systemName = new Map(systemRows.map((r) => [r.id, r.name]))
   const hostName = new Map(hostRows.map((r) => [r.id, r.name]))
+  const hostKind = new Map(hostRows.map((r) => [r.id, r.kind]))
   return {
     system: (ref: string | null): string | null => (ref ? (systemName.get(ref) ?? systemName.get(bare(ref, 'system:')) ?? null) : null),
     /** What a row says beside `system_name` (see `namesakesOf`). */
@@ -148,6 +149,8 @@ export async function refNamesOf(scope: Scope, systemRefs: Iterable<string | nul
     // The nil identifier is "no system": it has no name to hide.
     systemHidden: (ref: string | null): boolean => !!ref && bare(ref, 'system:') !== NO_SYSTEM && !readable.has(ref) && !readable.has(bare(ref, 'system:')),
     host: (ref: string | null): string | null => (ref ? (hostName.get(ref) ?? hostName.get(bare(ref, 'host:')) ?? null) : null),
+    /** `host`, `cluster` or `cloud_account`, under the same reading right as the name; null when unknown or hidden. */
+    hostKind: (ref: string | null): string | null => (ref ? (hostKind.get(ref) ?? hostKind.get(bare(ref, 'host:')) ?? null) : null),
   }
 }
 

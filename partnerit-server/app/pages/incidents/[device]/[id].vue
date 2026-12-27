@@ -61,9 +61,9 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
             <dt>{{ t('incidents.user') }}</dt>
             <dd><bdi v-if="incident.user"><PlainText :text="incident.user" /></bdi><NoValue v-else /></dd>
             <dt>{{ t('incidents.system') }}</dt>
-            <dd><SystemRef :id="incident.system" :name="incident.system_name" :hidden="incident.system_name_hidden" /></dd>
-            <dt>{{ t('incidents.host') }}</dt>
-            <dd><HostRef :id="incident.host" :name="incident.host_name" /></dd>
+            <dd><SystemRef :id="incident.system" :name="incident.system_name" :hidden="incident.system_name_hidden" :namesake="incident.system_namesake" :workspace="incident.system_workspace" /></dd>
+            <dt>{{ isTarget({ kind: incident.host_kind }) ? t(`knowledge.kind.${incident.host_kind}`) : t('incidents.host') }}</dt>
+            <dd><HostRef :id="incident.host" :name="incident.host_name" :kind="incident.host_kind" /></dd>
             <dt>{{ t('incidents.session') }}</dt>
             <dd><code v-if="incident.session" dir="ltr"><PlainText :text="incident.session" /></code><NoValue v-else /></dd>
             <dt>{{ t('incidents.conversation') }}</dt>

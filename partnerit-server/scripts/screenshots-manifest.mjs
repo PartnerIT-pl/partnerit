@@ -334,6 +334,9 @@ export const shots = [
   { name: 'incidents-error', path: '/incidents', role: 'manager', variants: STATE, block: ['*/api/manager/incidents*'], allow: ['Failed to load resource', 'net::ERR'] },
   // What became of a command with a secret, from the incident's `command`.
   ...['ran', 'held', 'refused'].map((command) => ({ name: `incident-command-${command}`, path: incident('conversation=conv-a-05', (row) => row.incident_id === `inc-a-command-${command}`), role: 'manager', variants: command === 'ran' ? MAIN : ['light', 'pl'] })),
+  // The lists of one workspace: every row's system is in it.
+  { name: 'incidents-workspace', path: (context) => `/incidents?workspace=${context.state.workspaces.client}`, role: 'manager', variants: [...STATE, 'pl'] },
+  { name: 'incident-cluster', path: incident('conversation=conv-a-06'), role: 'manager', variants: [...MAIN, 'pl-dark'] },
   { name: 'incidents-operator', path: '/incidents', role: 'operatorA', variants: ['light', 'dark', 'small', 'pl'] },
   { name: 'incidents-admin', path: '/incidents', role: 'admin', variants: ['light', 'dark', 'pl'] },
   { name: 'incidents-empty', path: '/incidents', role: 'newcomer', variants: STATE },
@@ -366,6 +369,7 @@ export const shots = [
   // ---- audit ----
   { name: 'audit', path: '/audit', role: 'manager', variants: MAIN },
   { name: 'audit-filtered', path: (context) => `/audit?outcome=refused&device=${encodeURIComponent(context.state.devices.a)}`, role: 'manager', variants: STATE },
+  { name: 'audit-workspace', path: (context) => `/audit?workspace=${context.state.workspaces.client}`, role: 'manager', variants: [...STATE, 'pl'] },
   { name: 'audit-operator', path: '/audit', role: 'operatorB', variants: ['light', 'small'] },
   { name: 'audit-empty', path: '/audit', role: 'newcomer', variants: ONE },
   { name: 'chains', path: '/audit/chains', role: 'manager', variants: MAIN },
@@ -388,15 +392,19 @@ export const shots = [
   // ---- issues ----
   { name: 'issues', path: '/issues', role: 'manager', variants: MAIN },
   { name: 'issues-filtered', path: '/issues?status=open&include_deleted=1&sort=priority&order=asc', role: 'manager', variants: STATE },
+  { name: 'issues-workspace', path: (context) => `/issues?workspace=${context.state.workspaces.client}`, role: 'manager', variants: [...STATE, 'pl'] },
   { name: 'issues-operator', path: '/issues', role: 'operatorB', variants: ONE },
   { name: 'issues-empty', path: '/issues', role: 'newcomer', variants: ONE },
   { name: 'issue', path: issue((row) => row.title !== null && !row.deleted && row.status === 'closed'), role: 'manager', variants: MAIN },
   { name: 'issue-deleted', path: issue((row) => row.deleted), role: 'manager', variants: ONE },
+  { name: 'issue-moved', path: issue((row) => row.issue_id === 'bil-4'), role: 'manager', variants: [...MAIN, 'pl-dark'], ready: `document.querySelector('[data-moved] a[href*="/issues/"]')` },
+  { name: 'issue-moved-missing', path: issue((row) => row.issue_id === 'bil-8'), role: 'manager', variants: STATE, ready: `document.querySelector('[data-moved]')` },
   { name: 'issue-withheld', path: issue((row) => row.title === null), role: 'manager', variants: STATE },
   { name: 'issue-missing', path: (context) => `/issues/${context.state.devices.a}/${encodeURIComponent(context.state.database)}/no-such-issue`, role: 'manager', variants: ONE },
 
   // ---- knowledge base ----
   { name: 'knowledge', path: '/knowledge', role: 'manager', variants: MAIN },
+  { name: 'knowledge-workspace', path: (context) => `/knowledge?workspace=${context.state.workspaces.client}`, role: 'manager', variants: [...STATE, 'pl'] },
   { name: 'knowledge-operator', path: '/knowledge', role: 'operatorB', variants: ONE },
   { name: 'knowledge-empty', path: '/knowledge', role: 'newcomer', variants: ['light', 'dark', 'small', 'scale', 'pl'] },
   { name: 'registry-empty-search', path: '/knowledge/registry?q=shop', role: 'newcomer', variants: ['light', 'small', 'pl'] },
@@ -404,6 +412,7 @@ export const shots = [
   { name: 'registry-collisions', path: '/knowledge/registry?collisions=1', role: 'manager', variants: STATE },
   // An operator sees a clone they may not read only counted (job-7t6): mail1 shares its key with build7 of station A. A system
   // with the prefix of theirs, and one that holds the same cluster, are said to exist and not named.
+  { name: 'registry-workspace', path: (context) => `/knowledge/registry?workspace=${context.state.workspaces.client}`, role: 'manager', variants: [...STATE, 'pl'] },
   { name: 'registry-filtered', path: '/knowledge/registry?q=bil', role: 'manager', variants: STATE },
   { name: 'registry-operator', path: '/knowledge/registry', role: 'operatorB', variants: ['light', 'small', 'pl', 'pl-dark'] },
   { name: 'downloads', path: '/knowledge/downloads', role: 'manager', variants: MAIN },

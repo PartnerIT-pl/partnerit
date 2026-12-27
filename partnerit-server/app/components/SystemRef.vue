@@ -8,10 +8,10 @@
 // was asked, which holds a part of the systems and may not have loaded: the identifier stands alone.
 // `hidden` is the server's word that the reader may not read the system, which it also gives for a system it does not know. One
 // wording is true of both, so the page does not tell whether such a system exists; there is no link, for its page would be refused.
-const props = withDefaults(defineProps<{ id: string | null | undefined; name?: string | null; hidden?: boolean; link?: boolean; withId?: boolean }>(), { name: undefined, hidden: false, link: true, withId: true })
+const props = withDefaults(defineProps<{ id: string | null | undefined; name?: string | null; hidden?: boolean; /** The row's `system_namesake`, with its `system_workspace`. */ namesake?: boolean; workspace?: string | null; link?: boolean; withId?: boolean }>(), { name: undefined, namesake: undefined, workspace: null, hidden: false, link: true, withId: true })
 const { t } = useI18n()
 const { systemWords } = useDirectory()
-const known = computed(() => systemWords(props.id, props.name))
+const known = computed(() => systemWords(props.id, props.name, props))
 </script>
 
 <template>

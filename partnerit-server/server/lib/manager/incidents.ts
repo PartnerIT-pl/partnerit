@@ -53,6 +53,8 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
     system_name_hidden: refs.systemHidden(row.systemRef),
     host: row.hostRef,
     host_name: refs.host(row.hostRef),
+    // What `host` is: `host`, `cluster` or `cloud_account`.
+    host_kind: refs.hostKind(row.hostRef),
     session: row.sessionRef,
     origin: { kind: row.originKind, tool: row.tool },
     occurrences: row.occurrences,

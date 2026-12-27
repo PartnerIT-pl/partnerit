@@ -48,7 +48,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
         <FieldText v-model="form.conversation" name="conversation" :label="t('audit.conversation')" mono />
         <FieldText v-model="form.session" name="session" :label="t('audit.session')" mono />
         <FieldText v-model="form.system" name="system" :label="t('common.system')" :hint="t('filters.identifier')" :suggestions="systemOptions" mono :span="2" />
-        <FieldText v-model="form.host" name="host" :label="t('common.host')" :hint="t('filters.identifier')" mono />
+        <FieldText v-model="form.host" name="host" :label="t('incidents.hostOrRecord')" :hint="t('filters.identifier')" mono />
         <FieldText v-model="form.server" name="server" :label="t('audit.server')" mono />
       </template>
     </FilterForm>
@@ -88,7 +88,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
               <td class="cell-text" :data-label="t('audit.user')"><bdi v-if="row.user"><PlainText :text="row.user" /></bdi><NoValue v-else /></td>
               <td :data-label="t('audit.tool')"><code v-if="row.tool" dir="ltr"><PlainText :text="row.tool" /></code><NoValue v-else /></td>
               <td :data-label="t('audit.server')"><code v-if="row.server" dir="ltr"><PlainText :text="row.server" /></code><NoValue v-else /></td>
-              <td :data-label="t('common.system')"><SystemRef :id="row.system" :name="row.system_name" :hidden="row.system_name_hidden" :with-id="false" /></td>
+              <td :data-label="t('common.system')"><SystemRef :id="row.system" :name="row.system_name" :hidden="row.system_name_hidden" :namesake="row.system_namesake" :workspace="row.system_workspace" :with-id="false" /></td>
               <td :data-label="t('common.device')">
                 <NamedRef :value="row.device" :what="t('common.deviceId')" />
                 <!-- The core that wrote the record, as the core reported it: where it runs and as whom. -->

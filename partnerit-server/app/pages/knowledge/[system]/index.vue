@@ -16,7 +16,7 @@ import type { Fact, HostAccess, Page, SystemDetail } from '~/utils/api-types'
 import type { AlsoIn } from '~/utils/knowledge'
 
 const { t, n } = useI18n()
-const { hostName, systemName } = useDirectory()
+const { hostName, systemName, systemWords } = useDirectory()
 const workspaces = useWorkspaces()
 const route = useRoute()
 const id = computed(() => param(route.params.system))
@@ -37,20 +37,20 @@ const title = computed(() => {
   if (system.value?.unassigned || id.value === UNASSIGNED_SYSTEM) return t('knowledge.unassigned')
   // Until the server has answered, and when it knows no such system, the page does not claim anything about a name.
   if (!system.value) return t('knowledge.system')
-  return system.value.name ? t('knowledge.one', { name: system.value.name }) : t('knowledge.oneUnnamed')
+  return system.value.name ? t('knowledge.one', { name: systemWords(id.value, system.value.name, system.value) }) : t('knowledge.oneUnnamed')
 })
 const crumbs = computed(() => [{ to: '/knowledge', label: t('knowledge.title') }])
 /** The machines of the system, and beside them its clusters and cloud accounts, each with the part this system has of it. */
 const machines = computed(() => (data.value?.hosts ?? []).filter((host) => !isTarget(host)))
 const targets = computed(() => (data.value?.hosts ?? []).filter(isTarget).sort((a, b) => recordLabel(a).localeCompare(recordLabel(b))))
 const hostOptions = computed(() => [
-  ...machines.value.map((host) => ({ value: host.host_id, label: host.machine_name ?? host.host_id })),
+  ...machines.value.map((host) => ({ value: host.host_id, label: recordLabel(host) })),
   ...targets.value.map((record) => ({ value: record.host_id, label: `${recordLabel(record)} (${t(`knowledge.kind.${record.kind}`)})` })),
 ])
 const recordOf = (hostId: string | null) => data.value?.hosts.find((host) => host.host_id === hostId) ?? null
 const nameOf = (hostId: string | null) => {
   const record = recordOf(hostId)
-  return record && isTarget(record) ? recordLabel(record) : (record?.machine_name ?? null)
+  return record && isTarget(record) ? recordLabel(record) : (record?.given_name ?? record?.machine_name ?? null)
 }
 /** The label of the column and the filter that name where a fact is from: "Host" while the system has machines only. */
 const whereLabel = computed(() => (targets.value.length ? t('knowledge.member') : t('knowledge.host')))
@@ -103,11 +103,9 @@ function otherSystems(hostId: string): AlsoIn[] {
           <dt>{{ t('knowledge.lastSeen') }}</dt>
           <dd><TimeUtc :value="system.last_seen_at" zone /></dd>
         </dl>
-        <p>
+        <p class="facts-links">
           <NuxtLink :to="{ path: '/incidents', query: { system: id } }">{{ t('knowledge.incidentsOf') }}</NuxtLink>
-          ·
           <NuxtLink :to="{ path: '/issues', query: { system: id } }">{{ t('knowledge.issuesOf') }}</NuxtLink>
-          ·
           <NuxtLink :to="{ path: '/audit', query: { system: id } }">{{ t('knowledge.auditOf') }}</NuxtLink>
         </p>
       </section>
@@ -134,7 +132,7 @@ function otherSystems(hostId: string): AlsoIn[] {
               <tr v-for="host in machines" :key="host.host_id">
                 <th scope="row" :data-label="t('knowledge.host')">
                   <span class="cell-lines">
-                    <span v-if="host.machine_name">{{ host.machine_name }}<HostClones :of="host.duplicate_of" mark /></span>
+                    <span v-if="host.given_name || host.machine_name">{{ recordLabel(host) }}<HostClones :of="host.duplicate_of" mark /></span>
                     <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="14rem" />
                     <HostClones :of="host.duplicate_of" />
                   </span>

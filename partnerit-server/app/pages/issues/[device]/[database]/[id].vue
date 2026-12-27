@@ -16,6 +16,8 @@ const { data, state, detail, busy, reload } = useApi<IssueDetail>(() => ({
   query: { page: list.page.value, limit: list.limit.value, order: list.order.value },
 }))
 const issue = computed(() => data.value?.issue ?? null)
+/** Where a deleted issue went with its host: its page there has the same device, whose upload both are. */
+const movedTo = computed(() => (issue.value?.deleted ? (data.value?.moved_to ?? null) : null))
 const crumbs = computed(() => [{ to: '/issues', label: t('issues.title') }])
 </script>
 
@@ -30,6 +32,13 @@ const crumbs = computed(() => [{ to: '/issues', label: t('issues.title') }])
 
     <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :back="{ to: '/issues', label: t('issues.backToList') }" @retry="reload" />
     <template v-else-if="issue && data">
+      <div v-if="movedTo" class="notice notice-info" data-moved>
+        <AppIcon name="info" />
+        <p class="notice-title">{{ t('issues.moved') }}</p>
+        <p>{{ t('issues.movedText', { id: movedTo.issue_id }) }} <SystemRef :id="movedTo.system_id" :name="movedTo.system_name" :namesake="movedTo.system_namesake" :workspace="movedTo.system_workspace" :with-id="false" /></p>
+        <p v-if="movedTo.available"><NuxtLink :to="`/issues/${segment(device)}/${segment(movedTo.database_id)}/${segment(movedTo.issue_id)}`">{{ t('issues.movedOpen', { id: movedTo.issue_id }) }}</NuxtLink></p>
+        <p v-else>{{ t('issues.movedMissing') }}</p>
+      </div>
       <div v-if="issue.title === null" class="notice notice-warning">
         <AppIcon name="eye-off" />
         <p class="notice-title">{{ t('issues.withheld') }}</p>
@@ -74,7 +83,7 @@ const crumbs = computed(() => [{ to: '/issues', label: t('issues.title') }])
           <dl>
             <dt>{{ t('issues.database') }}</dt>
             <dd>
-              <DatabaseRef :id="issue.database_id" :system-id="issue.system_id" :system-name="issue.system_name" :system-hidden="issue.system_name_hidden" :with-id="false" />
+              <DatabaseRef :id="issue.database_id" :system-id="issue.system_id" :system-name="issue.system_name" :system-hidden="issue.system_name_hidden" :system-namesake="issue.system_namesake" :system-workspace="issue.system_workspace" :with-id="false" />
               <NuxtLink class="cell-sub" :to="{ path: '/issues', query: { database: issue.database_id } }">{{ t('issues.sameDatabase') }}</NuxtLink>
             </dd>
             <dt>{{ t('issues.databaseId') }}</dt>

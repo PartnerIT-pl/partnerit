@@ -49,8 +49,8 @@ function routeLine(entry: AccessEntry): string {
       <tbody>
         <tr v-for="{ host, first, entry } in rows" :key="`${host?.host_id}/${entry.protocol}/${entry.id}`" data-access-entry :data-protocol="entry.protocol">
           <th v-if="host" scope="row" :data-label="t('knowledge.host')">
-            <HostRef v-if="first" :id="host.host_id" :name="host.machine_name" :with-id="false" />
-            <span v-else class="repeated">{{ host.machine_name ?? host.host_id }}</span>
+            <HostRef v-if="first" :id="host.host_id" :name="host.given_name ?? host.machine_name" :with-id="false" />
+            <span v-else class="repeated">{{ recordLabel(host) }}</span>
           </th>
           <component :is="host ? 'td' : 'th'" :scope="host ? undefined : 'row'" :data-label="t('knowledge.access.protocol')">
             {{ protocol(entry.protocol) }}

@@ -124,6 +124,10 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
   open(`/login?${QUERY}`, DEVICE)
   html = await render('pages/login.vue')
   check(html.includes('WS-01') && html.includes('<form') && !html.includes('data-blocked'), 'a named device is shown above the form', html)
+  check(!html.includes('data-request-code') && !html.includes(login.requestCodeHint), 'a request without a code says nothing about one', html)
+  open(`/login?${QUERY}`, { ...DEVICE, code: 'FAKE-CODE' })
+  html = await render('pages/login.vue')
+  check(/<code[^>]*data-request-code[^>]*>FAKE-CODE<\/code>/.test(html) && html.includes(login.requestCodeHint), 'the code of a request is shown, with what to compare it with', html)
 }
 
 // ---- the sign-in and the set-up: a server that does not answer ----

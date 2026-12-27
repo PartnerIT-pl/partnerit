@@ -154,8 +154,12 @@ async function send(dev, stream, payloads) {
 const S1 = '11111111-1111-4111-8111-111111111111'
 const S2 = '22222222-2222-4222-8222-222222222222'
 const S3 = '33333333-3333-4333-8333-333333333333'
+const S7 = '77777777-7777-4777-8777-777777777777'
 const NIL = '00000000-0000-0000-0000-000000000000'
 const H = (n) => `aaaaaaaa-0000-4000-8000-0000000000${pad(n)}`
+// The records of the clusters section further down.
+const recorded = JSON.parse(readFileSync(new URL('./fixtures/cluster-items.json', import.meta.url), 'utf8'))
+const { cluster: CLUSTER, account: ACCOUNT, unconfirmed_cluster: DEV, machine: WEB, shop: SHOP, billing: BILLING } = recorded.roles
 const F = (n) => `ffffffff-0000-4000-8000-000000000${pad(n, 3)}`
 // The workspaces (made further down): a client and, inside it, its production.
 const WS_CLIENT = 'ee000000-0000-4000-8000-000000000001'
@@ -269,6 +273,11 @@ const incidentsA = [
     rule: 'text.secret.output.token', type: 'token', model: 'unknown', reachedHost: 'no', disk: 'unknown', occurrences: 1,
     context: { agent_tool: 'run_command', subject: { kind: 'command', text: 'kubectl create token deployer' }, excerpt_missing: 'not_checked' },
   }),
+  // The output of a command in a cluster: the host of the incident is a record that is no machine.
+  incident('inc-a-cluster', {
+    user: 'operator-a', conversation: 'conv-a-06', system: SHOP, host: CLUSTER, session: null, at: '2026-12-07T15:52:00.000Z', route: 'tool_result', origin: { kind: 'tool_call', tool: 'kubectl_run' },
+    rule: 'text.secret.token', type: 'token', model: 'no', reachedHost: 'no', disk: 'unknown', occurrences: 1,
+  }),
   unchecked('inc-a-unreadable', 'operator-a', '2026-12-07T15:41:00.000Z', 'yes', 'hook.unchecked.unreadable'),
   { v: 1, kind: 'incident', incident_id: 'inc-a-refused', id: 'inc-a-refused', access_token: TOKEN_VALUE },
 ]
@@ -320,6 +329,9 @@ function workingDays(user, prefix, days, callsPerDay) {
 // Device A: one record whose `prev` is wrong (number 4) and one record the intake refuses (the last one).
 const auditA = auditChain(devA, [
   ...workingDays('operator-a', 'a', 1, 6),
+  // Two hosts left the billing system, each with an issue: the copy of the first is on the server, the one of the second did not arrive.
+  { ts: '2026-11-25T08:20:00.000Z', user: 'operator-a', system: S1, kind: 'hosts_moved', data: { from: S1, to: S2, issues: [['bil-4', 'ml-20']] } },
+  { ts: '2026-11-25T08:21:00.000Z', user: 'operator-a', system: S1, kind: 'hosts_moved', data: { from: S1, to: S7, issues: [['bil-8', 'bld-3']] } },
   { ts: '2026-11-25T08:31:00.000Z', user: 'operator-a\u200B', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-\u202E10', kind: 'tool_call_started', data: { tool: 'read\u202Eelif_', call_id: 'call-a-y', arguments_summary: 'rm -rf /srv/old \u202E# tset yrd\u200B', 'שם': 'ערך' } },
   { ts: '2026-11-25T08:32:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-x', arguments_summary: `curl -H "Authorization: ${BEARER}" https://svc.example.test` } },
 ], { breakAt: 4 })
@@ -368,8 +380,9 @@ const beadsA = [
     ['Move the log archive to the second volume', { priority: 2, labels: ['storage'] }],
     ['Document the restore procedure', { priority: 2, type: 'task', labels: ['backup', 'docs'], closed: true }],
     ['Check why the monitoring agent restarts every night on the application host and collect its logs before the next window', { priority: 1, type: 'bug', labels: ['monitoring'] }],
-    ['Update the firewall rules after the network change', { priority: 1, progress: true }],
+    ['Update the firewall rules after the network change', { priority: 1, progress: true, deleted: true }],
   ]),
+  ...journal(`system:${S2}`, 'ml', 'operator-a', [['Prune old snapshots', { priority: 4, type: 'chore' }]]).map((e) => JSON.parse(JSON.stringify(e).replaceAll('ml-1', 'ml-20'))),
   ...journal('general', 'gn', 'operator-a', [['Plan the maintenance window', { priority: 2, progress: true }], ['Order replacement disks', { priority: 3, closed: true }], ['Review the on-call schedule', { priority: 3 }]]),
   ...journal('area:ops', 'ar', 'operator-a', [['Tidy the runbooks', { priority: 3 }], ['Agree the naming of test hosts', { priority: 4, type: 'chore', closed: true }]]),
 ]
@@ -445,7 +458,6 @@ const kbB = knowledge([
 // prefix of operator B's mail relay, and operator B cannot read it: the registry says that there is such a system, not which.
 const S5 = '55555555-5555-4555-8555-555555555555'
 const S6 = '66666666-6666-4666-8666-666666666666'
-const S7 = '77777777-7777-4777-8777-777777777777'
 const S8 = '88888888-8888-4888-8888-888888888888'
 const fingerprint = (label) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value: `SHA256:${Buffer.from(`preview-fake-fingerprint-${label}`).toString('base64').replace(/=+$/, '')}` })
 const certificate = (label) => ({ kind: 'rdp-certificate', algorithm: null, value: `SHA256:${Buffer.from(`preview-fake-certificate-${label}`).toString('base64').replace(/=+$/, '')}` })
@@ -459,6 +471,7 @@ const registryA = registry([
   ['host_assigned', { host_id: H(1), system_id: S1 }, '2026-11-20T11:02:00.000Z'],
   ['host_address_added', { host_id: H(1), address: '192.0.2.10:22' }, '2026-11-20T11:03:00.000Z'],
   ['host_created', { host_id: H(2), machine_name: 'db1', address: 'db1.example.test:22', fingerprints: [fingerprint('db1'), certificate('db1')] }, '2026-11-21T11:01:00.000Z'],
+  ['host_given_name_set', { host_id: H(2), given_name: 'Billing database' }, '2026-11-21T11:02:00.000Z'],
   ['host_assigned', { host_id: H(2), system_id: S1 }, '2026-11-21T11:02:00.000Z'],
   ['host_created', { host_id: H(6), machine_name: 'web2', address: 'web2.example.test:22', fingerprints: [fingerprint('web1'), certificate('db1')] }, '2026-11-22T11:01:00.000Z'],
   ['host_assigned', { host_id: H(6), system_id: S1 }, '2026-11-22T11:02:00.000Z'],
@@ -507,8 +520,6 @@ await send(devB, 'kb', kbB)
 // cluster of an unconfirmed identity, an AWS account), then what the collectors read (the keys of
 // partnerit-app/crates/kb/src/collect/kubernetes.rs and aws.rs), further records with the same identifier or address, and the
 // contexts of its cores in every state. Station B adopted only the billing system: its operator reads one of the two.
-const recorded = JSON.parse(readFileSync(new URL('./fixtures/cluster-items.json', import.meta.url), 'utf8'))
-const { cluster: CLUSTER, account: ACCOUNT, unconfirmed_cluster: DEV, machine: WEB, shop: SHOP, billing: BILLING } = recorded.roles
 const R = (n) => `f01d0000-0000-4000-8000-0000000001${pad(n)}`
 const again = (dev, stream, items) => items.map((item, i) => ({ ...item, seq: dev.next[stream] + i }))
 const UID = recorded.registry.find((item) => item.host_id === CLUSTER && item.kind === 'host_created').fingerprints

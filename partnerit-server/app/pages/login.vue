@@ -29,11 +29,12 @@ const toPages = ref<HTMLAnchorElement | null>(null)
 // read once, here: what the notice names is what the form sends, and without a named device the form is not there.
 const oauthQuery = queryOf(useRoute().fullPath)
 const { data: asking, error: unnamed, refresh } = oauthQuery
-  ? await useFetch<{ name: string; registeredAt: string; enrolled: boolean }>('/api/device-info', { query: { oauth_query: oauthQuery }, key: 'device-info', timeout: 10_000 })
+  ? await useFetch<{ name: string; registeredAt: string; enrolled: boolean; code?: string | null }>('/api/device-info', { query: { oauth_query: oauthQuery }, key: 'device-info', timeout: 10_000 })
   : { data: ref(null), error: ref(null), refresh: async () => {} }
 /** The query names no device: `link` when the server refused it, `server` when the server did not say. */
 const blocked = computed(() => (!oauthQuery || asking.value ? null : [400, 404].includes(statusOf(unnamed.value)) ? 'link' : 'server'))
-const registeredAt = computed(() => (asking.value ? asking.value.registeredAt.slice(0, 16).replace('T', ' ') + ' UTC' : ''))
+/** The time is one word: a line never breaks inside a date. */
+const registeredAt = computed(() => (asking.value ? asking.value.registeredAt.slice(0, 16).replaceAll('-', '\u2011').replace('T', '\u00a0') + '\u00a0UTC' : ''))
 
 // A view of the signed-in area may have left what it knew about the session in memory; this page starts without it.
 onMounted(() => useSession().forget())
@@ -124,6 +125,10 @@ async function startAgain() {
     <AppIcon name="device" />
     <h2 id="device-asks" class="notice-title">{{ t('login.deviceTitle') }}</h2>
     <p>{{ t('login.deviceAsks', { name: asking.name, when: registeredAt }) }}</p>
+    <template v-if="asking.code">
+      <p class="login-code"><span>{{ t('login.requestCode') }}</span> <code dir="ltr" data-request-code>{{ asking.code }}</code></p>
+      <p>{{ t('login.requestCodeHint') }}</p>
+    </template>
     <p>{{ asking.enrolled ? t('login.deviceKnown') : t('login.deviceNew') }}</p>
   </section>
   <section v-else-if="blocked" class="notice notice-danger" aria-labelledby="login-blocked" :data-blocked="blocked">
