@@ -234,6 +234,21 @@ const listedPort = factItems.find((i) => i.key === 'access.ssh[2222].port')
 check(listedPort?.source === 'collected' && listedPort.agent?.author === 'user:user-of-dev-ac-a' && listedPort.conflict === false,
   'in the manager\'s fact list the person\'s fact is the one attached to the collector\'s (not the agent\'s), and the same value is no conflict', JSON.stringify(listedPort))
 
+// A field the person emptied although a connection reported a value, and one the person recorded differently.
+const beside = await inRollback(async (tx) => {
+  await applyItems(tx, await store(tx, [
+    collected(18, 'access.ssh[2223].account', 'deploy', '2026-12-12T11:00:00Z', 'connection.ssh'),
+    person(19, 'access.ssh[2223].account', '', '2026-12-12T12:00:00Z'),
+    collected(20, 'access.ssh[2223].port', 2223, '2026-12-12T11:00:00Z', 'connection.ssh'),
+    person(21, 'access.ssh[2223].port', 2224, '2026-12-12T12:00:00Z'),
+  ]))
+  return (await listFacts(manager(tx), SA, { prefix: 'access.' })).items as any[]
+})
+const emptiedField = beside.find((i) => i.key === 'access.ssh[2223].account')
+const otherValue = beside.find((i) => i.key === 'access.ssh[2223].port')
+check(emptiedField?.value === 'deploy' && emptiedField.agent?.value === '' && emptiedField.conflict === false && emptiedField.collected_value === null && otherValue?.conflict === true && otherValue.collected_value === 2223,
+  'a field the person emptied does not differ from the collected value, as in the application; another value does', JSON.stringify([emptiedField, otherValue]))
+
 const dl = (forward.downloaded.agent_facts as any[]).filter((f) => f.key === 'access.ssh[2222].port')
 check(dl.length === 2 && dl[0].author === 'claude:conv-1' && dl[0].value === 2200 && dl[1].author === 'user:user-of-dev-ac-a' && dl[1].value === 2222,
   'the download of the system carries the agent\'s and the person\'s fact of one key as two rows (agent first, then the person), so another core keeps both', JSON.stringify(dl))

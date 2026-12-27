@@ -12,7 +12,7 @@ import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, lik
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
 import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, recordOwner, registryHost, registryPlacement, registrySystem } from '../../db/schema'
-import { ACCESS_PREFIX, groupAccess, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
+import { ACCESS_PREFIX, groupAccess, isAccessKey, isCleared, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
 import { isRecord } from '../models/util'
 import { statedBy } from '../stated-by'
 import { systemIn, workspaceParam } from '../workspaces'
@@ -243,7 +243,9 @@ function presentAgentOnly(row: AgentFactRow, who: Names, refs: RefNames) {
 }
 
 function presentFact(row: FactRow, who: Names, refs: RefNames, current: boolean, agent: AgentFactRow | null = null) {
-  const conflict = agent !== null && row.goneAt === null && !sameValue(valueOf(agent.value), valueOf(row.value))
+  // An emptied field of a way in is the person's "no value", not another value (`AgentFact::conflicts_with` of crates/kb/src/model.rs).
+  const emptied = agent !== null && isAccessKey(row.key) && isCleared(valueOf(agent.value))
+  const conflict = agent !== null && row.goneAt === null && !emptied && !sameValue(valueOf(agent.value), valueOf(row.value))
   return {
     // `collected`: the collector's fact, which wins for display. `agent` is the agent's fact of the same key, when there is one.
     source: 'collected' as const,
