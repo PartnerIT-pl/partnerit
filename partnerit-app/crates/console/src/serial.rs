@@ -503,10 +503,15 @@ pub(crate) fn open_device(name: &str, device: &Path, line: Line) -> Result<Port,
 #[cfg(unix)]
 impl Drop for Port {
     /// The exclusion belongs to the device, not to this opening: another program that kept the port open would keep it too.
+    /// The lock belongs to the opening, which a program the core is starting at this moment shares until it runs, so it is
+    /// given back here and not left to the closing.
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
-        // SAFETY: `alone` is open and the request takes no argument.
-        unsafe { libc::ioctl(self.alone.as_raw_fd(), libc::TIOCNXCL as _) };
+        // SAFETY: `alone` is open and neither call takes a pointer.
+        unsafe {
+            libc::ioctl(self.alone.as_raw_fd(), libc::TIOCNXCL as _);
+            libc::flock(self.alone.as_raw_fd(), libc::LOCK_UN);
+        }
     }
 }
 
@@ -652,6 +657,9 @@ mod tests {
         let first = open_device("first", &slave, Line::default()).unwrap();
         let second = open_device("second", &slave, Line::default()).err().expect("the port is taken");
         assert_eq!(second.code(), "serial_port_busy");
+        // A program that is being started has a copy of the opening until it runs.
+        #[cfg(unix)]
+        let _copy = first.alone.try_clone().unwrap();
         drop(first);
         open_device("again", &slave, Line { baud: 115_200, ..Line::default() }).unwrap();
         assert_eq!(open_device("no", Path::new("/dev/null"), Line::default()).err().unwrap().code(), "serial_not_a_port");
