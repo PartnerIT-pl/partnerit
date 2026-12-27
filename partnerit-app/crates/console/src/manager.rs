@@ -255,8 +255,8 @@ pub struct ConsoleSession {
     paused_by: Mutex<Option<(String, u64)>>,
     action: tokio::sync::Mutex<()>,
     created_ms: u64,
-    /// What an agent has read: the conversation and the line its next output begins with.
-    reader: Mutex<Option<(ConversationId, u64)>>,
+    /// What an agent has read.
+    reader: Mutex<Option<Reader>>,
     /// The line of a password question the person did not answer: it is not asked again.
     declined: Mutex<Option<u64>>,
     account_typed: AtomicBool,
@@ -264,13 +264,31 @@ pub struct ConsoleSession {
     passage: Passage,
 }
 
+/// Who reads a console.
+struct Reader {
+    who: ConversationId,
+    /// The line their next output begins with.
+    next: u64,
+    /// The first line that is theirs: what stands above it was there before they got the console.
+    first: u64,
+}
+
+impl Reader {
+    fn from(who: &ConversationId, line: u64) -> Reader {
+        Reader { who: who.clone(), next: line, first: line }
+    }
+}
+
 /// The guard's memory of one session, which the check right before the typing shares.
 #[derive(Default)]
 struct Judge {
     /// The last prompt: its kind and its name.
     prompt: Mutex<Option<(PromptKind, String)>>,
-    /// From an approved command until the next prompt.
-    approved: AtomicBool,
+    /// The last thing the cursor stood at was no recognised prompt ([`At::unrecognised`]).
+    unrecognised: AtomicBool,
+    /// Whose command was approved, from the command until the next prompt or until the control changes: the answers to its
+    /// questions belong to that approval.
+    approved: Mutex<Option<ConversationId>>,
     /// The running call has an approval for what it types.
     permit: AtomicBool,
     /// The running call types a key that runs the line without being Enter.
@@ -278,8 +296,15 @@ struct Judge {
 }
 
 impl Judge {
-    fn at(&self, question: Option<String>) -> At {
-        At { prompt: lock(&self.prompt).as_ref().map(|p| p.0), question, approved: self.approved.load(Ordering::SeqCst) }
+    /// `who`: who types. The check right before the typing asks only about the line, and names nobody.
+    fn at(&self, question: Option<String>, who: Option<&ConversationId>) -> At {
+        let approved = who.is_some() && lock(&self.approved).as_ref() == who;
+        At { prompt: lock(&self.prompt).as_ref().map(|p| p.0), unrecognised: self.unrecognised.load(Ordering::SeqCst), question, approved }
+    }
+
+    /// The control changed: what the device asks now may have another cause than the approved command.
+    fn end_approval(&self) {
+        *lock(&self.approved) = None;
     }
 }
 
@@ -292,7 +317,7 @@ impl PreSendCheck for LastCheck {
             return Ok(());
         }
         let Some(t) = req.typed else { return Ok(()) };
-        match guard::typed(t, self.0.ends.load(Ordering::SeqCst), &self.0.at(None)) {
+        match guard::typed(t, self.0.ends.load(Ordering::SeqCst), &self.0.at(None, None)) {
             None => Ok(()),
             Some(_) => Err("the line on the device's console changed while the call was being prepared, and what Enter would run now needs the user's approval. Nothing was sent. Read the console and call again.".into()),
         }
@@ -341,7 +366,20 @@ impl ConsoleSession {
         if !after.trim().is_empty() || m.alternate_screen() || !m.is_live() {
             return Waits::Unknown;
         }
-        prompt::read(&before)
+        match prompt::read(&before) {
+            // `All data will be erased. Press any key to continue` is no page to turn.
+            Waits::Pager if prompt::asks_for_a_key(&before) && rules::dangerous_question(&self.around(m)) => Waits::Question,
+            w => w,
+        }
+    }
+
+    /// The cursor's line with the lines above it that belong to it: at most three, and none from before the line with the last
+    /// prompt, where an earlier question of another command may still stand.
+    fn around(&self, m: &ScreenModel) -> String {
+        let name = lock(&self.judge.prompt).as_ref().map(|p| p.1.clone()).filter(|n| !n.is_empty());
+        let l = m.lines_from(m.line_now().saturating_sub(3)).0;
+        let from = name.and_then(|n| l.iter().rposition(|l| prompt::stem(l) == n && prompt::after_prompt(l).is_some())).unwrap_or(0);
+        l[from..].iter().filter(|l| !l.trim().is_empty()).cloned().collect::<Vec<_>>().join("\n")
     }
 
     /// The prompt's name when the cursor stands at one.
@@ -352,21 +390,17 @@ impl ConsoleSession {
     fn note_prompt(&self, w: &Waits) {
         if let Waits::Prompt(k) = w {
             *lock(&self.judge.prompt) = Some((*k, self.stem()));
-            self.judge.approved.store(false, Ordering::SeqCst);
+            self.judge.end_approval();
+        }
+        // A line that an agent is typing is not recognised either, and says nothing about the prompt in front of it.
+        if *w != Waits::Unknown || self.term.typed_keys::<&str>(&[]).pending().is_empty() {
+            self.judge.unrecognised.store(*w == Waits::Unknown, Ordering::SeqCst);
         }
     }
 
-    /// The question the cursor stands at, with the lines above it that belong to it: at most three, and none from before the
-    /// line with the last prompt, where an earlier question of another command may still stand.
+    /// The question the cursor stands at, with what is [`ConsoleSession::around`] it.
     fn question(&self) -> Option<String> {
-        let name = lock(&self.judge.prompt).as_ref().map(|p| p.1.clone()).filter(|n| !n.is_empty());
-        self.term.with_model(|m| {
-            (self.waits_on(m) == Waits::Question).then(|| {
-                let l = m.lines_from(m.line_now().saturating_sub(3)).0;
-                let from = name.and_then(|n| l.iter().rposition(|l| prompt::stem(l) == n && prompt::after_prompt(l).is_some())).unwrap_or(0);
-                l[from..].iter().filter(|l| !l.trim().is_empty()).cloned().collect::<Vec<_>>().join("\n")
-            })
-        })
+        self.term.with_model(|m| (self.waits_on(m) == Waits::Question).then(|| self.around(m)))
     }
 
     fn line_now(&self) -> u64 {
@@ -561,7 +595,8 @@ impl ConsoleManager {
 
     fn lease(&self, s: &ConsoleSession, who: &ConversationId, reservation: Duration) -> Result<Ticket<'_>, Fail> {
         let ttl = self.settings.lease_ttl.as_secs();
-        self.book
+        let ticket = self
+            .book
             .acquire(&self.audit, &s.ctx, who, reservation, |prev| {
                 format!(
                     "NOTE: took over console '{}' from another conversation ({}): it released the session or was idle for more than {ttl} s. The device is in the mode IT left (a configuration mode, a privileged login, a half-typed line). Read the console and find out the state first.",
@@ -569,7 +604,14 @@ impl ConsoleManager {
                     prev.id8()
                 )
             })
-            .map_err(|e| self.busy(s, who, e))
+            .map_err(|e| self.busy(s, who, e))?;
+        // The approval of the conversation that had the console before does not come back with it either.
+        let mut approved = lock(&s.judge.approved);
+        if approved.as_ref().is_some_and(|a| a != who) {
+            *approved = None;
+        }
+        drop(approved);
+        Ok(ticket)
     }
 
     fn busy(&self, s: &ConsoleSession, who: &ConversationId, e: LeaseError) -> Fail {
@@ -603,6 +645,7 @@ impl ConsoleManager {
         let Some(s) = self.by_name(name) else { return Ok(None) };
         let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
         s.term.end_turn();
+        s.judge.end_approval();
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
             event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
@@ -778,7 +821,7 @@ impl ConsoleManager {
         }
         let follow = wanted.follow(30)?;
         let t = self.lease(&s, who, follow_time(&follow))?;
-        *lock(&s.reader) = Some((who.clone(), 0));
+        *lock(&s.reader) = Some(Reader::from(who, 0));
         let _g = self.action(&s).await?;
         let turn = s.term.turn();
         let f = s.term.in_turn(turn, self.follow(&s, follow, 0, None)).await?;
@@ -1130,7 +1173,7 @@ impl ConsoleManager {
         };
         output.extend(self.lines(s, from));
         if let Some(r) = lock(&s.reader).as_mut() {
-            r.1 = s.line_now();
+            r.next = s.line_now();
         }
         Ok(Followed { ended, output, notes, password })
     }
@@ -1249,10 +1292,10 @@ impl ConsoleManager {
     fn read_from(&self, s: &ConsoleSession, who: &ConversationId) -> u64 {
         let mut r = lock(&s.reader);
         match r.as_ref() {
-            Some((w, line)) if w == who => *line,
+            Some(r) if r.who == *who => r.next,
             _ => {
                 let line = s.line_now();
-                *r = Some((who.clone(), line));
+                *r = Some(Reader::from(who, line));
                 line
             }
         }
@@ -1324,10 +1367,10 @@ impl ConsoleManager {
             let lines: Vec<&str> = text.split('\n').collect();
             // `show ?` answers at the question mark: an Enter after it would run the line the device shows again.
             let help = lines.len() == 1 && text.ends_with('?') && !matches!(lock(&s.judge.prompt).as_ref().map(|p| p.0), Some(PromptKind::Posix | PromptKind::PowerShell)) && waits != Waits::Question;
-            let at = s.judge.at(s.question());
+            let at = s.judge.at(s.question(), Some(who));
             let first = s.term.typed_raw(lines[0]);
             // A question takes an answer, everything else a command.
-            let block = bare_secret(text, ANY_SHELL).or_else(|| if help { None } else { guard::answer(lines[0], &at).or_else(|| guard::typed(&first, true, &at)).or_else(|| guard::lines(&lines[1..].join("\n"), at.prompt)) });
+            let block = bare_secret(text, ANY_SHELL).or_else(|| if help { None } else { guard::answer(lines[0], &at).or_else(|| guard::typed(&first, true, &at)).or_else(|| guard::lines(&lines[1..].join("\n"), &at)) });
             let judged = match first.continued() {
                 Some(l) => format!("{l}{}", lines[1..].iter().map(|l| format!("\n{l}")).collect::<String>()),
                 None if text.is_empty() => format!("<Enter> at: {}", at.question.as_deref().unwrap_or("the prompt")),
@@ -1347,7 +1390,7 @@ impl ConsoleManager {
                 w.ran();
             }
             let from = self.read_from(&s, who);
-            let sent = s.term.in_turn(turn, self.type_lines(&s, &lines, help, approved, from, follow)).await;
+            let sent = s.term.in_turn(turn, self.type_lines(&s, &lines, help, approved.then_some(who), from, follow)).await;
             let (f, unsent) = sent?;
             record(&self.audit, &s.ctx, "console_send", json!({"interface": s.interface().as_str(), "text": written(text, ANY_SHELL), "lines": lines.len() - unsent.len(), "ended_by": f.ended.how, "approval": approval}));
             let mut v = self.answer(&s, f, max, notes);
@@ -1369,8 +1412,8 @@ impl ConsoleManager {
     }
 
     /// Types the lines one after another; stops before the next one unless the device is back at a prompt.
-    async fn type_lines(&self, s: &ConsoleSession, lines: &[&str], help: bool, approved: bool, from: u64, follow: Follow) -> Result<(Followed, Vec<String>), Fail> {
-        s.judge.permit.store(approved, Ordering::SeqCst);
+    async fn type_lines(&self, s: &ConsoleSession, lines: &[&str], help: bool, approved: Option<&ConversationId>, from: u64, follow: Follow) -> Result<(Followed, Vec<String>), Fail> {
+        s.judge.permit.store(approved.is_some(), Ordering::SeqCst);
         let _permit = Reset(&s.judge.permit);
         let mut all: Option<Followed> = None;
         let mut from = from;
@@ -1378,13 +1421,13 @@ impl ConsoleManager {
             if i > 0 {
                 // An answer that stands in an approved text belongs to it.
                 let w = s.waits();
-                let go = matches!(w, Waits::Prompt(_)) || (approved && w == Waits::Question);
+                let go = matches!(w, Waits::Prompt(_)) || (approved.is_some() && w == Waits::Question);
                 if !go || s.paused() || s.wire.end().is_some() {
                     return Ok((all.expect("a line was sent"), lines[i..].iter().map(|l| l.to_string()).collect()));
                 }
             }
-            if approved {
-                s.judge.approved.store(true, Ordering::SeqCst);
+            if let Some(who) = approved {
+                *lock(&s.judge.approved) = Some(who.clone());
             }
             let before = s.term.with_model(sight);
             let r = if help { s.term.keys(&[*l], None).await } else { s.term.send_raw(l, None).await };
@@ -1432,17 +1475,21 @@ impl ConsoleManager {
             if waits == Waits::Password && !brk && !names.iter().all(|k| matches!(k.as_str(), "C-c" | "C-d" | "C-z")) {
                 return Err(password_line(&s));
             }
-            let at = s.judge.at(s.question());
+            let at = s.judge.at(s.question(), Some(who));
+            // What the device gets counts, not how a key is written: `C-m` is Enter, and a text may hold a control character.
+            let bytes = |k: &str| partnerit_term_proto::keys::key_bytes(k, false);
+            let sent: Vec<u8> = names.iter().flat_map(|k| bytes(k)).collect();
             // `C-z` runs the line and leaves the configuration mode on IOS.
-            let runs = names.iter().any(|k| k.eq_ignore_ascii_case("c-z") || k.eq_ignore_ascii_case("^z"));
-            let as_enter: Vec<&str> = names.iter().map(|k| if k.eq_ignore_ascii_case("c-z") || k.eq_ignore_ascii_case("^z") { "Enter" } else { k.as_str() }).collect();
+            let ctrl_z = |b: &[u8]| b.contains(&0x1a);
+            let runs = ctrl_z(&sent);
+            let as_enter: Vec<String> = names.iter().map(|k| if k.contains('\u{1a}') { k.replace('\u{1a}', "\r") } else if ctrl_z(&bytes(k)) { "Enter".into() } else { k.clone() }).collect();
             let typed = s.term.typed_keys(&as_enter);
             let literal: String = names.iter().filter(|k| *k != "Enter").map(String::as_str).collect();
-            let block = if brk { guard::break_signal() } else { bare_secret(&literal, ANY_SHELL).or_else(|| guard::answer(&literal, &at)).or_else(|| guard::typed(&typed, runs, &at)) };
+            let block = if brk { guard::break_signal() } else { bare_secret(&literal, ANY_SHELL).or_else(|| guard::answer(&String::from_utf8_lossy(&sent), &at)).or_else(|| guard::typed(&typed, runs, &at)) };
             let judged = match (brk, &at.question) {
                 (true, _) => "BREAK signal".to_string(),
                 (_, Some(q)) => format!("{} (the answer to: {q})", typed.shown()),
-                _ => typed.continued().unwrap_or_else(|| match typed.readings().iter().find(|r| guard::lines(&r.text, at.prompt).is_some()) {
+                _ => typed.continued().unwrap_or_else(|| match typed.readings().iter().find(|r| guard::lines(&r.text, &at).is_some()) {
                     Some(r) if !matches!(r.before, Before::Nothing) => format!("{} (on the line: {})", typed.shown(), r.text),
                     _ => typed.shown().to_string(),
                 }),
@@ -1462,7 +1509,7 @@ impl ConsoleManager {
                     s.judge.ends.store(runs, Ordering::SeqCst);
                     let _reset = (Reset(&s.judge.permit), Reset(&s.judge.ends));
                     if approved {
-                        s.judge.approved.store(true, Ordering::SeqCst);
+                        *lock(&s.judge.approved) = Some(who.clone());
                     }
                     if brk {
                         s.term.refuse_after_turn().map_err(|e| self.term_fail(&s, e))?;
@@ -1512,8 +1559,9 @@ impl ConsoleManager {
             self.still(&s, who)?;
             let mut from = self.read_from(&s, who);
             if wanted.lines.is_some() {
-                // Nothing older than what this conversation got the console with: `forget_before` took that away at a hand-over.
-                from = from.min(s.line_now().saturating_sub(max as u64));
+                // Nothing older than what this conversation got the console with.
+                let first = lock(&s.reader).as_ref().map_or(from, |r| r.first);
+                from = from.min(s.line_now().saturating_sub(max as u64)).max(first);
             }
             let f = s.term.in_turn(turn, self.follow(&s, follow, from, None)).await?;
             Ok(self.answer(&s, f, max, t.notes.clone()))
@@ -1595,6 +1643,7 @@ impl ConsoleManager {
         let s = self.resolve(who, name)?;
         match self.book.leases().release(&s.id(), who) {
             ReleaseOutcome::Released => {
+                s.judge.end_approval();
                 s.ctx.set_actor(who);
                 event(&self.audit, &s.ctx, Event::LeaseReleased {});
                 Ok(json!({"session": s.name(), "lease": "released"}))
@@ -1649,6 +1698,7 @@ impl ConsoleManager {
             return false;
         }
         s.term.end_turn();
+        s.judge.end_approval();
         *lock(&s.paused_by) = Some((by.to_string(), now_ms()));
         self.responder.withdraw(&s.name());
         record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "console_paused", json!({"by": "user", "user": by}));
@@ -1660,6 +1710,7 @@ impl ConsoleManager {
         if !s.paused.swap(false, Ordering::SeqCst) {
             return false;
         }
+        s.judge.end_approval();
         *lock(&s.paused_by) = None;
         record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "console_resumed", json!({"by": "user"}));
         true
@@ -1678,6 +1729,7 @@ impl ConsoleManager {
         let s = self.by_name(name).ok_or_else(|| Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no console '{}'.", shown(name))))?;
         self.window_input_allowed(s.id()).map_err(|e| Fail::new(code::BUSY, e.code(), "The person does not have this console now."))?;
         s.ctx.note_send();
+        s.judge.end_approval();
         s.term.line_changed_by_person();
         s.wire.send_break().await.map_err(|e| Fail::new(code::BUSY, "break_failed", format!("The BREAK was not sent: {e}.")))?;
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "console_break", json!({"interface": s.interface().as_str(), "by": "user"}));

@@ -63,13 +63,15 @@ static PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
 static LOGIN: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(^|[\s\]\)])(user ?name|login|user|account|log ?in as|[\w.-]+ login)\s*:\s*$"));
 static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?ix)
-        ( [\[(] \s* (y(es)?|n(o)?) \s* [/|,] \s* (y(es)?|n(o)?) ( [/|,] [^\])]{0,20} )? \s* [\])]
+        ( [\[(] \s* (y(es)?|n(o)?) \s* [/|,] \s* (y(es)?|n(o)?) ( [/|,] [^\])]{0,20} )? \s* [\])] ( \s* [\[(] \s* (y(es)?|n(o)?) \s* [\])] )?
         | \[ \s* (confirm|yes|no|y|n|ok|enter) \s* \]
         | \? \s* ( [\[(] [^\])]{0,40} [\])] )?
         | press \s+ (enter|return|any\ key|\[enter\]|<enter>) .{0,40}
         | \b(are\ you\ sure|do\ you\ want|proceed|continue) \b .{0,60}
         ) \s* [:?>]? \s* $")
 });
+/// The part of [`PAGER`] that a device also writes in front of something that is no page.
+static ANY_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bpress (any key|(the )?(space|q)\b)"));
 static BOOT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^\s*(=>|u-?boot\S*\s*(=>|[>#])|rommon(\s+\S+)?\s*>|switch:|loader>|grub>|ok|cfe>|redboot>|barebox\S*\s*[>:]?.*[$>]|marvell>>|bootrom>|\S*boot(loader|rom)?\S*[>#])\s*$"));
 static POWERSHELL: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(\[[^\]]+\]:\s*)?PS( [A-Za-z]:\\| [\w:\\/.~-]+|)[^>]*>\s*$"));
 /// The shapes of the usual shell prompts: `admin@host:~$`, `[root@host ~]#`, `~ #`, `/ #`, `bash-5.1$`, `root@fw:RE:0%`.
@@ -125,6 +127,11 @@ fn prompt_kind(line: &str) -> Option<PromptKind> {
     } else {
         None
     }
+}
+
+/// Whether a [`Waits::Pager`] line only asks for a key: `Press any key to continue` may stand below a warning as well as below a page.
+pub fn asks_for_a_key(line: &str) -> bool {
+    ANY_KEY.is_match(line)
 }
 
 /// The name part of a prompt, which stays the same when the mode changes: `Router` of `Router(config-if)#`.
@@ -211,6 +218,9 @@ mod tests {
             ("Dangerous! Reset anyway? [y/N]: ", Waits::Question),
             ("Destination filename [startup-config]? ", Waits::Question),
             ("Press RETURN to get started!", Waits::Question),
+            // Junos: the answer that Enter alone gives stands behind the two.
+            ("Reboot the system ? [yes,no] (no) ", Waits::Question),
+            ("Zeroize the system ? [yes,no] (no) ", Waits::Question),
             ("Building configuration...", Waits::Unknown),
             ("[OK]", Waits::Unknown),
             ("  5 minute input rate 0 bits/sec, 0 packets/sec", Waits::Unknown),

@@ -173,6 +173,18 @@ impl<R: Read, W: Write> Switch<R, W> {
                     self.seen.push(if k == b'\r' || k == b'y' { "erased" } else { "erase refused" });
                     self.say("\n")?;
                 }
+                "junos reboot" => {
+                    self.say("Reboot the system ? [yes,no] (no) ")?;
+                    let l = self.line(true)?;
+                    self.seen.push(format!("junos '{l}'"));
+                }
+                "wipe" => {
+                    self.say("All data will be erased.\nPress any key to continue")?;
+                    let k = self.key()?;
+                    self.seen.push(if k == 3 { "wipe left" } else { "wiped" });
+                    self.say("\n")?;
+                }
+                "strange shell" => prompt = "root@board ~ # ",
                 "configure terminal" => prompt = "sw-fake(config)#",
                 "end" => prompt = "sw-fake#",
                 "linux" => prompt = "root@board:~# ",

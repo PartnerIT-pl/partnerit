@@ -244,9 +244,12 @@ pub fn dangerous_question(text: &str) -> bool {
     WORDS.is_match(text)
 }
 
-/// Whether `answer` says yes to a device: `y`, `yes`, or Enter alone, which is yes for `[confirm]`.
-pub fn says_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "" | "y" | "ye" | "yes" | "ok" | "confirm" | "a" | "all")
+/// Whether what the keys send (`answer`, control characters included) is clearly a no: the word, with or without Enter, on a line
+/// that `C-u` may have cleared, or nothing but `C-c`, `C-z` and Escape. Everything else may be a yes: which keys a device takes as one
+/// is not known, Enter alone is one for `[confirm]`, and an editing key can leave another answer than the letters say.
+pub fn says_no(answer: &str) -> bool {
+    let word = answer.trim_start_matches('\u{15}').trim_end_matches(['\r', '\n']);
+    matches!(word.to_ascii_lowercase().as_str(), "n" | "no" | "q") || !answer.is_empty() && answer.chars().all(|c| matches!(c, '\u{3}' | '\u{1a}' | '\u{1b}'))
 }
 
 /// The prompt kind of what the device waits for.
@@ -321,6 +324,11 @@ mod tests {
         for q in ["Destination filename [startup-config]? ", "Do you want to log the session (y/n)? ", "Overwrite file? [confirm]", "Clear counters on all interfaces [confirm]"] {
             assert!(!dangerous_question(q), "{q}");
         }
-        assert!(says_yes("") && says_yes("Y") && !says_yes("n") && !says_yes("startup-config"));
+        for no in ["n", "No", "q", "n\r", "\u{15}no\r", "\u{3}", "\u{1b}", "\u{1a}"] {
+            assert!(says_no(no), "{no:?}");
+        }
+        for other in ["", "\r", "\n", "y", "Y\r", "\u{15}y\r", "n\u{7f}\r", "n\u{8}y", "\u{3}\r", "n\ry", " ", "ok", "startup-config"] {
+            assert!(!says_no(other), "{other:?}");
+        }
     }
 }

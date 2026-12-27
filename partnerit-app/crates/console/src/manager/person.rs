@@ -213,6 +213,7 @@ impl ConsoleManager {
         let send = || -> Result<(), InputError> {
             // Whatever an agent left on the line, it is not known any more what Enter would run.
             s.term.line_changed_by_person();
+            s.judge.end_approval();
             s.ctx.note_person_input();
             for piece in data.chunks(frame.max(1)) {
                 s.term.attached().send_input(piece).map_err(|e| InputError::Ended(e.to_string()))?;
@@ -253,6 +254,7 @@ impl ConsoleManager {
     /// measured for the agent is withdrawn.
     pub(crate) fn back_with_person(&self, s: &ConsoleSession) {
         s.term.end_turn();
+        s.judge.end_approval();
         s.paused.store(false, Ordering::SeqCst);
         *lock(&s.paused_by) = None;
         *lock(&s.reader) = None;
@@ -313,7 +315,8 @@ impl ConsoleManager {
         self.book.leases().hand_over(&s.id(), who, s.ctx.sends()).map_err(HandOverError::Custody)?;
         s.ctx.set_actor(who);
         s.ctx.note_send();
-        *lock(&s.reader) = Some((who.clone(), from));
+        s.judge.end_approval();
+        *lock(&s.reader) = Some(Reader::from(who, from));
         record(&self.audit, &s.ctx, "session_handed_over", json!({"to": who.as_str(), "how": "request", "share_lines": share_lines, "baseline_line": from}));
         let mut notes = vec![format!(
             "The person handed you console '{}' ({}). The device is as the person left it, maybe logged in with their rights or in a configuration mode: read the console first. Give it back with tmux_console_release when you are done; an agent never disconnects it.",

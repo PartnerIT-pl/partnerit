@@ -10,6 +10,7 @@ use partnerit_core_client::{Client, ClientOptions, InProcessTransport, Output};
 use partnerit_credentials::Secret;
 use partnerit_desktop_tools::Fail;
 use partnerit_identity::ConversationId;
+use partnerit_lease::Consent;
 use partnerit_pty::server::Core;
 use partnerit_tool_common::person::{HandOverError, PersonSessions};
 use serde_json::Value;
@@ -233,6 +234,119 @@ async fn known_dangers_are_held_as_whole_lines_and_an_approval_counts_once() {
     fx.send("linux").await;
     fx.held(fx.m.send(&fx.who, None, "rm -rf /srv/fake", None, Wanted::default()).await);
     ok(fx.m.send(&fx.who, None, "ls -l /srv", None, Wanted::default()).await);
+}
+
+/// What the device gets decides, not how a key is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_spelling_of_a_yes_is_held_and_a_no_passes() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    fx.open(telnet(port)).await;
+    for no in [&["n"][..], &["C-c"], &["^C"], &["C-z"], &["Escape"]] {
+        fx.send("old prompt").await;
+        for yes in [&["Enter"][..], &["C-m"], &["C-j"], &["\r"], &["C-u", "y", "Enter"], &["n", "BSpace", "Enter"], &["Space"]] {
+            fx.held(fx.keys(yes).await);
+        }
+        ok(fx.keys(no).await);
+    }
+    assert!(!seen.has("erased"), "{:?}", seen.all());
+    // The line that `C-z` runs, in its other spelling.
+    fx.held(fx.keys(&["do wr er", "^Z"]).await);
+
+    assert_eq!(fx.send("junos reboot").await["ended_by"], "question");
+    fx.held(fx.m.send(&fx.who, None, "yes", None, Wanted::default()).await);
+    ok(fx.m.send(&fx.who, None, "no", None, Wanted::default()).await);
+    assert!(seen.has("junos 'no'") && !seen.has("junos 'yes'"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_key_is_pressed_below_a_warning() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    fx.open(telnet(port)).await;
+    let v = fx.send("wipe").await;
+    assert_eq!(v["ended_by"], "question", "{v:#}");
+    assert_eq!(ok(fx.m.read(&fx.who, None, Wanted::default()).await)["ended_by"], "question");
+    fx.held(fx.keys(&["Space"]).await);
+    assert!(!seen.has("wiped"));
+    ok(fx.keys(&["C-c"]).await);
+    assert!(seen.has("wipe left"), "{:?}", seen.all());
+}
+
+/// A shell whose prompt has an unknown form, after one that is known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_prompt_may_be_a_shells() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    fx.open(telnet(port)).await;
+    fx.send("strange shell").await;
+    fx.held(fx.m.send(&fx.who, None, "systemctl stop fake", None, Wanted::default()).await);
+    ok(fx.keys(&["systemctl "]).await);
+    fx.held(fx.keys(&["stop fake", "Enter"]).await);
+    ok(fx.keys(&["C-c"]).await);
+    fx.send("shutdown").await;
+    assert!(seen.has("shutdown") && !seen.all().iter().any(|l| l.contains("systemctl")), "{:?}", seen.all());
+}
+
+/// The answers to an approved command's question belong to the approval only as long as nobody else had the console.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_ends_when_the_control_changes() {
+    let other = ConversationId::external("conversation-other").unwrap();
+    for how in ["takeover", "release", "pause", "input"] {
+        let (port, seen) = telnet_switch(false, false);
+        let fx = fx().await;
+        let v = fx.open(telnet(port)).await;
+        let name = v["session"].as_str().unwrap().to_string();
+        let id = fx.held(fx.m.send(&fx.who, None, "reload", None, Wanted::default()).await);
+        fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+        assert_eq!(ok(fx.m.send(&fx.who, None, "reload", Some(&id), Wanted::default()).await)["ended_by"], "question");
+        let mut who = &fx.who;
+        match how {
+            "takeover" => {
+                fx.m.takeover(&name, &other, Consent::Granted).unwrap();
+                who = &other;
+            }
+            // It goes to another conversation and comes back.
+            "release" => {
+                fx.m.release(&fx.who, None).unwrap_or_else(|f| panic!("{}", f.message));
+                ok(fx.m.read(&other, Some(&name), Wanted::default()).await);
+                fx.m.release(&other, Some(&name)).unwrap_or_else(|f| panic!("{}", f.message));
+            }
+            _ => {
+                assert!(fx.m.pause_by_user(&name, "user-test"));
+                if how == "input" {
+                    // One key ends the question, and another one of the same kind comes.
+                    let id = fx.m.list()[0].id;
+                    fx.m.window_input(id, b"n", 512).unwrap();
+                    until(&seen, "reload refused").await;
+                    fx.m.window_input(id, b"wipe\r", 512).unwrap();
+                    until(&seen, "wipe").await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                assert!(fx.m.resume_by_user(&name));
+            }
+        }
+        fx.held(fx.m.keys(who, Some(&name), &["y".to_string()], None, Wanted::default()).await);
+        assert!(!seen.has("reloading") && !seen.has("wiped"), "{how}: {:?}", seen.all());
+        fx.m.end_all("core_stopped", "the test ends").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conversation_reads_only_its_own_part() {
+    let (port, _seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    let name = fx.open(telnet(port)).await["session"].as_str().unwrap().to_string();
+    fx.send("show version").await;
+    let all = Wanted { lines: Some(200), ..Default::default() };
+    assert!(out(&ok(fx.m.read(&fx.who, None, all).await)).contains("uptime"), "its own lines, again");
+    fx.m.release(&fx.who, None).unwrap_or_else(|f| panic!("{}", f.message));
+    let other = ConversationId::external("conversation-other").unwrap();
+    let v = ok(fx.m.read(&other, Some(&name), all).await);
+    assert!(!v.to_string().contains("uptime") && v["current_line"] == "sw-fake#", "{v:#}");
+    ok(fx.m.send(&other, Some(&name), "copy run start\nfake-name", None, Wanted::default()).await);
+    let v = ok(fx.m.read(&other, Some(&name), all).await);
+    assert!(out(&v).contains("Destination filename") && !out(&v).contains("uptime"), "{v:#}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
