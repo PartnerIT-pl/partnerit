@@ -1,6 +1,6 @@
 // What the application's services show in the page: the open questions of `ssh` and `su` (the password window), the
 // questions of RDP connections (`rdp-prompts`: a certificate, a password), the password questions of VNC connections
-// (`vnc-prompts`), the questions of web sessions (`web-prompts`: a new site, a certificate, a password or one-time code,
+// (`vnc-prompts`) and of device consoles (`console-prompts`), the questions of web sessions (`web-prompts`: a new site, a certificate, a password or one-time code,
 // an HTTP login, the agent's request to the user) and the
 // commands held for the user's approval (the approval panel), and the agent launches with their guard state. Read once, then replaced by the `ssh-prompts` and
 // `approvals` events; what became of a held command that no longer waits comes with `approvals-ended`. No typed answer is ever kept here: the password field's value goes straight to Rust.
@@ -22,7 +22,7 @@ import { app, isStandalone } from './state'
 import { needsAttention } from './incident-alert'
 import { isDesktopKind, isKept } from './session-control'
 import { resendCloses } from './undelivered-closes'
-import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type EndedHoldView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
+import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type ConsolePromptsView, type ConsoleQuestion, type EndedHoldView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
   view: HoldView
@@ -49,6 +49,8 @@ export const services = reactive({
   rdpPrompts: [] as RdpQuestion[],
   /** The open VNC password questions, oldest first: VncPromptDialog.vue shows the first. */
   vncPrompts: [] as VncQuestion[],
+  /** The open password questions of device consoles, oldest first. */
+  consolePrompts: [] as ConsoleQuestion[],
   /** The open questions of web sessions, oldest first: WebPromptDialog.vue shows the first (the agent's requests the
    * user chose to answer in the page wait in the page's tab instead, see `askInPage`). */
   webPrompts: [] as WebQuestion[],
@@ -250,6 +252,7 @@ const asked = {
   prompts: new Map<string, PromptsView>(),
   rdp: new Map<string, RdpQuestion[]>(),
   vnc: new Map<string, VncQuestion[]>(),
+  console: new Map<string, ConsoleQuestion[]>(),
   web: new Map<string, WebQuestion[]>(),
   holds: new Map<string, Held[]>(),
   ended: new Map<string, EndedHoldView[]>(),
@@ -280,6 +283,12 @@ function setVnc(core: string, questions: VncQuestion[]): void {
   noteDeadlines('vnc', core, questions)
   asked.vnc.set(core, questions)
   services.vncPrompts = merged(asked.vnc)
+}
+
+function setConsole(core: string, questions: ConsoleQuestion[]): void {
+  noteDeadlines('console', core, questions)
+  asked.console.set(core, questions)
+  services.consolePrompts = merged(asked.console)
 }
 
 function setWeb(core: string, questions: WebQuestion[]): void {
@@ -350,10 +359,11 @@ function forgetCore(core: string): void {
   coreLists.sessions.delete(core)
   coreLists.displays.delete(core)
   if (core === shownCore()) services.displays = []
-  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.web.has(core) && !asked.holds.has(core) && !asked.ended.has(core)) return
+  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.console.has(core) && !asked.web.has(core) && !asked.holds.has(core) && !asked.ended.has(core)) return
   setPrompts(core, { questions: [], notices: [] })
   setRdp(core, [])
   setVnc(core, [])
+  setConsole(core, [])
   setWeb(core, [])
   setHolds(core, [])
   setEndedHolds(core, [])
@@ -397,6 +407,7 @@ export async function initServices(): Promise<void> {
   await listenList<PromptsView>('ssh-prompts', (view, core) => setPrompts(core, view))
   await listenList<RdpPromptsView>('rdp-prompts', (view, core) => setRdp(core, view.questions))
   await listenList<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
+  await listenList<ConsolePromptsView>('console-prompts', (view, core) => setConsole(core, view.questions))
   await listenList<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
   await listenList<HoldView[]>('approvals', (views, core) => setHolds(core, views))
   await listenList<EndedHoldView[]>('approvals-ended', (views, core) => setEndedHolds(core, views))
@@ -457,6 +468,7 @@ async function readQueues(core: string): Promise<void> {
   await readList('ssh-prompts', core, () => api.promptsPending(core), (v) => setPrompts(core, v))
   await readList('rdp-prompts', core, () => api.rdpPromptsPending(core), (v) => setRdp(core, v.questions))
   await readList('vnc-prompts', core, () => api.vncPromptsPending(core), (v) => setVnc(core, v.questions))
+  await readList('console-prompts', core, () => api.consolePromptsPending(core), (v) => setConsole(core, v.questions))
   await readList('web-prompts', core, () => api.webPromptsPending(core), (v) => setWeb(core, v.questions))
   await readList('approvals-ended', core, () => api.approvalsEnded(core), (v) => setEndedHolds(core, v))
   await readList('approvals', core, () => api.approvalsPending(core), (v) => setHolds(core, v))

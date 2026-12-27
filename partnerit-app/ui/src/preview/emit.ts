@@ -8,6 +8,7 @@ const CORE_EVENTS = new Set([
   'ssh-prompts',
   'rdp-prompts',
   'vnc-prompts',
+  'console-prompts',
   'web-prompts',
   'approvals',
   'approvals-ended',

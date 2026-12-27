@@ -1041,8 +1041,9 @@ export interface SessionRow {
   core?: string
   /** `ssh`: the `session_*` commands act on it; `rdp`: the `rdp_session_*` and `rdp_view_*` commands; `vnc`: the
    * `vnc_session_*` and `vnc_view_*` commands; `tunnel`: the tunnel of the VNC or web session of the same name (it ends
-   * with its session; `web_session_disconnect` stops one that is still being opened); `web`: the `web_session_*` and `web_view_*` commands. */
-  kind: 'ssh' | 'rdp' | 'vnc' | 'web' | 'tunnel'
+   * with its session; `web_session_disconnect` stops one that is still being opened); `web`: the `web_session_*` and `web_view_*` commands;
+   * `console`: a device's console over Telnet or a serial port, a terminal of the core: the `console_session_*` commands. */
+  kind: 'ssh' | 'rdp' | 'vnc' | 'web' | 'tunnel' | 'console'
   name: string
   /** SSH: `user@host:port` as typed; RDP: `host:port`. */
   target: string
@@ -1075,11 +1076,105 @@ export interface SessionRow {
   tunnel?: TunnelEnds | null
   /** Web rows only: the page. */
   web?: WebPage | null
+  /** Console rows only: how the device is reached. */
+  console?: ConsoleLink | null
   /** The person's own session (`user-<host>`, design `direct-connect.md` 6.4, job-w646.3): whose it is. Null (or absent,
    * from a core without person sessions) on every other row. */
   person?: PersonView | null
   /** RDP only: the PowerShell of the session (`rdp_powershell_view` lists its commands). Absent from a core without it. */
   powershell?: PowerShellView | null
+}
+
+// ---- the consoles of devices: Telnet and serial ports (crates/services/src/console.rs, job-il3, job-bcth)
+
+export type ConsoleInterface = 'telnet' | 'serial'
+
+export interface ConsoleLink {
+  interface: ConsoleInterface
+  /** Serial: the device file (or COM port) behind the port's name when it was opened. */
+  device: string | null
+  /** Serial: the line settings, as `9600 8N1`. */
+  line: string | null
+  /** False for Telnet: everything typed travels readable over the network. */
+  encrypted: boolean
+}
+
+/** A serial port of the core's computer. */
+export interface SerialPort {
+  /** The name to open and to record: it stays the same when the adapter is plugged in again. */
+  port: string
+  device: string
+  usb: { vendor_id: string; product_id: string; vendor: string | null; product: string | null; serial: string | null } | null
+  /** False: the core's account may not open it; `group` is the Unix group that may. */
+  allowed: boolean
+  group: string | null
+}
+
+export interface SerialPorts {
+  core: string
+  ports: SerialPort[]
+  /** The usual speeds; the core takes any from 50 to 12000000. */
+  speeds: number[]
+}
+
+/** Every field has a default: 9600 8N1, no flow control, ready lines on. */
+export interface SerialLine {
+  baud?: number
+  dataBits?: number
+  parity?: 'none' | 'odd' | 'even'
+  stopBits?: number
+  flow?: 'none' | 'rtscts' | 'xonxoff'
+  readyLines?: boolean
+}
+
+export interface ConsoleOpen {
+  interface: ConsoleInterface
+  /** The attempt's identifier (connect-attempt.ts), to show it and to cancel it. */
+  attempt?: string
+  hostId?: string
+  entry?: string
+  /** The entry as the dialog showed it (access-confirm.ts); the core refuses another one. */
+  shown?: Record<string, unknown>
+  address?: string
+  port?: number
+  account?: string
+  serialPort?: string
+  line?: SerialLine
+  label?: string
+}
+
+export interface ConsoleOpened {
+  session: string
+  terminal: string
+  cols: number
+  rows: number
+  interface: ConsoleInterface
+  target: string
+  line: string | null
+  encrypted: boolean
+}
+
+/** A password a device asks for in an agent's console (console_prompts.rs). Public data only: never a password. */
+export interface ConsoleQuestion {
+  core?: string
+  /** As for {@link VncQuestion.answerWithinMs}. */
+  answerWithinMs?: number | null
+  id: number
+  kind: 'password'
+  session: string
+  opened_by?: 'agent'
+  interface: ConsoleInterface
+  /** `host:port`, or the serial port's name. */
+  target: string
+  account: string | null
+  /** The device's own words, from an untrusted device: shown as a quotation. */
+  prompt: string
+  /** Telnet: the password travels readable over the network; the page says so before the person types it. */
+  unencrypted: boolean
+}
+
+export interface ConsolePromptsView {
+  questions: ConsoleQuestion[]
 }
 
 // ---- the PowerShell of an RDP session (crates/services/src/rdp_powershell.rs, job-0mrf)
@@ -1786,6 +1881,20 @@ export const api = {
   /** `value` goes to Rust and nowhere else; it becomes the SecureString `$variable`, with `account` a PSCredential. */
   rdpPowershellPassword: (name: string, variable: string, account: string | null, value: string, core?: string | null) =>
     invoke<null>('rdp_powershell_password', { name, variable, ...(account ? { account } : {}), value, ...on(core) }),
+  consolePromptsPending: (core?: string | null) => invoke<ConsolePromptsView>('console_prompts_pending', on(core)),
+  /** `value` only with `choice: 'text'` (the password, which may be empty); it goes to Rust and nowhere else. */
+  consolePromptAnswer: (id: number, choice: 'text' | 'cancel', value?: string, core?: string) => invoke<void>('console_prompt_answer', { id, choice, value, ...on(core) }),
+  /** The ports now: no event tells about an adapter that appears or disappears, so ask again while the list is open. */
+  serialPorts: (core?: string | null) => invoke<SerialPorts>('serial_ports', on(core)),
+  consoleOpen: (a: ConsoleOpen, cols: number, rows: number, core?: string | null) => invoke<ConsoleOpened>('user_console_open', { ...a, cols, rows, ...on(core) }),
+  /** The terminal of a console for a tab; then the `terminal_*` commands. */
+  consoleSessionView: (name: string, core?: string | null) => invoke<SessionViewOpened>('console_session_view', { name, ...on(core) }),
+  consoleSessionPause: (name: string, core?: string | null) => invoke<void>('console_session_pause', { name, ...on(core) }),
+  consoleSessionResume: (name: string, core?: string | null) => invoke<void>('console_session_resume', { name, ...on(core) }),
+  consoleSessionTakeover: (name: string, conversation: string, core?: string | null) => invoke<string | null>('console_session_takeover', { name, conversation, ...on(core) }),
+  consoleSessionDisconnect: (name: string, core?: string | null) => invoke<void>('console_session_disconnect', { name, ...on(core) }),
+  /** Sends a BREAK; only while the person may type. */
+  consoleSessionBreak: (name: string, core?: string | null) => invoke<void>('console_session_break', { name, ...on(core) }),
   vncPromptsPending: (core?: string | null) => invoke<VncPromptsView>('vnc_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
   vncPromptAnswer: (id: number, choice: VncChoice, value?: string, core?: string) => invoke<void>('vnc_prompt_answer', { id, choice, value, ...on(core) }),

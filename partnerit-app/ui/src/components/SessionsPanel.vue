@@ -316,7 +316,7 @@ function endAction(s: SessionRow): RowAction[] {
 const localBrowser = (s: SessionRow) => s.kind === 'web' && s.web?.placement === 'local'
 /** The link to the row's core is down and being linked again: a local browser's page is out of the agents' reach. */
 const rowLinkDown = (s: SessionRow) => ((s.core ?? null) === (app.state?.active_core ?? null) ? linkDown() : coreLinkDown(s.core))
-const KIND_ICON: Record<SessionRow['kind'], IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', tunnel: 'tunnel' }
+const KIND_ICON: Record<SessionRow['kind'], IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', tunnel: 'tunnel', console: 'terminal' }
 
 /** What the VNC server asked for, in words; an unknown value is shown as the server named it. */
 function securityText(s: SessionRow): string {

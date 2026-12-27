@@ -1253,6 +1253,8 @@ mockIPC(
         // To the core that asked: a question of the window's RDP link is under the linked core's id.
         void emit('rdp-prompts', { questions: rdpPrompts }, (args.coreId as string | undefined) ?? askCore ?? undefined)
         return null
+      case 'console_prompts_pending':
+        return { questions: [] }
       case 'vnc_prompts_pending':
         return { questions: asksHere(args) ? vncPrompts : [] }
       case 'vnc_prompt_answer':
