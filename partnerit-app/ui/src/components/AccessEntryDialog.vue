@@ -6,7 +6,11 @@
 // forms/validate-input-after-interaction). There is no password field: the dialog says that no password goes here,
 // and the core refuses a value that looks like a secret (`kb_access_secret`). What is saved becomes the person's own
 // facts (`kb_access_set`); a retired entry that is edited comes back.
-import { computed, ref } from 'vue'
+// A web panel also says how it is reached (WebWayFields.vue): a host's directly or through SSH, one inside a cluster or a cloud
+// account (`hostId` is then its record) through the forward of its kind, which is therefore said, not asked. The core
+// keeps the value of a field that is not sent and has no way to empty one, so a saved value that was cleared is an error at
+// its field instead of a change that silently does not happen; for the same reason a saved tunnel is not a choice any more.
+import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accessApi, checkCores, connectUi, DEFAULT_PORT, hostPart, isConsole, loadWays, openConnect, PROTOCOLS, type AccessEntry, type EntryFields, type Protocol } from '../access'
 import { coreOfInstance, coreWords, protocolName } from '../access-text'
@@ -19,6 +23,9 @@ import { hostRow } from '../kb'
 import { kbErrorText } from '../kb-text'
 import { announce } from '../notify'
 import { hostName } from '../registry'
+import { isTarget, loadTargets, providerOf, targetRow } from '../targets'
+import { readEntryWay, recordedWays, wayOfEntry, emptyWay, type WayDraft, type WayField } from '../web-ways'
+import WebWayFields from './WebWayFields.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -27,11 +34,20 @@ const props = defineProps<{ hostId: string; protocol: Protocol | null; edit: Acc
 const { t, te } = useI18n()
 const core = shownCore()
 const host = computed(() => hostRow(props.hostId))
-const name = computed(() => (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
+/** The record of a cluster or a cloud account: its panels are its only entries of this form. */
+const target = computed(() => targetRow(props.hostId))
+const inside = computed(() => isTarget(host.value) || Boolean(target.value))
+const name = computed(() => target.value?.label ?? (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
 const own = computed(() => hostPart(host.value?.address))
 const editing = props.edit !== null
 
-const protocol = ref<Protocol>((props.edit?.protocol as Protocol) ?? props.protocol ?? 'ssh')
+const protocol = ref<Protocol>((props.edit?.protocol as Protocol) ?? props.protocol ?? (inside.value ? 'web' : 'ssh'))
+const waysOn = computed(() => {
+  const all = recordedWays(inside.value ? { kind: target.value?.kind ?? host.value?.kind, provider: target.value ? providerOf(target.value) : null } : null)
+  return props.edit?.via ? all.filter((w) => w === 'ssh') : all
+})
+const way = ref<WayDraft>(props.edit?.protocol === 'web' && wayOfEntry(props.edit).way !== 'direct' ? wayOfEntry(props.edit) : emptyWay(waysOn.value[0]))
+const wayErrors = ref<Partial<Record<WayField, string>>>({})
 const f = ref({
   address: props.edit?.address ?? '',
   port: props.edit?.port != null ? String(props.edit.port) : '',
@@ -77,6 +93,17 @@ function emptyPort(p: Exclude<Protocol, 'web' | 'serial'>, display: number | nul
   return DEFAULT_PORT[p]
 }
 
+/** The saved values the person cleared, by field: the core cannot empty one. An empty port is the protocol's own. */
+function emptied(p: Protocol, port: number | null): Record<string, string> {
+  const e = props.edit
+  if (!e) return {}
+  const shown = p === 'web' ? ['product', 'label'] : p === 'serial' ? ['account', 'label'] : p === 'vnc' ? ['address', 'display', 'account', 'via', 'label'] : p === 'rdp' ? ['address', 'account', 'domain', 'label'] : ['address', 'account', 'label']
+  const out: Record<string, string> = {}
+  for (const k of shown as (keyof typeof f.value & keyof AccessEntry)[]) if (e[k] != null && e[k] !== '' && !String(f.value[k]).trim()) out[k] = t('connect.entry.cannotEmpty', { value: String(e[k]) })
+  if (p !== 'web' && p !== 'serial' && e.port != null && port === null && emptyPort(p, int(f.value.display, 0, 99)) === undefined) out.port = t('connect.entry.cannotEmpty', { value: String(e.port) })
+  return out
+}
+
 /** Checks the fields the person committed, or all of them on Save; returns the fields to send. */
 function validate(all: boolean, only?: string): EntryFields | null {
   const e: Record<string, string | null> = { ...errors.value }
@@ -90,6 +117,10 @@ function validate(all: boolean, only?: string): EntryFields | null {
   if (want('via')) e.via = p === 'vnc' && f.value.via.trim() && !/^[^@\s]+@[^\s:]+(:\d+)?$/.test(f.value.via.trim()) ? t('connect.entry.viaInvalid') : null
   if (all && p === 'web' && !f.value.url.trim()) e.url = t('connect.entry.urlNeeded')
   if (want('address')) e.address = all && p !== 'web' && p !== 'serial' && !editing && !own.value && !f.value.address.trim() ? t('connect.entry.addressNeeded') : null
+  const cleared = emptied(p, port)
+  // These have no rule of their own, so what was said of them before is not carried over.
+  for (const k of ['product', 'label', 'account', 'domain']) if (want(k)) e[k] = null
+  for (const k of ['address', 'port', 'display', 'product', 'label', 'account', 'domain', 'via']) if (want(k)) e[k] ??= cleared[k] ?? null
   if (all) e.serialPort = p === 'serial' && !serial.value.port ? t('console.serial.portNeeded') : null
   if (all) e.baud = p === 'serial' && !validBaud(serial.value.baud) ? t('console.serial.speedInvalid') : null
   // A field of another protocol, not shown now, holds nothing back.
@@ -97,10 +128,12 @@ function validate(all: boolean, only?: string): EntryFields | null {
   if (p !== 'vnc') e.display = e.via = null
   if (p !== 'web') e.url = null
   errors.value = e
-  if (Object.values(e).some(Boolean)) return null
+  const tunnel = p === 'web' ? readEntryWay(t, way.value, f.value.url, target.value?.provider === 'azure' ? (target.value.addresses[0] ?? null) : null) : null
+  if (all) wayErrors.value = tunnel?.errors ?? {}
+  if (Object.values(e).some(Boolean) || (all && tunnel && !tunnel.fields)) return null
   const text = (v: string) => v.trim() || undefined
   const out: EntryFields = { label: text(f.value.label) }
-  if (p === 'web') Object.assign(out, { url: text(f.value.url), product: text(f.value.product) })
+  if (p === 'web') Object.assign(out, { url: text(f.value.url), product: text(f.value.product), ...tunnel?.fields })
   else if (p === 'serial') Object.assign(out, { core: coreName.value ?? undefined, serialPort: serial.value.port, line: lineText(serial.value), account: text(f.value.account) })
   else {
     Object.assign(out, { address: text(f.value.address), port: port ?? emptyPort(p, display), account: text(f.value.account) })
@@ -123,12 +156,16 @@ async function save(): Promise<void> {
   busy.value = true
   try {
     const saved = await accessApi.set(props.hostId, protocol.value, props.edit?.id ?? null, fields, core)
-    await loadWays(props.hostId, core)
+    // A record's panels come with the list of clusters and accounts (`TargetRow.web_entries`).
+    if (inside.value) await loadTargets()
+    else await loadWays(props.hostId, core)
     announce(t(editing ? 'connect.entry.saved' : 'connect.entry.added', { protocol: protocolName(t, saved.protocol), host: name.value }))
     leave(`${saved.protocol}:${saved.id}`)
   } catch (e) {
     const err = asApiError(e)
-    problem.value = kbErrorText(t, te, err)
+    problem.value = err.code === 'kb_invalid' && protocol.value === 'web' && way.value.way !== 'direct' ? t('connect.entry.wayRefused') : kbErrorText(t, te, err)
+    // In a long form the refusal stands under the fold, above the docked buttons.
+    void nextTick(() => document.querySelector('[data-testid=access-entry-problem]')?.scrollIntoView({ block: 'center' }))
   } finally {
     busy.value = false
   }
@@ -148,11 +185,11 @@ const blur = (k: string) => validate(false, k)
     <form class="modal-body access-entry-dialog" data-testid="access-entry-dialog" :data-protocol="protocol" :data-edit="editing || undefined" novalidate @submit.prevent="save()">
       <div class="modal-head">
         <Icon :name="editing ? 'sliders' : 'plus'" />
-        <h2 id="access-entry-title">{{ editing ? t('connect.entry.editTitle', { host: name }) : t('connect.entry.addTitle', { host: name }) }}</h2>
+        <h2 id="access-entry-title">{{ editing ? t(inside ? 'connect.entry.editPanelTitle' : 'connect.entry.editTitle', { host: name }) : t(inside ? 'connect.entry.addPanelTitle' : 'connect.entry.addTitle', { host: name }) }}</h2>
       </div>
       <p id="access-entry-secret" class="message" data-tone="info"><Icon name="key" /><span>{{ t('connect.entry.noSecret') }}</span></p>
 
-      <fieldset v-if="!editing" class="choice-list access-entry-protocols">
+      <fieldset v-if="!editing && !inside" class="choice-list access-entry-protocols">
         <legend>{{ t('connect.entry.protocol') }}</legend>
         <label v-for="p in PROTOCOLS" :key="p" class="choice" data-testid="access-entry-protocol" :data-protocol="p">
           <input v-model="protocol" type="radio" name="access-protocol" :value="p" :autofocus="protocol === p" />
@@ -170,12 +207,12 @@ const blur = (k: string) => validate(false, k)
         <template v-if="protocol === 'web'">
           <FormField id="access-url" :label="t('connect.field.url')" :hint="t('connect.entry.urlHint')" :error="errors.url">
             <template #default="{ describedby, invalid }">
-              <input class="input" id="access-url" v-model="f.url" type="url" name="url" required autocomplete="off" spellcheck="false" placeholder="https://" :aria-describedby="describedby" :aria-invalid="invalid" :autofocus="editing" data-testid="access-entry-url" @blur="blur('url')" />
+              <input class="input" id="access-url" v-model="f.url" type="url" name="url" required autocomplete="off" spellcheck="false" placeholder="https://" :aria-describedby="describedby" :aria-invalid="invalid" :autofocus="editing || inside" data-testid="access-entry-url" @blur="blur('url')" />
             </template>
           </FormField>
-          <FormField id="access-product" :label="t('connect.field.product')" optional :hint="t('connect.entry.productHint')">
-            <template #default="{ describedby }">
-              <input class="input" id="access-product" v-model="f.product" type="text" name="product" autocomplete="off" :aria-describedby="describedby" data-testid="access-entry-product" />
+          <FormField id="access-product" :label="t('connect.field.product')" optional :hint="t('connect.entry.productHint')" :error="errors.product">
+            <template #default="{ describedby, invalid }">
+              <input class="input" id="access-product" v-model="f.product" type="text" name="product" autocomplete="off" :aria-describedby="describedby" :aria-invalid="invalid" @blur="blur('product')" data-testid="access-entry-product" />
             </template>
           </FormField>
         </template>
@@ -196,15 +233,15 @@ const blur = (k: string) => validate(false, k)
             </template>
           </FormField>
         </template>
-        <FormField v-if="protocol !== 'web'" id="access-account" :label="t('connect.field.account')" optional :hint="t(isConsole(protocol) ? 'console.accountHint' : 'connect.entry.accountHint')">
-          <template #default="{ describedby }">
-            <input class="input" id="access-account" v-model="f.account" type="text" name="account" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="access-entry-account" />
+        <FormField v-if="protocol !== 'web'" id="access-account" :label="t('connect.field.account')" optional :hint="t(isConsole(protocol) ? 'console.accountHint' : 'connect.entry.accountHint')" :error="errors.account">
+          <template #default="{ describedby, invalid }">
+            <input class="input" id="access-account" v-model="f.account" type="text" name="account" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="access-entry-account" @blur="blur('account')" />
           </template>
         </FormField>
         <template v-if="protocol === 'rdp' || protocol === 'vnc'">
-          <FormField v-if="protocol === 'rdp'" id="access-domain" :label="t('connect.field.domain')" optional>
-            <template #default="{ describedby }">
-              <input class="input" id="access-domain" v-model="f.domain" type="text" name="domain" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="access-entry-domain" />
+          <FormField v-if="protocol === 'rdp'" id="access-domain" :label="t('connect.field.domain')" optional :error="errors.domain">
+            <template #default="{ describedby, invalid }">
+              <input class="input" id="access-domain" v-model="f.domain" type="text" name="domain" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" @blur="blur('domain')" data-testid="access-entry-domain" />
             </template>
           </FormField>
           <FormField v-if="protocol === 'vnc'" id="access-via" :label="t('connect.field.via')" optional :hint="t('connect.entry.viaHint')" :error="errors.via">
@@ -213,12 +250,14 @@ const blur = (k: string) => validate(false, k)
             </template>
           </FormField>
         </template>
-        <FormField id="access-label" :label="t('connect.field.label')" optional :hint="t('connect.entry.labelHint')">
-          <template #default="{ describedby }">
-            <input class="input" id="access-label" v-model="f.label" type="text" name="label" autocomplete="off" :aria-describedby="describedby" data-testid="access-entry-label" />
+        <FormField id="access-label" :label="t('connect.field.label')" optional :hint="t('connect.entry.labelHint')" :error="errors.label">
+          <template #default="{ describedby, invalid }">
+            <input class="input" id="access-label" v-model="f.label" type="text" name="label" autocomplete="off" :aria-describedby="describedby" :aria-invalid="invalid" @blur="blur('label')" data-testid="access-entry-label" />
           </template>
         </FormField>
       </div>
+      <WebWayFields v-if="protocol === 'web'" v-model="way" :url="f.url" :errors="wayErrors" :bound="null" :core="core" :ways="waysOn" recording @edited="(field) => (field === 'way' ? (wayErrors = {}) : (wayErrors = { ...wayErrors, [field]: undefined }))" />
+      <p v-if="protocol === 'web' && edit?.via" class="field-hint" data-testid="access-entry-way-kept">{{ t('connect.entry.wayKept') }}</p>
       <p v-if="protocol === 'vnc' && !f.via.trim()" class="message" data-tone="warning" data-testid="access-entry-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
       <p v-if="protocol === 'telnet'" class="message" data-tone="warning" data-testid="access-entry-telnet-warning"><Icon name="alert" /><span>{{ t('console.unencrypted.connect') }}</span></p>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="access-entry-problem"><Icon name="alert" /><span>{{ problem }}</span></p>

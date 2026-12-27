@@ -45,6 +45,8 @@
     "standaloneHint": "Nie masz serwera? Aplikacja może też pracować samodzielnie. Tryb pracy zmienisz w ustawieniach.",
     "throughCore": "Logujesz się przez rdzeń PartnerIT „{core}”.",
     "waitingHint": "Strona logowania serwera jest otwarta w osobnym oknie. Jeśli go nie widać, przywołaj je przyciskiem poniżej.",
+    "requestCode": "Kod tej prośby:",
+    "requestCodeHint": "Okno logowania też pokazuje kod. Zaloguj się tylko wtedy, gdy oba są takie same. Jeśli się różnią, naciśnij Anuluj: tamtą prośbę wysłał inny program.",
     "showView": "Pokaż okno logowania",
     "linkDown": "Zaloguj się, gdy połączenie wróci: logowanie przechodzi przez rdzeń.",
     "throughCoreLocal": "Logujesz się przez rdzeń PartnerIT na tym komputerze.",
@@ -277,7 +279,7 @@
       "blocked_secret": "Adres zawiera coś, co wygląda na hasło lub token, więc nie zostanie otwarty. Zapisz drogę dostępu bez tego.",
       "no_browser": "Rdzeń nie ma przeglądarki, w której mógłby otworzyć stronę. Zainstaluj Chromium albo Google Chrome na jego komputerze.",
       "launch_failed": "Przeglądarka rdzenia się nie uruchomiła.",
-      "proxy_bypassed": "Przeglądarka na tym komputerze omija proxy PartnerIT, więc strona nie została otwarta. Jej proxy lub WebRTC mogą ustawiać zasady firmowe.",
+      "proxy_bypassed": "Strona nie została otwarta: przeglądarka na tym komputerze ominęłaby proxy PartnerIT. Jej proxy lub WebRTC mogą ustawiać zasady firmowe. Zapytaj osobę, która zarządza tym komputerem.",
       "unsupported_platform": "System rdzenia nie obsługuje jeszcze sesji przeglądarki.",
       "web_window_detached": "Strona działa na tym komputerze, a okno nie jest teraz połączone z rdzeniem. Poczekaj, aż połączenie wróci."
     },
@@ -561,8 +563,8 @@
       "failed": "{title}: nie udało się zmierzyć",
       "too_many_fragments": "{title}: nie zmierzono, za dużo fragmentów w jednym poleceniu",
       "unmeasured": "Bez pomiaru: {what} {labels}",
-      "cloud_objects": "Obiekty: {count}",
-      "cloud_pods": "Pody: {count}",
+      "cloud_objects": "Liczba obiektów, których to dotyczy: {count}",
+      "cloud_pods": "Liczba podów, których to dotyczy: {count}",
       "cloud": {
         "delete": "{label}: usuwa z klastra lub konta w chmurze to, co wymienia",
         "stop": "{label}: zatrzymuje lub restartuje działające maszyny albo usługi",
@@ -627,23 +629,23 @@
       "cloud_skip": {
         "other_tool": "Bez pomiaru: PartnerIT mierzy tylko polecenia kubectl i nie uruchamia niczego na koncie w chmurze.",
         "elsewhere": "Bez pomiaru: polecenie działa na innej maszynie, jako inny użytkownik albo z programem, który ma własny klaster.",
-        "cluster_unknown": "Bez pomiaru: z polecenia nie wynika na pewno, z którym klastrem się łączy.",
+        "cluster_unknown": "Bez pomiaru: z polecenia nie wynika jasno, z którym klastrem się łączy.",
         "earlier_part": "Bez pomiaru: wcześniejsza część polecenia może zmienić klaster albo pliki, których ta część używa.",
-        "standard_input": "Bez pomiaru: polecenie czyta, na czym działa, z innego polecenia albo ze swojego wejścia.",
+        "standard_input": "Bez pomiaru: to, na czym polecenie ma działać, przychodzi z innego polecenia albo z jego wejścia.",
         "shell_only": "Bez pomiaru: zmienne, wzorce i aliasy zna tylko powłoka, która wykona polecenie.",
         "remote_manifest": "Bez pomiaru: manifesty pochodzą z adresu internetowego albo z kustomizacji, a PartnerIT ich nie pobiera.",
-        "unknown_option": "Bez pomiaru: polecenie ma opcję, której pomiar nie zna.",
-        "no_dry_run": "Bez pomiaru: skutku tego polecenia nie da się tylko podejrzeć.",
+        "unknown_option": "Bez pomiaru: polecenie ma opcję, której PartnerIT nie zna.",
+        "no_dry_run": "Bez pomiaru: skutku tego polecenia nie da się sprawdzić bez jego wykonania.",
         "directory_unknown": "Bez pomiaru: nie wiadomo, z którego katalogu polecenie czyta pliki.",
-        "remote_desktop": "Bez pomiaru: poleceń kubectl w sesji pulpitu zdalnego PartnerIT nie mierzy.",
+        "remote_desktop": "Bez pomiaru: PartnerIT nie mierzy poleceń kubectl w sesji pulpitu zdalnego.",
         "cannot_start": "Bez pomiaru: nie udało się uruchomić kubectl.",
-        "forbidden": "Bez pomiaru: klaster nie pozwala temu loginowi tego zrobić albo odczytać.",
-        "login": "Bez pomiaru: logowanie do klastra wygasło albo wymaga Twojego zalogowania.",
-        "dry_run_refused": "Bez pomiaru: składnik klastra (webhook dopuszczania) nie pozwala na próbę na sucho.",
+        "forbidden": "Bez pomiaru: klaster nie pozwala temu kontu wykonać polecenia albo odczytać tego, czego ono dotyczy.",
+        "login": "Bez pomiaru: logowanie do klastra wygasło albo wymaga, by zalogować się osobiście.",
+        "dry_run_refused": "Bez pomiaru: składnik klastra (admission webhook) nie pozwala na próbę na sucho.",
         "unreachable": "Bez pomiaru: nie udało się połączyć z klastrem.",
         "no_answer": "Bez pomiaru: klaster nie odpowiedział na czas.",
         "session_busy": "Bez pomiaru: sesja nie mogła teraz wykonać pomiaru.",
-        "too_many": "Bez pomiaru: wymagałby zbyt wielu odczytów z klastra.",
+        "too_many": "Bez pomiaru: pomiar wymagałby zbyt wielu odczytów z klastra.",
         "failed": "Bez pomiaru: kubectl odrzucił próbę na sucho albo odczyt."
       },
       "cloud_basis": {
@@ -652,8 +654,8 @@
         "pruned": "Z próby na sucho na klastrze, która niczego nie zmieniła: obiekty, których manifesty już nie wymieniają.",
         "existing": "Obiekty z manifestów, które są teraz w klastrze.",
         "pods": "Pody, które są teraz na węźle, bez podów z DaemonSet.",
-        "namespace": "Razem z tym, co jest teraz w przestrzeni nazw: aplikacje, żądania wolumenów, konfiguracja i ingressy. Obiekty innych rodzajów też znikną, a lista ich nie obejmuje.",
-        "namespace_unread": "Nie udało się odczytać, co jest w przestrzeni nazw; zniknie wszystko."
+        "namespace": "Lista obejmuje to, co jest teraz w przestrzeni nazw: aplikacje, żądania wolumenów, konfigurację i obiekty Ingress. Obiekty innych rodzajów też znikną, ale nie ma ich na liście.",
+        "namespace_unread": "Nie udało się odczytać, co jest w przestrzeni nazw. Zniknie wszystko, co w niej jest."
       },
       "cd_dash": "Bez pomiaru: z polecenia nie wynika, w którym katalogu się wykona.",
       "dynamic_path": "Te ścieżki pozna dopiero powłoka, która wykona polecenie: {paths}",
@@ -1257,9 +1259,9 @@
       "work_mode_changed": "Zmiana trybu pracy",
       "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
       "system_deleted": "Usunięcie systemu",
-      "system_deleted_on_server": "System usunięty na serwerze",
-      "system_back_on_server": "System znowu jest na serwerze",
-      "system_kept_local": "Zachowanie kopii usuniętego systemu",
+      "system_deleted_on_server": "Usunięcie systemu na serwerze",
+      "system_back_on_server": "Powrót systemu na serwer",
+      "system_kept_local": "Zachowanie usuniętego systemu jako lokalnego",
       "system_added": "Dodanie systemu",
       "system_changed": "Zmiana systemu",
       "host_added": "Dodanie hosta",
@@ -1602,10 +1604,10 @@
       "too_large": "Za duże",
       "screenshot_too_large": "Za duże",
       "internal": "Błąd wewnętrzny",
-      "open_children": "Zadanie ma otwarte podzadania",
-      "issue_blocked": "Blokuje je inne zadanie",
-      "issue_claimed": "Zadanie ma ktoś inny",
-      "bd_failed": "Błąd programu bd",
+      "open_children": "Ma w środku otwarte zadania",
+      "issue_blocked": "Czeka na inne zadanie",
+      "issue_claimed": "Pracuje nad nim ktoś inny",
+      "bd_failed": "Program bd zgłosił błąd",
       "su_not_checked": "Nie sprawdzono konta po su"
     },
     "json": "Jako JSON",
@@ -1820,6 +1822,8 @@
       "yes": "{agent} zna tę treść.",
       "no": "{agent} nie widzi tej treści.",
       "unknown": "Nie wiadomo, czy {agent} zna tę treść.",
+      "wrote": "Tekst napisał {agent}.",
+      "refused": "PartnerIT odrzucił ten tekst i go nie zapisał.",
       "anAgent": "agent"
     },
     "went": {
@@ -2130,8 +2134,9 @@
       "registry_unavailable": "Rejestr systemów nie jest teraz otwarty. Zaloguj się ponownie albo uruchom aplikację jeszcze raz.",
       "registry_offline": "Nie można teraz zapytać serwera organizacji. Nic nie zostało zmienione; spróbuj później.",
       "registry_unknown_system": "Serwer nie zna już tego systemu. Zapytaj serwer ponownie.",
-      "registry_system_deleted_on_server": "Ten system został usunięty na serwerze. Nie można już pobrać jego danych.",
-      "system_not_deleted_on_server": "Ten system nie jest oznaczony jako usunięty na serwerze albo serwer znowu go ma. Nic nie zostało zmienione.",
+      "registry_system_deleted_on_server": "Ten system usunięto na serwerze, więc nie można go podłączyć. Wybierz inny system albo dodaj nowy.",
+      "deletedOnServerAt": "Ten system usunięto na serwerze {date}, więc nie można go podłączyć. Wybierz inny system albo dodaj nowy.",
+      "system_not_deleted_on_server": "Serwer znowu ma ten system, więc jego kopia jest synchronizowana jak wcześniej. Nic nie zostało zmienione.",
       "registry_unknown_host": "Tego hosta nie ma już w rejestrze.",
       "registry_invalid": "Opis systemu z serwera nie przeszedł kontroli, na przykład dlatego, że zawiera sekret. Nic nie zostało zmienione.",
       "registry_prefix_taken": "Inny system ma tu już prefiks {prefix}. W jednym obszarze roboczym każdy prefiks występuje tylko raz.",
@@ -2464,7 +2469,24 @@
       "leadOthers": "Usunięcie systemu kasuje wszystko, co PartnerIT przechowuje o nim na tym komputerze, oraz to, co trafiło na serwer od Ciebie:",
       "othersStay": "Ten system utworzył ktoś inny, więc dla pozostałych osób zostanie na serwerze.",
       "othersMay": "Również na serwerze, więc żaden inny komputer nie przywróci tego systemu. Jeśli jednak utworzył go ktoś inny, dla pozostałych osób tam zostanie.",
-      "doneOthers": "Dla pozostałych osób zostaje na serwerze."
+      "doneOthers": "Dla pozostałych osób zostaje na serwerze.",
+      "copyOpen": "Usuń kopię…",
+      "copyTitle": "Usunąć kopię systemu „{name}”?",
+      "copyFinal": "Tego nie da się cofnąć, a ten rdzeń nie podłączy już tego systemu ponownie.",
+      "copyLead": "System jest już usunięty na serwerze. Usunięcie kopii skasuje także to, co przechowuje o nim ten rdzeń:",
+      "copyNotYet": "Najpierw wpisz nazwę {name}: kopia zostanie usunięta dopiero wtedy, gdy nazwa się zgadza.",
+      "copyBusy": "Usuwanie kopii…",
+      "copyOk": "Usuń kopię",
+      "copyDone": "Usunięto kopię systemu „{name}”"
+    },
+    "gone": {
+      "badge": "Usunięty na serwerze",
+      "keptBadge": "Kopia lokalna",
+      "title": "Ten system usunięto na serwerze {date}.",
+      "text": "Ten rdzeń ma jeszcze własną kopię, która nie jest już synchronizowana. Zmiany wprowadzone tutaj zostają na tym rdzeniu. Zdecyduj, co zrobić z kopią:",
+      "keep": "Zachowaj jako system lokalny",
+      "keptText": "To lokalna kopia systemu, który usunięto na serwerze {date}. Nie jest synchronizowana: zmiany wprowadzone tutaj zostają na tym rdzeniu.",
+      "keptDone": "„{name}” zostaje jako system lokalny."
     },
     "find": {
       "label": "Szukaj",
@@ -2699,16 +2721,16 @@
       "ended_all": "Sesja zakończyła się, bo wszystko na tym rdzeniu zostało zakończone.",
       "agent_disconnected": "Sesję rozłączył agent.",
       "host_refused": "PartnerIT zakończył sesję, bo nie zezwolono na pracę na tym hoście.",
-      "tunnel_closed": "Tunel SSH się zamknął, a sesja zakończyła się razem z nim.",
-      "forward_closed": "Połączenie ze stroną przez klaster lub chmurę zostało zamknięte, a sesja zakończyła się razem z nim.",
+      "tunnel_closed": "Tunel SSH został zamknięty, a sesja zakończyła się razem z nim.",
+      "forward_closed": "Połączenie przez klaster lub chmurę zostało zamknięte, a sesja zakończyła się razem z nim.",
       "server_ended": "Serwer zakończył sesję.",
       "taken_over": "Sesję przejęło inne połączenie.",
       "network_lost": "Połączenie z serwerem zostało zerwane.",
-      "connection_closed": "Połączenie się zamknęło: po stronie serwera albo sieci.",
+      "connection_closed": "Połączenie zamknął serwer albo zostało przerwane w sieci.",
       "failed": "Połączenie się nie powiodło.",
       "view_message_invalid": "Rdzeń wysłał komunikat, którego PartnerIT nie mógł odczytać. Sesja może nadal działać: sprawdź to w panelu Sesje i agenci.",
-      "ended": "Sesja się zakończyła, bez zapisanego powodu.",
-      "browser_ended": "Przeglądarka zakończyła się sama."
+      "ended": "Sesja się zakończyła. Powodu nie zapisano.",
+      "browser_ended": "Przeglądarka sama się zamknęła."
     },
     "viewClosed": "Podgląd sesji {name} został zamknięty.",
     "why": {
@@ -3037,6 +3059,8 @@
         "projectNeeded": "Podaj identyfikator projektu: to połączenie nie dotyczy połączonego projektu.",
         "subscriptionNeeded": "Podaj identyfikator subskrypcji: to połączenie nie dotyczy połączonej subskrypcji.",
         "subscriptionForVm": "Podaj identyfikator subskrypcji albo wklej cały identyfikator zasobu maszyny.",
+        "vmId": "To nie jest identyfikator zasobu maszyny. Skopiuj cały identyfikator albo wpisz nazwę maszyny.",
+        "vmElsewhere": "Ta maszyna jest w innej subskrypcji. Zapisz panel przy tamtej subskrypcji.",
         "namespaceNeeded": "Podaj przestrzeń nazw.",
         "serviceNeeded": "Podaj nazwę usługi.",
         "podNeeded": "Podaj nazwę poda.",
@@ -3276,7 +3300,7 @@
     "setup_settings": "Tryb pracy zmienisz w ustawieniach.",
     "linking": "Łączenie z rdzeniem PartnerIT „{name}”…",
     "linkingLocal": "Łączenie z rdzeniem PartnerIT na tym komputerze…",
-    "waitingKeyStore": "Czekam na systemowy magazyn kluczy, w którym jest klucz tego okna. Jeśli prosi o hasło, odblokuj go.",
+    "waitingKeyStore": "Oczekiwanie na systemowy magazyn kluczy, w którym jest klucz tego okna. Jeśli prosi o odblokowanie, wpisz w nim jego hasło.",
     "unknown": "Nieznany rdzeń",
     "local": {
       "name": "Ten komputer"
@@ -3302,7 +3326,7 @@
       "core_mode_unknown": "Rdzeń nie podał, w jakim trybie pracuje, więc okno go nie używa.",
       "untrusted_certificate": "Certyfikat rdzenia nie jest tym, któremu ufa to okno. Jeśli certyfikat jumphosta został wymieniony, sparuj okno z rdzeniem ponownie.",
       "window_key_not_accepted": "Rdzeń nie przyjmuje już klucza tego okna.",
-      "window_key_unreadable": "W systemowym magazynie kluczy zamiast klucza tego okna jest coś innego, więc okno nie może połączyć się z rdzeniem.",
+      "window_key_unreadable": "Wpis z kluczem tego okna w systemowym magazynie kluczy zawiera coś, co nie jest kluczem, więc okno nie może połączyć się z rdzeniem. Usuń tam wpis „window-key” usługi „partnerit” i uruchom PartnerIT ponownie: utworzy nowy klucz.",
       "link_lost": "Połączenie urwało się, zanim okno połączyło się z rdzeniem. Sprawdź, czy jumphost jest osiągalny.",
       "handshake_timeout": "Rdzeń nie odpowiedział na czas.",
       "version_mismatch": "Rdzeń i to okno nie mogą się połączyć: ich wersje PartnerIT za bardzo się różnią.",
@@ -3350,7 +3374,7 @@
     "indicator": {
       "label": "Rdzeń",
       "tip": "Używany rdzeń PartnerIT. Wybierz inny rdzeń",
-      "otherBuild": "inna kompilacja",
+      "otherBuild": "ta sama wersja, inna kompilacja",
       "otherDown": "{core}: brak połączenia",
       "othersDown": "rdzenie bez połączenia: {n}"
     },
@@ -4072,7 +4096,7 @@
           "output_too_large": "Sesja Windows odpowiedziała większą ilością danych, niż okno przyjmuje, więc instalację zakończono.",
           "version_mismatch": "Po instalacji rdzeń na {host} nie podaje wersji {version}.",
           "core_not_found": "Po instalacji nie znaleziono partnerit-core na {host}.",
-          "core_shadowed": "partnerit-core {version} jest zainstalowany, ale połączenie z {host} uruchomiłoby najpierw inny rdzeń: {path}.",
+          "core_shadowed": "Na {host} jest więcej niż jeden rdzeń, a okno uruchamia najnowszy, z którym może współpracować. Teraz jest to {path}, a nie rdzeń właśnie zainstalowany.",
           "download_failed": "Ten komputer nie pobrał albo nie sprawdził pliku wydania.",
           "file_unreadable": "Nie udało się odczytać pliku.",
           "windows_elevation_needs_consent": "Windows nie podwyższył uprawnień sesji administratora. Przy włączonym UAC robi to tylko okno UAC na ekranie tamtego komputera, a PartnerIT nie odpowiada na nie za Ciebie. Nic nie zostało skopiowane.",
@@ -4110,7 +4134,7 @@
           "rdp_run_box_missing": "Win+R mogą wyłączać zasady. Poproś administratora komputera {host} o włączenie okna Uruchamianie albo zainstaluj tam partnerit-core samodzielnie."
         },
         "shadowed": {
-          "title": "partnerit-core {version} jest zainstalowany na {host}, ale pierwszeństwo ma inny rdzeń"
+          "title": "partnerit-core {version} jest zainstalowany na {host}, ale okno uruchomi inny rdzeń"
         }
       },
       "uac": {
@@ -4523,7 +4547,12 @@
       "added": "Dodano: {protocol} dla {host}.",
       "viaPlaceholder": "konto{'@'}host:22",
       "addressNeeded": "Wpisz nazwę hosta albo adres IP.",
-      "displayHint": "Zamiast portu: ekran 1 to port 5901."
+      "displayHint": "Zamiast portu: ekran 1 to port 5901.",
+      "addPanelTitle": "Nowy panel WWW w {host}",
+      "editPanelTitle": "Zmiana panelu WWW w {host}",
+      "cannotEmpty": "PartnerIT nie potrafi jeszcze opróżnić zapisanego pola. Wpisz inną wartość albo przywróć {value}.",
+      "wayKept": "Zapisany tunel można zmienić, ale nie usunąć.",
+      "wayRefused": "Rdzeń nie przyjął tych wartości. Sprawdź nazwy i port tunelu."
     },
     "picker": {
       "title": "Połącz z hostem",
@@ -4782,6 +4811,17 @@
         "account": "Żadne logowanie tego rdzenia nie prowadzi do tego konta. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”.",
         "azure": "Żadne logowanie tego rdzenia nie prowadzi do tej subskrypcji. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”.",
         "gcp": "Żadne logowanie tego rdzenia nie prowadzi do tego projektu. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”."
+      }
+    },
+    "web": {
+      "title": "Panele WWW",
+      "add": "Dodaj panel WWW…",
+      "noRetired": "Nie ma tu wycofanych paneli WWW.",
+      "none": {
+        "cluster": "W tym klastrze nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez kubectl port-forward.",
+        "account": "Na tym koncie nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez AWS Session Manager.",
+        "azure": "W tej subskrypcji nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez Azure Bastion.",
+        "gcp": "W tym projekcie nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez Google Cloud IAP."
       }
     },
     "other": {

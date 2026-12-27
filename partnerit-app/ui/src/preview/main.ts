@@ -127,7 +127,8 @@
 //                         seen or turn the direction of the text, and are long
 //   holds=rdp             one command held from an RDP session
 //   holds=secret          a held command with a secret in it (its original: incevidence=); inccommands=1: the incidents of
-//                         commands with a secret, one for each thing that became of them
+//                         commands with a secret, one for each thing that became of them; incissues=1: a secret in the
+//                         text of an issue, written by the person and by an agent
 //   dialog=vnc-password|vnc-via|vnc-apple  the password question of a VNC connection: direct, through an SSH tunnel, or
 //                         an Apple Remote Desktop server with the macOS account the agent named
 //   endcode=<code>        with desktop=closed: only the view ends, with this code; the session stays on the list
@@ -489,7 +490,7 @@ const decidedOnce = new Set<string>()
 const more = Number(q.get('incmore') ?? 0)
 let incidents: Incident[] = empty
   ? []
-  : structuredClone(q.get('inccommands') === '1' || q.get('holds') === 'secret' ? F.incidentsOfCommands : q.get('incquiet') === '1' ? [F.incidents[0], ...F.incidentsWithFormat.filter((i) => i.format === 'invalid')] : q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
+  : structuredClone(q.get('incissues') === '1' ? F.incidentsOfIssues : q.get('inccommands') === '1' || q.get('holds') === 'secret' ? F.incidentsOfCommands : q.get('incquiet') === '1' ? [F.incidents[0], ...F.incidentsWithFormat.filter((i) => i.format === 'invalid')] : q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
       i.cli === 'copilot' && thirdCli !== 'copilot'
         ? { ...i, cli: thirdCli, route: `${thirdCli}_tool`, location: { ...i.location, origin: { ...i.location.origin, cli: thirdCli } } }
         : i,
@@ -919,7 +920,7 @@ mockIPC(
       case 'app_state':
         if (screen === 'mode-choice') return state('mode_choice')
         if (screen === 'login') return state('login', { notice: q.get('notice') })
-        if (screen === 'login-waiting') return state('login', { login_waiting: true })
+        if (screen === 'login-waiting') return state('login', { login_waiting: true, login_code: 'HD6M-EW82' })
         if (screen === 'login-error') return state('login', { login_error: q.get('loginerror') ?? 'refused' })
         if (screen === 'starting') return state('starting')
         if (screen === 'core-setup') return state('core_setup')
@@ -2379,8 +2380,9 @@ async function scenario(): Promise<void> {
   if (screen === 'workspace') await issuesMock.scenario()
   if (screen === 'workspace') await workspacesMock.scenario()
   if (screen === 'workspace') await consoleMock.scenario()
-  if (screen === 'workspace') await accessMock.scenario()
-  if (screen === 'workspace') await targetsMock.scenario()
+  // A dialog of the ways in is for the record shown, so a record is shown first.
+  const access = q.get('targetsel') ? [targetsMock, accessMock] : [accessMock, targetsMock]
+  if (screen === 'workspace') for (const mock of access) await mock.scenario()
   // The update dialogs, from the status bar or from the screen of a failed link (updates-mock.ts).
   if (screen === 'workspace' || screen === 'core-failed') await updatesMock.scenario()
   if (q.get('linknotice') === '1') {

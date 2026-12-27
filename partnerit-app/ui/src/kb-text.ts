@@ -21,6 +21,7 @@ export function prefixTakenText(t: T, e: ApiError): string {
  *  catalogue says the same in the user's language. */
 export function kbErrorText(t: T, te: Te, e: ApiError): string {
   if (e.code === 'registry_prefix_taken') return prefixTakenText(t, e)
+  if (e.code === 'registry_system_deleted_on_server' && e.data?.deleted_at) return t('registry.errors.deletedOnServerAt', { date: when(String(e.data.deleted_at)) })
   const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
   for (const group of ['registry.errors', 'kb.errors']) {
     const key = `${group}.${e.code}`

@@ -44,6 +44,7 @@ import { activeCore, coreLabel } from '../cores'
 import { kbErrorText } from '../kb-text'
 import type { HostRow } from '../kb-api'
 import { announce } from '../notify'
+import { entryTunnel } from '../web-ways'
 import ConfirmValues from './ConfirmValues.vue'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -153,9 +154,9 @@ async function toggleRetired(): Promise<void> {
 
 // ---- the menus
 
-/** What a row does less often than Connect. A VNC through SSH cannot be checked from outside, nor a serial port by another core. */
+/** What a row does less often than Connect. What is behind a tunnel cannot be checked from outside, nor a serial port by another core. */
 const actionsOf = (e: AccessEntry): RowAction[] => [
-  ...((e.protocol === 'vnc' && e.via) || checksVia(e) === undefined ? [] : [{ label: t('connect.action.check'), icon: 'refresh' as const, testid: 'access-check-button', run: () => void check(e) }]),
+  ...(((e.protocol === 'vnc' || e.protocol === 'web') && entryTunnel(e)) || checksVia(e) === undefined ? [] : [{ label: t('connect.action.check'), icon: 'refresh' as const, testid: 'access-check-button', run: () => void check(e) }]),
   { label: t('connect.action.edit'), icon: 'sliders', testid: 'access-edit', dialog: true, run: () => openEntryDialog(props.host.host_id, null, e) },
   ...(e.retired ? [] : [{ label: t('connect.action.retire'), icon: 'power' as const, testid: 'access-retire', apart: true, run: () => void retire(e) }]),
 ]

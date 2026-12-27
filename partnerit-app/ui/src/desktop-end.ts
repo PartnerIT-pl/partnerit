@@ -15,8 +15,9 @@ const KNOWN: [string, string][] = [
   ['the server ended the connection (no reason given)', ''],
 ]
 const NOT_ANSWERING = 'the server stopped answering'
-/** Codes whose own sentence is the whole reason. */
-const COMPLETE = new Set(['client_disconnected', 'agent_disconnected', 'host_refused', 'login_ended', 'core_stopped', 'ended_all', 'taken_over', 'connection_closed', 'tunnel_closed', 'browser_ended', 'view_message_invalid'])
+/** Codes whose own sentence is the whole reason. Why a forward through a cluster or a cloud ended is said in the person's
+ *  language by the session's row (web-ways.ts `tunnelEndText`), so the program's English text is not repeated here. */
+const COMPLETE = new Set(['client_disconnected', 'agent_disconnected', 'host_refused', 'login_ended', 'core_stopped', 'ended_all', 'taken_over', 'connection_closed', 'tunnel_closed', 'forward_closed', 'browser_ended', 'view_message_invalid'])
 /** Beginnings that repeat the code's sentence. */
 const REPEATED = ['ended by the server: ', 'connection lost: ']
 

@@ -45,6 +45,8 @@
     "standaloneHint": "No server? The application can also work standalone. Change the work mode in the settings.",
     "throughCore": "You log in through the PartnerIT core “{core}”.",
     "waitingHint": "The server's sign-in page is open in a separate window. If you cannot see it, bring it to the front with the button below.",
+    "requestCode": "Code of this request:",
+    "requestCodeHint": "The login window shows a code too. Log in only if the two are the same. If they differ, press Cancel: another program made that request.",
     "showView": "Show the login window",
     "linkDown": "Log in once the link is back: the login runs through the core.",
     "throughCoreLocal": "You log in through the PartnerIT core on this computer.",
@@ -277,7 +279,7 @@
       "blocked_secret": "The address holds what looks like a password or a token, so it is not opened. Record the way in without it.",
       "no_browser": "The core has no browser to open the page with. Install Chromium or Google Chrome on its computer.",
       "launch_failed": "The core's browser did not start.",
-      "proxy_bypassed": "The browser on this computer goes around PartnerIT's proxy, so the page was not opened. A company policy may set its proxy or WebRTC.",
+      "proxy_bypassed": "The page was not opened: the browser on this computer would not go through PartnerIT's proxy. A company policy may set the browser's proxy or WebRTC. Ask whoever manages this computer.",
       "unsupported_platform": "The core's system cannot run web sessions yet.",
       "web_window_detached": "The page runs on this computer, and this window is not linked to the core right now. Wait until it is linked again."
     },
@@ -561,8 +563,8 @@
       "failed": "{title}: could not be measured",
       "too_many_fragments": "{title}: not measured, too many fragments in one command",
       "unmeasured": "Not measured: {what} {labels}",
-      "cloud_objects": "Objects: {count}",
-      "cloud_pods": "Pods: {count}",
+      "cloud_objects": "Objects affected: {count}",
+      "cloud_pods": "Pods affected: {count}",
       "cloud": {
         "delete": "{label}: deletes what it names in the cluster or the cloud account",
         "stop": "{label}: stops or restarts running machines or services",
@@ -626,34 +628,34 @@
       "cloud_preview": "To look first, refuse and have the agent run: {preview}",
       "cloud_skip": {
         "other_tool": "Not measured: PartnerIT measures only kubectl commands and runs nothing against a cloud account.",
-        "elsewhere": "Not measured: the command runs on another machine, as another user, or with a client that has its own cluster.",
-        "cluster_unknown": "Not measured: the command does not say for certain which cluster it reaches.",
+        "elsewhere": "Not measured: the command runs on another machine, as another user, or with a program that has a cluster of its own.",
+        "cluster_unknown": "Not measured: the command does not make clear which cluster it reaches.",
         "earlier_part": "Not measured: an earlier part of the command may change the cluster or the files this part uses.",
-        "standard_input": "Not measured: the command reads what it acts on from another command or from its input.",
+        "standard_input": "Not measured: what the command acts on comes from another command or from its input.",
         "shell_only": "Not measured: only the shell that runs the command knows its variables, patterns and aliases.",
         "remote_manifest": "Not measured: the manifests come from a web address or a kustomization, which PartnerIT does not fetch.",
-        "unknown_option": "Not measured: the command has an option the measurement does not know.",
-        "no_dry_run": "Not measured: there is no way to only look at the effect of this command.",
+        "unknown_option": "Not measured: the command has an option that PartnerIT does not know.",
+        "no_dry_run": "Not measured: the effect of this command cannot be seen without running it.",
         "directory_unknown": "Not measured: it is not known from which directory the command reads its files.",
-        "remote_desktop": "Not measured: kubectl commands in a remote desktop session are not measured.",
+        "remote_desktop": "Not measured: PartnerIT does not measure kubectl commands in a remote desktop session.",
         "cannot_start": "Not measured: kubectl could not be started.",
-        "forbidden": "Not measured: the cluster does not allow this login to do it, or to read it.",
-        "login": "Not measured: the login to the cluster has expired or needs you to sign in.",
+        "forbidden": "Not measured: the cluster does not allow this account to run the command, or to read what it acts on.",
+        "login": "Not measured: the login to the cluster has expired, or you have to sign in yourself.",
         "dry_run_refused": "Not measured: a component of the cluster (an admission webhook) allows no dry run.",
         "unreachable": "Not measured: the cluster could not be reached.",
         "no_answer": "Not measured: the cluster did not answer in time.",
         "session_busy": "Not measured: the session could not run the measurement now.",
-        "too_many": "Not measured: it would take too many reads of the cluster.",
+        "too_many": "Not measured: the measurement would read too much from the cluster.",
         "failed": "Not measured: kubectl refused the dry run or the read."
       },
       "cloud_basis": {
-        "dry_run": "From a dry run on the cluster, which changed nothing. What goes along with these objects, such as the pods of a deployment, is not listed.",
+        "dry_run": "From a dry run on the cluster, which changed nothing. What goes with these objects, such as the pods of a deployment, is not listed.",
         "some_missing": "Some of what the command names is not in the cluster.",
         "pruned": "From a dry run on the cluster, which changed nothing: the objects that the manifests no longer name.",
         "existing": "The objects of the manifests that are in the cluster now.",
         "pods": "The pods on the node now, without those of a DaemonSet.",
-        "namespace": "With what the namespace holds now: workloads, volume claims, configuration and ingresses. Objects of other kinds go too and are not listed.",
-        "namespace_unread": "What the namespace holds could not be read; all of it goes too."
+        "namespace": "The list includes what the namespace holds now: workloads, volume claims, configuration and ingresses. Objects of other kinds go too and are not listed.",
+        "namespace_unread": "What the namespace holds could not be read. All of it goes too."
       },
       "cd_dash": "Not measured: the command does not say in which directory it runs.",
       "dynamic_path": "Only the shell that runs the command will know these paths: {paths}",
@@ -1258,8 +1260,8 @@
       "kb_settings_changed": "Knowledge base collection settings changed",
       "system_deleted": "System deleted",
       "system_deleted_on_server": "System deleted on the server",
-      "system_back_on_server": "System on the server again",
-      "system_kept_local": "Copy of a deleted system kept",
+      "system_back_on_server": "System back on the server",
+      "system_kept_local": "Deleted system kept as a local one",
       "system_added": "System added",
       "system_changed": "System changed",
       "host_added": "Host added",
@@ -1602,9 +1604,9 @@
       "too_large": "Too large",
       "screenshot_too_large": "Too large",
       "internal": "Internal error",
-      "open_children": "The issue has open children",
-      "issue_blocked": "Another issue blocks it",
-      "issue_claimed": "Someone else has the issue",
+      "open_children": "Open issues inside it",
+      "issue_blocked": "It waits for another issue",
+      "issue_claimed": "Someone else works on it",
       "bd_failed": "bd reported an error",
       "su_not_checked": "The account after su was not checked"
     },
@@ -1820,6 +1822,8 @@
       "yes": "{agent} saw it.",
       "no": "It was hidden from {agent}.",
       "unknown": "It is not known whether {agent} saw it.",
+      "wrote": "{agent} wrote the text.",
+      "refused": "PartnerIT refused the text and did not save it.",
       "anAgent": "an agent"
     },
     "went": {
@@ -2130,8 +2134,9 @@
       "registry_unavailable": "The registry of systems is not open now. Log in again or restart the application.",
       "registry_offline": "The organisation's server cannot be asked now. Nothing was changed; try again later.",
       "registry_unknown_system": "The server no longer knows this system. Ask the server again.",
-      "registry_system_deleted_on_server": "This system was deleted on the server. Its last state there cannot be taken any more.",
-      "system_not_deleted_on_server": "This system is not marked as deleted on the server, or the server has it again. Nothing was changed.",
+      "registry_system_deleted_on_server": "This system was deleted on the server, so it cannot be attached. Choose another system or add a new one.",
+      "deletedOnServerAt": "This system was deleted on the server on {date}, so it cannot be attached. Choose another system or add a new one.",
+      "system_not_deleted_on_server": "The server has this system again, so its copy is synchronised as before. Nothing was changed.",
       "registry_unknown_host": "This host is no longer in the registry.",
       "registry_invalid": "The server's description of this system did not pass a check, for example because it holds a secret. Nothing was changed.",
       "registry_prefix_taken": "Another system here already has the prefix {prefix}. Within one workspace every prefix is used once.",
@@ -2464,7 +2469,24 @@
       "leadOthers": "Deleting the system removes everything PartnerIT keeps about it on this computer, and what the server has of it from you:",
       "othersStay": "Someone else created this system, so it stays on the server for the others.",
       "othersMay": "On the server too, so no other computer brings the system back. If someone else created the system, it stays there for the others.",
-      "doneOthers": "It stays on the server for the others."
+      "doneOthers": "It stays on the server for the others.",
+      "copyOpen": "Remove the copy…",
+      "copyTitle": "Remove the copy of “{name}”?",
+      "copyFinal": "This cannot be undone, and this core cannot attach the system again.",
+      "copyLead": "The system is already deleted on the server. Removing the copy also deletes what this core keeps about it:",
+      "copyNotYet": "Type the name {name} first: the copy is removed only when the name matches.",
+      "copyBusy": "Removing the copy…",
+      "copyOk": "Remove the copy",
+      "copyDone": "The copy of “{name}” was removed"
+    },
+    "gone": {
+      "badge": "Deleted on the server",
+      "keptBadge": "Local copy",
+      "title": "This system was deleted on the server on {date}.",
+      "text": "This core still has its own copy, which is no longer synchronised. Changes made here stay on this core. Decide what to do with the copy:",
+      "keep": "Keep it as a local system",
+      "keptText": "This is a local copy of a system that was deleted on the server on {date}. It is not synchronised: changes made here stay on this core.",
+      "keptDone": "“{name}” is kept as a local system."
     },
     "find": {
       "label": "Find",
@@ -2700,15 +2722,15 @@
       "agent_disconnected": "The agent disconnected the session.",
       "host_refused": "PartnerIT ended the session because you did not allow work on this host.",
       "tunnel_closed": "The SSH tunnel closed, and the session ended with it.",
-      "forward_closed": "The connection to the page through the cluster or the cloud closed, and the session ended with it.",
+      "forward_closed": "The connection through the cluster or the cloud closed, and the session ended with it.",
       "server_ended": "The server ended the session.",
       "taken_over": "Another connection took over the session.",
       "network_lost": "The connection to the server was lost.",
-      "connection_closed": "The connection closed: by the server or the network.",
+      "connection_closed": "The server or the network closed the connection.",
       "failed": "The connection failed.",
       "view_message_invalid": "The core sent a message that PartnerIT could not read. The session may still be running: check the Sessions and agents panel.",
-      "ended": "The session ended for no recorded reason.",
-      "browser_ended": "The browser ended by itself."
+      "ended": "The session ended. No reason was recorded.",
+      "browser_ended": "The browser closed by itself."
     },
     "viewClosed": "The view of the session {name} closed.",
     "why": {
@@ -3037,6 +3059,8 @@
         "projectNeeded": "Enter the project ID: this connection is not for a project that is linked.",
         "subscriptionNeeded": "Enter the subscription ID: this connection is not for a subscription that is linked.",
         "subscriptionForVm": "Enter the subscription ID, or paste the VM's whole resource ID.",
+        "vmId": "This is not a VM's resource ID. Copy the whole ID, or enter the VM's name.",
+        "vmElsewhere": "This VM is in another subscription. Record the panel on that subscription.",
         "namespaceNeeded": "Enter the namespace.",
         "serviceNeeded": "Enter the service's name.",
         "podNeeded": "Enter the pod's name.",
@@ -3276,7 +3300,7 @@
     "setup_settings": "The work mode can be changed in the settings.",
     "linking": "Linking the PartnerIT core “{name}”…",
     "linkingLocal": "Linking the PartnerIT core on this computer…",
-    "waitingKeyStore": "Waiting for the system key store, which holds this window's key. If it asks for its password, unlock it.",
+    "waitingKeyStore": "Waiting for the system key store, which holds this window's key. If it asks you to unlock it, enter its password there.",
     "unknown": "Unknown core",
     "local": {
       "name": "This computer"
@@ -3302,7 +3326,7 @@
       "core_mode_unknown": "The core did not say which work mode it works in, so the window does not use it.",
       "untrusted_certificate": "The core's certificate is not the one this window trusts. If the jumphost's certificate was replaced, pair with the core again.",
       "window_key_not_accepted": "The core no longer accepts this window's key.",
-      "window_key_unreadable": "The system key store holds something else in place of this window's key, so the window cannot link a core.",
+      "window_key_unreadable": "The entry of this window's key in the system key store holds something that is not a key, so the window cannot link a core. Delete the entry “window-key” of “partnerit” there and start PartnerIT again: it makes a new key.",
       "link_lost": "The connection ended while the window was linking the core. Check that the jumphost can be reached.",
       "handshake_timeout": "The core did not answer in time.",
       "version_mismatch": "The core and this window cannot link: their versions of PartnerIT are too far apart.",
@@ -3350,7 +3374,7 @@
     "indicator": {
       "label": "Core",
       "tip": "The PartnerIT core in use. Choose another core",
-      "otherBuild": "another build",
+      "otherBuild": "same version, other build",
       "otherDown": "{core}: no link",
       "othersDown": "cores without a link: {n}"
     },
@@ -4072,7 +4096,7 @@
           "output_too_large": "The Windows session answered with more data than the window accepts, so the installation was ended.",
           "version_mismatch": "After the installation, the core on {host} does not report version {version}.",
           "core_not_found": "After the installation, no partnerit-core was found on {host}.",
-          "core_shadowed": "partnerit-core {version} is installed, but a link to {host} would run another core first: {path}.",
+          "core_shadowed": "{host} has more than one core, and the window runs the newest one it can work with. That is now {path}, not the one just installed.",
           "download_failed": "This computer could not download or check the release file.",
           "file_unreadable": "The file could not be read.",
           "windows_elevation_needs_consent": "Windows did not give the administrator’s session elevated rights. With UAC on, only the UAC prompt on that computer’s screen raises them, and PartnerIT does not answer it for you. Nothing was copied.",
@@ -4093,7 +4117,7 @@
           "step_failed": "The output shows what the computer said. Fix the cause on {host} and try again, or choose another way in the plan.",
           "download_failed": "Check this computer’s internet connection, or choose the file yourself in the plan.",
           "version_mismatch": "Check which partnerit-core package is installed on {host}.",
-          "core_shadowed": "Remove that core or update it too, then try again.",
+          "core_shadowed": "Remove the other core, or update it too, then try again.",
           "windows_elevation_needs_consent": "Install for this account only, or install for all users with an account whose session is elevated: the built-in Administrator, or an administrator on a computer with UAC off.",
           "windows_not_administrator": "Install for this account only, or name an administrator’s account in the plan.",
           "windows_uac_declined": {
@@ -4110,7 +4134,7 @@
           "rdp_run_box_missing": "A policy may turn off Win+R. Ask an administrator of {host} to allow the Run box, or install partnerit-core there yourself."
         },
         "shadowed": {
-          "title": "partnerit-core {version} is installed on {host}, but another core comes first"
+          "title": "partnerit-core {version} is installed on {host}, but the window would run another core"
         }
       },
       "uac": {
@@ -4523,7 +4547,12 @@
       "added": "Added: {protocol} for {host}.",
       "viaPlaceholder": "account{'@'}host:22",
       "addressNeeded": "Enter a host name or an IP address.",
-      "displayHint": "Instead of a port: display 1 is port 5901."
+      "displayHint": "Instead of a port: display 1 is port 5901.",
+      "addPanelTitle": "Add a web panel in {host}",
+      "editPanelTitle": "Edit a web panel in {host}",
+      "cannotEmpty": "PartnerIT cannot empty a saved field yet. Enter another value, or put {value} back.",
+      "wayKept": "A saved tunnel can be changed, but not removed.",
+      "wayRefused": "The core did not accept these values. Check the names and the port of the tunnel."
     },
     "picker": {
       "title": "Connect to a host",
@@ -4782,6 +4811,17 @@
         "account": "No login of this core leads to this account. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list.",
         "azure": "No login of this core leads to this subscription. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list.",
         "gcp": "No login of this core leads to this project. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list."
+      }
+    },
+    "web": {
+      "title": "Web panels",
+      "add": "Add a web panel…",
+      "noRetired": "No web panel was retired here.",
+      "none": {
+        "cluster": "No web panel in this cluster is recorded yet. The core reaches such a panel through kubectl port-forward.",
+        "account": "No web panel in this account is recorded yet. The core reaches such a panel through AWS Session Manager.",
+        "azure": "No web panel in this subscription is recorded yet. The core reaches such a panel through Azure Bastion.",
+        "gcp": "No web panel in this project is recorded yet. The core reaches such a panel through Google Cloud IAP."
       }
     },
     "other": {

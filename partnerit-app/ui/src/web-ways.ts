@@ -195,6 +195,35 @@ export function readWay(t: T, d: WayDraft, url: string, bound: boolean): { args:
   return Object.keys(errors).length ? { args: null, errors } : { args, errors }
 }
 
+/** The ways a web entry of a record can have: a host is reached directly or through SSH, a cluster or a cloud account only
+ *  through the forward of its own kind (`web_fits` in crates/services/src/access.rs). */
+export function recordedWays(record: { kind?: string | null; provider?: string | null } | null | undefined): readonly WebWay[] {
+  if (record?.kind === 'cluster') return ['kubernetes']
+  if (record?.kind === 'cloud_account') return [record.provider === 'azure' ? 'azure_bastion' : record.provider === 'gcp' ? 'gcp_iap' : 'aws_ssm']
+  return ['direct', 'ssh']
+}
+
+/** The field of `kb_access_set` that holds each tunnel. */
+const ENTRY_FIELD = { ssh: 'via', kubernetes: 'kubernetes', aws_ssm: 'awsSsm', gcp_iap: 'gcpIap', azure_bastion: 'azureBastion' } as const
+export type EntryTunnelFields = Partial<Record<(typeof ENTRY_FIELD)[TunnelKind], string>>
+
+/**
+ * The tunnel of the form as a web entry records it, or what is wrong with its fields. An entry never holds the binding (it
+ * is the record's on each core), so the form does not ask for it. An SSH end is recorded with its port. `subscription`:
+ * the one of the record, so a VM's resource ID of another subscription is refused instead of losing it.
+ */
+export function readEntryWay(t: T, d: WayDraft, url: string, subscription: string | null): { fields: EntryTunnelFields | null; errors: Partial<Record<WayField, string>> } {
+  if (d.way === 'direct') return { fields: {}, errors: {} }
+  const binding = d.way === 'ssh' ? null : BINDING[d.way].field
+  const { args, errors } = readWay(t, { ...d, viaTo: '', ...(binding ? { [binding]: subscription || 'linked' } : {}) }, url, true)
+  if (!args) return { fields: null, errors }
+  const vm = /^\/subscriptions\/([^/]+)\/resourceGroups\/[^/]+\/providers\/Microsoft\.Compute\/virtualMachines\/[^/]+$/i.exec(args.azureBastion?.target ?? '')
+  if (args.azureBastion && !vm) return { fields: null, errors: { vm: t('web.way.error.vmId') } }
+  if (vm && subscription && vm[1]!.toLowerCase() !== subscription.toLowerCase()) return { fields: null, errors: { vm: t('web.way.error.vmElsewhere') } }
+  const text = args.via ? (/:\d+$/.test(args.via.replace(/\[[^\]]*\]/, '')) ? args.via : `${args.via}:22`) : (argsTunnel(args)?.remote ?? '')
+  return { fields: { [ENTRY_FIELD[d.way]]: text }, errors }
+}
+
 /** Whether the draft says the same as the entry it was read from: the entry's own way then needs no arguments. */
 export function sameWay(a: WayDraft, b: WayDraft): boolean {
   return (Object.keys(a) as (keyof WayDraft)[]).every((k) => String(a[k]).trim() === String(b[k]).trim())

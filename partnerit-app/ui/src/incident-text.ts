@@ -27,10 +27,13 @@ function hostWords(t: T, i: Incident): string {
 /** A text the person wrote in the Issues view (`VIEW_ORIGIN` of crates/services/src/issues.rs): no agent and no tool had it. */
 export const inIssuesView = (i: Incident): boolean => i.route === 'user_prompt' && i.location.origin.kind === 'tool_call' && i.location.origin.tool === 'issues'
 
+/** A text an agent gave the tool of issues (`TOOL_NAME` of crates/beads/src/tool.rs), refused before anything was run. */
+const inAgentsIssue = (i: Incident): boolean => i.route === 'command' && i.location.origin.kind === 'tool_call' && i.location.origin.tool === 'bd'
+
 /** In what it was found: a command, an output, a prompt. */
 function placeKey(i: Incident): string {
   const o = i.location.origin
-  if (inIssuesView(i)) return 'issue'
+  if (inIssuesView(i) || inAgentsIssue(i)) return 'issue'
   if (i.route === 'user_prompt') return 'prompt'
   if (i.route === 'command') return 'command'
   if (o.kind === 'hook') return /^pre/i.test(o.event) ? 'localCall' : 'localOutput'
@@ -69,6 +72,9 @@ const sentToHost = (i: Incident) => i.reached.host === 'yes' && i.route !== 'too
 
 /** "Claude Code, tab 2 saw it. It reached the host." */
 export function reachWords(t: T, te: Te, i: Incident): string {
+  // A text of an issue with a secret is always refused: nobody was kept from seeing it, it was not saved.
+  if (inIssuesView(i)) return t('incidents.saw.refused')
+  if (inAgentsIssue(i)) return `${t('incidents.saw.wrote', { agent: agentOf(t, te, i) ?? t('incidents.saw.anAgent') })} ${t('incidents.saw.refused')}`
   const agent = agentOf(t, te, i) ?? t('incidents.saw.anAgent')
   const out = [t(`incidents.saw.${i.reached.model}`, { agent })]
   if (sentToHost(i)) out.push(t('incidents.went.host'))
@@ -85,7 +91,7 @@ export const beforeRun = (i: Incident): boolean => i.route === 'command' || (i.l
  *  (`command`), and an older record, or a word of a later version, says only that the tool was given it. Empty when the record names neither tool nor subject.
  *  The subject's own text stands after it. */
 export function didWords(t: T, i: Incident): string {
-  if (inIssuesView(i)) return ''
+  if (inIssuesView(i) || inAgentsIssue(i)) return ''
   const tool = i.agent_tool ?? (i.location.origin.kind === 'tool_call' ? i.location.origin.tool : null)
   const kind = i.subject?.kind
   if (tool && kind !== 'file' && (i.command === 'ran' || i.command === 'held' || i.command === 'refused')) {

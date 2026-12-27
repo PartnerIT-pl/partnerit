@@ -93,6 +93,14 @@
   min-inline-size: 0;
 }
 
+/* The code to compare with the one on the server's page, as large as there and never broken. */
+.login-code code {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+
 /* The core the login goes through: one quiet line under the introduction. */
 .login-core {
   display: flex;

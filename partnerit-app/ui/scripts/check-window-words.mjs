@@ -60,6 +60,7 @@ expect('the server\'s own text', endWords('server_ended', 'ended by the server: 
 expect('a failure keeps its text', endWords('failed', 'protocol error: bad tag'), { sentence: true, why: { text: 'protocol error: bad tag' } })
 expect('an end by an agent', endWords('agent_disconnected', 'disconnected by the agent'), { sentence: true, why: null })
 expect('a closed tunnel', endWords('tunnel_closed', 'the SSH tunnel ended'), { sentence: true, why: null })
+expect('a closed forward', endWords('forward_closed', 'the kubectl port-forward ended: kubectl port-forward ended 4 times within 120 s (login_expired)'), { sentence: true, why: null })
 expect('an end from this window', endWords('client_disconnected', 'disconnected by the client'), { sentence: true, why: null })
 expect('a taken session', endWords('taken_over', 'another connection took over the session'), { sentence: true, why: null })
 expect('a view with an unreadable message', endWords('view_message_invalid', 'the core sent a message of the view that is not valid JSON'), { sentence: true, why: null })
@@ -114,4 +115,4 @@ expect('who deletes the entry of a host for everyone', [{ ...me, roles: ['manage
 
 for (const w of wrong) console.error(`window words: ${w}`)
 if (wrong.length) process.exit(1)
-console.log(`window words OK: ${own.length} rules and ${listed.length} words of the catalogue have a kind with a name, ${ENDS.length + 7} ends of a desktop, ${DAYS.length + 1} days`)
+console.log(`window words OK: ${own.length} rules and ${listed.length} words of the catalogue have a kind with a name, ${ENDS.length + 8} ends of a desktop, ${DAYS.length + 1} days`)

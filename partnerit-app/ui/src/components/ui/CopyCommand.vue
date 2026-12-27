@@ -5,6 +5,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from './Icon.vue'
+import { commandParts } from '../../text'
 
 const props = defineProps<{ command: string; testid?: string }>()
 const { t } = useI18n()
@@ -26,7 +27,7 @@ onBeforeUnmount(() => window.clearTimeout(timer))
 
 <template>
   <span class="copy-command" :data-testid="testid">
-    <code>{{ command }}</code>
+    <code dir="ltr"><template v-for="(part, i) in commandParts(command)" :key="i"><span class="copy-command-part">{{ part }}</span><wbr /></template></code>
     <button type="button" class="btn btn-sm" :aria-label="t('common.copyCommand', { command })" :data-state="state ?? undefined" data-testid="copy-command" @click="copy()">
       <Icon :name="state === 'copied' ? 'check' : state === 'failed' ? 'alert' : 'copy'" />{{ t(state === 'copied' ? 'common.copied' : state === 'failed' ? 'common.copyFailed' : 'common.copy') }}
     </button>

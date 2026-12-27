@@ -34,8 +34,10 @@
 //                          with connectwait=ask); an SSH login ends in its terminal; connectfail=foreign: another account
 //                          of the core's computer listens on the port
 //   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
+//   webentries=1           web panels recorded inside the cluster prod-eu and the subscription shop-azure (with targets=on)
 //   accessdialog=add|edit  the access-entry dialog of the host shown (kbsel); accessproto=rdp|vnc|web the protocol
-//                          chosen; accesserr=secret|invalid: saved and refused as a secret, or sent with a bad port
+//                          chosen; accesserr=secret|invalid|way: saved and refused as a secret, sent with
+//                          a bad port, or refused for its tunnel; empty: Save pressed with nothing entered or the saved product cleared
 //   ask=<host>             "Ask an agent to find it" for the host; askto=new chooses "Start a new agent"; askempty=1
 //                          empties the task and presses Send; asksend=1 presses Send (the notifications that follow)
 //   kbscroll=access        with view=kb: the host's ways in scrolled into view
@@ -64,6 +66,7 @@ import { connectAsk, outsideView } from './workspaces-mock'
 import { emit } from './emit'
 import { consoleEntries } from './console-mock'
 import * as K from './kb-fixtures'
+import { recordPanels } from './targets-mock'
 
 const day = (d: string) => `${d}T09:12:00.000Z`
 const CORE = 'operator@workstation (core-demo-0001)'
@@ -199,14 +202,44 @@ const db01 = (): AccessEntry[] => [
   entry({ protocol: 'vnc', id: 'main', port: 5900, sources: [src('port', 'connection', 5900, '2026-12-11', 'connected')], reached_from: [CORE], last_used: day('2026-12-11') }),
 ]
 
+/** webentries=1: panels reached through a tunnel into the records of targets-mock.ts, by record. */
+const panels = (): Record<string, AccessEntry[]> => ({
+  'c1000000-0000-4000-8000-000000000001': [
+    entry({
+      protocol: 'web', id: 'http-3000', url: 'http://grafana.monitoring:3000/', product: 'Grafana', kubernetes: 'monitoring/service/grafana:3000',
+      sources: [src('url', 'person', 'http://grafana.monitoring:3000/', '2026-12-18', ''), src('product', 'person', 'Grafana', '2026-12-18', ''), src('kubernetes', 'person', 'monitoring/service/grafana:3000', '2026-12-18', '')],
+    }),
+    entry({
+      protocol: 'web', id: 'https-8443', url: 'https://argocd.example.test:8443/', product: 'Argo CD', kubernetes: 'argocd/service/argocd-server:443',
+      sources: [
+        src('url', 'connection', 'https://argocd.example.test:8443/', '2026-12-20', 'web session', { confidence: 'to_confirm', by_agent: true }),
+        src('kubernetes', 'connection', 'argocd/service/argocd-server:443', '2026-12-20', 'web session', { confidence: 'to_confirm', by_agent: true }),
+      ],
+      needs_confirmation: true,
+    }),
+  ],
+  'a1000000-0000-4000-8000-000000000002': [
+    entry({
+      protocol: 'web', id: 'https-443', url: 'https://admin-vm.shop.example.test/', label: 'Admin panel of the shop', azure_bastion: 'shop-net-rg/shop-bastion/shop-vm-rg/admin-vm:443',
+      sources: [src('url', 'person', 'https://admin-vm.shop.example.test/', '2026-12-18', ''), src('azure_bastion', 'person', 'shop-net-rg/shop-bastion/shop-vm-rg/admin-vm:443', '2026-12-18', '')],
+    }),
+  ],
+})
+
 export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[]; set: (s: SessionRow[]) => void }) {
   const mode = q.get('access')
   const store = new Map<string, AccessEntry[]>()
   const probed = new Set<string>()
+  /** The web panels inside the clusters and cloud accounts of targets-mock.ts (webentries=1), whose list shows them. */
+  const inside = (hostId: string): AccessEntry[] => (q.get('webentries') === '1' ? panels()[hostId] ?? [] : [])
   const entriesOf = (hostId: string) => {
-    if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : mode === 'route' ? routes() : mode === 'console' ? consoleEntries(entry, src) : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : [])
+    if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : mode === 'route' ? routes() : mode === 'console' ? consoleEntries(entry, src) : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : inside(hostId))
     return store.get(hostId)!
   }
+  const plainOf = (hostId: string) => JSON.parse(JSON.stringify(entriesOf(hostId))) as AccessEntry[]
+  recordPanels.of = (record) => plainOf(record).filter((e) => e.protocol === 'web' && !e.retired)
+  /** The core says that the knowledge base changed; the list of clusters and accounts is then read again. */
+  const recordChanged = (hostId: string) => void (/^[ac]1000000-/.test(hostId) && emit('kb_changed', { revision: Date.now(), kb_seq: 1, documents: [], notes: [], facts: true, settings: false }))
   const fail = (code: string, data?: Record<string, unknown>): never => {
     throw { code, data }
   }
@@ -460,12 +493,15 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         if (q.get('accesserr') === 'secret') fail('kb_access_secret', { detail: 'password-like value' })
         const list = entriesOf(hostId)
         const id = String(args.id ?? (args.protocol === 'web' ? 'panel' : 'main'))
-        const fields = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via'] as const
+        const fields = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'kubernetes', 'awsSsm', 'gcpIap', 'azureBastion'] as const
+        const stored = (f: string) => ({ awsSsm: 'aws_ssm', gcpIap: 'gcp_iap', azureBastion: 'azure_bastion' })[f] ?? f
+        if (q.get('accesserr') === 'way') fail('kb_invalid', { detail: 'azure_bastion must be <bastion group>/<bastion>/<VM group>/<VM>:<port>' })
         const old = list.find((e) => e.protocol === args.protocol && e.id === id)
         const next = entry({ ...(old ?? { protocol: String(args.protocol), id, sources: [] }), retired: false, needs_confirmation: false, winner: 'person' })
-        for (const f of fields) if (args[f] !== undefined) (next as unknown as Record<string, unknown>)[f] = args[f]
-        next.sources = [...fields.filter((f) => args[f] !== undefined).map((f) => src(f, 'person', args[f] as string, '2026-12-15', '')), ...(old?.sources ?? [])]
+        for (const f of fields) if (args[f] !== undefined) (next as unknown as Record<string, unknown>)[stored(f)] = args[f]
+        next.sources = [...fields.filter((f) => args[f] !== undefined).map((f) => src(stored(f), 'person', args[f] as string, '2026-12-15', '')), ...(old?.sources ?? [])]
         store.set(hostId, [...list.filter((e) => e !== old), next])
+        recordChanged(hostId)
         return { value: next }
       }
       case 'kb_access_confirm': {
@@ -477,11 +513,13 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         const mine = e.sources.filter((s) => (args.factIds as string[]).includes(s.fact_id)).map((s) => src(s.field, 'person', s.value, '2026-12-15', ''))
         Object.assign(e, { needs_confirmation: false, sources: [...mine, ...e.sources] })
         e.winner = e.sources.find((s) => s.field === (e.protocol === 'web' ? 'url' : 'port'))?.kind ?? e.winner
+        recordChanged(hostId)
         return { value: e }
       }
       case 'kb_access_retire': {
         const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
         e.retired = true
+        recordChanged(hostId)
         return { value: e }
       }
       case 'access_check': {
@@ -699,8 +737,8 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         scrollToTop(el('[data-testid=access]'))
       }
       if (q.get('kbscroll') === 'access') {
-        await until(() => el('[data-testid=access-entry]'))
-        scrollToTop(el('[data-testid=access]'))
+        await until(() => el('[data-testid=access-entry], [data-testid=target-web]'))
+        scrollToTop(el('[data-testid=access], [data-testid=target-web]'))
       }
     }
     const want = q.get('connectserial') ?? q.get('connect') ?? q.get('connectaddr') ?? q.get('ask') ?? (q.get('picker') ? 'any' : null) ?? (q.get('accessdialog') ? 'any' : null)
@@ -809,7 +847,22 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       const edit = dlg === 'edit' ? (entriesOf(hostId).find((e) => e.protocol === (q.get('accessproto') ?? 'ssh')) ?? null) : null
       openEntryDialog(hostId, dlg === 'add' ? ((q.get('accessproto') as 'ssh') ?? null) : null, edit)
       await until(() => el('[data-testid=access-entry-dialog]'))
+      const way = q.get('webway')
+      if (way) {
+        el<HTMLInputElement>(`[data-testid=web-way-choice][data-way=${way}] input`)?.click()
+        await nextTick()
+      }
+      if (q.get('webwayfill') === '1' && way) {
+        type(el<HTMLInputElement>('[data-testid=access-entry-url]'), 'https://admin.example.test:8006/')
+        for (const [field, value] of Object.entries(WAY_FILL[way] ?? {})) if (el(`[data-testid=web-way-${field}]`)) type(el<HTMLInputElement>(`[data-testid=web-way-${field}]`), value)
+      }
       const err = q.get('accesserr')
+      if (err === 'way' || err === 'empty') {
+        // way: the core refuses the tunnel; empty: a saved product cleared, or nothing entered in a new entry.
+        type(el<HTMLInputElement>('[data-testid=access-entry-product]'), '')
+        el<HTMLElement>('[data-testid=access-entry-save]')?.click()
+        await until(() => el('[data-testid=access-entry-problem], .access-entry-dialog [aria-invalid=true]'))
+      }
       if (err === 'invalid') {
         type(el<HTMLInputElement>('[data-testid=access-entry-port]'), '70000')
         el<HTMLElement>('[data-testid=access-entry-save]')?.click()

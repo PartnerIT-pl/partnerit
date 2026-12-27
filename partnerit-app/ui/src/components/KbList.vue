@@ -188,7 +188,12 @@ defineExpose({
           <li v-for="s in g.systems" :key="s.id">
             <button type="button" class="kb-item" data-kb-item data-testid="kb-system" :data-id="s.id" :aria-current="current({ kind: 'system', id: s.id }) ? 'true' : undefined" @click="emit('show', { kind: 'system', id: s.id }, null, false)">
               <Icon name="layers" />
-              <span class="kb-item-text"><span class="kb-item-name" data-testid="kb-system-name">{{ s.name }}</span></span>
+              <span class="kb-item-text"><span class="kb-item-name" data-testid="kb-system-name">{{ s.name }}</span>
+                <span v-if="s.deleted_on_server" class="kb-item-line" data-testid="kb-system-gone" :data-kept="s.deleted_on_server.kept">
+                  <span v-if="s.deleted_on_server.kept">{{ t('kb.gone.keptBadge') }}</span>
+                  <span v-else class="kb-item-trouble"><Icon name="alert" />{{ t('kb.gone.badge') }}</span>
+                </span>
+              </span>
               <code class="kb-item-tag">{{ s.prefix }}</code>
             </button>
             <ul v-if="s.hosts.length" class="kb-items kb-subitems">

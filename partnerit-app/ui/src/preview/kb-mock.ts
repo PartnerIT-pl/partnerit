@@ -29,7 +29,9 @@
 //   hostpick=new|attach0|attach1|existing  an option chosen; hostsubmit=1 sends the form
 //   kbareas=1|5|bad|full|suggest   with kbform=system or hostpick=new: the system groups field with one group, five, one that
 //                         breaks the rule, sixteen (the most), or its suggestions open (Down pressed in the empty field)
-//   hosterr=prefix|offline   naming is refused (the prefix is taken) or the attach finds the server offline
+//   hosterr=prefix|offline|gone   naming is refused (the prefix is taken), or the attach finds the server offline or the system deleted there
+//   kbgone=open|kept|back  the system Shop was deleted on the server: not decided yet; kept as a local copy; the server has it
+//                         again when the person keeps it
 //   kbdelete=open|typed|wrong|done|missing|busy   with a system shown (kbsel=shop): "Delete system…" pressed; the
 //                         name typed; a wrong name typed and Delete pressed; the system deleted; deleted elsewhere
 //                         meanwhile; an issue command of the core runs on the system's issue database
@@ -67,6 +69,8 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     systems = [...systems, K.addedSystem]
     hosts = [...hosts, K.addedHost]
   }
+  const gone = q.get('kbgone')
+  if (gone) systems = systems.map((s) => (s.id === K.SHOP ? { ...s, deleted_on_server: { deleted_at: '2026-12-24T14:20:00.000Z', kept: gone === 'kept' } } : s))
   if (q.get('kbtwin')) {
     systems = [...systems, K.twin]
     hosts = [...hosts, K.twinHost]
@@ -138,6 +142,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         return { value: K.observed(hostState ?? 'unknown', String(args.hostId)) }
       case 'registry_attach_host': {
         if (q.get('hosterr') === 'offline') fail('registry_offline', { detail: 'the server cannot be reached' })
+        if (q.get('hosterr') === 'gone') fail('registry_system_deleted_on_server', { deleted_at: '2026-12-24T14:20:00.000Z' })
         const cand = K.observed('known').lookup
         const picked = cand.state === 'known' ? cand.systems.find((s) => s.system_id === args.systemId) : undefined
         const name = picked?.name ?? 'Mail'
@@ -167,6 +172,17 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         systems = systems.filter((x) => x.id !== s!.id)
         void emit('kb_changed', { revision: Date.now(), kb_seq: 3, documents: [], notes: [], facts: true, settings: true })
         return { value: new Promise((res) => setTimeout(() => res({ system: s!.id, unassignedHosts: left, removed: { knowledge: true, issues: true } }), 400)) }
+      }
+      case 'registry_system_keep_local': {
+        const s = systems.find((x) => x.id === args.system) ?? fail('system_not_found')!
+        if (!s.deleted_on_server || q.get('kbgone') === 'back') {
+          systems = systems.map((x) => (x.id === s.id ? { ...x, deleted_on_server: undefined } : x))
+          fail('system_not_deleted_on_server')
+        }
+        const kept = { ...s, deleted_on_server: { ...s.deleted_on_server!, kept: true } }
+        systems = systems.map((x) => (x.id === s.id ? kept : x))
+        changed()
+        return { value: kept }
       }
       // What a person adds, edits and deletes by hand (job-7qhx.27).
       case 'registry_system_add': {

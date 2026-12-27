@@ -514,12 +514,35 @@
   text-decoration: line-through;
 }
 
-/* The tab's core, while tabs name their core (cores.ts `coreTag`): a quieter second part of the name, which gives way
-   to the title when the tab is narrow (it is in the tooltip as well). */
-.tab-core {
-  flex: 0 1000 auto;
+/* The title with its core (or a view with its workspace) after it. The core is shown as far as it can be recognised or
+   not at all, never as a scrap ("This…", "T."): when it does not fit beside the whole title it wraps to a second line,
+   which this box, one line high, does not show. It is in the tooltip and in the tab's accessible name either way. */
+.tab-name {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  align-content: flex-start;
+  column-gap: var(--space-2);
   min-inline-size: 0;
-  max-inline-size: 10em;
+  block-size: calc(1em * var(--leading));
+  overflow: hidden;
+}
+
+/* The shown tab whose core has no link: which core that is matters more than the end of a long title, so the core keeps
+   its place and the title is cut. Its mark is the icon alone there (`tab-flag-brief`): the band under the tabs says it. */
+.tab[data-selected='true'][data-link-down] .tab-name {
+  flex-wrap: nowrap;
+}
+
+.tab[data-selected='true'][data-link-down] .tab-core {
+  max-inline-size: 8em;
+}
+
+/* The tab's core, while tabs name their core (cores.ts `coreTag`): a quieter second part of the name. */
+.tab-core {
+  flex: none;
+  max-inline-size: min(10em, 100%);
   overflow: hidden;
   color: var(--text-muted);
   font-size: var(--text-xs);
@@ -544,7 +567,8 @@
   font-size: var(--text-xs);
 }
 
-.tab:not([data-selected='true']) .tab-flag-label {
+.tab:not([data-selected='true']) .tab-flag-label,
+.tab-flag-brief .tab-flag-label {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -2274,4 +2298,12 @@ input[type='checkbox'] {
   background: var(--surface-2);
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+/* A browser breaks a line after a hyphen too: a piece stays whole while it fits, and only one longer than the line is
+   broken inside (`commandParts` of text.ts). */
+.copy-command-part {
+  display: inline-block;
+  max-inline-size: 100%;
+  white-space: pre-wrap;
 }

@@ -7,7 +7,9 @@
 //
 // The login runs through the PartnerIT core in use, which is named here when it is a remote core or one of several.
 // While the login window is open the form says so, and offers Cancel and "Show the login window" (it may be hidden
-// behind this one); the field cannot change meanwhile. How the last login ended, or why the person is here (a logout,
+// behind this one). The code of the request (`login_code`) stands there large, under the name the server's page gives it:
+// the person compares the two before a password is typed, so a login another program started is seen (job-8vg.32). The
+// field cannot change meanwhile. How the last login ended, or why the person is here (a logout,
 // a revocation, a core that needs a new login), is said above or under the form in words, never as a code.
 //
 // Single sign-on: while the window signs the core in through another linked core, the screen says so (a status, the
@@ -287,6 +289,10 @@ function showView() {
           <LoadingState :label="t('login.waiting')" />
           <div class="login-waiting-text">
             <p data-testid="login-waiting">{{ t('login.waiting') }}</p>
+            <template v-if="state.login_code">
+              <p class="login-code"><span>{{ t('login.requestCode') }}</span> <code dir="ltr" data-testid="login-code">{{ state.login_code }}</code></p>
+              <p data-testid="login-code-hint">{{ t('login.requestCodeHint') }}</p>
+            </template>
             <p class="field-hint">{{ t('login.waitingHint') }}</p>
           </div>
         </div>

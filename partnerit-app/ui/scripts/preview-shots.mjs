@@ -647,6 +647,7 @@ const VIEWS = [
   ['incidents-all', 'view=incidents&incfilter=all'],
   ['incidents-format', 'view=incidents&incfilter=all&incformat=all'],
   ['incidents-commands', 'view=incidents&inccommands=1'],
+  ['incidents-issues', 'view=incidents&incissues=1'],
   ['incidents-details', 'view=incidents&incact=details'],
   ['incidents-gone', 'view=incidents&incformat=all&incevidence=gone'],
   ['incidents-strange', 'view=incidents&incformat=all&incevidence=strange'],
@@ -942,6 +943,11 @@ const VIEWS = [
   ['dc-connect-cores', 'connect=web01&cores=many'],
   ['dc-connect-none', 'connect=bare'],
   ['rest-login-insecure', 'tab=1&status=server_url_insecure'],
+  // The copy of a system that was deleted on the server: the question on its page, the kept copy, and its removal.
+  ['gone-open', 'view=kb&kbsel=shop&kbgone=open'],
+  ['gone-kept', 'view=kb&kbsel=shop&kbgone=kept'],
+  ['gone-delete', 'view=kb&kbsel=shop&kbgone=open&kbdelete=open'],
+  ['gone-attach', 'host=known&hostdialog=1&hostpick=attach0&hosterr=gone&hostsubmit=1'],
   ['rest-system-delete', 'view=kb&kbsel=shop&roles=operator'],
   ['rest-hold-risk', 'tab=1&panel=approvals&holds=vnc'],
   ['dc-connect-error', 'connect=web01&connecterr=1'],
@@ -1172,6 +1178,16 @@ const VIEWS = [
   ['kt-cluster-off', 'view=kb&targets=on&targetsel=prod-eu&targetoff=1'],
   ['kt-cluster-unreachable', 'view=kb&targets=on&targetsel=prod-eu&targetstate=unreachable&targetdo=check'],
   ['kt-account', 'view=kb&targets=on&targetsel=shop-aws'],
+  // The web panels inside a record (TargetWebPages.vue), and the form of a panel with its way (AccessEntryDialog.vue).
+  ['tw-cluster', 'view=kb&targets=on&targetsel=prod-eu&webentries=1&kbscroll=access'],
+  ['tw-cluster-none', 'view=kb&targets=on&targetsel=staging-eu&webentries=1&kbscroll=access'],
+  ['tw-azure', 'view=kb&targets=on&targetsel=shop-azure&webentries=1&kbscroll=access'],
+  ['tw-add-cluster', 'view=kb&targets=on&targetsel=prod-eu&webentries=1&accessdialog=add&accessproto=web&accesserr=empty'],
+  ['tw-edit-azure', 'view=kb&targets=on&targetsel=shop-azure&webentries=1&accessdialog=edit&accessproto=web'],
+  ['tw-edit-refused', 'view=kb&targets=on&targetsel=shop-azure&webentries=1&accessdialog=edit&accessproto=web&accesserr=way'],
+  ['tw-host-ssh', 'view=kb&kbsel=web01&accessdialog=add&accessproto=web&webway=ssh&webwayfill=1'],
+  ['tw-host-emptied', 'view=kb&kbsel=web01&accessdialog=edit&accessproto=web&accesserr=empty'],
+  ['tw-host-kept', 'view=kb&kbsel=web01&access=route&accessdialog=edit&accessproto=web'],
   ['kt-report', 'view=kb&targets=on&targetsel=prod-eu&targetdo=commands'],
   ['kt-production', 'view=kb&targets=on&targetsel=prod-eu&targetdo=production'],
   ['kt-link', 'view=kb&targets=on&kbsel=shop&targetdo=link'],
@@ -1579,7 +1595,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two'])
+const CRAMPED = new Set(['con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two', 'gone-open', 'gone-kept', 'incidents-issues', 'install-shadowed', 'mc-tab-link-down'])
 
 // ---- the check of the deciding buttons: scripts/preview-decisions.mjs
 if (args.includes('--decisions')) {
@@ -6084,6 +6100,51 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'and the keyboard goes to the list', await active())
   })
 
+  // The copy of a system that was deleted on the server (job-4j54): nothing goes without the person's decision. Keeping is one
+  // press; removing asks for the name, as every deletion of a system.
+  await group(mode, 'a system deleted on the server', async (ok) => {
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent ?? ''`)
+    await open(`view=kb&kbsel=shop&kbgone=open${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-gone-keep]')`)
+    ok((await shown('kb-system-gone')) && (await shown('kb-system-gone-badge')) && /no longer synchronised/.test(await text('kb-gone')), 'the copy is marked in the list and on its page, and the page says it is not synchronised', await text('kb-gone'))
+    ok((await count('registry_system_delete')) + (await count('registry_system_keep_local')) === 0, 'nothing is decided by itself', 'a command was sent')
+    await evaluate(`document.querySelector('[data-testid=kb-gone-keep]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=kb-gone][data-kept=true]')`)
+    await sleep(200)
+    ok((await count('registry_system_keep_local')) === 1 && !(await shown('kb-gone-remove')) && (await evaluate(`document.querySelector('[data-testid=kb-system-gone]').dataset.kept`)) === 'true', 'Enter keeps it as a local copy: only the mark stays', await text('kb-gone'))
+    ok(await evaluate(`document.activeElement?.id === 'kb-detail-title'`), 'the keyboard goes to the heading of the page', await active())
+
+    await open(`view=kb&kbsel=shop&kbgone=open${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-gone-remove]')`)
+    await evaluate(`document.querySelector('[data-testid=kb-gone-keep]').focus()`)
+    await key('Tab')
+    ok((await active()) === 'kb-gone-remove', 'Remove the copy is the next stop', await active())
+    await key('Enter')
+    await waitFor(`document.activeElement?.dataset.testid === 'system-delete-name'`)
+    ok(/cannot attach the system again/.test(await text('system-delete-final')) && !(await shown('system-delete-server')), 'the question warns that this core cannot attach the system again, and says nothing about the server', await text('system-delete-final'))
+    await key('Enter')
+    await sleep(200)
+    ok((await count('registry_system_delete')) === 0 && (await shown('system-delete-name-error')), 'Enter without the name removes nothing', 'it was sent')
+    await key('Escape')
+    await sleep(300)
+    ok((await active()) === 'kb-gone-remove', 'Escape gives the keyboard back', await active())
+    await key('Enter')
+    await waitFor(`document.activeElement?.dataset.testid === 'system-delete-name'`)
+    await page('Input.insertText', { text: 'Shop' })
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=toast-system-deleted]')`)
+    await sleep(300)
+    ok((await count('registry_system_delete')) === 1 && /copy of/.test(await text('toast-system-deleted')), 'with the name typed Enter removes the copy once', await text('toast-system-deleted'))
+    ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'and the keyboard goes to the list', await active())
+
+    await open(`view=kb&kbsel=shop&kbgone=back${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-gone-keep]')`)
+    await evaluate(`document.querySelector('[data-testid=kb-gone-keep]').click()`)
+    await waitFor(`document.querySelector('[data-testid=kb-status][data-tone=danger]')`)
+    ok(/again/.test(await text('kb-status')) && !(await shown('kb-gone')), 'when the server has the system again the page says so and drops the mark', await text('kb-status'))
+  })
+
   // Adding and editing by hand (job-7qhx.23): the form has the keyboard, says what is missing at the field, asks when a
   // similar entry exists, and the new host's page opens. The fields a connection has identified are not fields.
   await group(mode, 'adding and editing a system and a host', async (ok) => {
@@ -7542,6 +7603,96 @@ async function keyChecks(mode, extra) {
       ok(/The tunnel closed with the session\.$/.test(await text(own, 'session-through')) && (await text(own, 'session-tunnel-gone')) === null && (await evaluate(`Boolean(${own}.querySelector('[data-testid=session-desktop]')) && !${own}.querySelector('[data-testid=session-dismiss]')`)), 'an ended row of an older core is as it was', await text(own, 'session-through'))
     })
   }
+
+  // A web panel behind a tunnel, recorded with the keyboard alone (TargetWebPages.vue, AccessEntryDialog.vue): added to a cluster,
+  // corrected, confirmed and retired; and a host's panel through SSH. An entry never holds the binding.
+  await group(mode, 'recording a web panel behind a tunnel', async (ok) => {
+    const type = async (id, v) => {
+      const at = await active()
+      if (at !== id) return ok(false, `the keyboard is on ${id}`, at)
+      await evaluate(`document.activeElement.select()`)
+      await page('Input.insertText', { text: v })
+    }
+    const call = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.findLast((c) => c.cmd === '${cmd}')?.args ?? null)`).then(JSON.parse)
+    const row = (id) => `[data-testid=target-web] [data-testid=access-entry][data-id="${id}"]`
+    const status = () => evaluate(`document.querySelector('[data-testid=target-web-status]')?.textContent ?? ''`)
+    await open(`view=kb&targets=on&targetsel=prod-eu&webentries=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=target-web-add]')`)
+    ok(!(await evaluate(`[...document.querySelectorAll('[data-testid=target-web] [role=menuitem]')].some((m) => m.dataset.testid === 'access-check-button')`)), 'no panel behind a tunnel offers a check', 'Check is offered')
+    await evaluate(`document.querySelector('[data-testid=target-web-add]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=access-entry-dialog]')`)
+    await sleep(200)
+    ok((await active()) === 'access-entry-url', 'the form opens with the keyboard in the address', await active())
+    ok(!(await shown('web-way-choice')) && !(await shown('web-way-context')) && (await shown('web-way-fixed')), "the cluster's own way is said, not asked, and its context is not asked for", 'it is')
+    await key('Enter')
+    await sleep(200)
+    ok(!(await call('kb_access_set')) && (await active()) === 'access-entry-url', 'Enter with nothing entered sends nothing and stays at the first field with an error', await active())
+    await type('access-entry-url', 'http://prometheus.monitoring:9090/')
+    for (const [id, v] of [['access-entry-product', 'Prometheus'], ['access-entry-label', ''], ['', '']]) {
+      await key('Tab')
+      if (v) await type(id, v)
+    }
+    await key('Tab')
+    await type('web-way-namespace', 'monitoring')
+    await key('Tab')
+    await type('web-way-name', 'prometheus')
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=access-entry-dialog]')`)
+    const added = await call('kb_access_set')
+    ok(added?.kubernetes === 'monitoring/service/prometheus:9090' && added.url === 'http://prometheus.monitoring:9090/' && added.product === 'Prometheus' && added.protocol === 'web' && !added.via && !added.id, "Enter saves the panel with its tunnel; the port is the address's own", JSON.stringify(added))
+    await waitFor(`document.querySelector('${row('panel')}')`)
+    ok(/prometheus/.test(await evaluate(`document.querySelector('${row('panel')} [data-testid=access-way]').textContent`)), 'and its row says the way', 'it does not')
+    await sleep(200)
+    ok((await active()) === 'target-web-add', 'the keyboard is back on the button', await active())
+
+    await menuItem(row('http-3000'), 'access-edit')
+    await waitFor(`document.querySelector('[data-testid=access-entry-dialog]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=web-way-name]').value`)) === 'grafana', 'an entry opens with its tunnel in the fields', 'it does not')
+    await evaluate(`document.querySelector('[data-testid=access-entry-product]').focus()`)
+    await type('access-entry-product', '')
+    await key('Backspace')
+    const sets = await count('kb_access_set')
+    await key('Enter')
+    await sleep(200)
+    ok((await count('kb_access_set')) === sets && (await active()) === 'access-entry-product' && (await evaluate(`document.activeElement.getAttribute('aria-invalid')`)) === 'true', 'a saved value that was cleared is an error at its field, not a save that keeps it', await active())
+    await type('access-entry-product', 'Grafana')
+    await evaluate(`document.querySelector('[data-testid=web-way-port]').focus()`)
+    await type('web-way-port', '3001')
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=access-entry-dialog]')`)
+    const edited = await call('kb_access_set')
+    ok(edited?.id === 'http-3000' && edited.kubernetes === 'monitoring/service/grafana:3001', 'the corrected tunnel is saved in the same entry', JSON.stringify(edited))
+
+    await evaluate(`document.querySelector('${row('https-8443')} [data-testid=access-confirm]').focus()`)
+    await waitFor(`document.querySelector('${row('https-8443')} [data-testid=access-confirm]').getAttribute('aria-disabled') !== 'true'`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=target-web-status]')`)
+    ok((await call('kb_access_confirm'))?.factIds.length === 2 && !(await evaluate(`Boolean(document.querySelector('${row('https-8443')}').dataset.confirm)`)), 'Confirm takes the address and the tunnel, and the mark goes', await status())
+    await sleep(200)
+    ok((await active()) === 'access-connect', 'and the keyboard goes on to Connect of the row', await active())
+    await menuItem(row('https-8443'), 'access-retire')
+    await waitFor(`!document.querySelector('${row('https-8443')}')`)
+    await sleep(200)
+    ok((await call('kb_access_retire'))?.protocol === 'web' && (await evaluate(`document.activeElement.id === 'target-web-title'`)), 'Retire takes the panel off the list and the keyboard goes to the heading of the section', await active())
+    await menuItem('[data-testid=target-web] .kb-part-head', 'access-retired-toggle')
+    await waitFor(`document.querySelector('${row('https-8443')}[data-retired]')`)
+    ok(true, 'Show retired brings it back into view')
+
+    await open(`view=kb&kbsel=web01&accessdialog=add&accessproto=web${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-way-choice] input:checked')`)
+    ok((await count('kb_access_set')) === 0 && (await evaluate(`[...document.querySelectorAll('[data-testid=web-way-choice]')].map((c) => c.dataset.way).join()`)) === 'direct,ssh', "a host's panel is reached directly or through SSH", 'other ways')
+    await evaluate(`document.querySelector('[data-testid=access-entry-url]').focus()`)
+    await type('access-entry-url', 'https://web01.example.test:9090/')
+    await evaluate(`document.querySelector('[data-testid=web-way-choice] input:checked').focus()`)
+    await key('ArrowDown')
+    await key('Tab')
+    await type('web-way-via', 'deploy@jump.example.test')
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=access-entry-dialog]')`)
+    const via = await call('kb_access_set')
+    ok(via?.via === 'deploy@jump.example.test:22' && !via.viaTo, 'the SSH host is saved with its port, as the core records it', JSON.stringify(via))
+  })
 
   await group(mode, 'reaching a web panel through a tunnel', async (ok) => {
     const set = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)

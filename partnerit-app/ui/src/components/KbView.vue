@@ -11,7 +11,7 @@
 //     descriptions as tabs (KbDescription.vue); and at the end, closed, "Manage" with the host's systems, the
 //     settings of the collection and the history (KbManage.vue).
 // A Kubernetes cluster or a cloud account is a host's row in the registry's lists (`kind`) and has a page of its own order
-// (targets.ts has what only they have): how it is reached and the state of its login (TargetWays.vue), its systems with the
+// (targets.ts has what only they have): how it is reached and the state of its login (TargetWays.vue), the web panels inside it (TargetWebPages.vue), its systems with the
 // part that is theirs (TargetPlacements.vue), the notes, what was collected (TargetCollection.vue), then the same end. A
 // production mark that its name suggested is a question on its page, without effect until the person answers.
 // Rare actions on the item (edit, add to a system, delete) are in the menu beside Connect.
@@ -35,7 +35,7 @@ import { kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
 import { closeView, ui } from '../panels'
-import { hostAddress, hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
+import { keepSystemLocal, hostAddress, hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
 import { focusActiveTerminal } from '../workspace'
 import { openConnect } from '../access'
 import { chosen, hasWorkspaces, rowById, scope, workspacePath } from '../workspace-scope'
@@ -62,6 +62,7 @@ import TargetLink from './TargetLink.vue'
 import TargetPlace from './TargetPlace.vue'
 import TargetPlacements from './TargetPlacements.vue'
 import TargetWays from './TargetWays.vue'
+import TargetWebPages from './TargetWebPages.vue'
 import WorkspaceMove from './WorkspaceMove.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
@@ -214,7 +215,7 @@ const actions = computed<RowAction[]>(() => {
     return [
       { label: t('kb.system.edit'), icon: 'sliders', testid: 'kb-system-edit', dialog: true, run: () => openKbDialog({ kind: 'system-form', system }) },
       ...moveAction({ system }),
-      { label: t('kb.delete.open'), icon: 'trash', testid: 'kb-system-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'system-delete', system }) },
+      { label: t(system.deleted_on_server ? 'kb.delete.copyOpen' : 'kb.delete.open'), icon: 'trash', testid: 'kb-system-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'system-delete', system }) },
     ]
   const target = selTarget.value
   if (target) {
@@ -235,6 +236,25 @@ const actions = computed<RowAction[]>(() => {
     { label: t('kb.hostDelete.open'), icon: 'trash', testid: 'kb-host-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'host-delete', host }) },
   ]
 })
+
+/** The copy of a system that was deleted on the server stays, as a local one. */
+const keeping = ref(false)
+async function keepLocal(system: SystemRow): Promise<void> {
+  if (keeping.value) return
+  keeping.value = true
+  kb.status = null
+  try {
+    await keepSystemLocal(system.id)
+    kb.status = { tone: 'info', text: t('kb.gone.keptDone', { name: system.name }) }
+  } catch (e) {
+    kb.status = { tone: 'danger', text: kbErrorText(t, te, asApiError(e)) }
+  } finally {
+    keeping.value = false
+  }
+  // The buttons of the question are gone with it.
+  await nextTick()
+  if (document.activeElement === document.body) detailHeading.value?.focus()
+}
 
 const later = (yes: boolean) => (yes ? ` ${t('kb.detail.documentsLater')}` : '')
 
@@ -290,14 +310,15 @@ async function toList(): Promise<void> {
 }
 
 async function systemDeleted(r: SystemDeleted, others: boolean): Promise<void> {
-  const name = kbDialogs.open?.kind === 'system-delete' ? kbDialogs.open.system.name : shortId(r.system)
+  const gone = kbDialogs.open?.kind === 'system-delete' ? kbDialogs.open.system : null
+  const name = gone ? gone.name : shortId(r.system)
   closeKbDialog()
   const parts: string[] = []
   if (r.unassignedHosts.length) parts.push(t('kb.delete.doneHosts', { n: r.unassignedHosts.length }))
   const what = r.removed.knowledge && r.removed.issues ? 'doneBoth' : r.removed.knowledge ? 'doneKnowledge' : r.removed.issues ? 'doneIssues' : null
   if (what) parts.push(t(`kb.delete.${what}`))
   if (others) parts.push(t('kb.delete.doneOthers'))
-  notify({ key: `system-deleted-${r.system}`, tone: 'info', icon: 'check', title: t('kb.delete.done', { name }), text: parts.join(' ') || undefined, timeout: 12000, testid: 'toast-system-deleted' })
+  notify({ key: `system-deleted-${r.system}`, tone: 'info', icon: 'check', title: t(gone?.deleted_on_server ? 'kb.delete.copyDone' : 'kb.delete.done', { name }), text: parts.join(' ') || undefined, timeout: 12000, testid: 'toast-system-deleted' })
   await toList()
 }
 
@@ -462,6 +483,7 @@ watch(() => kb.unassigned, pruneWaiting)
           <h3 id="kb-detail-title" ref="detailHeading" tabindex="-1" data-testid="kb-detail-title">
             <Icon :name="selSystem ? 'layers' : selOther ? targetIcon(selOther.kind) : 'server'" /><span>{{ selName }}</span>
             <StatusBadge v-if="selTarget?.counts_as_production" data-testid="kb-production">{{ t('targets.production.badge') }}</StatusBadge>
+            <StatusBadge v-if="selSystem?.deleted_on_server" :tone="selSystem.deleted_on_server.kept ? undefined : 'warning'" data-testid="kb-system-gone-badge">{{ t(selSystem.deleted_on_server.kept ? 'kb.gone.keptBadge' : 'kb.gone.badge') }}</StatusBadge>
             <StatusBadge v-if="selHost?.connected === false" tone="warning" data-testid="kb-not-connected">{{ t('registry.added.notConnected') }}</StatusBadge>
           </h3>
           <!-- Where it is: the address and the systems of a host; the prefix and the system groups of a system. -->
@@ -511,6 +533,20 @@ watch(() => kb.unassigned, pruneWaiting)
         </header>
         <p v-if="selOutside" class="message" data-tone="info" data-testid="kb-outside"><Icon name="info" /><span>{{ t('workspaces.outsidePage') }}</span></p>
         <p v-if="kb.status" class="message" :data-tone="kb.status.tone" role="status" data-testid="kb-status"><Icon :name="kb.status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ kb.status.text }}</span></p>
+        <!-- The server no longer has the system: what that means for the copy here, and, until the person has decided, what they
+             can do with it (owner's decision of job-4j54: nothing is removed without them). Keeping changes nothing that is
+             here, so it is one press; removing asks for the name (SystemDeleteConfirm.vue). -->
+        <p v-if="selSystem?.deleted_on_server?.kept" class="message" data-tone="info" data-testid="kb-gone" data-kept="true"><Icon name="info" /><span>{{ t('kb.gone.keptText', { date: when(selSystem.deleted_on_server.deleted_at) }) }}</span></p>
+        <section v-else-if="selSystem?.deleted_on_server" class="message" data-tone="warning" aria-labelledby="kb-gone-title" data-testid="kb-gone" data-kept="false">
+          <Icon name="alert" />
+          <div class="stack">
+            <p><strong id="kb-gone-title">{{ t('kb.gone.title', { date: when(selSystem.deleted_on_server.deleted_at) }) }}</strong> {{ t('kb.gone.text') }}</p>
+            <span class="actions">
+              <button type="button" class="btn btn-sm" :aria-disabled="keeping || undefined" data-testid="kb-gone-keep" @click="keepLocal(selSystem)">{{ t('kb.gone.keep') }}</button>
+              <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-gone-remove" @click="openKbDialog({ kind: 'system-delete', system: selSystem })"><Icon name="trash" />{{ t('kb.delete.copyOpen') }}</button>
+            </span>
+          </div>
+        </section>
         <div v-if="selHost && !hostSystems.length" class="message" data-tone="info" data-testid="kb-no-system">
           <Icon name="info" /><span>{{ t('kb.detail.noSystem') }}</span>
           <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-choose-system" @click="openHostDialog(selHost)">{{ t('kb.detail.choose') }}</button>
@@ -555,6 +591,7 @@ watch(() => kb.unassigned, pruneWaiting)
         <AccessList v-if="selHost" :key="selHost.host_id" :host="selHost" />
         <template v-if="selTarget">
           <TargetWays :key="`w${selTarget.record_id}`" :target="selTarget" />
+          <TargetWebPages v-if="selTarget.web_entries" :key="`e${selTarget.record_id}`" :target="selTarget" />
           <TargetPlacements :key="`p${selTarget.record_id}`" :target="selTarget" @shown="shown" />
         </template>
         <KbMembers v-if="selSystem" :system="selSystem" :hosts="selSystem.hosts.filter(isHost)" @shown="shown" />

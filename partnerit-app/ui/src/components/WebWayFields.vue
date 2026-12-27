@@ -21,14 +21,20 @@ const props = defineProps<{
   bound: string | null
   /** The core the panel is opened through: its linked bindings are suggested. */
   core: string | null
+  /** The way is recorded in the knowledge base (AccessEntryDialog.vue): only what an entry holds is asked for, so neither the
+   *  binding, which is the record's on each core, nor the panel as the SSH host sees it. */
+  recording?: boolean
+  /** The ways on offer; one alone is said, not asked. */
+  ways?: readonly WebWay[]
 }>()
 const draft = defineModel<WayDraft>({ required: true })
 const emit = defineEmits<{ edited: [field: WayField | 'way'] }>()
 const { t } = useI18n()
 
 const way = computed(() => draft.value.way)
+const choices = computed(() => props.ways ?? WEB_WAYS)
 const shows = (f: WayField) => way.value !== 'direct' && WAY_FIELDS[way.value].includes(f)
-const binding = computed(() => (way.value === 'direct' || way.value === 'ssh' ? null : BINDING[way.value]))
+const binding = computed(() => (props.recording || way.value === 'direct' || way.value === 'ssh' ? null : BINDING[way.value]))
 const port = computed(() => urlPort(props.url))
 
 // The model reaches the parent and comes back only at the next render, so changes made in one tick (a self-test or a
@@ -119,9 +125,10 @@ const portHint = computed(() => (port.value ? t('web.way.hint.port', { port: por
 
 <template>
   <div ref="root" class="web-way" data-testid="web-way" :data-way="way">
-    <fieldset class="choice-list web-way-choices">
+    <p v-if="choices.length === 1" class="access-entry-fixed" data-testid="web-way-fixed"><span class="muted">{{ t('web.way.legend') }}</span> <strong>{{ t(`web.way.name.${way}`) }}</strong></p>
+    <fieldset v-else class="choice-list web-way-choices">
       <legend>{{ t('web.way.legend') }}</legend>
-      <label v-for="w in WEB_WAYS" :key="w" class="choice" data-testid="web-way-choice" :data-way="w">
+      <label v-for="w in choices" :key="w" class="choice" data-testid="web-way-choice" :data-way="w">
         <input type="radio" name="web-way" :value="w" :checked="way === w" @change="choose(w)" />
         <span class="choice-text"><span>{{ t(`web.way.name.${w}`) }}</span></span>
       </label>
@@ -135,7 +142,7 @@ const portHint = computed(() => (port.value ? t('web.way.hint.port', { port: por
         <FormField :id="id('via')" :label="t('web.way.field.via')" :hint="t('web.way.hint.via')" :error="errors.via" error-testid="web-way-via-error">
           <template #default="{ describedby, invalid }"><input v-bind="input('via')" :aria-describedby="describedby" :aria-invalid="invalid" /></template>
         </FormField>
-        <FormField :id="id('viaTo')" :label="t('web.way.field.viaTo')" optional :hint="t('web.way.hint.viaTo')" :error="errors.viaTo">
+        <FormField v-if="!recording" :id="id('viaTo')" :label="t('web.way.field.viaTo')" optional :hint="t('web.way.hint.viaTo')" :error="errors.viaTo">
           <template #default="{ describedby, invalid }"><input v-bind="input('viaTo')" :aria-describedby="describedby" :aria-invalid="invalid" /></template>
         </FormField>
       </template>

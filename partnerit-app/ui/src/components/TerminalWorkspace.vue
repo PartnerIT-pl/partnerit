@@ -717,8 +717,10 @@ watch(
             @click="select(tab)"
           >
             <Icon :name="VIEW_ENTRY[tab.page].icon" />
-            <span class="tab-title" data-testid="tab-title">{{ viewTitle(tab) }}</span>
-            <span v-if="viewScope(tab)" class="tab-core" data-testid="tab-scope"><span class="visually-hidden">, {{ t('workspaces.filter.label') }}: </span>{{ viewScope(tab) }}</span>
+            <span class="tab-name">
+              <span class="tab-title" data-testid="tab-title">{{ viewTitle(tab) }}</span>
+              <span v-if="viewScope(tab)" class="tab-core" data-testid="tab-scope"><span class="visually-hidden">, {{ t('workspaces.filter.label') }}: </span>{{ viewScope(tab) }}</span>
+            </span>
           </button>
           <span
             class="tab-close"
@@ -754,22 +756,24 @@ watch(
           >
             <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
             <Icon v-else :name="iconOf(tab)" />
-            <!-- A long title comes in two parts, so the selected tab can cut its middle (components.css); assistive
-                 technology gets the whole name in one piece. -->
-            <template v-if="longTitle(tab)">
-              <span class="visually-hidden">{{ title(tab) }}</span>
-              <span class="tab-title" aria-hidden="true" data-testid="tab-title"><span class="tab-title-start">{{ longTitle(tab)!.start }}</span><span class="tab-title-end">{{ longTitle(tab)!.end }}</span></span>
-            </template>
-            <span v-else class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
-            <!-- The tab's core, when tabs name their core (cores.ts `coreTag`): a quiet second part of the name. -->
+            <span class="tab-name">
+              <!-- A long title comes in two parts, so the selected tab can cut its middle (components.css); assistive
+                   technology gets the whole name in one piece. -->
+              <template v-if="longTitle(tab)">
+                <span class="visually-hidden">{{ title(tab) }}</span>
+                <span class="tab-title" aria-hidden="true" data-testid="tab-title"><span class="tab-title-start">{{ longTitle(tab)!.start }}</span><span class="tab-title-end">{{ longTitle(tab)!.end }}</span></span>
+              </template>
+              <span v-else class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
+              <!-- The tab's core, when tabs name their core (cores.ts `coreTag`): a quiet second part of the name. -->
+              <span v-if="tagOf(tab)" class="tab-core" data-testid="tab-core"><span class="visually-hidden">, {{ t('cores.tag.line', { core: tagOf(tab) }) }}</span><span aria-hidden="true">{{ tagOf(tab) }}</span></span>
+            </span>
             <!-- A web tab whose browser runs on this computer: a word, never colour alone. -->
             <span v-if="localBrowser(tab)" class="tab-local" :data-testid="`tab-local-${tab.key}`"><span class="visually-hidden">, {{ t('web.local.tabLabel') }}</span><span aria-hidden="true">{{ t('web.local.tab') }}</span></span>
-            <span v-if="tagOf(tab)" class="tab-core" data-testid="tab-core"><span class="visually-hidden">, {{ t('cores.tag.line', { core: tagOf(tab) }) }}</span><span aria-hidden="true">{{ tagOf(tab) }}</span></span>
             <!-- Its mark (markOf). What waits for the person is drawn stronger, since the answer is in the tab. -->
             <span
               v-if="markOf(tab)"
               class="badge tab-flag"
-              :class="{ 'tab-flag-asking': markOf(tab)!.id === 'asking' || markOf(tab)!.id === 'person-asks' }"
+              :class="{ 'tab-flag-asking': markOf(tab)!.id === 'asking' || markOf(tab)!.id === 'person-asks', 'tab-flag-brief': markOf(tab)!.id === 'link-down' && tagOf(tab) }"
               :data-tone="markOf(tab)!.tone"
               :data-testid="`tab-${markOf(tab)!.id}-${tab.key}`"
               :data-asking="markOf(tab)!.asking"

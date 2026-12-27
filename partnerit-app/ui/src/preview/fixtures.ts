@@ -595,6 +595,21 @@ export const incidentsOfCommands: Incident[] = (
   subject: { kind: 'command' as const, text }, excerpt: { text, marker: { start: text.indexOf('['), end: text.indexOf(']') + 1 }, first_line: 1, cut_start: false, cut_end: false },
 }))
 
+/** A secret in the text of an issue (`incissues=1`), which is refused: written in the Issues view, and by an agent. */
+export const incidentsOfIssues: Incident[] = (
+  [
+    ['inc-demo-0020', 'user_prompt', 'issues', 'issue.description', 15_000],
+    ['inc-demo-0021', 'command', 'bd', 'args[3]', 45_000],
+  ] as const
+).map(([id, route, tool, field, ago]) => ({
+  ...incidents[2], id, route, detected_at: iso(ago), state: { state: 'open' as const }, marker: '[REDACTED:github-token:1]',
+  who: { user: ACCOUNT, conversation: tool === 'bd' ? 'conv-demo-0001' : null }, cli: tool === 'bd' ? ('claude' as const) : null,
+  where: { system: null, host: null, session: null }, subject: undefined,
+  location: { origin: { kind: 'tool_call' as const, tool, call_id: tool === 'bd' ? 'call-fake-4' : 'window' }, field, line: null, offset: null },
+  reached: { model: tool === 'bd' ? ('yes' as const) : ('no' as const), host: 'no' as const, disk: 'no' as const },
+  ...around('github-token', ['The deployment stopped. The token was '], 0, 1),
+}))
+
 /** Three more open incidents, one for each thing the format of a secret can say (`incformat=all`); those above say nothing. */
 export const incidentsWithFormat: Incident[] = (
   [
@@ -1363,7 +1378,8 @@ export function installRdpProbe(probe: string, account: string, scenario: string
     account,
     windows: { admin, elevated: false, uac: true, consent_admin: uacPrompt(scenario) === 'silent' ? 0 : 5, arch: 'AMD64', cores: [] },
     admin: admin ? 'yes' : 'no',
-    core: { installed: null, wanted: INSTALL_VERSION, matches: false, path: null, scope: null },
+    // An older core of the account itself where an administrator's login installs: its plan stops that core first.
+    core: scenario === 'install-rdp-consent' ? { installed: '0.2.2', wanted: INSTALL_VERSION, matches: false, path: 'C:\\Users\\demo-admin\\AppData\\Local\\Programs\\PartnerIT\\partnerit-core.exe', scope: 'user' } : { installed: null, wanted: INSTALL_VERSION, matches: false, path: null, scope: null },
     installs: uac ? ['elevated_uac', 'user', 'elevated_login'] : ['user', 'elevated_login'],
     install: admin && !uac ? 'user' : null,
   }
@@ -1407,7 +1423,8 @@ const fileView = (f: InstallReleaseFile, ext: string, sha: string | null) => ({
 })
 
 const APT = 'DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0'
-const CORE_SEARCH = 'c=$(command -v partnerit-core || ls ~/.local/bin/partnerit-core /usr/local/bin/partnerit-core /usr/bin/partnerit-core 2>/dev/null | head -n 1)'
+/** `CORE_SEARCH` of crates/link/src/process.rs: the newest core the window can work with. */
+const CORE_SEARCH = String.raw`c=; q=; k() { f=$1; v=$("$f" --version </dev/null 2>/dev/null) || v=; v=${"$"}{v##* }; case $v in *[a-zA-Z_+-]*) v=0.0.0;; [0-9]*.[0-9]*.[0-9]*) ;; *) v=0.0.0;; esac; o=$IFS; IFS=.; set -- $v; IFS=$o; n=$(($1*1000000+$2*1000+$3)); set -- $("$f" --protocol </dev/null 2>/dev/null); if [ "$2" = protocol ] && [ "$3" -ge 1 ] 2>/dev/null && [ "$5" -le 1 ] 2>/dev/null; then n=$((n+1000000000000)); fi; echo "$n"; }; for p in "$(command -v partnerit-core 2>/dev/null)" "$HOME/.local/bin/partnerit-core" /usr/local/bin/partnerit-core /usr/bin/partnerit-core; do if [ -n "$p" ] && [ -x "$p" ]; then if [ -z "$c" ]; then c=$p; elif [ "$p" -ef "$c" ]; then :; else [ -n "$q" ] || q=$(k "$c"); r=$(k "$p"); if [ "$r" -gt "$q" ]; then c=$p; q=$r; fi; fi; fi; done`
 
 /** The steps of a Linux plan (the shapes of plan.rs; the commands shortened but real in form). */
 function linuxSteps(install: InstallKind, route: InstallRoute, oldCore: boolean): InstallStep[] {
@@ -1437,14 +1454,16 @@ function linuxSteps(install: InstallKind, route: InstallRoute, oldCore: boolean)
     steps.push({ kind: 'receive', place: su ? 'remote' : root, condition: null, commands: [su ? `head -c "$PIT_SIZE" <&3 > '${f.name}'` : `cat <&3 > '${f.name}'`, `printf '%s  %s\\n' '${FAKE_SHA}' '${f.name}' | sha256sum -c -`] })
     steps.push({ kind: 'install_file', place: root, condition: null, commands: [`${APT} install -y './${f.name}'`] })
   }
-  if (oldCore && install !== 'elevated_login') steps.push({ kind: 'stop_old_core', place: 'remote', condition: null, commands: [CORE_SEARCH, '[ -z "$c" ] || "$c" stop || true'] })
+  // The administrator's login stops the person's core as the person; every other installation as the account itself.
+  if (oldCore && install === 'elevated_login') steps.push({ kind: 'stop_old_core', place: root, condition: null, commands: ["runuser -u 'demo-admin' -- /usr/bin/partnerit-core stop || true"] })
+  else if (oldCore) steps.push({ kind: 'stop_old_core', place: 'remote', condition: null, commands: [CORE_SEARCH, '[ -z "$c" ] || "$c" stop || true'] })
   const expected = install === 'user' ? '"$HOME/.local/bin/partnerit-core"' : '/usr/bin/partnerit-core'
-  steps.push({ kind: 'verify', place: 'remote', condition: null, commands: [CORE_SEARCH, "printf 'found %s\\n' \"$c\"", `printf 'expected %s\\n' ${expected}`, `${expected} --version`] })
+  steps.push({ kind: 'verify', place: 'remote', condition: null, commands: [CORE_SEARCH, "printf 'found %s\\n' \"$c\"", `printf 'expected %s\\n' ${expected}`, `if [ -n "$c" ] && [ "$c" -ef ${expected} ]; then printf 'same yes\\n'; else printf 'same no\\n'; fi`, `${expected} --version`] })
   return steps.map((s, i) => ({ ...s, id: i + 1 }))
 }
 
 /** The steps of a Windows plan. */
-function windowsSteps(install: InstallKind, route: InstallRoute): InstallStep[] {
+function windowsSteps(install: InstallKind, route: InstallRoute, oldCore: boolean): InstallStep[] {
   const f = WINDOWS_FILE
   const dir = install === 'user' ? "(Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT')" : "(Join-Path $env:ProgramFiles 'PartnerIT')"
   const steps: Omit<InstallStep, 'id'>[] = [
@@ -1460,6 +1479,8 @@ function windowsSteps(install: InstallKind, route: InstallRoute): InstallStep[] 
     steps.push({ kind: 'verify', place: 'remote_windows', condition: null, commands: [`& (Join-Path ${dir} 'partnerit-core.exe') --version`] })
     return steps.map((s, i) => ({ ...s, id: i + 1 }))
   }
+  // An administrator's logon cannot stop the person's core: the person's own connection does, before that logon.
+  if (oldCore && install === 'elevated_login') steps.push({ kind: 'stop_old_core', place: 'remote_windows', condition: null, commands: ["$__pitOld = 'C:\\Users\\demo-admin\\AppData\\Local\\Programs\\PartnerIT\\partnerit-core.exe'", 'if (Test-Path -LiteralPath $__pitOld) { & $__pitOld stop 2>&1 }'] })
   if (install !== 'user') steps.push({ kind: 'check_elevation', place: 'remote_windows', condition: null, commands: ["if (-not (@(whoami /groups /fo csv /nh | ConvertFrom-Csv -Header n,t,s,a | ForEach-Object { $_.s }) -contains 'S-1-16-12288')) { 'partnerit-install: failed not_elevated'; exit 1 }"] })
   steps.push({ kind: 'install_file', place: 'remote_windows', condition: null, commands: [`$zip = Join-Path $drive '${f.name}'`, `if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '${FAKE_SHA.toUpperCase()}') { 'partnerit-install: failed checksum'; exit 1 }`, `Expand-Archive $zip -DestinationPath ${dir} -Force`, "'partnerit-install: ok'"] })
   steps.push({ kind: 'verify', place: 'remote_windows', condition: null, commands: [`& (Join-Path ${dir} 'partnerit-core.exe') --version`] })
@@ -1501,7 +1522,7 @@ export function installPlan(scenario: string, probe: InstallProbe, args: { trans
       : [...(sys?.internet ? (['repository', 'release_download'] as InstallRoute[]) : []), ...(online ? (['window_download'] as InstallRoute[]) : []), 'window_file']
   const wanted = args.route as InstallRoute | undefined
   const route = wanted && routes.includes(wanted) ? wanted : routes[0]
-  const steps = rdp ? windowsSteps(install, route) : linuxSteps(install, route, probe.core.installed !== null)
+  const steps = rdp ? windowsSteps(install, route, probe.core.installed !== null) : linuxSteps(install, route, probe.core.installed !== null)
   const root: InstallPlan['root'] = rdp ? null : install === 'system' ? (sys?.privilege === 'root' ? 'root' : 'sudo') : install === 'elevated_sudo' ? 'sudo' : install === 'elevated_login' ? 'admin_login' : install === 'elevated_su' ? 'su' : null
   return { ...base, state: 'ready', question: null, install, installs, admin: install === 'elevated_login' ? (args.admin ?? 'Administrator') : null, route, routes, steps, file: { ...file, sha256: online ? FAKE_SHA : null }, root }
 }

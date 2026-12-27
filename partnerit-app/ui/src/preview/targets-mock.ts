@@ -39,6 +39,7 @@
 //   targetoff=1                 the collection is switched off for every record (check says collection_disabled)
 import { nextTick } from 'vue'
 import { emit } from './emit'
+import type { AccessEntry } from '../access'
 import type { HostRow, SystemRow } from '../kb-api'
 import { kb, selectTarget } from '../kb'
 import { pressInRowMenu } from '../selftest-menu'
@@ -182,6 +183,11 @@ function manyProfiles(n: number): FreeProfile[] {
 const ARCHIVE_EU = 'c1000000-0000-4000-8000-000000000003'
 const SEL: Record<string, string> = { 'prod-eu': PROD_EU, 'staging-eu': STAGING_EU, 'shop-aws': SHOP_AWS, 'shop-azure': SHOP_AZURE, 'lab-gcp': LAB_GCP, 'archive-eu': ARCHIVE_EU }
 
+/** The web panels inside a record (access-mock.ts keeps them, as the core keeps them with the other entries). */
+export const recordPanels = { of: (_record: string): AccessEntry[] => [] }
+/** A record as the core sends it. */
+const sent = (row: TargetRow): TargetRow => structuredClone({ ...row, web_entries: recordPanels.of(row.record_id) })
+
 export function targetsPreview(q: URLSearchParams) {
   const mode = q.get('targets') ?? 'none'
   const question = q.get('targetq')
@@ -206,7 +212,7 @@ export function targetsPreview(q: URLSearchParams) {
   const put = (row: TargetRow) => {
     rows = rows.map((r) => (r.record_id === row.record_id ? row : r))
     changed()
-    return structuredClone(row)
+    return sent(row)
   }
   const contact = () => {
     if (refusal === 'login') fail('target_login_expired', { message: 'the login has expired' })
@@ -253,7 +259,7 @@ export function targetsPreview(q: URLSearchParams) {
     } else if (a.scope) fail('target_scope_invalid', { detail: 'a scope needs a system' })
     rows = createdNew ? [...rows, row] : rows.map((r) => (r.record_id === row.record_id ? row : r))
     changed()
-    return { state: 'linked', record: structuredClone(row), created: createdNew, identified, placement: placed }
+    return { state: 'linked', record: sent(row), created: createdNew, identified, placement: placed }
   }
 
   function linkContext(a: Record<string, unknown>): LinkAnswer {
@@ -273,7 +279,7 @@ export function targetsPreview(q: URLSearchParams) {
           differs: question === 'restored' ? ['address', 'authority'] : question === 'tunnel' || question === 'unconfirmed' ? ['address'] : question === 'rebuilt' ? ['uid'] : [],
           not_read: question === 'address' ? ['uid', 'authority'] : question === 'tunnel' || question === 'tunnel-known' ? ['authority'] : [],
         },
-        records: structuredClone(rows.filter((r) => records.includes(r.record_id))),
+        records: rows.filter((r) => records.includes(r.record_id)).map(sent),
       }
     }
     freeContexts = freeContexts.filter((c) => c !== free)
@@ -320,7 +326,7 @@ export function targetsPreview(q: URLSearchParams) {
       case 'registry_targets_list': {
         if (mode === 'fail') fail('registry_unavailable')
         const view: TargetsView = {
-          core: CORE, kube: mode !== 'none', aws: mode !== 'none', azure: mode !== 'none', gcp: mode !== 'none', records: structuredClone(rows), records_total: rows.length,
+          core: CORE, kube: mode !== 'none', aws: mode !== 'none', azure: mode !== 'none', gcp: mode !== 'none', records: rows.map(sent), records_total: rows.length,
           contexts_free: structuredClone(freeContexts), profiles_free: structuredClone(freeProfiles),
           problems: mode === 'empty' || mode === 'none' ? [] : [{ tool: 'kubeconfig', config: '~/.kube/broken.yaml', state: 'unreadable' }, { tool: 'gcloud', config: '~/.config/gcloud/configurations/config_old', state: 'tool_missing' }], left_out: 0,
         }
@@ -329,7 +335,7 @@ export function targetsPreview(q: URLSearchParams) {
       // Unlinking a way: the same command as retiring a way into a host.
       case 'kb_access_retire': {
         const row = rows.find((r) => r.record_id === a.hostId)
-        if (!row) return undefined
+        if (!row || a.protocol === 'web') return undefined
         const was = row.ways.find((w) => w.binding === a.id)
         if (was?.context) freeContexts = [...freeContexts, { config: was.config, context: was.context, namespace: null, server: was.server, current: false }]
         put({ ...row, ways: row.ways.filter((w) => w.binding !== a.id), gone_ways: row.gone_ways.filter((w) => w.binding !== a.id) })
@@ -371,13 +377,13 @@ export function targetsPreview(q: URLSearchParams) {
       }
       case 'registry_target_check': {
         const row = find(a.recordId)
-        if (off) return { value: { outcome: 'collection_disabled', contexts: [], profiles: [], record: structuredClone(row) } }
-        if (!row.ways.length) return { value: { outcome: 'no_way_in', contexts: [], profiles: [], record: structuredClone(row) } }
+        if (off) return { value: { outcome: 'collection_disabled', contexts: [], profiles: [], record: sent(row) } }
+        if (!row.ways.length) return { value: { outcome: 'no_way_in', contexts: [], profiles: [], record: sent(row) } }
         if (a.binding && !row.ways.some((w) => w.binding === a.binding)) fail('target_no_such_way')
         contact()
         return {
           value: {
-            outcome: 'checked', record: structuredClone(row),
+            outcome: 'checked', record: sent(row),
             contexts: row.ways.filter((w) => w.context).map((w) => ({ config: w.config, context: w.context, record: row.record_id, state: w.state ?? 'ok', message: '' })),
             profiles: row.ways.filter((w) => w.profile).map((w) => ({ config: w.config, profile: w.profile, record: row.record_id, state: w.state ?? 'ok', message: '' })),
           },
@@ -395,7 +401,7 @@ export function targetsPreview(q: URLSearchParams) {
       }
       case 'registry_target_delete_info': {
         const row = find(a.recordId)
-        return { value: { record: structuredClone(row), confirm_name: row.label, systems: row.systems.map((p) => p.system), notes: 2, facts: 40, ways: row.ways.length, issues: null } }
+        return { value: { record: sent(row), confirm_name: row.label, systems: row.systems.map((p) => p.system), notes: 2, facts: 40, ways: row.ways.length, issues: null } }
       }
       case 'registry_target_delete': {
         const row = find(a.recordId)

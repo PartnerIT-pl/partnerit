@@ -195,6 +195,16 @@ export async function deleteSystem(systemId: string, confirmName: string): Promi
   return done
 }
 
+/** Keeps the copy of a system that was deleted on the server as a local one; the lists are read again either way, because a
+ *  refusal means that the mark is gone or the system is. */
+export async function keepSystemLocal(systemId: string): Promise<void> {
+  try {
+    await kbApi.systemKeepLocal(systemId)
+  } finally {
+    await reloadKb()
+  }
+}
+
 // What a person adds, edits and deletes by hand (job-7qhx.27). Each throws the application's error; after a change the
 // lists are read again. An answer `similar` changed nothing.
 
