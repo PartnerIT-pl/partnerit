@@ -29,6 +29,7 @@ use super::*;
 use crate::responder::ReachedThrough;
 use crate::tunnel::{forward_destination, BastionTunnels, IapTunnels, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebBastion, WebIap, TunnelEnd, TunnelRestarts, WebKube, WebSsm, WebThrough, WebVia, FAILURE_CODE};
 use partnerit_tool_common::attempt::Attempt;
+use partnerit_web::egress::ProxyCheck;
 use partnerit_web::proxy::{Credential, LocalProxy, OpenError, Opener as ProxyOpener, Upstream};
 use partnerit_web::route::{url_authority, LocalEnd, Route, Routes};
 
@@ -712,16 +713,18 @@ impl WebManager {
         }
     }
 
-    /// Starts the core's session proxy of a tunnelled session and returns the browser's switches for it.
-    pub(crate) async fn core_proxy(&self, t: &SessionTunnel) -> Result<Vec<String>, Fail> {
+    /// Starts the core's session proxy of a tunnelled session and returns the browser's switches for it, and the check whose
+    /// pages the proxy answers: the browser's start runs it.
+    pub(crate) async fn core_proxy(&self, t: &SessionTunnel) -> Result<(Vec<String>, Arc<ProxyCheck>), Fail> {
         let fail = |e: std::io::Error| Fail::new(code::BUSY, "launch_failed", format!("The browser's proxy for the tunnel could not be started: {e}. Tell the user what failed."));
         let credential = Arc::new(Credential::random().map_err(fail)?);
-        let proxy = LocalProxy::start(credential.clone(), proxy_opener(t.routes.clone(), self.me.clone(), t.session.clone())).await.map_err(fail)?;
+        let check = ProxyCheck::start().await.map_err(fail)?;
+        let proxy = LocalProxy::start_checked(credential.clone(), proxy_opener(t.routes.clone(), self.me.clone(), t.session.clone()), Some(check.clone())).await.map_err(fail)?;
         let port = proxy.port();
         let _ = t.credential.set(credential);
         *t.proxy.lock().unwrap_or_else(|p| p.into_inner()) = Some(proxy);
         // Loopback goes through the proxy too: `https://localhost:8006/` behind a tunnel is the SSH host's, not the core's.
-        Ok(partnerit_web::proxied::local_switches(port))
+        Ok((partnerit_web::proxied::local_switches(port), check))
     }
 
     /// Answers the browser's challenge from the session's own proxy with its credential. False when this is not that

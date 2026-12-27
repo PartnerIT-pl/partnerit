@@ -39,6 +39,8 @@ pub mod browser;
 mod win;
 pub mod cdp;
 pub mod dom;
+#[cfg(feature = "proxy")]
+pub mod egress;
 mod error;
 mod events;
 pub mod framing;

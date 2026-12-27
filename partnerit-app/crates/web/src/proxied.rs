@@ -1,5 +1,6 @@
 //! What a browser gets whose only way out is a session's proxy, so that nothing goes past it: the operator's own browser of a
 //! local session (`local/mod.rs`), and the core's browser of a session that reaches its panel through a tunnel (job-vygv).
+//! Whether the browser obeys is checked at every start (`egress.rs`).
 
 use crate::browser::{BrowserKind, PREFERENCES};
 use serde_json::{json, Value};

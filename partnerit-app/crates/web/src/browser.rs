@@ -135,14 +135,25 @@ pub struct LaunchOptions {
     /// More switches after those of every start: the session proxy of a tunnelled session (job-vygv,
     /// `partnerit-web-tools`). Empty otherwise.
     pub extra_switches: Vec<String>,
-    /// The browser's only way out is a session proxy: WebRTC must not send UDP past it from this computer. The same
-    /// preference, and in Edge the same extension, as for a local session (`proxied.rs`).
-    pub proxied: bool,
+    /// The browser's only way out is a session proxy, which answers the pages of this check
+    /// ([`crate::proxy::LocalProxy::start_checked`]): WebRTC must not send UDP past it from this computer. The same
+    /// preference, and in Edge the same extension, as for a local session (`proxied.rs`), and the same check that they
+    /// work before the session gets the browser.
+    #[cfg(feature = "proxy")]
+    pub proxied: Option<Arc<crate::egress::ProxyCheck>>,
 }
 
 impl LaunchOptions {
     pub fn new(profile_root: impl Into<PathBuf>) -> LaunchOptions {
-        LaunchOptions { executable: None, profile_root: profile_root.into(), device_scale: 1.0, call_timeout: Duration::from_secs(15), extra_switches: Vec::new(), proxied: false }
+        LaunchOptions {
+            executable: None,
+            profile_root: profile_root.into(),
+            device_scale: 1.0,
+            call_timeout: Duration::from_secs(15),
+            extra_switches: Vec::new(),
+            #[cfg(feature = "proxy")]
+            proxied: None,
+        }
     }
 }
 
@@ -330,14 +341,36 @@ static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Browser {
     /// Starts the browser with a fresh profile and waits for its first answer.
     pub async fn launch(opts: &LaunchOptions) -> Result<(Browser, mpsc::Receiver<Event>)> {
-        let st = if opts.proxied {
+        #[cfg(feature = "proxy")]
+        let proxied = opts.proxied.is_some();
+        #[cfg(not(feature = "proxy"))]
+        let proxied = false;
+        let st = if proxied {
             start(opts, &opts.extra_switches, true, &crate::proxied::local_preferences(), crate::proxied::takes_webrtc_out)?
         } else {
             start(opts, &opts.extra_switches, true, PREFERENCES, |_| false)?
         };
         let (conn, events) = Connection::new(st.to_browser, st.from_browser, opts.call_timeout);
         let host = Host::Child { pid: st.pid, profile: st.profile, exited: st.exited };
-        Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), user_agent: String::new(), host, closed: AtomicBool::new(false) }, events).await
+        let started = Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), user_agent: String::new(), host, closed: AtomicBool::new(false) }, events).await?;
+        #[cfg(feature = "proxy")]
+        if let Some(check) = &opts.proxied {
+            return Browser::checked(started, check).await;
+        }
+        Ok(started)
+    }
+
+    /// Whether a browser behind a session proxy really keeps to it ([`crate::egress`]); it ends when it does not.
+    #[cfg(feature = "proxy")]
+    async fn checked((b, mut events): (Browser, mpsc::Receiver<Event>), check: &crate::egress::ProxyCheck) -> Result<(Browser, mpsc::Receiver<Event>)> {
+        if let Err(why) = crate::egress::run(&*b.conn, check).await {
+            tracing::warn!("the core's browser does not keep to its session's proxy, so the session is refused (a managed browser policy may set its proxy or WebRTC): {why}");
+            b.close().await.ok();
+            return Err(WebError::ProxyBypassed(why));
+        }
+        // What the check's own tabs made the browser say is not the session's.
+        while events.try_recv().is_ok() {}
+        Ok((b, events))
     }
 
     /// The browser of a session that runs on the operator's computer: the window started it and relays its protocol

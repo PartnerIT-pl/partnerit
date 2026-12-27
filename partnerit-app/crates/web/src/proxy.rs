@@ -38,8 +38,8 @@ pub const MAX_HEAD: usize = 64 * 1024;
 /// The largest chunk-size or trailer line.
 const MAX_LINE: usize = 8 * 1024;
 
-/// Pages the proxy answers itself, before the credential is checked and without opening anything (the local-browser
-/// mode's launch check, `crate::local::egress`).
+/// Pages the proxy answers itself, before the credential is checked and without opening anything (the launch
+/// check, `crate::egress`).
 pub trait OwnPages: Send + Sync {
     /// The whole answer to a request, or `None` when the request is not one of these pages.
     fn answer(&self, method: &str, target: &str) -> Option<Vec<u8>>;
@@ -110,7 +110,7 @@ impl LocalProxy {
         LocalProxy::start_checked(credential, opener, None).await
     }
 
-    /// [`LocalProxy::start`] that also answers the pages of the launch check (`crate::local::egress`) while it runs.
+    /// [`LocalProxy::start`] that also answers the pages of the launch check (`crate::egress`) while it runs.
     pub async fn start_checked(credential: Arc<Credential>, opener: Opener, check: Option<Arc<dyn OwnPages>>) -> io::Result<LocalProxy> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
@@ -392,7 +392,7 @@ async fn serve(client: TcpStream, credential: &Credential, opener: &Opener, chec
             let _ = cw.write_all(&response("400 Bad Request", "", "")).await;
             return;
         };
-        // The launch check's pages are answered here, without the credential and without a relay (`crate::local::egress`).
+        // The launch check's pages are answered here, without the credential and without a relay (`crate::egress`).
         if let Some(answer) = check.and_then(|c| c.answer(&head.method, &head.target)) {
             let _ = cw.write_all(&answer).await;
             return;

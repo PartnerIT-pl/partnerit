@@ -9,7 +9,7 @@
 //!   `--webrtc-ip-handling-policy=disable_non_proxied_udp` together with the profile preference
 //!   `webrtc.ip_handling_policy` (the spike found the plan's `--force-…` spelling ignored). A managed browser policy
 //!   takes priority over switches and preferences, so before the core gets the browser the window checks what it
-//!   actually does ([`egress`]) and refuses the session when it goes past the proxy. Edge gives a tab that opens with an
+//!   actually does ([`crate::egress`]) and refuses the session when it goes past the proxy. Edge gives a tab that opens with an
 //!   address the policy only after its first page has run, so there the window takes WebRTC out of the pages
 //!   ([`takes_webrtc_out`]).
 //! - [`Bridge`]: the browser's pipe on one side, the core's stream on the other (`relay.open {target: "cdp"}`, attached
@@ -23,11 +23,11 @@
 //! - The link's side ([`host`]): the core asks the window to start a browser (the window's own link question
 //!   [`host::BROWSER_QUESTION`]); the window opens the streams.
 
-pub mod egress;
 pub mod gate;
 pub mod host;
 /// The session's proxy, now `crate::proxy` (shared with the core's tunnelled sessions, job-vygv); the old path stays.
 pub use crate::proxy;
+use crate::egress;
 
 use crate::browser::{self, BrowserExe, LaunchOptions};
 pub use crate::proxied::{local_preferences, local_switches};
@@ -99,7 +99,7 @@ struct BridgeState {
     ended: bool,
     /// The window's own calls that wait for their answers ([`Bridge::window_call`]).
     waiting: HashMap<u64, tokio::sync::oneshot::Sender<Value>>,
-    /// The page of the browser's own that the launch check reads ([`egress`]): not closed like others that are no web page.
+    /// The page of the browser's own that the launch check reads ([`crate::egress`]): not closed like others that are no web page.
     own_target: Option<String>,
 }
 
@@ -412,6 +412,16 @@ fn private_dir(p: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The launch check's calls are the window's own: neither they nor their answers reach the core.
+impl egress::Pipe for Bridge {
+    async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Option<Value> {
+        self.window_call_in(method, params, session).await
+    }
+    fn own_page(&self, target: Option<&str>) {
+        lock(&self.st).own_target = target.map(str::to_owned);
+    }
+}
+
 impl LocalBrowser {
     /// Starts the proxy and the browser of session `session` (`token` names it on the link). `opener` opens the
     /// proxy's relay streams.
@@ -492,7 +502,7 @@ impl LocalBrowser {
             staged: AtomicU64::new(0),
         });
         // Before the core gets the browser: does it really go out only through the proxy (job-as27)?
-        if let Err(why) = egress::run(&lb.bridge, &check).await {
+        if let Err(why) = egress::run(&*lb.bridge, &check).await {
             tracing::warn!("the local browser does not keep to PartnerIT's proxy, so the session is refused (a managed browser policy may set its proxy or WebRTC): {why}");
             lb.close();
             return Err(WebError::ProxyBypassed(why));

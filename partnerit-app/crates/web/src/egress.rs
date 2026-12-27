@@ -1,8 +1,11 @@
-//! The launch check of a local browser's way out (job-as27, audit finding F-836534da7c): before the core gets the
-//! browser, the window checks that the browser really sends its connections through the session's proxy and keeps
-//! WebRTC off the workstation's own network, and refuses the session when it does not.
+//! The launch check of a browser whose only way out is a session's proxy (job-as27, audit finding F-836534da7c): before the
+//! session gets the browser, whoever started it checks that it really sends its connections through that proxy and keeps
+//! WebRTC off its computer's own network, and refuses the session when it does not. The window checks the operator's own
+//! browser of a local session (`crate::local`); the core checks its browser of a session that reaches its panel through a
+//! tunnel ([`crate::Browser::launch`]). "The window" below is the one that checks. Nothing of the check leaves the
+//! computer: the proxy answers its pages itself, and the panel gets no request.
 //!
-//! The switches of the local mode (`--proxy-server`, `--proxy-bypass-list=<-loopback>`,
+//! The switches of `proxied.rs` (`--proxy-server`, `--proxy-bypass-list=<-loopback>`,
 //! `--webrtc-ip-handling-policy`) are only one source of the browser's settings: a managed browser policy (`ProxyMode`,
 //! `ProxySettings`, `WebRtcIPHandlingPolicy`, set by an administrator for the workstation's Chrome, Chromium or Edge)
 //! takes priority over them, and the browser then connects from the workstation itself, past the core's relay rule.
@@ -35,8 +38,11 @@
 //! list (a policy can block `chrome://policy` too), which the log says; the session starts then. The check guards against a
 //! mistake in the workstation's setup, not against a hostile program; it is no security boundary.
 
-use super::proxy::absolute_http;
-use super::Bridge;
+use crate::cdp::Connection;
+use crate::error::WebError;
+use crate::proxy::{absolute_http, OwnPages};
+use serde_json::{json, Value};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -107,7 +113,7 @@ fn reply(status: &str, content_type: &str, body: &str) -> Vec<u8> {
     format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
 }
 
-impl super::proxy::OwnPages for ProxyCheck {
+impl OwnPages for ProxyCheck {
     fn answer(&self, method: &str, target: &str) -> Option<Vec<u8>> {
         ProxyCheck::answer(self, method, target)
     }
@@ -221,15 +227,33 @@ impl Drop for ProxyCheck {
     }
 }
 
-/// Runs the check on a started browser through the window's own calls on its pipe; the tabs it opened are closed and
-/// gone before it returns.
-pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
+/// The started browser, as the check talks to it.
+pub(crate) trait Pipe {
+    /// A call and the browser's whole answer (`result` or `error`); `None` without one.
+    fn call(&self, method: &str, params: Value, session: Option<&str>) -> impl Future<Output = Option<Value>> + Send;
+    /// The page of the browser's own that the check reads now: it must not be closed like others that are no web page.
+    fn own_page(&self, _target: Option<&str>) {}
+}
+
+/// The core's own connection, before a session uses it.
+impl Pipe for Connection {
+    async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Option<Value> {
+        match Connection::call(self, method, params, session).await {
+            Ok(v) => Some(json!({"result": v})),
+            Err(e @ (WebError::Protocol(..) | WebError::TargetGone(_))) => Some(json!({"error": e.to_string()})),
+            Err(_) => None,
+        }
+    }
+}
+
+/// Runs the check on a started browser through calls on its pipe; the tabs it opened are closed and gone before it returns.
+pub(crate) async fn run(bridge: &impl Pipe, check: &ProxyCheck) -> Result<(), String> {
     let mut targets = Vec::new();
     for url in check.urls() {
         // An ordinary background tab, which the person's browser window shows for a moment. Not a hidden one
         // (`hidden: true`): measured with Chromium 159, a hidden tab does not get the browser's WebRTC setting and
         // reports a UDP candidate with the switch in place, so it would check something other than the session's tabs.
-        match bridge.window_call("Target.createTarget", serde_json::json!({"url": url, "background": true})).await {
+        match bridge.call("Target.createTarget", json!({"url": url, "background": true}), None).await {
             Some(r) if r["result"]["targetId"].is_string() => targets.push(r["result"]["targetId"].clone()),
             Some(r) => return Err(format!("the browser did not open the check's tab: {}", r["error"])),
             None => return Err("the browser did not answer".into()),
@@ -247,17 +271,17 @@ pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
                     verdict = Err(format!("a policy of this browser (WebRtcIPHandlingUrl) lets pages of {site} use WebRTC over UDP directly"));
                 }
             }
-            None => tracing::warn!("the local browser does not show its policies: whether one sets WebRTC for single sites is not known"),
+            None => tracing::warn!("the browser does not show its policies: whether one sets WebRTC for single sites is not known"),
         }
     }
     for t in &targets {
-        let _ = bridge.window_call("Target.closeTarget", serde_json::json!({"targetId": t})).await;
+        let _ = bridge.call("Target.closeTarget", json!({"targetId": t}), None).await;
     }
     // A tab still listed when the core turns auto-attach on would be taken for the session's first tab (as in
     // `session.rs`, `client_hints`): wait, briefly, until the check's tabs are gone.
     let until = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < until {
-        let Some(r) = bridge.window_call("Target.getTargets", serde_json::json!({})).await else { break };
+        let Some(r) = bridge.call("Target.getTargets", json!({}), None).await else { break };
         let listed = r["result"]["targetInfos"].as_array().is_some_and(|l| l.iter().any(|i| targets.contains(&i["targetId"])));
         if !listed {
             break;
@@ -275,18 +299,17 @@ const POLICIES_JS: &str = "new Promise(done=>{setTimeout(()=>done(''),4000);if(t
     chrome.send('listenPoliciesUpdates')}).catch(()=>done(''))})";
 
 /// The values of the browser's `WebRtcIPHandlingUrl` policy; `None` when the browser does not say. With the tab opened for it.
-async fn policies(bridge: &Bridge) -> (Option<Vec<serde_json::Value>>, Option<serde_json::Value>) {
-    use serde_json::json;
-    let opened = bridge.window_call("Target.createTarget", json!({"url": "chrome://policy/", "background": true})).await;
+async fn policies(bridge: &impl Pipe) -> (Option<Vec<Value>>, Option<Value>) {
+    let opened = bridge.call("Target.createTarget", json!({"url": "chrome://policy/", "background": true}), None).await;
     let Some(target) = opened.map(|r| r["result"]["targetId"].clone()).filter(|t| t.is_string()) else { return (None, None) };
-    super::lock(&bridge.st).own_target = target.as_str().map(str::to_owned);
+    bridge.own_page(target.as_str());
     let read = async {
-        let attached = bridge.window_call("Target.attachToTarget", json!({"targetId": target, "flatten": true})).await?;
+        let attached = bridge.call("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await?;
         let session = attached["result"]["sessionId"].as_str()?.to_owned();
         let until = std::time::Instant::now() + Duration::from_secs(8);
         // The tab is empty until its page is there.
         while std::time::Instant::now() < until {
-            let r = bridge.window_call_in("Runtime.evaluate", json!({"expression": POLICIES_JS, "awaitPromise": true, "returnByValue": true}), Some(&session)).await?;
+            let r = bridge.call("Runtime.evaluate", json!({"expression": POLICIES_JS, "awaitPromise": true, "returnByValue": true}), Some(&session)).await?;
             if let Some(v) = r["result"]["result"]["value"].as_str().and_then(|v| serde_json::from_str(v).ok()) {
                 return Some(v);
             }
@@ -295,7 +318,7 @@ async fn policies(bridge: &Bridge) -> (Option<Vec<serde_json::Value>>, Option<se
         None
     };
     let found = read.await;
-    super::lock(&bridge.st).own_target = None;
+    bridge.own_page(None);
     (found, Some(target))
 }
 

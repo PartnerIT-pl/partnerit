@@ -1430,9 +1430,9 @@ impl WebManager {
         // through the relay, which routes it ([`WebManager::relay_decide`]). Both keep the panel's own name.
         if let (Placement::Core, Some(t)) = (placement, &tunnel) {
             match self.core_proxy(t).await {
-                Ok(switches) => {
+                Ok((switches, check)) => {
                     launch.extra_switches = switches;
-                    launch.proxied = true;
+                    launch.proxied = Some(check);
                 }
                 Err(f) => {
                     let _ = std::fs::remove_dir_all(&downloads);

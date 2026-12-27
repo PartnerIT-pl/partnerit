@@ -223,6 +223,73 @@ async fn a_page_in_a_new_tab_gathers_no_udp_candidate() {
     }
 }
 
+/// The core's browser of a tunnelled session, started as `partnerit-web-tools` does; with the relays it asked for.
+async fn core_browser(root: &std::path::Path, exe: Option<std::path::PathBuf>, switches: &[&str]) -> (partnerit_web::Result<partnerit_web::Browser>, Vec<String>) {
+    use partnerit_web::proxy::{Credential, LocalProxy};
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    let opener: Opener = Arc::new(move |host: String, p: u16| {
+        seen.lock().unwrap().push(format!("{host}:{p}"));
+        Box::pin(async { Err::<Box<dyn Upstream>, _>(OpenError::Refused("the check needs no relay".into())) })
+    });
+    let check = partnerit_web::egress::ProxyCheck::start().await.unwrap();
+    let proxy = LocalProxy::start_checked(Arc::new(Credential::random().unwrap()), opener, Some(check.clone())).await.unwrap();
+    let mut opts = partnerit_web::LaunchOptions::new(root);
+    opts.executable = exe;
+    opts.extra_switches = partnerit_web::proxied::local_switches(proxy.port());
+    opts.extra_switches.push("--no-sandbox".into());
+    opts.extra_switches.extend(switches.iter().map(|s| s.to_string()));
+    opts.proxied = Some(check);
+    let r = partnerit_web::Browser::launch(&opts).await.map(|(b, mut events)| {
+        assert!(events.try_recv().is_err(), "the check left an event for the session");
+        b
+    });
+    let opened = opened.lock().unwrap().clone();
+    (r, opened)
+}
+
+/// The core's browser behind a tunnel gets the same check, and its session never starts when it may go past the proxy. The
+/// browser under the name of Edge has WebRTC taken out of its pages by an extension; a comma in the path of the profiles
+/// keeps the extension from loading.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_core_browser_that_bypasses_its_proxy_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(exe) = find_browser(None) else {
+        eprintln!("SKIPPED: no Chromium-family browser is installed");
+        return;
+    };
+    const UDP: &str = "--webrtc-ip-handling-policy=default_public_and_private_interfaces";
+    let dir = tempfile::tempdir().unwrap();
+    let as_edge = dir.path().join("edge");
+    std::fs::write(&as_edge, format!("#!/bin/sh\nexec {} \"$@\"\n", exe.path.display())).unwrap();
+    std::fs::set_permissions(&as_edge, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let obeys = matches!(exe.kind, BrowserKind::Chromium | BrowserKind::Chrome);
+    for (what, exe, profiles, switches, refused) in [
+        ("as it is", None, "a", &[][..], false),
+        ("WebRTC over UDP", None, "a", &[UDP][..], obeys),
+        ("loopback past the proxy", None, "a", &["--proxy-bypass-list=127.0.0.1"][..], true),
+        ("WebRTC taken out", Some(as_edge.clone()), "a", &[UDP][..], false),
+        ("the extension not loaded", Some(as_edge), "a,b", &[UDP][..], true),
+    ] {
+        // Chrome takes no extension from the command line.
+        if exe.is_some() && find_browser(None).unwrap().kind == BrowserKind::Chrome {
+            continue;
+        }
+        let started = std::time::Instant::now();
+        let (r, opened) = core_browser(&dir.path().join(profiles), exe, switches).await;
+        eprintln!("{what}: {:?} after {:?}", r.as_ref().map(|_| "started").map_err(ToString::to_string), started.elapsed());
+        assert!(opened.is_empty(), "{what}: the check opened relays: {opened:?}");
+        match r {
+            Ok(b) => {
+                assert!(!refused, "{what}: a way past the proxy was not noticed");
+                b.close().await.unwrap();
+            }
+            Err(e) => assert!(refused && e.code() == "proxy_bypassed", "{what}: {e}"),
+        }
+    }
+}
+
 /// job-5hx2: a managed policy that lets single sites use WebRTC over UDP is refused too, although the check's own page does
 /// not see it; one that keeps them to the proxy is not. The browser runs in a mount namespace of its own with the policy in
 /// place of the system's; where the system does not let a user make one, the test is skipped.
@@ -268,6 +335,14 @@ async fn a_policy_for_single_sites_is_noticed() {
                 assert!(!refused, "a policy that lets a site past the proxy was not noticed");
             }
             Err(e) => assert!(refused && e.to_string().contains("https://meet.example.test"), "{e}"),
+        }
+        // The core's browser of a tunnelled session.
+        match core_browser(&dir.path().join("core"), Some(script.clone()), &[]).await.0 {
+            Ok(b) => {
+                b.close().await.unwrap();
+                assert!(!refused, "a policy that lets a site past the core's proxy was not noticed");
+            }
+            Err(e) => assert!(refused && e.code() == "proxy_bypassed" && e.to_string().contains("https://meet.example.test"), "{e}"),
         }
     }
 }
