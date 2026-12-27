@@ -33,14 +33,14 @@ You describe the job in your own words: "the shop is slow since this morning, fi
 printer on?", "is the backup service running on the Windows server?". The agent connects, looks around and does the work, in
 sessions you can see.
 
-It is the agent you already use. On its own it has a command line and starts every conversation knowing nothing about your
-systems. PartnerIT gives it the connections an administrator uses every day, a memory of your environment, and someone to ask
+It is the agent you already use. On its own it has a command line, and it knows about your systems only what you tell it or have
+written down for it. PartnerIT gives it the connections an administrator uses every day, a memory of your environment, and someone to ask
 before it breaks something: you.
 
 | | The agent on its own | The agent in PartnerIT |
 |---|---|---|
 | **Where it can work** | what its command line reaches, usually SSH | Linux servers, Windows desktops, VNC screens, switches and boards on a console, web panels, clusters |
-| **What it knows at the start** | what you tell it again | what you and other agents already found out about the system, and its open issues |
+| **What it knows at the start** | what you tell it, or wrote into its instruction files | what you and other agents already found out about the system, and its open issues |
 | **A destructive command** | runs, or asks you with the command's text alone | waits for you, where possible with what it would delete or change |
 | **Passwords** | easily end up in the conversation | you type them in the window; the agent never sees them |
 | **While it works** | you read its output | you watch the same terminal or desktop, and can take it over |
@@ -58,10 +58,10 @@ agent what a Windows window or a switch's console shows. It works there itself.
 | **VNC** | work in a program that exists only on a graphical desktop |
 | **Telnet and serial console** | read the configuration of a switch or a router over the network, or watch a board start over a cable plugged into the computer |
 | **Web panels** | go through the administration page of a device or a service, also one behind an SSH, Kubernetes or cloud tunnel |
-| **Kubernetes, AWS, Azure, Google Cloud** | find out what runs where, and in which repository it is defined |
+| **Kubernetes, AWS, Azure, Google Cloud** | find out what runs where, and for what Argo CD or Flux manages, which repository defines it |
 
-You can open the same sessions yourself, without an agent. When an agent is working, press Ctrl+Shift+D to take control, do your
-part, and give it back.
+You can open the same sessions yourself, without an agent. In the tab of a session an agent is using, press Ctrl+Shift+D to take
+control, do your part, and give it back.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
@@ -76,8 +76,8 @@ versions, dependencies, ways in, notes and open issues, each fact with its sourc
 - **No repeated work.** The next agent reads what is known before it connects, whichever of the supported agents it is.
 - **Consistent work.** All agents start from the same facts and from the reasons written down for earlier decisions, so they are
   less likely to solve the same problem in a second way or to add something you already have.
-- **You stay in charge of it.** You see where each fact came from, correct it, and confirm a way in that an agent suggested before
-  it is used. Secrets that PartnerIT recognises are refused.
+- **You stay in charge of it.** You see where each fact came from, correct the ways in and add notes of your own. A way in that an
+  agent suggested waits for your confirmation before you connect through it. Secrets that PartnerIT recognises are refused.
 - **For a team too.** With your own [PartnerIT server](https://github.com/PartnerIT-pl/partnerit/wiki/Server), what one person's
   agents learned is there for the others, and a manager sees the systems, the issues, the incidents and the audit.
 
@@ -86,7 +86,7 @@ versions, dependencies, ways in, notes and open issues, each fact with its sourc
   <img alt="The Systems view: the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts; Shop is shown with its hosts, each with its address and Connect, its clusters and cloud accounts, and the first of its open issues" src="branding/screenshot-systems-light.png" width="720">
 </picture>
 
-### You decide what is risky
+### Risky commands wait for you
 
 `rm -r`, `git reset --hard`, `kubectl delete`, `aws ec2 terminate-instances` or erasing a switch's configuration waits for your
 answer. Where PartnerIT can measure the effect, you see it first, for example "Files to delete: 1284, about 312.0 MB". Approve lets
