@@ -279,7 +279,7 @@
       "blocked_secret": "The address holds what looks like a password or a token, so it is not opened. Record the way in without it.",
       "no_browser": "The core has no browser to open the page with. Install Chromium or Google Chrome on its computer.",
       "launch_failed": "The core's browser did not start.",
-      "proxy_bypassed": "The page was not opened: the browser on this computer would not go through PartnerIT's proxy. A company policy may set the browser's proxy or WebRTC. Ask whoever manages this computer.",
+      "proxy_bypassed": "The page was not opened: the browser would not go through PartnerIT's proxy. A company policy may set the browser's proxy or WebRTC. Ask whoever manages the computer the browser runs on.",
       "unsupported_platform": "The core's system cannot run web sessions yet.",
       "web_window_detached": "The page runs on this computer, and this window is not linked to the core right now. Wait until it is linked again."
     },
