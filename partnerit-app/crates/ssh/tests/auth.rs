@@ -467,10 +467,13 @@ async fn closed_by_server_and_nothing_listening() {
     server.await.unwrap();
     nothing_left(&fx).await;
 
-    // Nothing listens.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Nothing listens: the test holds the port without listening on it, so no other program can take it (job-6688).
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     let t0 = Instant::now();
     failed(m.connect(&conv(1), target("tester", port), None, false, None).await, "connection_refused");
+    drop(held);
     assert!(t0.elapsed() < Duration::from_secs(10), "waited {:?}", t0.elapsed());
     assert!(script.kinds().is_empty(), "no question for a server that never got to authentication");
     nothing_typed(&fx);
@@ -486,7 +489,8 @@ async fn closed_by_server_and_nothing_listening() {
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     let script = Script::new();
     let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
-    script.push(PromptKind::Password, Answer::Late(Duration::from_secs(3), USER_PASSWORD));
+    let ended = Arc::new(tokio::sync::Notify::new());
+    script.push(PromptKind::Password, Answer::After(ended.clone(), USER_PASSWORD));
     let m = fx.mgr().clone();
     let port = sshd.port;
     let connect = tokio::spawn(async move { m.connect(&conv(2), target("tester", port), None, false, None).await });
@@ -497,7 +501,10 @@ async fn closed_by_server_and_nothing_listening() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(script.kinds(), vec![PromptKind::Password]);
-    sshd.exec("ps -eo pid=,comm= | awk '$1 != 1 && $2 ~ /^sshd/ {print $1}' | xargs -r kill");
+    let left = sshd.exec("l() { ps -eo pid=,comm= | awk '$1 != 1 && $2 ~ /^sshd/ {print $1}'; }; l | xargs -r kill; for i in $(seq 100); do [ -z \"$(l)\" ] && break; sleep 0.1; done; l");
+    assert_eq!(left.trim(), "", "the processes of the connection did not end");
+    // The answer waits for the processes to be gone, however long Docker takes (job-6688).
+    ended.notify_one();
     let t0 = Instant::now();
     let f = err_of(connect.await.unwrap(), "connect_failed");
     assert_eq!(f.data["reason"], "connection_closed", "{}", f.message);

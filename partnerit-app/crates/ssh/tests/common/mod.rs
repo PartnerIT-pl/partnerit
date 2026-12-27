@@ -189,6 +189,8 @@ pub enum Answer {
     Hang,
     /// Text typed after a pause (the human is slow).
     Late(Duration, &'static str),
+    /// Text typed once the test says so (`notify_one`).
+    After(Arc<tokio::sync::Notify>, &'static str),
     /// Yes after a pause.
     LateYes(Duration),
 }
@@ -222,6 +224,10 @@ impl PromptResponder for Script {
                 Answer::LateYes(d) => {
                     tokio::time::sleep(d).await;
                     PromptAnswer::Yes
+                }
+                Answer::After(told, t) => {
+                    told.notified().await;
+                    PromptAnswer::Text(Secret::new(t))
                 }
                 Answer::Late(d, t) => {
                     tokio::time::sleep(d).await;
