@@ -2409,6 +2409,11 @@
       "disputed": "Zapisano też inną wartość",
       "toConfirm": "Do potwierdzenia: odczytano, ale nie udało się sprawdzić znaczenia",
       "basis": "Skąd to wiadomo:",
+      "personBasis": {
+        "entered": "wpisano w widoku Systemy",
+        "confirmed": "potwierdzono w widoku Systemy",
+        "retired": "wycofano w widoku Systemy"
+      },
       "inSession": "{channel}, sesja {session}",
       "imported": "Pobrany z serwera {time}",
       "importedFrom": "Pobrany z serwera (urządzenie {device}) {time}",

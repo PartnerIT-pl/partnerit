@@ -19,7 +19,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AgentFact, CollectedFact, FactValue, HostFacts } from '../kb-api'
 import { kb, systemRow } from '../kb'
-import { authorText, collectorName, isClearedAccess, kbErrorText, shortId, when } from '../kb-text'
+import { authorText, basisText, collectorName, isClearedAccess, kbErrorText, PERSON, shortId, when } from '../kb-text'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -51,8 +51,6 @@ const hostName = (h: HostFacts) => h.machine_name ?? h.short_id ?? shortId(h.hos
 /** A row's element id: fact ids are the knowledge base's own, the host keeps them apart in a system's view. */
 const rowId = (h: HostFacts, factId: string) => `kb-fact-${h.host_id}-${factId}`
 
-/** The author of a fact a person entered or confirmed (`PERSON_AUTHOR_PREFIX` in crates/kb/src/model.rs). */
-const PERSON = /^user:/
 const byPerson = (f: AgentFact) => PERSON.test(f.author)
 /** The facts that were recorded, not collected: the people's, where there are any, and the agents'. Those in conflict come
  *  first, then the newest. */
@@ -196,12 +194,12 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
             </div>
             <p v-else-if="collectedOf(h, f) && !isClearedAccess(f.key, f.value)" class="kb-fact-agrees muted" data-testid="kb-agent-fact-agrees"><Icon name="check" />{{ t('kb.facts.agrees') }}</p>
             <p class="kb-fact-meta">
-              <span data-testid="kb-agent-fact-author">{{ authorText(t, te, f.author.replace(PERSON, '')) }}</span>
+              <span data-testid="kb-agent-fact-author">{{ authorText(t, te, f.author) }}</span>
               <span class="muted">{{ when(f.recorded_at) }}</span>
               <span v-if="channel(f)" class="muted" data-testid="kb-agent-fact-channel">{{ channel(f) }}</span>
               <span v-if="f.system_id && !isSystem" class="muted">{{ t('kb.notes.inSystem', { system: systemRow(f.system_id)?.name ?? shortId(f.system_id) }) }}</span>
             </p>
-            <p v-if="f.basis" class="kb-fact-basis"><span class="muted">{{ t('kb.facts.basis') }}</span> {{ f.basis }}</p>
+            <p v-if="f.basis" class="kb-fact-basis"><span class="muted">{{ t('kb.facts.basis') }}</span> {{ basisText(t, f) }}</p>
             <p v-if="f.origin" class="kb-fact-note muted" data-testid="kb-agent-fact-origin"><Icon name="cloud" />{{ imported(f.origin) }}</p>
             <p v-if="f.redacted" class="kb-fact-note muted" data-testid="kb-fact-redacted"><Icon name="key" />{{ t('kb.notes.redacted', { n: f.redacted }) }}</p>
           </li>

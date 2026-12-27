@@ -65,9 +65,24 @@ export function platformName(t: T, te: Te, platform: string): string {
   return te(key) ? t(key) : platform
 }
 
-/** Who wrote a note: a user, or an agent as `<cli>:<conversation>`. */
+/** The author of what a person wrote (`PERSON_AUTHOR_PREFIX` in crates/kb/src/model.rs). */
+export const PERSON = /^user:/
+
+/** Who wrote a note or a fact: a person by the name alone, or an agent as `<cli>:<conversation>`. */
 export function authorText(t: T, te: Te, author: string): string {
+  if (PERSON.test(author)) return author.replace(PERSON, '')
   const m = /^([a-z][a-z0-9_-]*):(.+)$/i.exec(author)
   if (!m || !te(`agent.cli.${m[1]}`)) return author
   return agentName(t, te, m[1], m[2])
+}
+
+/** How a person's fact came to be: the application's own three texts (`crates/services/src/access.rs`) in the person's language, any other as it is stored. */
+const PERSON_BASIS: Record<string, string> = {
+  'entered in the Systems view': 'entered',
+  'confirmed in the Systems view': 'confirmed',
+  'retired in the Systems view': 'retired',
+}
+export function basisText(t: T, fact: { author: string; basis: string }): string {
+  const known = PERSON.test(fact.author) && Object.hasOwn(PERSON_BASIS, fact.basis) ? PERSON_BASIS[fact.basis] : undefined
+  return known ? t(`kb.facts.personBasis.${known}`) : fact.basis
 }

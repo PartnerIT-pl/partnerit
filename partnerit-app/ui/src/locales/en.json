@@ -2409,6 +2409,11 @@
       "disputed": "Another value was recorded too",
       "toConfirm": "To be confirmed: read, but its meaning could not be checked",
       "basis": "How it was learned:",
+      "personBasis": {
+        "entered": "entered in the Systems view",
+        "confirmed": "confirmed in the Systems view",
+        "retired": "retired in the Systems view"
+      },
       "inSession": "{channel}, session {session}",
       "imported": "Imported from the server {time}",
       "importedFrom": "Imported from the server (device {device}) {time}",
