@@ -608,8 +608,14 @@ struct LineIn {
     seq: u64,
     #[serde(default)]
     event: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "written")]
     payload: Option<Box<RawValue>>,
+}
+
+/// A field that is written, whatever it holds. An event without content has the payload `null` (`workspaces-changed`), which an
+/// `Option` alone reads as a missing field: the window then never got the event (job-8k2v).
+fn written<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(d).map(Some)
 }
 
 fn parse_event_line(line: &[u8]) -> Option<EventItem> {
@@ -633,4 +639,19 @@ pub(crate) fn event_line(seq: u64, event: &str, payload: &RawValue) -> Vec<u8> {
 
 pub(crate) fn missed_line(seq: u64) -> Vec<u8> {
     format!("{{\"type\":\"missed\",\"seq\":{seq}}}\n").into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_without_content_arrives_and_a_line_without_a_payload_is_no_event() {
+        for payload in ["null", "{\"a\":1}"] {
+            let line = event_line(7, "workspaces-changed", &RawValue::from_string(payload.into()).unwrap());
+            let Some(EventItem::Event { seq: 7, name, payload: read }) = parse_event_line(line.trim_ascii_end()) else { panic!("{payload}: no event") };
+            assert_eq!((name.as_str(), read.get()), ("workspaces-changed", payload));
+        }
+        assert!(parse_event_line(br#"{"type":"event","seq":7,"event":"workspaces-changed"}"#).is_none());
+    }
 }
