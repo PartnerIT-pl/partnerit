@@ -66,6 +66,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// What the check of a result of the application's own tool says ([`SecretHooks::own_result`]).
+#[derive(Debug)]
+pub enum OwnResult {
+    /// Nothing was found.
+    Clean,
+    /// The text without its secrets, and their incidents.
+    Hidden(String, Vec<Detected>),
+    /// The check was given up ([`CHECK_TIME`], [`MAX_FOUND`]).
+    Unchecked,
+}
+
 /// What a hook's secret check decided, with its incidents (recorded by the host).
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -478,19 +489,22 @@ impl SecretHooks {
         Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules, unchecked: false }
     }
 
-    /// The text that one of the application's own tools is about to give the CLI, without its secrets, and their incidents (job-72cg). `None`: nothing
-    /// was found, or there was too much to check in time, which the post-tool hook then finds as well and withholds.
+    /// The text that one of the application's own tools is about to give the CLI, without its secrets, and their incidents (job-72cg).
+    /// When there is too much to check, nothing is known about the text and the CLI does not get it ([`OwnResult::Unchecked`]).
     ///
     /// The tools of the sessions hide secrets themselves, with what they know about the command. This is for all the others (an issue, a note), and it
     /// comes before the CLI has the result: what a CLI shows or keeps of a result is the text from before its post-tool hook (seen in the output of
     /// Grok Build and in the database of Antigravity CLI), and with most CLIs that hook cannot replace the error text of a failed call.
-    pub fn own_result(&self, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &str, call_id: &str, text: &str) -> Option<(String, Vec<Detected>)> {
+    pub fn own_result(&self, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &str, call_id: &str, text: &str) -> OwnResult {
         let mut found = Found::new(CHECK_TIME);
         let mut red = Value::String(text.to_string());
         self.redact_value(conversation, "text", &mut red, None, &mut found);
         found.hide_again(&mut red);
-        if found.over() || found.groups.is_empty() {
-            return None;
+        if found.over() {
+            return OwnResult::Unchecked;
+        }
+        if found.groups.is_empty() {
+            return OwnResult::Clean;
         }
         let groups = std::mem::take(&mut found.groups);
         let reached = Reached { model: Reach::No, host: Reach::No, disk: Reach::Unknown };
@@ -500,8 +514,8 @@ impl SecretHooks {
             d.incident.location.origin = Origin::ToolCall { tool: tool.to_string(), call_id: call_id.to_string() };
         }
         with_tool(&mut incidents, tool, None);
-        let Value::String(text) = red else { return None };
-        Some((text, incidents))
+        let Value::String(text) = red else { return OwnResult::Unchecked };
+        OwnResult::Hidden(text, incidents)
     }
 
     /// A post-tool (or post-tool failure) event too large for the application to check (job-5d5.6): the bridge
@@ -1128,6 +1142,17 @@ mod tests {
         assert!(written.contains("password") && !written.contains(value), "{written}");
         let Some(Decision::Replace { output }) = o.decision else { panic!("not replaced") };
         assert!(!output.to_string().contains(value), "{output}");
+    }
+
+    /// A result of the application's own tool that could not be checked is told apart from one without a secret.
+    #[test]
+    fn an_own_result_that_is_given_up_says_so() {
+        let h = SecretHooks::default();
+        let own = |text: &str| h.own_result(&conv(), &Who::default(), CliKind::Claude, "kb_search", "c-1", text);
+        let many: Vec<String> = (0..MAX_FOUND + 10).map(|n| format!("{}{n:04}", token())).collect();
+        assert!(matches!(own(&many.join("\n")), OwnResult::Unchecked));
+        assert!(matches!(own(&many[..20].join("\n")), OwnResult::Hidden(t, i) if !t.contains(&token()) && !i.is_empty()));
+        assert!(matches!(own("nothing here"), OwnResult::Clean));
     }
 
     /// The check has an end: by the time, and by how much it finds.

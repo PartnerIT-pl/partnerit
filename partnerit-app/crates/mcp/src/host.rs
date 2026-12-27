@@ -11,7 +11,7 @@ use crate::hooks::{
 };
 use crate::launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterError};
 use crate::registry::{CallContext, Reach, Registry, ToolOutput, ToolSpec};
-use crate::secret_hooks::{audit_fields, SecretHooks};
+use crate::secret_hooks::{audit_fields, OwnResult, SecretHooks};
 use partnerit_audit::{AuditError, Context, Event, Outcome, Writer};
 use partnerit_secrets::{Detected, IncidentSink};
 use partnerit_identity::ConversationId;
@@ -587,19 +587,21 @@ impl Host {
     async fn without_secrets(&self, conversation: &ConversationId, cli: CliKind, tool: &str, call_id: &str, text: String) -> String {
         let (secrets, who, of) = (self.secrets.clone(), self.who(conversation), conversation.clone());
         let (name, call, out) = (tool.to_string(), call_id.to_string(), text);
-        // A large result takes time to check. When the check ends without an answer the post-tool hook still looks at the result.
+        // A large result takes time to check. A result that could not be checked is withheld.
         let checked = tokio::task::spawn_blocking(move || {
             let found = secrets.own_result(&of, &who, cli, &name, &call, &out);
             (out, found)
         })
         .await;
         match checked {
-            Ok((_, Some((hidden, incidents)))) => {
+            Ok((_, OwnResult::Hidden(hidden, incidents))) => {
                 self.record_incidents(incidents);
                 hidden
             }
-            Ok((text, None)) => text,
-            Err(_) => "The application could not check this result for secrets, so it is not shown. The tool may have done its work: look at the state before you call it again.".into(),
+            Ok((text, OwnResult::Clean)) => text,
+            // Given up, or the check itself failed. The post-tool hook would withhold it as well, but not from what the CLI keeps, and with most
+            // CLIs not the error text of a failed call.
+            Ok((_, OwnResult::Unchecked)) | Err(_) => "The application could not check this result for secrets, so it is not shown. The tool may have done its work: look at the state before you call it again.".into(),
         }
     }
 
