@@ -64,10 +64,10 @@ pub const QUEUE_TIME: Duration = Duration::from_millis(30);
 /// a key echo under a scroll of 85 against 71 ms median at 2 Mbit/s and 20 ms, 65 against 45 at 5 Mbit/s and 20 ms,
 /// and an RDP scroll of 14.7 against 11.2 Mbit/s at 20 Mbit/s and 80 ms.
 pub const PACING_GAIN: f64 = 2.0;
-/// How late the pacing may fall behind its schedule and still catch up in a burst. A timer on Windows fires up to 16 ms late:
-/// with less than that every piece lost time, the rate measured never rose, and a view stayed at the lowest level after its
-/// link had become fast again (`tests/loopback.rs` on win11, 2026-12-26).
-pub const PACE_SLACK: Duration = Duration::from_millis(if cfg!(windows) { 32 } else { 10 });
+/// How late the pacing may fall behind its schedule and still catch up in a burst. More than the timer's step: a writer
+/// woken later than this starts its schedule anew, and on Windows, whose timer steps by 15.6 ms, the 10 ms of the other
+/// systems held every picture beyond the byte window to one piece a step, about 260 KB/s on any link (job-bnb).
+pub const PACE_SLACK: Duration = Duration::from_millis(if cfg!(windows) { 35 } else { 10 });
 /// The time one update should take at most (spike 9.0c: "a target of about 250-300 ms").
 pub const TARGET: Duration = Duration::from_millis(250);
 /// Going down: to the best level expected within this share of [`TARGET`].
@@ -246,6 +246,14 @@ impl Meter {
     }
 }
 
+/// When the next piece of a picture may go, after one that takes `piece` went at `now`. A writer woken a little late keeps
+/// its schedule and catches up, or the rounding of every piece's wait would eat the pacing gain (measured: the rate
+/// stopped growing at about 6 Mbit/s). After a longer quiet moment than `slack` the schedule starts from now: it gives no
+/// credit for a burst.
+pub(crate) fn next_piece_at(schedule: Option<Instant>, now: Instant, piece: Duration, slack: Duration) -> Instant {
+    schedule.filter(|t| *t + slack > now).unwrap_or(now) + piece
+}
+
 /// The level of one desktop view: an index into the source's levels, 0 the best (the largest pictures).
 pub(crate) struct Adapt {
     /// The relative size of an update at each level, the best first (for example 1.0, 0.81, 0.70, ...).
@@ -336,6 +344,32 @@ mod tests {
             }
         }
         (a.level(), changes)
+    }
+
+    /// The pacing keeps its rate on a timer that wakes only every `tick`.
+    #[test]
+    fn the_pacing_keeps_its_rate_on_a_coarse_timer() {
+        // Bytes a second that leave in two seconds, of pieces of 4 KiB paced at `rate`.
+        let paced = |tick: f64, slack: Duration, rate: f64| {
+            let t0 = Instant::now();
+            let at = |n: u64| t0 + Duration::from_secs_f64(n as f64 * tick);
+            let (mut sent, mut schedule) = (0u64, None);
+            let steps = (2.0 / tick) as u64;
+            for n in 0..steps {
+                while schedule.is_none_or(|s| s <= at(n)) {
+                    sent += 4096;
+                    schedule = Some(next_piece_at(schedule, at(n), Duration::from_secs_f64(4096.0 / rate), slack));
+                }
+            }
+            sent as f64 / (steps as f64 * tick)
+        };
+        let ms = Duration::from_millis;
+        let windows = 0.015_625;
+        for rate in [300_000.0, 1_000_000.0, 10_000_000.0] {
+            assert!(paced(0.001, ms(10), rate) > 0.95 * rate, "{rate}");
+            assert!(paced(windows, ms(35), rate) > 0.95 * rate, "{rate}");
+        }
+        assert!(paced(windows, ms(10), 10_000_000.0) < 300_000.0, "what the slack of the other systems gave");
     }
 
     #[test]

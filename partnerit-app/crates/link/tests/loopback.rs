@@ -486,6 +486,9 @@ async fn shaped_pair(rate: Arc<std::sync::atomic::AtomicUsize>, carried: Arc<std
     let (window_w, core_r) = tokio::io::duplex(256 * 1024);
     tokio::spawn(async move {
         let mut buf = vec![0u8; 4096];
+        // A schedule, not a pause after every read: a timer of 15.6 ms (Windows) would hold the fast link to 260 KB/s
+        // (job-bnb). A pause of more than 50 ms without data gives no credit.
+        let mut free_at = tokio::time::Instant::now();
         loop {
             let n = match pump_in.read(&mut buf).await {
                 Ok(0) | Err(_) => return,
@@ -496,10 +499,10 @@ async fn shaped_pair(rate: Arc<std::sync::atomic::AtomicUsize>, carried: Arc<std
                 return;
             }
             let r = rate.load(Ordering::Relaxed).max(1);
-            let pause = Duration::from_secs_f64(n as f64 / r as f64);
-            // The shortest sleep takes 15 ms on Windows: a fast link has none.
-            if pause > Duration::from_millis(1) {
-                tokio::time::sleep(pause).await;
+            let now = tokio::time::Instant::now();
+            free_at = free_at.max(now.checked_sub(Duration::from_millis(50)).unwrap_or(now)) + Duration::from_secs_f64(n as f64 / r as f64);
+            if free_at > now {
+                tokio::time::sleep_until(free_at).await;
             }
         }
     });

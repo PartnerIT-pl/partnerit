@@ -386,11 +386,7 @@ impl Out {
                 // bounds the queue, and pacing there held the rate estimate down (measured at 20 Mbit/s and 80 ms).
                 let beyond = s.frame_bytes > window;
                 if let Some(d) = s.meter.pace(o.bytes.len()).filter(|_| beyond) {
-                    // A writer woken a little late (the timer's millisecond) keeps its schedule and catches up, or the
-                    // rounding of every piece's wait would eat the pacing gain (measured: the rate stopped growing at
-                    // about 6 Mbit/s). From now after a longer quiet moment: it gives no credit for a burst.
-                    let from = s.paced_until.filter(|t| *t + crate::pace::PACE_SLACK > now).unwrap_or(now);
-                    s.paced_until = Some(from + d);
+                    s.paced_until = Some(crate::pace::next_piece_at(s.paced_until, now, d, crate::pace::PACE_SLACK));
                 }
                 s.turn = ch;
                 if let Some(no) = ask {
