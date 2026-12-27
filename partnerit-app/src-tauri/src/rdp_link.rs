@@ -1682,6 +1682,51 @@ pub(crate) mod tests {
         assert!(failed.is_empty(), "{failed:?}");
     }
 
+    /// job-8k2v: with Polish as the display language of the account the window takes the Polish texts. What is Windows' own in this is
+    /// `partnerit_i18n::detect`; the texts and the page are those of Linux, where the self-test's case `login` runs in Polish. The
+    /// test sets the language of the test account alone, signs the account out so that it holds, runs the example `detect` in the
+    /// new session and puts the language back. `PIT_DETECT` is the path of that program on the VM (build it there or for it with
+    /// `cargo build -p partnerit-i18n --example detect`). Windows may ignore a language whose pack is not installed; the
+    /// test then fails and prints what Windows says.
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<address> PIT_DETECT='C:\...\detect.exe' cargo test -p partnerit-app win11_a_polish -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the win11 VM"]
+    async fn win11_a_polish_account_gets_the_polish_texts() {
+        let target = RdpTarget { host: std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST"), port: 3389, account: "User".into() };
+        let detect = std::env::var("PIT_DETECT").expect("PIT_DETECT");
+        const KEY: &str = "$k = 'HKCU:\\Control Panel\\Desktop'; $n = 'PreferredUILanguages'; ";
+        let (links, dir) = win11_links();
+        /// One command in a session of its own; with `sign_out` the account is signed out after it.
+        async fn run(links: &Arc<RdpLinks>, target: &RdpTarget, command: &str, sign_out: bool) -> Result<String, String> {
+            let ws = links.worker_session("win11", target).await.map_err(|e| format!("{} {e}", e.code()))?;
+            let out = ws.run(command, Duration::from_secs(60)).await.map(|r| r.1.expose().trim().to_string()).map_err(|e| e.to_string());
+            if sign_out {
+                // The session ends under the worker, so no answer comes.
+                let _ = ws.run("logoff", Duration::from_secs(10)).await;
+            }
+            ws.close().await;
+            tokio::time::sleep(Duration::from_secs(if sign_out { 15 } else { 3 })).await;
+            out
+        }
+        let ask = format!("& '{detect}'; (Get-UICulture).Name");
+        let before = run(&links, &target, &format!("{KEY}((Get-ItemProperty $k -Name $n -ErrorAction SilentlyContinue).$n) -join ','"), false).await.unwrap();
+        let first = run(&links, &target, &ask, false).await.unwrap();
+        let set = run(&links, &target, &format!("{KEY}Set-ItemProperty $k -Name $n -Type MultiString -Value 'pl-PL'"), true).await;
+        let polish = run(&links, &target, &ask, false).await;
+        let back = if before.is_empty() {
+            format!("{KEY}Remove-ItemProperty $k -Name $n")
+        } else {
+            format!("{KEY}Set-ItemProperty $k -Name $n -Type MultiString -Value @({})", before.split(',').map(|l| format!("'{l}'")).collect::<Vec<_>>().join(","))
+        };
+        // The language goes back whatever came of the check.
+        let restored = run(&links, &target, &back, true).await;
+        let _ = std::fs::remove_dir_all(dir);
+        println!("[win11] the languages were {before:?}; detect and Windows said {first:?} before, {polish:?} with Polish; set {set:?}, put back {restored:?}");
+        restored.unwrap();
+        assert_eq!(polish.unwrap().lines().next().map(str::trim), Some("pl"));
+    }
+
     /// A maximised text window for the win11 VM that keeps what it received in `%TEMP%\pit-window.txt`: `keys` with every
     /// key, `<code>` for every character. Two minutes after explorer ended (ten minutes at most) it closes and starts explorer
     /// again. Not on the drive: a program that uses `\\tsclient` across a reconnect hangs.
@@ -1942,6 +1987,87 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
         end.close();
         tokio::time::sleep(Duration::from_secs(2)).await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// job-8k2v: with a core on Windows an agent that works in a workspace connects to a host of another workspace only after the
+    /// person allowed it; Refuse connects nothing. The core built with `test-driver` must be installed per user on the VM (as for
+    /// `win11_rdp_link_pairs_…`) and not be logged in. The workspaces and the host of the test are deleted at its end.
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<VM address> PARTNERIT_RDP_WIN_SSHD=<address:port of the sshd container, seen from the VM>
+    /// cargo test -p partnerit-app win11_an_agent_in -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the win11 VM"]
+    async fn win11_an_agent_in_a_workspace_asks_before_it_connects_outside() {
+        let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+        let sshd = std::env::var("PARTNERIT_RDP_WIN_SSHD").expect("PARTNERIT_RDP_WIN_SSHD");
+        let (sshd_host, sshd_port) = sshd.rsplit_once(':').expect("address:port");
+        let sshd_port: u16 = sshd_port.parse().unwrap();
+        let (links, dir) = win11_links();
+        let key = partnerit_link::WindowKeyPair::generate().unwrap();
+        let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
+        let hello = WindowHello { id: "w-win11-workspace", key: &key, resume: None, desktop: None };
+        let core = format!("rdp:User@{host}:3389");
+        let (_, end, questions) = links.link(&core, &target, &hello, Options::default(), LinkAs::First).await.unwrap_or_else(|e| panic!("link: {} {e}", e.code()));
+        win11_answer_ssh(end.clone(), questions);
+
+        // Names of their own: the VM's core keeps its registry.
+        let mut workspaces = Vec::new();
+        for name in ["refused", "allowed", "outside"] {
+            let row = win11_call(&end, "workspace_create", json!({ "name": format!("{name} {}", std::process::id()) })).await.expect("workspace_create");
+            workspaces.push(row["id"].as_str().expect("the workspace's id").to_string());
+        }
+        let added = win11_call(&end, "registry_host_add", json!({ "address": sshd_host, "port": sshd_port })).await.expect("registry_host_add (is the container's address known to the core already?)");
+        let machine = added["host"]["host_id"].as_str().unwrap_or_else(|| panic!("{added}")).to_string();
+        win11_call(&end, "registry_host_workspace_set", json!({ "host": machine, "workspace": workspaces[2] })).await.expect("registry_host_workspace_set");
+
+        let mut seen = Vec::new();
+        for (choice, workspace) in [("refuse", workspaces[0].clone()), ("allow", workspaces[1].clone())] {
+            let pending = {
+                let (end, target) = (end.clone(), format!("tester@{sshd_host}"));
+                let args = json!({ "tool": "tmux_ssh_connect", "args": { "target": target, "port": sshd_port, "timeout_s": 120 }, "workspace": workspace });
+                tokio::spawn(async move { win11_call(&end, "test_tool_call", args).await })
+            };
+            let mut question = Value::Null;
+            for _ in 0..100 {
+                let list = win11_call(&end, "sessions_prompts_pending", json!({})).await.expect("sessions_prompts_pending");
+                if let Some(q) = list.as_array().or_else(|| list["questions"].as_array()).and_then(|l| l.iter().find(|q| q["kind"] == "workspace_connect")) {
+                    question = q.clone();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let state = win11_call(&end, "test_ssh_state", json!({})).await.expect("test_ssh_state");
+            println!("[win11] {choice}: the question {question}; before the answer {state}");
+            let answered = win11_call(&end, "sessions_prompt_answer", json!({ "id": question["id"], "choice": choice })).await;
+            let result = pending.await.unwrap();
+            println!("[win11] {choice}: {answered:?}; the connect: {result:?}");
+            seen.push((question, state, result));
+            if choice == "allow" {
+                let run = win11_call(&end, "test_tool_call", json!({ "tool": "tmux_ssh_run", "args": { "command": "echo WS_$((6*7))" }, "workspace": workspace })).await;
+                println!("[win11] the command: {run:?}");
+                let _ = win11_call(&end, "test_tool_call", json!({ "tool": "tmux_ssh_disconnect", "args": {}, "workspace": workspace })).await;
+            }
+        }
+
+        // What the test made goes before the checks, so that a failed one leaves nothing either.
+        let info = win11_call(&end, "registry_host_delete_info", json!({ "hostId": machine })).await;
+        if let Ok(info) = &info {
+            println!("[win11] the host deleted: {:?}", win11_call(&end, "registry_host_delete", json!({ "hostId": machine, "confirmName": info["confirm_name"] })).await.map(drop));
+        }
+        for id in &workspaces {
+            println!("[win11] a workspace deleted: {:?}", win11_call(&end, "workspace_delete", json!({ "id": id, "expected": { "systems": [], "hosts": [], "children": [] } })).await.map(drop));
+        }
+        end.close();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = std::fs::remove_dir_all(dir);
+
+        for ((question, state, result), refused) in seen.iter().zip([true, false]) {
+            assert_eq!((question["stage"].as_str(), question["protocol"].as_str()), (Some("address"), Some("ssh")), "{question}");
+            assert_eq!(state["ssh_processes"], 0, "ssh runs before the answer");
+            let result = result.as_ref().unwrap();
+            assert_eq!((result["is_error"] == true, result["text"].as_str().unwrap_or_default().contains("outside_workspace")), (refused, refused), "{result}");
+        }
     }
 
     /// A Windows Forms window at a fixed place whose whole area is one button; a click puts `clicked:` and the text the
