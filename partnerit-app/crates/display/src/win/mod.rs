@@ -24,6 +24,7 @@
 //!   (`WTSQuerySessionInformation(WTSSessionInfoEx)`): while it is disconnected or locked the display reports
 //!   [`SourceState::Disconnected`]. The lock flag decides "locked", not the capture: on the console the lock screen's
 //!   picture is capturable.
+//! - **Focus.** A program the core starts appears without the keyboard; its window gets it (`focus.rs`).
 //! - **Programs** need nothing to appear on the desktop: every program of the core's session does, so
 //!   `child_env` is empty.
 //! - **Size.** The desktop has the size of the RDP connection (or of the console); [`RunningDisplay::resize`] refuses.
@@ -41,6 +42,7 @@
 
 mod capture;
 mod ffi;
+mod focus;
 mod input;
 
 use crate::rfb::{self, Desk, Hub};
@@ -48,7 +50,7 @@ use crate::{Endpoint, RfbSource, RunningDisplay, SourceState, StartError, StartR
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -194,6 +196,8 @@ fn dpi_aware() {
 struct WinDesk {
     keyboard: input::Keyboard,
     pointer: Mutex<input::Pointer>,
+    /// How often a mouse button was pressed: a press chooses the window with the keyboard (`focus.rs`).
+    presses: Arc<AtomicU64>,
     /// The clipboard's sequence number right after the server wrote it, so the watcher does not send it back.
     own_clipboard: Arc<AtomicU32>,
 }
@@ -204,7 +208,9 @@ impl Desk for WinDesk {
     }
 
     fn pointer(&self, mask: u8, x: u16, y: u16, width: u32, height: u32) {
-        lock(&self.pointer).event(mask, x, y, width, height);
+        if lock(&self.pointer).event(mask, x, y, width, height) {
+            self.presses.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     fn set_clipboard(&self, text: &str) {
@@ -219,6 +225,8 @@ impl Desk for WinDesk {
 
 struct Server {
     session: u32,
+    /// See [`WinDesk::presses`].
+    presses: Arc<AtomicU64>,
     pipe: String,
     /// The desktop is disconnected or locked.
     gone: Arc<AtomicBool>,
@@ -245,7 +253,8 @@ impl Server {
             std::thread::Builder::new().name("partnerit-display-capture".into()).spawn(move || capture_loop(&hub, session, (&gone, &window), &stop, &own)).map_err(failed)?
         };
         let pipe = partnerit_pipe::random_name(&format!("partnerit-core-display.{session}"));
-        let desk: Arc<dyn Desk> = Arc::new(WinDesk { keyboard: input::Keyboard::new(), pointer: Mutex::new(input::Pointer::new()), own_clipboard });
+        let presses = Arc::new(AtomicU64::new(0));
+        let desk: Arc<dyn Desk> = Arc::new(WinDesk { keyboard: input::Keyboard::new(), pointer: Mutex::new(input::Pointer::new()), presses: presses.clone(), own_clipboard });
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let listener = {
@@ -254,6 +263,7 @@ impl Server {
         };
         let server = Arc::new(Server {
             session,
+            presses,
             pipe,
             gone: gone.clone(),
             window: window.clone(),
@@ -541,7 +551,7 @@ impl RfbSource for WindowsSource {
         let id = sh.next;
         sh.next += 1;
         sh.holders.insert(id, Holder { person: request.person, name });
-        Ok(Box::new(WinDisplay { id, server, shared: self.shared.clone(), person: AtomicBool::new(request.person), stopped: AtomicBool::new(false) }))
+        Ok(Box::new(WinDisplay { id, server, shared: self.shared.clone(), person: AtomicBool::new(request.person), awaited: Mutex::new(None), stopped: AtomicBool::new(false) }))
     }
 
     fn sweep(&self, _root: &Path) -> Vec<PathBuf> {
@@ -556,6 +566,8 @@ struct WinDisplay {
     shared: Arc<Mutex<Shared>>,
     /// The person's, or left to them by the conversation that ended.
     person: AtomicBool,
+    /// The program started last, until its window has had the keyboard.
+    awaited: Mutex<Option<focus::Awaited>>,
     stopped: AtomicBool,
 }
 
@@ -574,6 +586,23 @@ impl RunningDisplay for WinDisplay {
 
     fn state(&self) -> SourceState {
         SourceState::of_desktop(self.server.gone.load(Ordering::SeqCst), self.server.window.load(Ordering::SeqCst), self.person.load(Ordering::SeqCst))
+    }
+
+    fn program_starts(&self) {
+        *lock(&self.awaited) = Some(focus::Awaited::start(self.server.presses.load(Ordering::SeqCst)));
+    }
+
+    fn program_failed(&self) {
+        *lock(&self.awaited) = None;
+    }
+
+    fn focus_program(&self) -> bool {
+        let mut a = lock(&self.awaited);
+        if a.as_ref().is_some_and(|a| !a.settled(self.server.presses.load(Ordering::SeqCst))) {
+            return false;
+        }
+        *a = None;
+        true
     }
 
     /// The programs of a conversation that ended go on on the account's desktop, which the next conversation may then

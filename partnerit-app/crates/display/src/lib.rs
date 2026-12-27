@@ -196,6 +196,20 @@ pub trait RunningDisplay: Send + Sync {
         false
     }
 
+    /// A program is about to be started in this display. A source on which a new window does not get the keyboard by itself
+    /// (Windows) notes the windows there are, for [`RunningDisplay::focus_program`].
+    fn program_starts(&self) {}
+
+    /// The program did not start: no window of it is waited for.
+    fn program_failed(&self) {}
+
+    /// Gives the window of the program started last the keyboard. False while the program has shown no window yet: what is
+    /// typed now would go to another one. Quick; ask again for a while. The default is a source where the keyboard needs
+    /// nothing (an X display: the keys go to the window under the pointer).
+    fn focus_program(&self) -> bool {
+        true
+    }
+
     /// The conversation this display was started for has ended and the display goes on as the person's: a source that
     /// gives one conversation at a time its desktop (Windows) may give it to the next one.
     fn leave_conversation(&self) {}

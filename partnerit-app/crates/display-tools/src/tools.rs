@@ -77,7 +77,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
     reg(
         "tmux_display_run",
         Reach::NoTarget,
-        "Start a program with a graphical interface in this conversation's display session. `command` is a command line of the core's shell, for example `xterm` or `python3 app.py`; it runs in a terminal of the application that the user sees (what the program prints is shown there, not returned here) with the display's variables, so its window appears in the display session; add `&` or use a program that detaches only when you want to keep the terminal free. The command is checked like text typed into a terminal: a destructive or risky command is held for the user's approval (the result is a normal answer, not an error, whose first line starts with \"NOT RUN\", with held_for_approval and an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`). Keep passwords and other secrets off the command line (let the program read a file or a variable the user prepared): a command with one is recorded as an incident. Opens the display session when it is not open yet. The result says whether the terminal's program ended at once (a program that is not installed ends with exit code 127); take a screenshot to see the window. The program ends with the display session.",
+        "Start a program with a graphical interface in this conversation's display session. `command` is a command line of the core's shell, for example `xterm` or `python3 app.py`; it runs in a terminal of the application that the user sees (what the program prints is shown there, not returned here) with the display's variables, so its window appears in the display session; add `&` or use a program that detaches only when you want to keep the terminal free. The command is checked like text typed into a terminal: a destructive or risky command is held for the user's approval (the result is a normal answer, not an error, whose first line starts with \"NOT RUN\", with held_for_approval and an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`). Keep passwords and other secrets off the command line (let the program read a file or a variable the user prepared): a command with one is recorded as an incident. Opens the display session when it is not open yet. The result says whether the terminal's program ended at once (a program that is not installed ends with exit code 127); take a screenshot to see the window. On Windows the program's window gets the keyboard; while it has not appeared, typing is refused with display_program_not_ready. The program ends with the display session.",
         schema(json!({"command": {"type": "string", "description": "The command line to start"}, "approval": approval_prop()}), &["command"]),
         handler(mgr, |m, c, a| async move {
             let command = need(&a, "command")?.to_string();
@@ -291,7 +291,8 @@ mod tests {
     }
 
     /// A running display on a scripted server.
-    struct Running(Desktop);
+    /// The second value: whether the program started last has its window.
+    struct Running(Desktop, Arc<std::sync::atomic::AtomicBool>);
 
     impl DisplayBackend for Running {
         fn open<'a>(&'a self, _who: &'a ConversationId) -> BackendFuture<'a, Desktop> {
@@ -305,6 +306,9 @@ mod tests {
         }
         fn run<'a>(&'a self, _desktop: &'a Desktop, _command: &'a str) -> BackendFuture<'a, Program> {
             Box::pin(async { Err(Refusal::new("no_session", "none")) })
+        }
+        fn focus<'a>(&'a self, _desktop: &'a Desktop) -> BackendFuture<'a, ()> {
+            Box::pin(async { if self.1.load(std::sync::atomic::Ordering::SeqCst) { Ok(()) } else { Err(Refusal::new("display_program_not_ready", "no window yet")) } })
         }
         fn close<'a>(&'a self, _who: &'a ConversationId) -> BackendFuture<'a, usize> {
             Box::pin(async { Ok(0) })
@@ -340,10 +344,19 @@ mod tests {
         let audit =
             Arc::new(Writer::open(&dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test-display-tools".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
         let (approvals, panel) = Approvals::new(audit.clone(), Config::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
-        let mgr = DisplayManager::new(audit, Arc::new(Running(Desktop { name: "display-test".into(), vnc: vnc.clone(), label: ":0".into() })), DisplaySettings::default());
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mgr = DisplayManager::new(audit, Arc::new(Running(Desktop { name: "display-test".into(), vnc: vnc.clone(), label: ":0".into() }, ready.clone())), DisplaySettings::default());
         mgr.set_approvals(approvals);
         let who = ConversationId::native("conversation-display-line").unwrap();
         let end = || format!("-rf /srv/{}\n", "fake");
+
+        // job-4e9f: nothing is typed while the program's window is not there; a click is not refused.
+        for f in [mgr.type_text(&who, "rm ", None).await.unwrap_err(), mgr.key(&who, &["Enter".into()], None).await.unwrap_err()] {
+            assert_eq!(f.kind, "display_program_not_ready");
+            assert!(f.message.contains("Nothing was typed"), "{}", f.message);
+        }
+        assert!(keys.lock().unwrap().is_empty());
+        ready.store(true, std::sync::atomic::Ordering::SeqCst);
 
         let (first, second) = tokio::join!(mgr.type_text(&who, "rm ", None), async {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

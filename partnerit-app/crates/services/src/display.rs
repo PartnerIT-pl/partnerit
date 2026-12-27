@@ -428,6 +428,24 @@ impl DisplaySession {
         !self.ending.load(Ordering::SeqCst) && self.vnc.end_reason().is_none() && self.display.alive()
     }
 
+    /// Waits at most `within` until the program started last has its window and the keyboard. A program that ended with an
+    /// error (`exit_code`) shows none; one that ended well may have started another that does (`Start-Process`).
+    async fn focus_after(&self, exit_code: Option<i32>, within: std::time::Duration) -> bool {
+        if exit_code.is_some_and(|c| c != 0) {
+            self.display.program_failed();
+        }
+        let until = std::time::Instant::now() + within;
+        loop {
+            if self.display.focus_program() {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     /// `Err` with [`DISCONNECTED`] or [`WINDOW_HERE`] while the source's desktop is gone.
     pub fn shown(&self) -> Result<(), DisplayError> {
         state_text(self.display.state()).1.map_or(Ok(()), Err)
@@ -832,6 +850,10 @@ async fn connect(display: &dyn RunningDisplay) -> Result<Arc<Session>, DisplayEr
 
 /// How long `tmux_display_run` waits to see whether the terminal's program ended at once.
 const EARLY_EXIT_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+/// How long it waits, from the start, for the program's window to have the keyboard.
+const WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long keys and text wait for it, when it had not come by then.
+const TYPE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The display sessions for the `tmux_display_*` tools (`partnerit-display-tools`): the conversation's display from
 /// the layer, and the program in a terminal of the core, so the person sees it in the window.
@@ -909,10 +931,18 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
             labels.insert("display".to_string(), session.name.clone());
             let spec = partnerit_core_client::RunSpec { argv: shell_argv(command), cwd: home, env, labels, size: Some((120, 30)), name: None };
             let failed = |e: ApiError| partnerit_display_tools::Refusal::new("display_run_failed", format!("The program's terminal could not be opened ({})", e.code));
-            let (t, ended) = crate::terminals::open_spec_reporting_exit(&self.manager, &self.gate, spec, true).await.map_err(failed)?;
+            session.display.program_starts();
+            let (t, ended) = match crate::terminals::open_spec_reporting_exit(&self.manager, &self.gate, spec, true).await {
+                Ok(opened) => opened,
+                Err(e) => {
+                    session.display.program_failed();
+                    return Err(failed(e));
+                }
+            };
             if ended.is_some() {
                 // It ended before the window attached to its terminal, which is gone: say so, with the exit code.
-                return Ok(partnerit_display_tools::Program { terminal: t.address, exit_code: ended });
+                let focused = session.focus_after(ended, WINDOW_WAIT).await;
+                return Ok(partnerit_display_tools::Program { terminal: t.address, exit_code: ended, focused });
             }
             let core = self.manager.core_now().map_err(failed)?;
             // The name is shown and recorded; with `TOKEN=x` alone, or a value with a space, it would be a piece of a secret.
@@ -937,7 +967,18 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-            Ok(partnerit_display_tools::Program { terminal: t.address, exit_code })
+            let focused = session.focus_after(exit_code, WINDOW_WAIT).await;
+            Ok(partnerit_display_tools::Program { terminal: t.address, exit_code, focused })
+        })
+    }
+
+    fn focus<'a>(&'a self, desktop: &'a partnerit_display_tools::Desktop) -> partnerit_display_tools::BackendFuture<'a, ()> {
+        Box::pin(async move {
+            let session = self.layer.desktop(desktop).filter(|s| s.is_agents()).ok_or_else(|| not_running(desktop))?;
+            if session.focus_after(None, TYPE_WAIT).await {
+                return Ok(());
+            }
+            Err(partnerit_display_tools::Refusal::new("display_program_not_ready", "The program started last in this display session has not shown a window yet, so it does not have the keyboard"))
         })
     }
 

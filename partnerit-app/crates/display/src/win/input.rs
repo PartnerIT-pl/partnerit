@@ -31,6 +31,12 @@ fn key(vk: u16, scan: u16, flags: u32) -> Input {
     Input { ty: INPUT_KEYBOARD, u: InputUnion { ki: KeybdInput { vk, scan, flags, time: 0, extra: 0 } } }
 }
 
+/// An input that does nothing: a mouse move by no distance. It makes this process the one with the last input, which
+/// Windows asks of a process that gives a window the keyboard (`focus.rs`).
+pub fn nothing() {
+    send(&[mouse(0, 0, 0, 0)]);
+}
+
 /// The pointer: RFB sends the whole button mask with every event, so the buttons that changed become down and up
 /// events.
 pub struct Pointer {
@@ -43,7 +49,8 @@ impl Pointer {
     }
 
     /// `x`, `y` in the captured picture's pixels; `w`, `h` its size. `MOUSEEVENTF_ABSOLUTE` without `VIRTUALDESK` maps
-    /// 0..65535 onto the primary monitor, which is the captured output of a session with one monitor.
+    /// 0..65535 onto the primary monitor, which is the captured output of a session with one monitor. True when a button
+    /// was pressed.
     pub fn event(&mut self, mask: u8, x: u16, y: u16, w: u32, h: u32) -> bool {
         let nx = (i64::from(x) * 65535 / (i64::from(w.max(2)) - 1)) as i32;
         let ny = (i64::from(y) * 65535 / (i64::from(h.max(2)) - 1)) as i32;
@@ -61,8 +68,9 @@ impl Pointer {
         if changed & 16 != 0 && mask & 16 != 0 {
             ev.push(mouse(0, 0, (-120i32) as u32, MOUSEEVENTF_WHEEL));
         }
+        let pressed = changed & mask & 7 != 0;
         self.mask = mask;
-        send(&ev)
+        send(&ev) && pressed
     }
 }
 

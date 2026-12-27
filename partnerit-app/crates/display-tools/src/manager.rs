@@ -236,6 +236,7 @@ impl DisplayManager {
         let advice = match r.code {
             "display_session_disconnected" => "The person's desktop of this display session is not connected or is locked. Nothing was sent. Tell the user how to bring it back: unlock the session at the computer; or, when the core is linked over WSS, open the Windows session from the window's Remote Desktop connection; or, when the core is linked over RDP, reconnect that link. The display comes back by itself once the session is unlocked.",
             "display_window_here" => "Nothing was sent. That window shows the approvals, which only the person answers, so an agent does not get the desktop it is on; unlocking or reconnecting the session does not change that. Tell the user: the display comes back by itself when the PartnerIT window on that desktop is closed (they can use PartnerIT from another computer meanwhile). Do not close the window yourself and do not look for another route to the desktop.",
+            "display_program_not_ready" => "Nothing was typed: it would have gone to whatever had the keyboard before. Take a screenshot. If the program's window is there, or you want to type into another one, click it and call again; if the program is still loading, wait and call again.",
             _ => "Nothing was started. Tell the user; do not look for another route to a graphical program.",
         };
         Fail::new(code::NOT_AVAILABLE, r.code, format!("{}. {advice}", r.detail.trim_end_matches('.')))
@@ -582,6 +583,10 @@ impl DisplayManager {
             if !holds(&judged) {
                 lock = Some(self.action(&s).await?);
                 self.still(&s, who)?;
+                // Under the lock, so a program that a call before this one started counts.
+                if matches!(tool, "type" | "key") {
+                    self.backend.focus(&s.desktop).await.map_err(|r| self.refused(r).with("session", json!(s.name())))?;
+                }
                 // The call before this one may have left a line this one completes, also a line with a secret.
                 judged = intent.judge(&s.ctx);
                 if secret.is_none() {
@@ -685,6 +690,9 @@ impl DisplayManager {
                 "started": true, "terminal": program.terminal,
                 "message": "The program was started in a terminal of the application that the user sees; what it prints is there, not here. Take a screenshot to see its window.",
             });
+            if !program.focused {
+                v["note"] = json!("No window of the program has appeared yet, so it does not have the keyboard. Take a screenshot. tmux_display_type and tmux_display_key are refused until its window is there or you click the window you want to type into.");
+            }
             if let Some(c) = program.exit_code {
                 v["exit_code"] = json!(c);
                 v["warning"] = json!("The terminal's program ended at once. A program that opens a window and keeps running does not end; a command that failed to start does (for example a program that is not installed: exit code 127). Take a screenshot to see whether a window appeared.");

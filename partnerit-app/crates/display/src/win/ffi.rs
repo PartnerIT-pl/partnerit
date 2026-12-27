@@ -101,6 +101,20 @@ extern "system" {
     pub fn GetProcessWindowStation() -> Handle;
     pub fn GetUserObjectInformationW(h: Handle, index: i32, info: *mut c_void, len: u32, needed: *mut u32) -> Bool;
     pub fn SetProcessDpiAwarenessContext(ctx: isize) -> Bool;
+    pub fn EnumWindows(each: unsafe extern "system" fn(Handle, isize) -> Bool, arg: isize) -> Bool;
+    pub fn IsWindowVisible(h: Handle) -> Bool;
+    /// `rect`: left, top, right, bottom.
+    pub fn GetWindowRect(h: Handle, rect: *mut i32) -> Bool;
+    pub fn GetWindowLongPtrW(h: Handle, index: i32) -> isize;
+    pub fn GetClassNameW(h: Handle, buf: *mut u16, len: i32) -> i32;
+    pub fn GetForegroundWindow() -> Handle;
+    pub fn SetForegroundWindow(h: Handle) -> Bool;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    /// An HRESULT: 0 is success.
+    pub fn DwmGetWindowAttribute(h: Handle, attribute: u32, value: *mut c_void, len: u32) -> i32;
 }
 
 pub const WTS_CURRENT_SESSION: u32 = 0xFFFF_FFFF;
@@ -122,6 +136,10 @@ pub const KEYEVENTF_UNICODE: u32 = 0x4;
 pub const CF_UNICODETEXT: u32 = 13;
 pub const GMEM_MOVEABLE: u32 = 0x2;
 pub const UOI_NAME: i32 = 2;
+pub const GWL_EXSTYLE: i32 = -20;
+pub const WS_EX_TOOLWINDOW: u32 = 0x80;
+pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+pub const DWMWA_CLOAKED: u32 = 14;
 /// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 pub const DPI_PER_MONITOR_V2: isize = -4;
 

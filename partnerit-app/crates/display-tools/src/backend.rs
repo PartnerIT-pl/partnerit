@@ -45,6 +45,8 @@ pub struct Program {
     /// The exit code, when the terminal's program had already ended when the start was reported (a program that did
     /// not start ends at once).
     pub exit_code: Option<i32>,
+    /// Whether the keyboard is with the program's window. False: no window of it was there yet ([`DisplayBackend::focus`]).
+    pub focused: bool,
 }
 
 /// The display sessions of a core, as the tools use them.
@@ -62,6 +64,13 @@ pub trait DisplayBackend: Send + Sync {
     /// Starts `command` (a command line of the core's shell) in a terminal of the core with the display's variables.
     /// The terminal belongs to the person's window: they see the program's output there.
     fn run<'a>(&'a self, desktop: &'a Desktop, command: &'a str) -> BackendFuture<'a, Program>;
+
+    /// Before keys or text are sent: waits a moment until the program started last has its window and the keyboard. `Err`
+    /// with `display_program_not_ready` when it has not: what is typed would go to another window.
+    fn focus<'a>(&'a self, desktop: &'a Desktop) -> BackendFuture<'a, ()> {
+        let _ = desktop;
+        Box::pin(async { Ok(()) })
+    }
 
     /// Ends the conversation's display session with its programs: those `run` started and every other program with a
     /// window on it. Returns how many ran. The programs of a display that ends any other way are the owner's of the
