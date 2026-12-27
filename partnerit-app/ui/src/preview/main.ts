@@ -299,6 +299,7 @@ import * as D from './desktop-mock'
 import * as F from './fixtures'
 import { kbPreview } from './kb-mock'
 import { accessPreview } from './access-mock'
+import { consolePreview, holdConsole } from './console-mock'
 import { targetsPreview } from './targets-mock'
 import { issuesPreview } from './issues-mock'
 import { powershellPreview } from './powershell-mock'
@@ -363,6 +364,8 @@ let holds: HoldView[] =
       ? [F.holdVnc]
       : q.get('holds') === 'web'
         ? [F.holdWeb]
+      : q.get('holds') === 'console'
+        ? [holdConsole]
       : q.get('holds') === 'cluster'
         ? [F.holdCluster]
       : q.get('holds') === 'clusters'
@@ -672,6 +675,8 @@ const accessMock = accessPreview(q, {
     void emit('sessions', sessions)
   },
 })
+/** The consoles of devices; their parameters are in console-mock.ts. */
+const consoleMock = consolePreview(q, { get: () => sessions, set: (rows) => ((sessions = rows), void emit('sessions', sessions)) }, within, (cmd, args) => void calls.push({ cmd, args }))
 /** Who caused a question of ssh (`asker=`): the conversation of the Claude Code tab, the session viewed in tab 4, or an
  * agent conversation with no open tab. */
 function placed(v: PromptsView, asker: string | null = q.get('asker')): PromptsView {
@@ -850,7 +855,8 @@ function writeLater(id: string): void {
     // agenttitle=1 (or long): Claude Code names its terminal after its work, behind a spinner mark (OSC 2, agent-name.ts).
     const own = q.get('agenttitle')
     if (tab?.agent === 'claude' && own) tab.session.term.write(`\x1b]2;\u2810 ${own === 'long' ? 'Rework the login form validation and its error messages for the customer portal' : 'Fix the login form validation'}\x07`)
-    tab?.session.term.write(accessMock.terminalText(id) !== undefined ? accessMock.terminalText(id)! : tab?.view ? F.viewOutput(host ?? tab.view) : `${tab?.agent ? '\x1b[?2004h' : ''}${F.SHELL_OUTPUT}`)
+    const said = consoleMock.terminalText(id) ?? accessMock.terminalText(id)
+    tab?.session.term.write(said !== undefined ? said : tab?.view ? F.viewOutput(host ?? tab.view) : `${tab?.agent ? '\x1b[?2004h' : ''}${F.SHELL_OUTPUT}`)
   }, 50)
 }
 
@@ -864,7 +870,7 @@ mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
-    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer' && cmd !== 'rdp_powershell_password')
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'console_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer' && cmd !== 'rdp_powershell_password')
       // A pairing code is a credential: the call is noted without its arguments.
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd.startsWith('core_install_view_') || cmd === 'core_register_wss' ? {} : args })
     if (cmd === 'display_places' && q.get('slowstart') === '1') await new Promise((r) => window.addEventListener('preview-start-on', r, { once: true }))
@@ -881,6 +887,8 @@ mockIPC(
     if (targetsAnswer) return targetsAnswer.value
     const powershellAnswer = powershellMock.handle(cmd, args)
     if (powershellAnswer) return powershellAnswer.value
+    const consoleAnswer = consoleMock.handle(cmd, args)
+    if (consoleAnswer) return consoleAnswer.value
     const accessAnswer = accessMock.handle(cmd, args)
     if (accessAnswer) return accessAnswer.value
     switch (cmd) {
@@ -1253,8 +1261,6 @@ mockIPC(
         // To the core that asked: a question of the window's RDP link is under the linked core's id.
         void emit('rdp-prompts', { questions: rdpPrompts }, (args.coreId as string | undefined) ?? askCore ?? undefined)
         return null
-      case 'console_prompts_pending':
-        return { questions: [] }
       case 'vnc_prompts_pending':
         return { questions: asksHere(args) ? vncPrompts : [] }
       case 'vnc_prompt_answer':
@@ -2372,6 +2378,7 @@ async function scenario(): Promise<void> {
   if (screen === 'workspace') await kbMock.scenario()
   if (screen === 'workspace') await issuesMock.scenario()
   if (screen === 'workspace') await workspacesMock.scenario()
+  if (screen === 'workspace') await consoleMock.scenario()
   if (screen === 'workspace') await accessMock.scenario()
   if (screen === 'workspace') await targetsMock.scenario()
   // The update dialogs, from the status bar or from the screen of a failed link (updates-mock.ts).
@@ -2487,6 +2494,10 @@ async function scenario(): Promise<void> {
       vncPrompts = [{ ...F.vncQuestions[kind], id: F.vncQuestions[kind].id + calls.length * 100 }]
       void emit('vnc-prompts', { questions: vncPrompts }, askCore ?? undefined)
     },
+    /** A device asks for its password in an agent's console (`telnet`, `serial`, `long`). */
+    askConsole: consoleMock.ask,
+    endConsole: consoleMock.end,
+    plug: consoleMock.plug,
     withdrawVnc: () => {
       vncPrompts = []
       void emit('vnc-prompts', { questions: vncPrompts }, askCore ?? undefined)

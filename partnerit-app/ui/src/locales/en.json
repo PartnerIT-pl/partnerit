@@ -335,15 +335,15 @@
       "not_a_host": "This is not the address of a device. Enter a host name or an IP address, without a path.",
       "no_port": "Choose the serial port of the device.",
       "other_core": "The port is on the computer of the core {core}. Link this window to that core, then connect.",
-      "other_core_any": "The port is on another core’s computer. Link this window to that core, then connect.",
+      "other_core_any": "The port is on another core's computer. Link this window to that core, then connect.",
       "cancelled": "The connection was cancelled.",
       "already_connected": "This serial port is already open in another console. Show that console from the Sessions panel, or disconnect it first.",
       "connect_failed": "The device did not accept the connection. Check the address and the port, and whether Telnet is turned on in the device.",
       "connect_timed_out": "The device did not answer in time. Check the address, the port and the firewall.",
       "serial_port_missing": "The serial port is not there now. Plug the adapter in and choose the port again.",
       "serial_not_a_port": "This is not a serial port. Choose one from the list.",
-      "serial_port_denied": "The core’s account may not open this port; members of the group {group} may. Run the command below, sign out of that computer and in again, then connect.",
-      "serial_port_denied_any": "The core’s account may not open this port. Ask the administrator of that computer for access to it.",
+      "serial_port_denied": "The core's account may not open this port; members of the group {group} may. Run the command below, sign out of that computer and in again, then connect.",
+      "serial_port_denied_any": "The core's account may not open this port. Ask the administrator of that computer for access to it.",
       "serial_port_busy": "Another program is using this serial port. Close it, then connect again.",
       "serial_port_busy_by": "The program {program} is using this serial port. Close it, then connect again.",
       "serial_settings_refused": "The adapter does not accept these line settings. Choose another speed, or 8 data bits, no parity and 1 stop bit.",
@@ -749,6 +749,21 @@
       "cloud-unprotect": "turns off a protection, a backup or a log",
       "cloud-public": "opens access to everyone on the internet",
       "cloud-run-inside": "runs a command inside a container or a machine",
+      "device-reload": "restarts the device",
+      "device-reboot": "restarts the device",
+      "device-switchover": "switches the device to its standby unit",
+      "device-power": "turns the device off or resets its power",
+      "device-factory-reset": "returns the device to its factory settings",
+      "device-erase-config": "erases the device's saved configuration",
+      "device-erase-storage": "erases the device's storage",
+      "device-write-storage": "overwrites the device's storage",
+      "device-format": "formats the device's storage",
+      "device-delete-file": "deletes files on the device",
+      "device-key-zeroize": "deletes the device's encryption keys",
+      "device-debug-all": "turns on all debugging, which can overload the device",
+      "device-boot": "starts a system from the boot loader",
+      "device-break": "sends a Break, which can stop the device",
+      "device-confirm": "confirms a restart or a loss of data on the device",
       "line-not-known": "PartnerIT cannot tell what the line says after the keys pressed in it"
     }
   },
@@ -6006,7 +6021,7 @@
     },
     "serial": {
       "core": "Core with the port",
-      "coreHint": "The ports are those of this core’s computer.",
+      "coreHint": "The ports are those of this core's computer.",
       "portLocal": "Serial port of this computer",
       "portOn": "Serial port of the computer of “{core}”",
       "hereLocal": "The port is on this computer.",
@@ -6019,8 +6034,8 @@
       "number": "Adapter serial number {serial}",
       "gone": "Not connected now",
       "denied": "No permission",
-      "deniedGroup": "The core’s account may not open this port; members of the group {group} may. Run the command below, then sign out of that computer and in again.",
-      "deniedAny": "The core’s account may not open this port. Ask the administrator of that computer for access to it.",
+      "deniedGroup": "The core's account may not open this port; members of the group {group} may. Run the command below, then sign out of that computer and in again.",
+      "deniedAny": "The core's account may not open this port. Ask the administrator of that computer for access to it.",
       "portNeeded": "Choose the serial port of the device.",
       "speed": "Speed (baud)",
       "speedHint": "The same as on the device; most use 9600 or 115200.",
@@ -6050,7 +6065,7 @@
       },
       "ready": "Signal “ready” when the port opens (DTR and RTS)",
       "readyHint": "Most devices expect it. Clear it for a board that restarts when the port opens.",
-      "lineTip": "The settings of the serial line. When they differ from the device’s, its output is unreadable.",
+      "lineTip": "The settings of the serial line. When they differ from the device's, its output is unreadable.",
       "notFromHere": "A serial port can be checked only by the core whose computer has it, and this window is not linked to that core.",
       "onCore": "On the computer of the core “{core}”"
     },
@@ -6058,13 +6073,14 @@
       "kind": {
         "password": "Device password"
       },
-      "text": "An agent’s console waits for a password. You type it here.",
+      "text": "An agent's console waits for a password. You type it here.",
       "says": "The device wrote this, not PartnerIT:",
       "device": "Device",
       "field": "Password",
       "empty": "Leave it empty if the device has no password.",
       "neverStored": "Typed characters are hidden. The password goes only to the device: the agent never sees it, and it is not stored. After Cancel the device still waits for it.",
       "submit": "Send password"
-    }
+    },
+    "coreHint": "The connection starts from this core's computer."
   }
 }

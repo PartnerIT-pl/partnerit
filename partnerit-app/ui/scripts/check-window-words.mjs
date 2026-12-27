@@ -86,6 +86,10 @@ for (const [file, start] of [['classify/src/posix.rs', 'pub fn kind(&self)'], ['
   const at = source.indexOf(start)
   for (const [, name] of source.slice(at, source.indexOf('\n    }\n', at)).matchAll(/=> "([^"]+)"/g)) risks.add(name)
 }
+// The rules of devices, and those of a console's keys and answers; without the tests at the end of each file.
+const devices = ['rules.rs', 'guard.rs'].flatMap((f) => [...read(`console/src/${f}`).split('#[cfg(test)]')[0].matchAll(/"(device-[a-z-]+)"/g)].map((m) => m[1]))
+if (devices.length < 10) wrong.push('the rules of devices were not found in the core')
+for (const name of devices) risks.add(name)
 if (risks.size < 20 || risks.has(undefined)) wrong.push('the risks of the guards were not found in the core')
 expect('the risks with a name', [...RISK_NAMES].sort(), [...risks].sort())
 for (const l of ['en', 'pl']) for (const k of risks) if (!catalogue(l).approvals.risk[k]) wrong.push(`${l}: the risk ${k} has no name`)

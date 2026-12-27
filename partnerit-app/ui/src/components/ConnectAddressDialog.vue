@@ -121,8 +121,8 @@ async function connect(): Promise<void> {
     return run({ ...to, kind: 'web', target: url.value.trim(), tunnel: argsTunnel(args), open: { url: url.value.trim(), ...args } })
   }
   if (p === 'serial') {
-    const { port: serialPort } = serial.value
-    return run({ host: portName(serialPort), core: core.value, kind: 'console', target: serialPort, open: { interface: 'serial', serialPort, line: lineArgs(serial.value) } })
+    const { port: serialPort, device } = serial.value
+    return run({ host: portName(device ?? serialPort), core: core.value, kind: 'console', target: serialPort, open: { interface: 'serial', serialPort, line: lineArgs(serial.value) } })
   }
   const at = { address: address.value.trim(), port: typed ?? DEFAULT_PORT[p] }
   const target = addressText(at.address, at.port)
@@ -216,7 +216,7 @@ function close(): void {
           </div>
           <p v-if="unencrypted" ref="warning" class="message" data-decided data-tone="warning" :data-testid="`connect-${protocol}-warning`"><Icon name="alert" /><span>{{ t(protocol === 'telnet' ? 'console.unencrypted.connect' : 'connect.address.vncUnencrypted') }}</span></p>
         </div>
-        <ConnectCoreField v-if="protocol !== 'serial'" v-model="core" :choices="choices" :hint="t('connect.address.coreHint')" />
+        <ConnectCoreField v-if="protocol !== 'serial'" v-model="core" :choices="choices" :hint="t(protocol === 'telnet' ? 'console.coreHint' : 'connect.address.coreHint')" />
         <p id="connect-hint" class="field-hint">{{ t(isConsole(protocol) ? 'console.noPassword' : 'connect.dialog.hint') }}</p>
         <div class="actions">
           <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>

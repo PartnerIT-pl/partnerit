@@ -181,6 +181,8 @@ const take = () => setTerminalControl(props.tab, true)
 const giveBack = () => setTerminalControl(props.tab, false)
 /** The device's console this tab shows: what its bar says of the line, and whether the person's keys reach it. */
 const consoleRow = computed(() => (viewed.value?.console ? viewed.value : personSession.value?.console ? personSession.value : undefined))
+/** The console has ended: the line at the end of its terminal says so, and there is no control to take. */
+const consoleOver = computed(() => terminalKind(props.tab) === 'console' && session.state.status === 'ended')
 const consoleTypes = computed(() => (props.tab.view ? paused.value : personTypes(personSession.value)))
 
 onMounted(() => {
@@ -281,7 +283,7 @@ watch(
       </section>
     </div>
     <div
-      v-if="tab.view && !away"
+      v-if="tab.view && !away && !consoleOver"
       class="term-bar"
       :data-tone="paused ? 'warning' : 'neutral'"
       data-testid="view-bar"
@@ -321,7 +323,7 @@ watch(
         <button type="button" class="btn btn-sm btn-primary term-bar-end" data-testid="person-login-back" @click="backToForm()"><Icon name="plug" />{{ t('person.login.back') }}</button>
       </div>
       <PersonBar
-        v-else-if="personSession"
+        v-else-if="personSession && !consoleOver"
         :row="personSession"
         :kind="terminalKind(tab)"
         @pause="take()"

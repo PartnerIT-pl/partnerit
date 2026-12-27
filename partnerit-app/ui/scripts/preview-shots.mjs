@@ -961,6 +961,39 @@ const VIEWS = [
   ['dc-address-web', 'connectaddr=192.0.2.60&connectproto=web'],
   ['dc-address-known', 'connectaddr=web01.example.test:2222'],
   ['dc-address-invalid', 'connectaddr=192.0.2.60&connectgo=1'],
+  // The consoles of devices (preview/console-mock.ts): connecting, the tab, the password, the rows, a held command, the ways in.
+  ['con-telnet', 'connectaddr=192.0.2.60&connectproto=telnet'],
+  ['con-telnet-port', 'connectaddr=192.0.2.60:2023&connectproto=telnet&cores=many'],
+  ['con-telnet-refused', 'connectaddr=192.0.2.60&connectproto=telnet&consolefail=connect_failed&connectgo=1'],
+  ['con-serial', 'connectserial=1'],
+  ['con-serial-cores', 'connectserial=1&cores=many'],
+  ['con-serial-more', 'connectserial=1&serialmore=1&serialports=one'],
+  ['con-serial-none', 'connectserial=1&serialports=none'],
+  ['con-serial-denied', 'connectserial=1&serialports=denied'],
+  ['con-serial-missing', 'connectserial=1&connectgo=1'],
+  ['con-serial-refused', 'connectserial=1&serialports=denied&consolefail=serial_port_denied&connectgo=1'],
+  ['con-serial-run', 'connectserial=1&serialports=one&connectwait=slow&connectgo=1'],
+  ['con-tab-held', 'consoletab=held'],
+  ['con-tab-paused', 'consoletab=paused'],
+  ['con-tab-own', 'consoletab=own'],
+  ['con-tab-delegated', 'consoletab=delegated'],
+  ['con-tab-ended', 'consoletab=ended'],
+  ['con-ask-telnet', 'dialog=console-telnet'],
+  ['con-ask-serial', 'dialog=console-serial'],
+  ['con-ask-long', 'dialog=console-long'],
+  ['con-rows-agents', 'panel=sessions&consoles=agents'],
+  ['con-rows-own', 'panel=sessions&consoles=own'],
+  ['con-hold', 'tab=1&panel=approvals&holds=console'],
+  ['con-ways', 'view=kb&kbsel=web01&access=console&kbscroll=access&cores=many'],
+  ['con-way-telnet', 'connect=web01&access=console&connectway=telnet:main'],
+  ['con-way-confirm', 'connect=web01&access=console&connectway=telnet:spare'],
+  ['con-way-serial', 'connect=web01&access=console&connectway=serial:main'],
+  ['con-way-far', 'connect=web01&access=console&connectway=serial:far&cores=many'],
+  ['con-way-unlinked', 'connect=web01&access=console&connectway=serial:far'],
+  ['con-add-telnet', 'view=kb&kbsel=web01&accessdialog=add&accessproto=telnet'],
+  ['con-add-serial', 'view=kb&kbsel=web01&accessdialog=add&accessproto=serial&cores=many'],
+  ['con-edit-serial', 'view=kb&kbsel=web01&access=console&accessdialog=edit&accessproto=serial'],
+  ['con-picker', 'picker=1&pickq=no such host'],
   ['dc-run', 'connectaddr=demo@192.0.2.60:3389&connectwait=slow&connectgo=1'],
   ['dc-run-question', 'connectaddr=demo@192.0.2.60:3389&connectwait=ask&connectgo=1'],
   ['dc-run-failed', 'connectaddr=demo@192.0.2.60:3389&connectfail=1&connectgo=1'],
@@ -1546,7 +1579,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two'])
+const CRAMPED = new Set(['con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two'])
 
 // ---- the check of the deciding buttons: scripts/preview-decisions.mjs
 if (args.includes('--decisions')) {
@@ -4608,6 +4641,135 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=windows-session-dismiss]').focus()`)
     await key('Enter')
     ok(!(await shown('windows-session-outcome')) && (await active()) === 'display-to-window', 'Dismiss puts it away and hands the keyboard to the bar', await active())
+  })
+
+  // The consoles of devices (console-mock.ts), by the keyboard: a serial port from the picker, Telnet from a typed address,
+  // the password question, BREAK, and the control that changes hands, also of an SSH session given to another agent.
+  await group(mode, 'the device consoles', async (ok) => {
+    const calls = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args)`)
+    const text = (testid) => evaluate(`document.querySelector('[data-testid=${testid}]')?.textContent ?? ''`)
+    const tabTo = async (testid, max = 25) => {
+      for (let i = 0; i < max && (await active()) !== testid; i++) await key('Tab')
+      return (await active()) === testid
+    }
+    // A serial port: no address to type, the ports listed by themselves, the usual settings filled in.
+    await open(`tab=1&picker=1${extra}`)
+    ok(await tabTo('picker-serial'), 'the picker has a button for a serial port, reached with Tab', await active())
+    await key('Enter')
+    await waitFor(`document.querySelectorAll('[data-testid=serial-port]').length === 3`)
+    await sleep(300)
+    ok(await evaluate(`document.querySelector('dialog:modal').contains(document.activeElement)`), 'its dialog has the keyboard', await active())
+    await evaluate(`document.querySelector('[data-testid=connect-ok]').focus()`)
+    await key('Enter')
+    ok((await calls('user_console_open')).length === 0 && (await evaluate(`document.activeElement.name`)) === 'serial-port' && (await shown('serial-port-error')), 'without a port nothing is opened: the error stands at the ports and the keyboard goes there', await active())
+    await key('Space')
+    ok(!(await shown('serial-port-error')), 'choosing a port takes the error away', 'still shown')
+    ok((await tabTo('serial-speed')) && (await evaluate(`document.activeElement.value`)) === '9600', 'the speed follows the ports and is 9600', await active())
+    await evaluate(`(() => { const s = document.querySelector('[data-testid=serial-speed]'); s.value = 'other'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await waitFor(`document.activeElement?.dataset.testid === 'serial-speed-other'`)
+    await page('Input.insertText', { text: '20' })
+    await key('Enter')
+    ok((await calls('user_console_open')).length === 0 && (await shown('serial-speed-error')) && (await active()) === 'serial-speed-other', 'an impossible speed is refused at its field', await active())
+    await page('Input.insertText', { text: '0000' })
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=console-line]')`)
+    const serial = (await calls('user_console_open'))[0]
+    ok(serial.interface === 'serial' && serial.serialPort.includes('FAKE0001') && serial.line.baud === 200000 && serial.line.dataBits === 8 && serial.line.readyLines === true, 'Enter opens the chosen port with the typed speed and the defaults', JSON.stringify(serial))
+    ok((await text('console-line')).startsWith('200000') && !(await shown('console-unencrypted')) && (await shown('console-break')), 'its tab says the line, no warning of a network, and has the Break', await text('console-line'))
+    await sleep(300)
+    ok(await evaluate(`document.activeElement.classList.contains('xterm-helper-textarea')`), 'and the keyboard is in the terminal', await active())
+
+    // The list follows what is plugged in while the dialog is open.
+    await open(`tab=1&connectserial=1&serialports=none${extra}`)
+    ok(await shown('serial-ports-none'), 'without a port the dialog says what to do', '')
+    await evaluate(`window.__preview.plug('one')`)
+    await waitFor(`document.querySelector('[data-testid=serial-port] input')?.checked`, 6000)
+    ok(true, 'an adapter that is plugged in appears by itself, and the only one is chosen')
+    await evaluate(`window.__preview.plug('none')`)
+    await waitFor(`document.querySelector('[data-testid=serial-port-gone]')`, 6000)
+    ok(await evaluate(`document.querySelector('[data-testid=serial-port] input').checked`), 'unplugged, it stays chosen and is marked', '')
+
+    // A refusal says who may open the port, and the command.
+    await open(`tab=1&connectserial=1&serialports=denied&consolefail=serial_port_denied&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+    ok((await text('connect-problem')).includes('uucp') && (await text('connect-problem')).includes('sudo usermod -aG uucp operator'), 'a port the account may not open: the group and the command', await text('connect-problem'))
+
+    // Telnet: the warning comes before the connection, the account is optional.
+    await open(`tab=1&connectaddr=192.0.2.60&connectproto=telnet${extra}`)
+    ok((await shown('connect-telnet-warning')) && (await evaluate(`document.querySelector('[data-testid=connect-port]')?.value ?? ''`)) !== '22', 'Telnet says that it is not encrypted before connecting', '')
+    await evaluate(`document.querySelector('[name=account]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=console-unencrypted]')`)
+    const telnet = (await calls('user_console_open'))[0]
+    ok(telnet.interface === 'telnet' && telnet.port === 23 && telnet.account === undefined, 'it connects to port 23 without an account', JSON.stringify(telnet))
+
+    // Cancel while the port is being opened.
+    await open(`tab=1&connectserial=1&serialports=one&connectwait=slow&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-running]')`)
+    await key('Escape')
+    await sleep(300)
+    ok((await count('user_open_cancel')) === 1, 'Escape cancels a connection on its way', `${await count('user_open_cancel')} calls`)
+
+    // The password a device asks an agent's console for.
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.askConsole('telnet')`)
+    await waitFor(`document.activeElement?.dataset.testid === 'console-prompt-field'`)
+    ok((await text('console-prompt-says')).includes('Password:') && (await shown('console-prompt-unencrypted')) && (await evaluate(`Boolean(document.querySelector('[data-testid=console-prompt-unencrypted]').compareDocumentPosition(document.querySelector('[data-testid=console-prompt-field]')) & 4)`)), 'the question quotes the device, and the warning stands before the field', await text('console-prompt-says'))
+    await key('Enter')
+    ok((await calls('console_prompt_answer')).length === 0, 'Enter as the question comes sends no empty password', JSON.stringify(await calls('console_prompt_answer')))
+    await sleep(900)
+    await page('Input.insertText', { text: 'fake-device-password-0001' })
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=console-prompt]')`)
+    ok((await calls('console_prompt_answer'))[0]?.choice === 'text' && !(await evaluate(`JSON.stringify(window.__preview.calls).includes('fake-device-password') || document.documentElement.outerHTML.includes('fake-device-password')`)), 'Enter sends it, and it is nowhere in the page', JSON.stringify(await calls('console_prompt_answer')))
+    await evaluate(`window.__preview.askConsole('serial')`)
+    await waitFor(`document.activeElement?.dataset.testid === 'console-prompt-field'`)
+    ok(!(await shown('console-prompt-unencrypted')), 'a serial line has no warning of a network', '')
+    await sleep(900)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=console-prompt]')`)
+    ok((await calls('console_prompt_answer'))[1]?.empty === true, 'an empty password can be sent', JSON.stringify(await calls('console_prompt_answer')))
+    await evaluate(`window.__preview.askConsole('long')`)
+    await waitFor(`document.activeElement?.dataset.testid === 'console-prompt-field'`)
+    await key('Escape')
+    await waitFor(`!document.querySelector('[data-testid=console-prompt]')`)
+    ok((await calls('console_prompt_answer'))[2]?.choice === 'cancel', 'Escape cancels', JSON.stringify(await calls('console_prompt_answer')))
+
+    // An agent's console in a tab: watched, then taken, with the Break only while the person's keys reach the device.
+    await open(`consoletab=held${extra}`)
+    ok((await shown('console-unencrypted')) && !(await shown('console-break')), 'an agent has the console: no Break, and the lack of encryption is said', '')
+    await evaluate(`document.querySelector('.term-panel:not([style*="display: none"]) [data-testid=view-pause]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=console-break]')`)
+    ok((await calls('console_session_pause'))[0]?.name === 'ai-sw-core-01-telnet', 'taking control pauses that console', JSON.stringify(await calls('console_session_pause')))
+    await evaluate(`document.querySelector('[data-testid=console-break]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=console-break][data-state=sent]')`)
+    await sleep(200)
+    ok((await count('console_session_break')) === 1 && (await evaluate(`document.activeElement.classList.contains('xterm-helper-textarea')`)), 'Send Break sends one, says so, and the keyboard is back in the terminal', await active())
+    await evaluate(`document.querySelector('.term-panel:not([style*="display: none"]) [data-testid=view-hand-back]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=console-break]')`)
+    ok((await count('console_session_resume')) === 1, 'giving control back resumes the agent and takes the Break away', '')
+
+    // Another agent gets a console, and an SSH session (job-0xe); the person's own have no such entry.
+    for (const [kind, name, cmd] of [['console', 'ai-sw-core-01-telnet', 'console_session_takeover'], ['ssh', 'ssh-1', 'session_takeover']]) {
+      await open(`tab=1&panel=sessions&consoles=both${extra}`)
+      await waitFor(`document.querySelector('[data-testid=session-row][data-kind=${kind}][data-name="${name}"]')`)
+      await evaluate(`document.querySelector('[data-testid=session-row][data-kind=${kind}][data-name="${name}"] [data-testid=session-menu]').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('[data-testid=session-row][data-kind=${kind}][data-name="${name}"] [data-testid=session-takeover]')?.getClientRects().length`)
+      await evaluate(`document.querySelector('[data-testid=session-row][data-kind=${kind}][data-name="${name}"] [data-testid=session-takeover]').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('[data-testid=takeover-dialog]')`)
+      await pressDeciding('takeover-ok')
+      await waitFor(`!document.querySelector('[data-testid=takeover-dialog]')`)
+      const c = (await calls(cmd))[0]
+      ok(c?.name === name && c?.conversation === 'conv-demo-0002', `the ${kind} session goes to the other agent`, JSON.stringify(c))
+    }
+    await evaluate(`document.querySelector('[data-testid=session-row][data-name="user-ttyUSB1"] [data-testid=session-menu]').click()`)
+    await sleep(300)
+    ok(await evaluate(`(() => { const r = document.querySelector('[data-testid=session-row][data-name="user-ttyUSB1"]'); return !r.querySelector('[data-testid=session-takeover]') && r.querySelector('[data-testid=session-disconnect]').getClientRects().length > 0 })()`), "the person's own console is not given away from the panel", '')
   })
 
   // VNC (work package 3.3): the password question. Its masked field is the only field and has the keyboard; the rule

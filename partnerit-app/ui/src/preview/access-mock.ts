@@ -62,6 +62,7 @@ import type { HandoverQuestion } from '../person-sessions'
 import type { ConnectQuestion } from '../workspace-questions'
 import { connectAsk, outsideView } from './workspaces-mock'
 import { emit } from './emit'
+import { consoleEntries } from './console-mock'
 import * as K from './kb-fixtures'
 
 const day = (d: string) => `${d}T09:12:00.000Z`
@@ -203,7 +204,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   const store = new Map<string, AccessEntry[]>()
   const probed = new Set<string>()
   const entriesOf = (hostId: string) => {
-    if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : mode === 'route' ? routes() : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : [])
+    if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : mode === 'route' ? routes() : mode === 'console' ? consoleEntries(entry, src) : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : [])
     return store.get(hostId)!
   }
   const fail = (code: string, data?: Record<string, unknown>): never => {
@@ -702,7 +703,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         scrollToTop(el('[data-testid=access]'))
       }
     }
-    const want = q.get('connect') ?? q.get('connectaddr') ?? q.get('ask') ?? (q.get('picker') ? 'any' : null) ?? (q.get('accessdialog') ? 'any' : null)
+    const want = q.get('connectserial') ?? q.get('connect') ?? q.get('connectaddr') ?? q.get('ask') ?? (q.get('picker') ? 'any' : null) ?? (q.get('accessdialog') ? 'any' : null)
     if (!want) return
     if (!kb.loaded) await reloadKb()
     await until(() => kb.loaded)

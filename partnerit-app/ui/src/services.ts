@@ -14,6 +14,7 @@
 // of those lists carries its `core`, and every lookup that matches a tab to an agent or a session names the tab's core:
 // terminal ids and session names are each core's own, so a tab of one core never matches another core's agent or
 // session, whichever core is active.
+import { shortHost } from './serial-line'
 import { noteDeadlines } from './question-deadlines'
 import { reactive, watch } from 'vue'
 import { cores, itemKey } from './cores'
@@ -118,12 +119,12 @@ function setCoreAgents(core: string, views: AgentView[]): void {
 }
 
 function setCoreSessions(core: string, rows: SessionRow[]): void {
-  coreLists.sessions.set(core, rows.map((row) => ({ ...row, core })))
+  coreLists.sessions.set(core, rows.map((row) => ({ ...shortHost(row), core })))
 }
 
 function setSessions(core: string | null, rows: SessionRow[]): void {
   services.sessionsReceived = performance.now()
-  services.sessions = rows.map((row) => ({ ...row, core: core ?? undefined }))
+  services.sessions = rows.map((row) => ({ ...shortHost(row), core: core ?? undefined }))
 }
 
 /** The last known state of each display session, by itemKey(core, name): a tab of an ended session keeps its name. */

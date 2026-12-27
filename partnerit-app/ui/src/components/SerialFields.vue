@@ -53,11 +53,11 @@ watch(
   (now) => {
     if (!now) return
     emit('listed', now.core)
-    if (props.pick && !props.modelValue.port && now.ports.length === 1) set({ port: now.ports[0].port })
+    if (props.pick && !props.modelValue.port && now.ports.length === 1) set({ port: now.ports[0].port, device: now.ports[0].device })
   },
 )
 function choose(port: string): void {
-  set({ port })
+  set({ port, device: ports.value.find((p) => p.port === port)?.device })
   emit('edited', 'port')
 }
 
@@ -100,7 +100,7 @@ const summary = computed(() => t('console.serial.more', { frame: frameText(props
       <p v-if="errors.port" id="serial-port-error" class="field-error" data-testid="serial-port-error"><Icon name="alert" /><span>{{ errors.port }}</span></p>
       <span class="visually-hidden" role="status">{{ list.view ? t('console.serial.count', { n: list.view.ports.length }) : '' }}</span>
     </fieldset>
-    <div v-if="chosen && !chosen.allowed && !refused" class="message" data-tone="warning" data-testid="serial-denied-note">
+    <div v-if="chosen && !chosen.allowed && !refused" class="message" data-tone="info" data-testid="serial-denied-note">
       <Icon name="lock" />
       <div class="stack">
         <p>{{ chosen.group ? t('console.serial.deniedGroup', { group: chosen.group }) : t('console.serial.deniedAny') }}</p>

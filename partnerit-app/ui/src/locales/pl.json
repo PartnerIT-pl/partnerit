@@ -749,6 +749,21 @@
       "cloud-unprotect": "wyłącza zabezpieczenie, kopię zapasową lub dziennik",
       "cloud-public": "otwiera dostęp dla wszystkich w internecie",
       "cloud-run-inside": "uruchamia polecenie w kontenerze lub maszynie",
+      "device-reload": "uruchamia urządzenie ponownie",
+      "device-reboot": "uruchamia urządzenie ponownie",
+      "device-switchover": "przełącza urządzenie na moduł zapasowy",
+      "device-power": "wyłącza urządzenie lub resetuje jego zasilanie",
+      "device-factory-reset": "przywraca ustawienia fabryczne urządzenia",
+      "device-erase-config": "kasuje zapisaną konfigurację urządzenia",
+      "device-erase-storage": "kasuje pamięć urządzenia",
+      "device-write-storage": "nadpisuje pamięć urządzenia",
+      "device-format": "formatuje pamięć urządzenia",
+      "device-delete-file": "usuwa pliki z urządzenia",
+      "device-key-zeroize": "usuwa klucze szyfrujące urządzenia",
+      "device-debug-all": "włącza pełne debugowanie, które może przeciążyć urządzenie",
+      "device-boot": "uruchamia system z programu rozruchowego",
+      "device-break": "wysyła Break, który może zatrzymać urządzenie",
+      "device-confirm": "potwierdza restart urządzenia lub utratę danych",
       "line-not-known": "PartnerIT nie wie, co jest w wierszu po naciśniętych w nim klawiszach"
     }
   },
@@ -6065,6 +6080,7 @@
       "empty": "Zostaw puste, jeśli urządzenie nie ma hasła.",
       "neverStored": "Wpisywane znaki są ukryte. Hasło trafia tylko do urządzenia: agent go nie widzi i nie jest nigdzie zapisywane. Po anulowaniu urządzenie nadal na nie czeka.",
       "submit": "Wyślij hasło"
-    }
+    },
+    "coreHint": "Połączenie wychodzi z komputera tego rdzenia."
   }
 }

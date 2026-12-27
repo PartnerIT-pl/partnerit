@@ -8,6 +8,8 @@ export interface SerialDraft {
   port: string
   /** The speed as typed or chosen. */
   baud: string
+  /** The device file behind the chosen port, once the list has said it: `/dev/ttyUSB0`. */
+  device?: string
   dataBits: number
   parity: 'none' | 'odd' | 'even'
   stopBits: number
@@ -53,6 +55,12 @@ export function adapterText(p: SerialPort): string | null {
 
 /** A port in a title or a sentence: the last part of its name, `ttyUSB0` where the list gives the device. */
 export const portName = (port: string): string => port.split('/').pop() || port
+
+/** What a serial console's row is called: the core names it after the port's stable name, which is long; people know the device. */
+export function shortHost<T extends { host: string; target: string; console?: { interface: string; device: string | null } | null }>(row: T): T {
+  const c = row.console
+  return c?.interface === 'serial' && c.device && row.host === portName(row.target) ? { ...row, host: portName(c.device) } : row
+}
 
 /** The account of a core's label, `account@computer (instance)`. */
 export const accountOf = (label: string | null | undefined): string | null => /^([^@\s]+)@/.exec(label ?? '')?.[1] ?? null
