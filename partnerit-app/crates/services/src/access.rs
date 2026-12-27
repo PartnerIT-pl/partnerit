@@ -9,11 +9,15 @@
 //!
 //! # Commands
 //!
+//! `hostId` is also the `record_id` of a cluster or a cloud account: its contexts and profiles are the entries with the
+//! protocols `k8s` and `cloud`, its panels those with `web` (also in `TargetRow.web_entries` of `registry_targets_list`,
+//! job-x4mf), and the three commands that change an entry work on them.
+//!
 //! - `host_access {hostId, includeRetired?}` → `{host_id, entries:[Entry], fingerprints:[{kind, algorithm, value}], probe,
 //!   probed_at}`; each `Entry` also has `last_check`, and `probe` is the state of the automatic probe (both are added by
 //!   the command in `access_probe`).
 //!   `Entry` is `partnerit_kb::AccessEntry`: `{protocol, id, address|null, port|null, display|null, url|null,
-//!   product|null, label|null, account|null, domain|null, via|null, reached_from:[string], last_used|null, retired,
+//!   product|null, label|null, account|null, domain|null, via|null, kubernetes?, aws_ssm?, gcp_iap?, azure_bastion?, reached_from:[string], last_used|null, retired,
 //!   sources:[Source], winner:"person"|"configuration"|"connection"|"agent"|null, conflict, differs:[Differs],
 //!   outdated:{reason:"gone", since}|null, needs_confirmation, updated}`, with `Source = {field, kind, value, date,
 //!   basis, confidence:"read"|"to_confirm"|null, fact_id, author?, gone_at?, elsewhere?, by_agent?}` (every fact that gives a field,
@@ -21,11 +25,17 @@
 //!   Entries are ordered by protocol (ssh, rdp, vnc, web, others), current before outdated, then by id. Retired
 //!   entries only with `includeRetired`. A `value` is an integer, a string, a boolean or a list of strings.
 //! - `kb_access_set {hostId, protocol, id?, address?, port?, display?, url?, product?, label?, account?, domain?, via?,
-//!   basis?}` → the `Entry`. Writes the person's facts of the given fields (a field that already has the person's
+//!   kubernetes?, awsSsm?, gcpIap?, azureBastion?, basis?}` → the `Entry`. Writes the person's facts of the given fields (a field that already has the person's
 //!   value writes nothing); without `id` the id is chosen (the port; the display's port for VNC; scheme, port and path
 //!   for web; prefixed by the address when it is not one of the host's own) and a new entry needs `port` (or `display`
 //!   for VNC, or `url` for web). Every field is checked before the first is written. Setting a field of a retired
 //!   entry brings it back. `basis` defaults to "entered in the Systems view".
+//!   A web entry with a tunnel (job-l24e) has one of `via`, `kubernetes`, `awsSsm`, `gcpIap`, `azureBastion`, in the forms
+//!   an `Entry` shows them: `account@host:port`, `<namespace>/service|pod/<name>:<port>`, `<instance>[/<host>]:<port>`,
+//!   `<zone>/<instance>:<port>`, `<bastion group>/<bastion>/<VM group>/<VM>:<port>`. `via` belongs to a host; the others to
+//!   the record they lead into (`hostId` is the `record_id` of the cluster or the account, whose linked context, profile,
+//!   project or subscription the opening uses): `kubernetes` to a cluster, the rest to an account of their provider. A web
+//!   entry of such a record always has its tunnel, and no other protocol. Anything else is `kb_invalid`.
 //! - `kb_access_confirm {hostId, protocol, id, factIds:[string]}` → the `Entry`. The person confirms facts of the
 //!   entry: a person fact with the same value is written for each, so the other facts stay as history. Only the value the
 //!   entry shows for a field can be confirmed (the first source of the field): one that lost to it, or lost since the
@@ -93,6 +103,14 @@ pub struct Fields {
     pub domain: Option<String>,
     #[serde(default)]
     pub via: Option<String>,
+    #[serde(default)]
+    pub kubernetes: Option<String>,
+    #[serde(default, rename = "awsSsm", alias = "aws_ssm")]
+    pub aws_ssm: Option<String>,
+    #[serde(default, rename = "gcpIap", alias = "gcp_iap")]
+    pub gcp_iap: Option<String>,
+    #[serde(default, rename = "azureBastion", alias = "azure_bastion")]
+    pub azure_bastion: Option<String>,
 }
 
 impl Fields {
@@ -109,6 +127,10 @@ impl Fields {
         out.extend(text("account", &self.account));
         out.extend(text("domain", &self.domain));
         out.extend(text("via", &self.via));
+        out.extend(text("kubernetes", &self.kubernetes));
+        out.extend(text("aws_ssm", &self.aws_ssm));
+        out.extend(text("gcp_iap", &self.gcp_iap));
+        out.extend(text("azure_bastion", &self.azure_bastion));
         out
     }
 }
@@ -179,12 +201,48 @@ pub fn host_access(registry: &Registry, kb: &Kb, host_id: &str, include_retired:
     Ok(HostAccess { host_id: host.id.clone(), entries: entries_of(kb, &host, include_retired), fingerprints: host.fingerprints.clone() })
 }
 
+/// The tunnel a web entry of this record has, by its field: the one that leads into it. `None`: a host, whose panel is
+/// reached directly or with `via`. An account without a provider is none that a forward leads into.
+fn own_tunnel(host: &Host) -> Result<Option<&'static str>, &'static str> {
+    use partnerit_feed::partnerit_systems::{Provider, RecordKind};
+    match (host.kind, host.provider) {
+        (RecordKind::Host, _) => Ok(None),
+        (RecordKind::Cluster, _) => Ok(Some("kubernetes")),
+        (RecordKind::CloudAccount, Some(Provider::Aws)) => Ok(Some("aws_ssm")),
+        (RecordKind::CloudAccount, Some(Provider::Gcp)) => Ok(Some("gcp_iap")),
+        (RecordKind::CloudAccount, Some(Provider::Azure)) => Ok(Some("azure_bastion")),
+        (RecordKind::CloudAccount, None) => Err("the provider of the account is not known, so no web page behind a tunnel can be recorded on it"),
+    }
+}
+
+/// Whether a web entry with the given fields belongs to this record (see the module). The opening takes the binding of the
+/// record the entry is on, so a tunnel on another record could never be opened.
+fn web_fits(host: &Host, given: &[(&'static str, Value)], before: Option<&AccessEntry>) -> Result<(), String> {
+    let own = own_tunnel(host)?;
+    let tunnels = ["via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"];
+    if let Some((other, _)) = given.iter().find(|(f, _)| tunnels.contains(f) && *f != own.unwrap_or("via")) {
+        return Err(match *other {
+            "via" => "an SSH tunnel belongs to the entry of a host, not of a cluster or a cloud account".into(),
+            "kubernetes" => "a port-forward belongs to the record of its cluster".into(),
+            other => format!("`{other}` belongs to the record of its cloud account"),
+        });
+    }
+    let has = |f: &str| given.iter().any(|(g, _)| *g == f);
+    match own {
+        Some(own) if !has(own) && !before.is_some_and(|e| [&e.kubernetes, &e.aws_ssm, &e.gcp_iap, &e.azure_bastion].iter().any(|v| v.is_some())) => Err(format!("a web page of a cluster or a cloud account is reached through a tunnel: give `{own}`")),
+        _ => Ok(()),
+    }
+}
+
 /// Writes the person's facts of an entry (see the module).
 pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &str, id: Option<&str>, fields: &Fields, basis: Option<&str>) -> Result<Written, ApiError> {
     let host = host_of(registry, host_id)?;
     let protocol = protocol.trim().to_ascii_lowercase();
-    // A cluster has contexts (`k8s`), an account profiles (`cloud`), a host everything else.
-    key_fits_kind(&AccessKey::key(&protocol, "x", "label"), host.kind).map_err(|why| detail("kb_invalid", why))?;
+    // A cluster has contexts (`k8s`), an account profiles (`cloud`), a host everything else. Only the person may also record a
+    // web page behind a tunnel on the first two: an agent's comes from a session that opened it.
+    if protocol != "web" {
+        key_fits_kind(&AccessKey::key(&protocol, "x", "label"), host.kind).map_err(|why| detail("kb_invalid", why))?;
+    }
     let given = fields.given();
     let own: Vec<String> = host.addresses.iter().filter_map(|a| host_part(&a.address)).collect();
     let id = match id.map(str::trim).filter(|i| !i.is_empty()) {
@@ -204,6 +262,12 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
         checked.push((key, name, stored));
     }
     let before = find(kb, &host, &protocol, &id);
+    if protocol == "web" {
+        web_fits(&host, &checked.iter().map(|(_, name, v)| (*name, v.clone())).collect::<Vec<_>>(), before.as_ref()).map_err(|why| detail("kb_invalid", why))?;
+        if before.is_none() && fields.url.is_none() {
+            return Err(detail("kb_invalid", "a new web entry needs a url"));
+        }
+    }
     let basis = basis.map(str::trim).filter(|b| !b.is_empty()).unwrap_or(SET_BASIS);
     let mut written = Vec::new();
     for (key, name, value) in checked {
@@ -388,6 +452,66 @@ mod tests {
         assert_eq!(set(&f.registry, &f.kb, BY, &host.id, "k8s", Some("prod"), &label, None).unwrap_err().code, "kb_invalid");
         assert!(f.kb.agent_facts(&cluster.id, &[]).is_empty() && f.kb.agent_facts(&host.id, &[]).is_empty(), "nothing was stored");
         assert_eq!(set(&f.registry, &f.kb, BY, &cluster.id, "k8s", Some("prod"), &label, None).unwrap().entry.label.as_deref(), Some("production"));
+    }
+
+    /// job-l24e, job-x4mf: the person records a panel behind a tunnel on the record the tunnel leads into.
+    #[test]
+    fn a_web_entry_with_a_tunnel_is_on_the_record_it_leads_into() {
+        use partnerit_feed::partnerit_systems::{ClusterEvidence, Provider};
+        let (f, host) = fixture();
+        let args = |v: serde_json::Value| serde_json::from_value::<Fields>(v).unwrap();
+        let web = |id: &str, entry: Option<&str>, fields: &Fields| set(&f.registry, &f.kb, BY, id, "web", entry, fields, None);
+        let refused = |id: &str, v: serde_json::Value| {
+            let e = web(id, None, &args(v)).unwrap_err();
+            assert_eq!(e.code, "kb_invalid");
+            assert!(f.kb.access_entries(id, &[], true).iter().all(|e| e.protocol != "web"), "nothing was stored");
+        };
+
+        let url = "https://grafana.example.test/";
+        let cluster = f.registry.create_cluster(&ClusterEvidence::new("https://k8s.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap(), "shop", None).unwrap();
+        refused(&cluster.id, json!({"url": url}));
+        refused(&cluster.id, json!({"url": url, "via": "tester@gate.example.test:22"}));
+        refused(&cluster.id, json!({"url": url, "awsSsm": "i-0123456789abcdef0:3000"}));
+        refused(&cluster.id, json!({"url": url, "kubernetes": "shop/deployment/grafana:3000"}));
+        refused(&cluster.id, json!({"kubernetes": "shop/service/grafana:3000"}));
+        let w = web(&cluster.id, None, &args(json!({"url": url, "label": "Grafana", "kubernetes": "shop/service/grafana:3000"}))).unwrap();
+        assert!(w.created);
+        assert_eq!((w.entry.url.as_deref(), w.entry.kubernetes.as_deref(), w.entry.needs_confirmation), (Some("https://grafana.example.test"), Some("shop/service/grafana:3000"), false));
+        // Edited without the tunnel, which it keeps, and with another one; then retired. `host_access` delivers it.
+        let id = w.entry.id.clone();
+        assert_eq!(web(&cluster.id, Some(&id), &args(json!({"label": "Dashboards"}))).unwrap().entry.kubernetes.as_deref(), Some("shop/service/grafana:3000"));
+        assert_eq!(web(&cluster.id, Some(&id), &args(json!({"kubernetes": "shop/pod/grafana-0:3000"}))).unwrap().entry.kubernetes.as_deref(), Some("shop/pod/grafana-0:3000"));
+        assert_eq!(host_access(&f.registry, &f.kb, &cluster.id, false).unwrap().entries.len(), 1);
+        assert!(retire(&f.registry, &f.kb, BY, &cluster.id, "web", &id).unwrap().entry.retired);
+        assert!(host_access(&f.registry, &f.kb, &cluster.id, false).unwrap().entries.is_empty());
+
+        for (provider, partition, account, field, forward) in [
+            (Provider::Aws, "aws", "123456789012", "awsSsm", "i-0123456789abcdef0/lb.example.test:443"),
+            (Provider::Gcp, "gcp", "123456789012", "gcpIap", "europe-west1-b/grafana-1:3000"),
+            (Provider::Azure, "azure", "11111111-2222-4333-8444-555555555555", "azureBastion", "rg-net/bastion-1/rg-apps/grafana-1:3000"),
+        ] {
+            let a = account_record(&f.registry, provider, partition, account);
+            let other = if field == "awsSsm" { json!({"url": url, "gcpIap": "europe-west1-b/grafana-1:3000"}) } else { json!({"url": url, "awsSsm": "i-0123456789abcdef0:80"}) };
+            refused(&a.id, other);
+            refused(&a.id, json!({"url": url, "kubernetes": "shop/service/grafana:3000"}));
+            refused(&host.id, json!({"url": url, field: forward}));
+            let e = web(&a.id, None, &args(json!({"url": url, field: forward}))).unwrap().entry;
+            assert_eq!([e.aws_ssm, e.gcp_iap, e.azure_bastion].into_iter().flatten().collect::<Vec<_>>(), [forward], "{field}");
+        }
+        // The field's name as an entry has it is taken too.
+        assert_eq!(args(json!({"aws_ssm": "i-0123456789abcdef0:80"})).aws_ssm.as_deref(), Some("i-0123456789abcdef0:80"));
+
+        refused(&host.id, json!({"url": url, "kubernetes": "shop/service/grafana:3000"}));
+        let e = web(&host.id, None, &args(json!({"url": url, "via": "tester@gate.example.test:22"}))).unwrap().entry;
+        assert_eq!(e.via.as_deref(), Some("tester@gate.example.test:22"));
+        assert_eq!(set(&f.registry, &f.kb, BY, &host.id, "ssh", None, &args(json!({"port": 22, "via": "tester@gate.example.test:22"})), None).unwrap_err().code, "kb_invalid");
+    }
+
+    fn account_record(registry: &Registry, provider: partnerit_feed::partnerit_systems::Provider, partition: &str, id: &str) -> Host {
+        use partnerit_feed::partnerit_systems::{AccountAddition, AccountEvidence};
+        match registry.add_account(&AccountEvidence::new(provider, partition, id).unwrap(), "shop", None).unwrap() {
+            AccountAddition::Created(h) | AccountAddition::Known(h) => h,
+        }
     }
 
     fn agent(key: &str, value: &str) -> AgentFactInput {

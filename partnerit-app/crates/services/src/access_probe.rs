@@ -15,7 +15,7 @@
 //!   timed out); `detail` is the greeting in a few words ("SSH-2.0-OpenSSH_9.2", "RDP, NLA (CredSSP)", "RFB 3.8",
 //!   "HTTP 200, title: Cockpit, certificate: CN=host"); `date` is UTC RFC 3339; `core` is `<account>@<computer>
 //!   (<instance>)`. The result is stored per core in `<data dir>/access-probe.json` and returned by `host_access` as
-//!   `last_check` of the entry (while its target is unchanged). A VNC entry with `via` (a tunnel) is not checked from
+//!   `last_check` of the entry (while its target is unchanged). A VNC or web entry with a tunnel is not checked from
 //!   here: `checked: false`, `last_check: null`. Errors: `kb_unknown_host`, `kb_access_unknown_entry`,
 //!   `access_check_unsupported` (a protocol other than ssh, rdp, vnc, web), `access_check_no_target` (no address, or
 //!   a web entry without a URL), `kb_invalid`.
@@ -669,17 +669,19 @@ fn tcp_target(protocol: &'static str, address: String, port: Option<i64>, displa
     Ok(Target::Tcp { protocol, address, port })
 }
 
-/// What to connect to for an entry. `Ok(None)`: an entry that is not checked from here (VNC through a tunnel).
+/// What to connect to for an entry. `Ok(None)`: an entry that is not checked from here (VNC or a web page through a tunnel).
 fn target_of(entry: &AccessEntry, host: &Host) -> Result<Option<Target>, ApiError> {
     let no_target = |why: &str| detail("access_check_no_target", why.to_string());
     let tcp = |protocol: &'static str, default: u16| -> Result<Option<Target>, ApiError> {
         let address = address_of(entry, host).ok_or_else(|| no_target("the entry has no address and the host has none recorded"))?;
         Ok(Some(tcp_target(protocol, address, entry.port, entry.display, default)?))
     };
+    // The address of such a page is the one its far end sees; from here it would be another machine or nothing.
+    let tunnelled = [&entry.via, &entry.kubernetes, &entry.aws_ssm, &entry.gcp_iap, &entry.azure_bastion].iter().any(|t| t.is_some());
     match entry.protocol.as_str() {
         "ssh" => tcp("ssh", 22),
         "rdp" => tcp("rdp", 3389),
-        "vnc" if entry.via.is_some() => Ok(None),
+        "vnc" | "web" if tunnelled => Ok(None),
         "vnc" => tcp("vnc", 5900),
         "web" => {
             let text = entry.url.as_deref().ok_or_else(|| no_target("a web entry needs a url"))?;
@@ -765,11 +767,11 @@ fn plain_address(address: &str) -> Result<String, ApiError> {
 /// Checks an address the window names, from this core (job-w646.15, design 3.5 and 5). Host ids belong to one core's
 /// registry, so a check through another core than the one that lists the host carries what the entry says (address and
 /// port, display or URL) and not the host's id: nothing here reads or writes a registry, a fact or the per-core state.
-/// `via_tunnel` (a VNC entry with `via`) is not checked from here, as `access_check` does not.
+/// `via_tunnel` (a VNC or web entry with a tunnel) is not checked from here, as `access_check` does not.
 pub async fn check_target(core: &str, protocol: &str, address: Option<&str>, port: Option<i64>, display: Option<i64>, url: Option<&str>, via_tunnel: bool, timeouts: Timeouts) -> Result<CheckedTarget, ApiError> {
     let protocol = protocol.trim().to_ascii_lowercase();
     let target = match protocol.as_str() {
-        "ssh" | "rdp" | "vnc" if protocol == "vnc" && via_tunnel => None,
+        "vnc" | "web" if via_tunnel => None,
         "ssh" | "rdp" | "vnc" => {
             let address = plain_address(address.ok_or_else(|| detail("access_check_no_target", "the entry has no address".to_string()))?)?;
             let (name, default): (&'static str, u16) = match protocol.as_str() {
@@ -1333,6 +1335,7 @@ mod tests {
             set_entry(&f, &host, "rdp", "3390", &[("port", Value::Int(i64::from(ssh)))], None);
             set_entry(&f, &host, "web", "cockpit", &[], Some(&format!("http://127.0.0.1:{http}/")));
             set_entry(&f, &host, "vnc", "5901", &[("display", Value::Int(1)), ("via", Value::Text("ops@127.0.0.1:22".into()))], None);
+            set_entry(&f, &host, "web", "inner", &[("via", Value::Text("ops@127.0.0.1:22".into()))], Some(&format!("http://127.0.0.1:{http}/")));
             let before = fact_count(&f, &host);
             let entries_before = f.kb.access_entries(&host.id, &host.systems, true);
 
@@ -1354,13 +1357,16 @@ mod tests {
             let r = check_entry(&f.registry, &f.kb, &f.state, core, &host.id, "vnc", "5901", fast()).await.unwrap();
             assert!(!r.checked && r.last_check.is_none());
             assert!(f.state.last_check(&host.id, "vnc", "5901", None).is_none());
+            // Nor a page behind a tunnel, although something answers at its address here.
+            let r = check_entry(&f.registry, &f.kb, &f.state, core, &host.id, "web", "inner", fast()).await.unwrap();
+            assert_eq!((r.checked, r.target.is_none(), r.last_check.is_none()), (false, true, true));
 
             assert_eq!(check_entry(&f.registry, &f.kb, &f.state, core, &host.id, "ssh", "nope", fast()).await.unwrap_err().code, "kb_access_unknown_entry");
             assert_eq!(check_entry(&f.registry, &f.kb, &f.state, "x", "nope", "ssh", "2222", fast()).await.unwrap_err().code, "kb_unknown_host");
 
             // Stored per core in the state, shown with the entry while its target is unchanged, and no fact changed.
             let access = crate::access::host_access(&f.registry, &f.kb, &host.id, false).unwrap();
-            assert_eq!(access.entries.len(), 4);
+            assert_eq!(access.entries.len(), 5);
             let view = view_of(access, &f.registry, &f.state);
             let by = |id: &str| view.entries.iter().find(|e| e.entry.id == id).unwrap();
             assert_eq!(by("2222").last_check.as_ref().unwrap().status, "answers");

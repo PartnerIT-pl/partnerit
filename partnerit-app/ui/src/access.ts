@@ -184,6 +184,12 @@ export interface EntryFields {
   account?: string
   domain?: string
   via?: string
+  /** The tunnel of a web entry, at most one of the five; the text is `argsTunnel(args).remote` (web-ways.ts), for `via` the
+   *  SSH end. `via` goes with a host, the others with the record they lead into (`hostId` is its `record_id`). */
+  kubernetes?: string
+  awsSsm?: string
+  gcpIap?: string
+  azureBastion?: string
 }
 
 const on = (core: string | null) => (core ? { coreId: core } : {})
@@ -347,7 +353,7 @@ async function checkVia(hostId: string, e: AccessEntry, core: string | null, via
       ...(e.port !== null ? { port: e.port } : {}),
       ...(e.display !== null ? { display: e.display } : {}),
       ...(e.url ? { url: e.url } : {}),
-      viaTunnel: e.via !== null,
+      viaTunnel: [e.via, e.kubernetes, e.aws_ssm, e.gcp_iap, e.azure_bastion].some((w) => w != null),
     },
     via,
   )
