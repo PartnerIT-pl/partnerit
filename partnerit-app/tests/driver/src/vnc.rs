@@ -101,7 +101,7 @@ async fn wait_sockets(base: usize) -> usize {
 
 /// What the tunnel's local end `local` is (job-rrg.3): whether it is a Unix socket of this user with mode 0600 in a
 /// directory of this user with mode 0700, and the inodes of the listening TCP sockets held by the processes started
-/// with the tunnel's `-L` argument (`<local>:localhost:5901`), with the number of such processes.
+/// as the tunnel's master ([`control_argument`]), with the number of such processes.
 #[cfg(unix)]
 fn tunnel_end(local: &str) -> (bool, Value) {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -112,7 +112,7 @@ fn tunnel_end(local: &str) -> (bool, Value) {
     let private_socket = path.is_absolute()
         && sock.as_ref().is_some_and(|m| m.file_type().is_socket() && m.uid() == me && m.mode() & 0o777 == 0o600)
         && dir.as_ref().is_some_and(|m| m.uid() == me && m.mode() & 0o777 == 0o700);
-    let (procs, tcp) = tcp_listeners_of_processes_with_argument(&format!("{local}:localhost:5901"));
+    let (procs, tcp) = tcp_listeners_of_processes_with_argument(&control_argument(local));
     (
         private_socket && procs == 1 && tcp.is_empty(),
         json!({"local": local, "socket_mode": sock.map(|m| format!("{:o}", m.mode() & 0o7777)), "dir_mode": dir.map(|m| format!("{:o}", m.mode() & 0o7777)), "ssh_processes": procs, "ssh_tcp_listeners": tcp}),
@@ -123,6 +123,12 @@ fn tunnel_end(local: &str) -> (bool, Value) {
 #[cfg(not(unix))]
 fn tunnel_end(local: &str) -> (bool, Value) {
     (false, json!({"local": local, "error": "not supported on Windows"}))
+}
+
+/// The argument that only the `ssh` of the tunnel with the local end `local` has: its control socket, beside the local end. The
+/// forward itself is added over that socket, so it is in no argument of the process that stays.
+fn control_argument(local: &str) -> String {
+    format!("ControlPath={}", Path::new(local).with_extension("ctl").display())
 }
 
 /// The processes started with the argument `arg` and the listening TCP sockets (`/proc/net/tcp`, `/proc/net/tcp6`,
@@ -464,7 +470,7 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
     let v = k.call("tunnel-disconnect", &c1, "tmux_vnc_disconnect", json!({})).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let socket_left = Path::new(&local).exists();
-    let (procs, _) = tcp_listeners_of_processes_with_argument(&format!("{local}:localhost:5901"));
+    let (procs, _) = tcp_listeners_of_processes_with_argument(&control_argument(&local));
     let terms = ssh.terminals().await;
     let tasks = wait_no_tasks(Duration::from_secs(15)).await;
     k.check(
