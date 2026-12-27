@@ -5,7 +5,7 @@
 //! is `{"jsonrpc":"2.0","method":"event","params":{"seq","terminal","type","data"}}`; a `heartbeat` line comes every
 //! [`HEARTBEAT`]; `missed` means the subscriber fell behind and events were dropped.
 
-use crate::flow::{Flow, Outbox};
+use crate::flow::{LineFlow, Outbox};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,7 @@ pub struct EventSink {
     out: Arc<Outbox>,
     labels: BTreeMap<String, String>,
     terminal: Option<String>,
-    flow: Mutex<Flow>,
+    flow: Mutex<LineFlow>,
     /// The sequence number of the last event sent or dropped, for the `missed` line.
     missed_at: Mutex<u64>,
 }
@@ -33,7 +33,7 @@ fn line(v: Value) -> Vec<u8> {
 
 impl EventSink {
     pub fn new(channel: u32, out: Arc<Outbox>, labels: BTreeMap<String, String>, terminal: Option<String>) -> EventSink {
-        EventSink { channel, out, labels, terminal, flow: Mutex::new(Flow::default()), missed_at: Mutex::new(0) }
+        EventSink { channel, out, labels, terminal, flow: Mutex::new(LineFlow::default()), missed_at: Mutex::new(0) }
     }
 
     fn matches(&self, address: &str, labels: &[&BTreeMap<String, String>]) -> bool {
@@ -45,8 +45,7 @@ impl EventSink {
 
     fn push(&self, seq: u64, bytes: &[u8]) {
         let mut f = self.flow.lock().unwrap();
-        f.push(&self.out, self.channel, bytes, LIMIT);
-        if f.overflowed {
+        if !f.push(&self.out, self.channel, bytes, LIMIT) {
             *self.missed_at.lock().unwrap() = seq;
         }
     }
@@ -54,12 +53,10 @@ impl EventSink {
     /// Credit from the client; a subscriber that overflowed hears `missed` once it has room again.
     pub fn credit(&self, n: u32) {
         let mut f = self.flow.lock().unwrap();
-        f.add_credit(&self.out, self.channel, n);
-        if f.overflowed && f.is_drained() && f.credit > 0 {
-            f.overflowed = false;
+        f.add_credit(&self.out, self.channel, n, || {
             let seq = *self.missed_at.lock().unwrap();
-            f.push(&self.out, self.channel, &line(json!({"jsonrpc": "2.0", "method": "missed", "params": {"seq": seq}})), LIMIT);
-        }
+            line(json!({"jsonrpc": "2.0", "method": "missed", "params": {"seq": seq}}))
+        });
     }
 
     /// Ends the subscription from the core's side (CLOSE to the client).

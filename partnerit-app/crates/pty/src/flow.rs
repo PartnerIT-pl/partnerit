@@ -3,7 +3,7 @@
 //! The core may have at most [`WINDOW`] bytes of DATA on a channel that the client has not returned as CREDIT. What
 //! does not fit waits in the channel's backlog. A backlog over its limit is dropped and the channel is marked
 //! overflowed: an attach then gets a fresh paint once credit returns (the bytes in between are replaced by it), an
-//! events channel gets `missed`. The program and the other channels never wait for a slow client.
+//! events channel ([`LineFlow`]) gets `missed`. The program and the other channels never wait for a slow client.
 
 use crate::frame;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -148,9 +148,115 @@ impl Flow {
     }
 }
 
+/// The flow of an events channel: whole lines, in the scheme of [`Flow`]. A line is sent whole or dropped whole, so a
+/// `missed` line never stands behind the first half of another (job-7h6; `crates/link` keeps its event lines the same
+/// way). A line may take the credit below zero: the next one then waits until the client has returned it.
+pub struct LineFlow {
+    credit: i64,
+    lines: std::collections::VecDeque<Vec<u8>>,
+    waiting: usize,
+    overflowed: bool,
+    pub closed: bool,
+}
+
+impl Default for LineFlow {
+    fn default() -> Self {
+        LineFlow { credit: WINDOW, lines: Default::default(), waiting: 0, overflowed: false, closed: false }
+    }
+}
+
+impl LineFlow {
+    fn send_ready(&mut self, out: &Outbox, channel: u32) {
+        while self.credit > 0 {
+            let Some(line) = self.lines.pop_front() else { break };
+            self.waiting -= line.len();
+            self.credit -= line.len() as i64;
+            for piece in line.chunks(MAX_FRAME) {
+                out.send(frame::encode(channel, frame::DATA, piece));
+            }
+        }
+    }
+
+    /// Queues one line; false when it was dropped. Lines that wait beyond `limit` bytes are dropped and the channel is
+    /// marked overflowed until credit returns. A line over the limit by itself on a channel where nothing waits is sent
+    /// all the same: nothing outstanding would bring the credit that clears the mark.
+    pub fn push(&mut self, out: &Outbox, channel: u32, line: &[u8], limit: usize) -> bool {
+        if self.closed || self.overflowed {
+            return false;
+        }
+        let at_once = self.lines.is_empty() && self.credit > 0;
+        if !at_once && self.waiting + line.len() > limit {
+            self.lines.clear();
+            self.waiting = 0;
+            self.overflowed = true;
+            return false;
+        }
+        self.waiting += line.len();
+        self.lines.push_back(line.to_vec());
+        self.send_ready(out, channel);
+        true
+    }
+
+    /// Credit returned by the client. An overflowed channel that has credit again sends `missed` first.
+    pub fn add_credit(&mut self, out: &Outbox, channel: u32, n: u32, missed: impl FnOnce() -> Vec<u8>) {
+        if self.closed {
+            return;
+        }
+        self.credit = (self.credit + i64::from(n)).min(WINDOW * 64);
+        if self.overflowed && self.credit > 0 {
+            self.overflowed = false;
+            let line = missed();
+            self.waiting += line.len();
+            self.lines.push_back(line);
+        }
+        self.send_ready(out, channel);
+    }
+
+    /// Sends the lines that wait, whatever the credit, then CLOSE with `payload`. Nothing follows it.
+    pub fn close(&mut self, out: &Outbox, channel: u32, payload: &[u8]) {
+        if self.closed {
+            return;
+        }
+        self.credit = i64::MAX;
+        self.send_ready(out, channel);
+        out.send(frame::encode(channel, frame::CLOSE, payload));
+        self.closed = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line that meets the end of the credit, then an overflow: the client reads whole lines, the first one and
+    /// `missed`, and the events after it (job-7h6: the first line was cut and swallowed the `missed` that followed).
+    #[test]
+    fn a_line_at_the_end_of_the_credit_is_never_cut() {
+        let (out, mut rx) = Outbox::new();
+        let line = |c: char, n: usize| [vec![c as u8; n - 1], b"\n".to_vec()].concat();
+        let read = |rx: &mut mpsc::UnboundedReceiver<Vec<u8>>| -> Vec<(char, usize)> {
+            let bytes: Vec<u8> = drain(rx, &out).iter().flat_map(|f| f[frame::HEADER_LEN..].to_vec()).collect();
+            assert!(bytes.is_empty() || bytes.ends_with(b"\n"), "only whole lines");
+            bytes.split_inclusive(|b| *b == b'\n').map(|l| (l[0] as char, l.len())).collect()
+        };
+        let mut f = LineFlow::default();
+        let window = WINDOW as usize;
+        assert!(f.push(&out, 3, &line('a', window - 10), 100));
+        assert!(f.push(&out, 3, &line('b', 50), 100), "goes whole, ten bytes of credit are enough");
+        assert!(f.push(&out, 3, &line('c', 60), 100), "waits");
+        assert!(!f.push(&out, 3, &line('d', 60), 100), "over the limit: dropped with what waited");
+        assert_eq!(read(&mut rx), [('a', window - 10), ('b', 50)]);
+        f.add_credit(&out, 3, 40, || unreachable!("no credit yet"));
+        f.add_credit(&out, 3, window as u32, || line('m', 20));
+        assert!(f.push(&out, 3, &line('e', 30), 100));
+        assert_eq!(read(&mut rx), [('m', 20), ('e', 30)]);
+        // A line over the limit where nothing waits is sent.
+        assert!(f.push(&out, 3, &line('x', 500), 100));
+        assert_eq!(read(&mut rx), [('x', 500)]);
+        f.close(&out, 3, b"{}");
+        assert_eq!(drain(&mut rx, &out).last().unwrap()[4], frame::CLOSE);
+        assert!(!f.push(&out, 3, &line('y', 5), 100));
+    }
 
     fn drain(rx: &mut mpsc::UnboundedReceiver<Vec<u8>>, out: &Outbox) -> Vec<Vec<u8>> {
         let mut v = Vec::new();
