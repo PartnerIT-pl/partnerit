@@ -421,7 +421,7 @@ either end accepts is 16 MiB; a larger frame ends the link.
 | 6 | AUTOMATIC_INPUT | Terminal, window to core: input sent on the person's behalf; it does not claim the terminal's size. |
 | 7 | ACK | Frame stream, window to core: u32 LE, binary messages the window has drawn. |
 | 8 | PART | Frame stream, core to window: a part of a binary message that is not its last; the message ends with a DATA frame. |
-| 9 | PING | Channel 0, core to window: u64 LE, the core's clock in nanoseconds. Every 2 s, the first at once. |
+| 9 | PING | Channel 0, core to window: u64 LE, the core's clock in nanoseconds. Every 2 s, the first at once. Also behind the last piece of a binary message of at least 16 KiB: u64 LE, the message's number, then the byte 1; its PONG says when the message was there. |
 | 10 | PONG | Channel 0, window to core: the payload of the PING it answers, at once (control tier, section 6). |
 | 11 | ZSTD | Any channel, only when both ends offered `zstd` (section 2): u8 the kind of the frame it stands for, then that frame's payload as one zstd frame that states its size (at most 16 MiB). Never nested. |
 
@@ -608,7 +608,9 @@ replaced, so the window of `desktop_view.rs` and the link's window agree.
 The link also bounds the bytes: a binary message starts only while the bytes of binary messages started and not
 acknowledged, all channels together, are below the **byte window**, or when its own channel has none in flight (each
 view may always have one message going). The byte window is the measured delivery rate times the round trip plus
-30 ms, at least 64 KiB (`pace.rs`). The rate is the highest of the last 4 s, each sample at least 16 KiB acknowledged.
+30 ms, at least 64 KiB (`pace.rs`). The rate is the highest of the last 4 s, each sample at least 16 KiB acknowledged; a
+message acknowledged more than 500 ms after the PONG behind it counts as delivered at that PONG (a hidden view
+acknowledges what it holds when it is shown).
 
 **Levels.** A view may give the link the relative sizes of its updates at each of its levels, the best first, and the
 level to start at (`FrameSender::adapt`); the link then chooses the level (`FrameSender::level`), which the view reads

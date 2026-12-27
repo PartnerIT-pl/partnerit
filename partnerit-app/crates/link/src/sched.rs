@@ -22,7 +22,7 @@
 //! are compressed already) and never a frame that carries a secret answer.
 
 use crate::frame;
-use crate::pace::{Adapt, LinkQuality, Meter, SentMark};
+use crate::pace::{Adapt, HeldBytes, LinkQuality, Meter, SentMark, RATE_SAMPLE_MIN};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -85,6 +85,8 @@ struct InFlight {
     /// It is the last message of its update (or the last one sent of an update whose rest a whole picture replaced).
     ends_update: bool,
     mark: SentMark,
+    /// When its PONG said that the window has it (only messages of at least [`RATE_SAMPLE_MIN`] bytes are asked about).
+    arrived: Option<Instant>,
 }
 
 struct ViewQueue {
@@ -274,7 +276,7 @@ impl Out {
                 let Some(m) = q.inflight.pop_front() else { break };
                 q.inflight_bytes -= m.len;
                 *frame_bytes -= m.len;
-                meter.on_ack(now, m.len, m.mark, m.ends_update);
+                meter.on_ack(now, m.len, m.mark, m.arrived, m.ends_update);
                 q.acked_bytes += m.len;
                 if m.ends_update {
                     released += 1;
@@ -306,6 +308,15 @@ impl Out {
     /// A round trip measured by PING and PONG.
     pub(crate) fn on_rtt(&self, rtt: std::time::Duration) {
         self.lock().meter.on_rtt(rtt);
+    }
+
+    /// The window has the binary message `no` (the answer to the PING behind it).
+    pub(crate) fn on_arrived(&self, no: u64) {
+        let mut s = self.lock();
+        // Not found when its acknowledgement came first or its view is gone.
+        if let Some(m) = s.views.values_mut().flat_map(|q| q.inflight.iter_mut()).find(|m| m.mark.no == no) {
+            m.arrived = Some(Instant::now());
+        }
     }
 
     pub(crate) fn quality(&self) -> LinkQuality {
@@ -360,10 +371,16 @@ impl Out {
         let turn = s.turn;
         let order: Vec<u32> = s.views.range(turn.wrapping_add(1)..).map(|(c, _)| *c).chain(s.views.range(..=turn).map(|(c, _)| *c)).collect();
         let window = s.meter.frame_window();
+        let mut held = HeldBytes::default();
+        for m in s.views.values().flat_map(|q| &q.inflight) {
+            held.add(now, m.len, m.arrived);
+        }
         for ch in order {
             let State { views, meter, frame_bytes, .. } = &mut *s;
             let q = views.get_mut(&ch).expect("listed channel");
-            if let Some(o) = next_of_view(ch, q, meter, frame_bytes, window) {
+            if let Some(o) = next_of_view(ch, q, meter, frame_bytes, window, held) {
+                // Right behind the last piece of a message that can give a rate sample: when is it there?
+                let ask = (o.bytes[4] == frame::DATA).then(|| q.inflight.back()).flatten().filter(|m| m.len as u64 >= RATE_SAMPLE_MIN).map(|m| m.mark.no);
                 let finished = q.closing && q.items.is_empty() && q.current.is_none();
                 // Only beyond the byte window (a message that started on the one-message rule): within it the window
                 // bounds the queue, and pacing there held the rate estimate down (measured at 20 Mbit/s and 80 ms).
@@ -376,6 +393,9 @@ impl Out {
                     s.paced_until = Some(from + d);
                 }
                 s.turn = ch;
+                if let Some(no) = ask {
+                    s.control.push_back(Outgoing::plain(frame::encode(0, frame::PING, &frame::arrival_ping(no))));
+                }
                 if finished {
                     if let Some(q) = s.views.remove(&ch) {
                         s.frame_bytes -= q.inflight_bytes;
@@ -493,7 +513,7 @@ fn may_start(q: &ViewQueue, frame_bytes: usize, window: usize) -> bool {
     update_room && byte_room
 }
 
-fn next_of_view(ch: u32, q: &mut ViewQueue, meter: &Meter, frame_bytes: &mut usize, window: usize) -> Option<Outgoing> {
+fn next_of_view(ch: u32, q: &mut ViewQueue, meter: &mut Meter, frame_bytes: &mut usize, window: usize, held: HeldBytes) -> Option<Outgoing> {
     if let Some((msg, at)) = &mut q.current {
         let end = (*at + PIECE).min(msg.len());
         let last = end == msg.len();
@@ -516,15 +536,15 @@ fn next_of_view(ch: u32, q: &mut ViewQueue, meter: &Meter, frame_bytes: &mut usi
                     q.update_level = q.level();
                 }
                 q.open_update = !ends;
-                let mark = meter.mark(Instant::now(), *frame_bytes == 0);
-                q.inflight.push_back(InFlight { len: m.len(), ends_update: ends, mark });
+                let mark = meter.mark(Instant::now(), *frame_bytes, held);
+                q.inflight.push_back(InFlight { len: m.len(), ends_update: ends, mark, arrived: None });
                 q.inflight_bytes += m.len();
                 *frame_bytes += m.len();
                 if m.len() <= PIECE {
                     Some(Outgoing::plain(frame::encode(ch, frame::DATA, &m)))
                 } else {
                     q.current = Some((m, 0));
-                    next_of_view(ch, q, meter, frame_bytes, window)
+                    next_of_view(ch, q, meter, frame_bytes, window, held)
                 }
             }
         },
@@ -848,6 +868,31 @@ mod tests {
         out.view_push(5, Queued::Binary(rect(true, PIECE * 2)));
         let Next::Write(_) = out.next() else { panic!() };
         let Next::Write(_) = out.next() else { panic!("the next piece goes at once") };
+    }
+
+    /// A hidden view on a fast link (job-7yv9): its first updates of 40 KB are held; the rate stays the link's, and the key
+    /// picture that follows is not paced over seconds.
+    #[test]
+    fn a_view_that_held_its_updates_does_not_slow_the_next_picture() {
+        let out = Out::new(false);
+        out.on_rtt(Duration::from_millis(1));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        out.view_open(5, tx);
+        for _ in 0..3 {
+            out.view_push(5, Queued::Binary(rect(true, 40_000)));
+        }
+        let frames = out.written();
+        let asked: Vec<u64> = frames.iter().filter(|f| f.kind == frame::PING).map(|f| frame::arrived(&f.payload).expect("the ping of a message")).collect();
+        let last_piece = frames.iter().position(|f| f.channel == 5 && f.kind == frame::DATA).unwrap();
+        assert_eq!((asked.as_slice(), frames[last_piece + 1].kind), ([1, 2].as_slice(), frame::PING), "behind each message; the third waits for the byte window");
+        for no in asked {
+            out.on_arrived(no);
+        }
+        std::thread::sleep(crate::pace::HELD + Duration::from_millis(200));
+        out.view_ack(5, 2);
+        let rate = out.lock().meter.rate().unwrap();
+        // 80 KB in the 700 ms of the holding would be 0.11 MB/s.
+        assert!(rate > 1_000_000.0, "{rate}");
     }
 
     #[test]

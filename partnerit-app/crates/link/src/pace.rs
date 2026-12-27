@@ -8,6 +8,11 @@
 //!   was in flight, its start plus one base round trip). The rate is the largest sample of the last [`RATE_SPAN`];
 //!   samples of less than [`RATE_SAMPLE_MIN`] bytes are left out (a keystroke's rectangle times the round trip, not the
 //!   link), and without new samples the last rate stays.
+//! - **Held acknowledgements** (job-7yv9): a window acknowledges a message when it has drawn it, and a hidden view draws
+//!   nothing until it is shown. So the core also asks with a PING behind the last piece of every message that can give a
+//!   sample; its PONG says when the message was there. A message acknowledged more than [`HELD`] after that counts as
+//!   delivered at the PONG. An acknowledgement sooner than that is taken as it is, so a window that draws slowly
+//!   still slows the rate as before.
 //! - **The frame byte window**: the bytes of binary messages that are written and not acknowledged, over all views of
 //!   the link. A view with nothing in flight may always start one message; another message starts only while the bytes
 //!   in flight are under `max(`[`MIN_FRAME_WINDOW`]`, rate x (base round trip + `[`QUEUE_TIME`]`))`. On a transport whose
@@ -46,6 +51,8 @@ pub const RTT_SAMPLES: usize = 5;
 pub const RATE_SPAN: Duration = Duration::from_secs(4);
 /// The least bytes of one delivery-rate sample.
 pub const RATE_SAMPLE_MIN: u64 = 16 * 1024;
+/// An acknowledgement this much later than the message's arrival was held by the window (a hidden view), not by the link.
+pub const HELD: Duration = Duration::from_millis(500);
 /// The least frame byte window (spike 9.0c: 32-64 KiB in flight brought a keystroke's echo to the idle round trip).
 pub const MIN_FRAME_WINDOW: usize = 64 * 1024;
 /// The queueing the frame byte window allows beyond one round trip of the link (100 ms measured a key echo of the round
@@ -101,6 +108,8 @@ pub(crate) struct Meter {
     /// Bytes of binary messages acknowledged since the link started, and when the last of them was.
     delivered: u64,
     delivered_at: Option<Instant>,
+    /// The number of the last message started.
+    started: u64,
     /// Acknowledgements of the last [`QUALITY_SPAN`]: when, bytes, whether it ended an update.
     recent: VecDeque<(Instant, usize, bool)>,
 }
@@ -108,14 +117,34 @@ pub(crate) struct Meter {
 /// What the meter records when a binary message starts going out.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SentMark {
+    /// The message's number, which the PING behind it carries.
+    pub(crate) no: u64,
     pub(crate) delivered: u64,
     /// Where its delivery-rate sample's time starts.
     pub(crate) from: Instant,
 }
 
+/// What the window has received and holds unacknowledged for longer than [`HELD`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HeldBytes {
+    pub(crate) bytes: usize,
+    /// When the last of them arrived.
+    pub(crate) arrived: Option<Instant>,
+}
+
+impl HeldBytes {
+    /// Adds a message in flight of `len` bytes that arrived at `arrived`, if the window holds it.
+    pub(crate) fn add(&mut self, now: Instant, len: usize, arrived: Option<Instant>) {
+        if arrived.is_some_and(|t| now.saturating_duration_since(t) > HELD) {
+            self.bytes += len;
+            self.arrived = self.arrived.max(arrived);
+        }
+    }
+}
+
 impl Meter {
     pub(crate) fn new() -> Meter {
-        Meter { rtts: VecDeque::new(), rtt_last: None, samples: VecDeque::new(), rate: None, delivered: 0, delivered_at: None, recent: VecDeque::new() }
+        Meter { rtts: VecDeque::new(), rtt_last: None, samples: VecDeque::new(), rate: None, delivered: 0, delivered_at: None, started: 0, recent: VecDeque::new() }
     }
 
     #[cfg(test)]
@@ -141,29 +170,41 @@ impl Meter {
         self.rate
     }
 
-    /// A binary message starts going out; `idle` when no frame bytes of the link were in flight.
-    pub(crate) fn mark(&self, now: Instant, idle: bool) -> SentMark {
-        let from = match (idle, self.delivered_at) {
-            (false, Some(t)) => t,
-            // Nothing in flight: the first byte also has to travel one way and its ACK back.
-            _ => now + self.rtt().unwrap_or_default(),
+    /// A binary message starts going out while `in_flight` frame bytes of the link are unacknowledged, `held` of them by
+    /// the window.
+    pub(crate) fn mark(&mut self, now: Instant, in_flight: usize, held: HeldBytes) -> SentMark {
+        let from = match self.delivered_at.max(held.arrived) {
+            Some(t) if in_flight > held.bytes => t,
+            _ => {
+                // Nothing on its way: the first byte also has to travel one way and its ACK back. The messages that follow
+                // this one before its ACK measure from here too, not from the last ACK before the pause.
+                let from = now + self.rtt().unwrap_or_default();
+                self.delivered_at = Some(from);
+                from
+            }
         };
-        SentMark { delivered: self.delivered, from }
+        self.started += 1;
+        SentMark { no: self.started, delivered: self.delivered + held.bytes as u64, from }
     }
 
-    /// A binary message of `bytes` started at `mark` was acknowledged.
-    pub(crate) fn on_ack(&mut self, now: Instant, bytes: usize, mark: SentMark, ends_update: bool) {
+    /// A binary message of `bytes` started at `mark` was acknowledged; `arrived`: when its PONG said that it was there.
+    pub(crate) fn on_ack(&mut self, now: Instant, bytes: usize, mark: SentMark, arrived: Option<Instant>, ends_update: bool) {
         self.delivered += bytes as u64;
         self.delivered_at = Some(now);
         self.recent.push_back((now, bytes, ends_update));
         while self.recent.front().is_some_and(|(t, ..)| now.duration_since(*t) > QUALITY_SPAN) {
             self.recent.pop_front();
         }
-        let got = self.delivered - mark.delivered;
+        let (got, end) = match arrived.filter(|t| now.saturating_duration_since(*t) > HELD) {
+            // Its own bytes only: what else was acknowledged by now may have come after it.
+            Some(t) => (bytes as u64, t),
+            // Saturating: messages of other views that were held at the mark may be acknowledged after this one.
+            None => (self.delivered.saturating_sub(mark.delivered), now),
+        };
         if got >= RATE_SAMPLE_MIN {
             // At least a millisecond: an ACK that comes sooner than expected (the clock's resolution, a round trip
             // measured long) must not give an endless rate.
-            let secs = now.saturating_duration_since(mark.from).as_secs_f64().max(0.001);
+            let secs = end.saturating_duration_since(mark.from).as_secs_f64().max(0.001);
             self.samples.push_back((now, got as f64 / secs));
         }
         while self.samples.front().is_some_and(|(t, _)| now.duration_since(*t) > RATE_SPAN) {
@@ -408,18 +449,56 @@ mod tests {
         m.on_rtt(Duration::from_millis(80));
         assert_eq!(m.rtt(), Some(Duration::from_millis(80)));
         // A 600 KB message sent from idle, acknowledged after 80 ms of round trip and one second on the wire.
-        let mark = m.mark(t0, true);
-        m.on_ack(t0 + Duration::from_millis(1080), 600_000, mark, true);
+        let idle = HeldBytes::default();
+        let mark = m.mark(t0, 0, idle);
+        m.on_ack(t0 + Duration::from_millis(1080), 600_000, mark, None, true);
         let rate = m.rate().unwrap();
         assert!((rate - 600_000.0).abs() < 1_000.0, "{rate}");
         // The window: rate x (80 ms + 30 ms) = 66 KB.
         assert!((m.frame_window() as f64 - 66_000.0).abs() < 1_000.0, "{}", m.frame_window());
         // A keystroke's rectangle gives no sample.
-        let mark = m.mark(t0 + Duration::from_secs(2), true);
-        m.on_ack(t0 + Duration::from_millis(2081), 1_100, mark, true);
+        let mark = m.mark(t0 + Duration::from_secs(2), 0, idle);
+        m.on_ack(t0 + Duration::from_millis(2081), 1_100, mark, None, true);
         assert_eq!(m.rate(), Some(rate));
         let q = m.quality(t0 + Duration::from_millis(2100));
         assert_eq!(q.rtt_ms, Some(80.0));
         assert_eq!(q.frames_per_second, 1.0);
+    }
+
+    /// A view hidden for a minute: the window has its updates at once and acknowledges them when it is shown.
+    #[test]
+    fn acknowledgements_the_window_held_do_not_lower_the_rate() {
+        let ms = Duration::from_millis;
+        // 1 MB/s and a round trip of 20 ms: three updates of 40 KB arrive 40 ms after each other.
+        let mut m = Meter::new();
+        m.on_rtt(ms(20));
+        let t0 = Instant::now();
+        let marks: Vec<SentMark> = (0..3).map(|i| m.mark(t0, i * 40_000, HeldBytes::default())).collect();
+        for (i, mark) in marks.into_iter().enumerate() {
+            m.on_ack(t0 + Duration::from_secs(60), 40_000, mark, Some(t0 + ms(20 + 40 * (i as u64 + 1))), true);
+        }
+        let rate = m.rate().unwrap();
+        assert!((rate - 1_000_000.0).abs() < 10_000.0, "{rate}");
+
+        // One view holds an update while another goes on: the held bytes and the held time count for neither.
+        let t1 = t0 + Duration::from_secs(70);
+        let held = m.mark(t1, 0, HeldBytes::default());
+        let mut waiting = HeldBytes::default();
+        let later = t1 + Duration::from_secs(10);
+        waiting.add(later, 40_000, Some(t1 + ms(60)));
+        let mark = m.mark(later, 40_000, waiting);
+        m.on_ack(later + ms(60), 40_000, mark, Some(later + ms(60)), true);
+        let rate = m.rate().unwrap();
+        assert!((rate - 1_000_000.0).abs() < 10_000.0, "{rate}");
+        m.on_ack(later + ms(70), 40_000, held, Some(t1 + ms(60)), true);
+        let rate = m.rate().unwrap();
+        assert!((rate - 1_000_000.0).abs() < 10_000.0, "{rate}");
+
+        // A window that draws in less than that is measured as before, by its acknowledgements.
+        let mut m = Meter::new();
+        m.on_rtt(ms(20));
+        let mark = m.mark(t0, 0, HeldBytes::default());
+        m.on_ack(t0 + ms(420), 40_000, mark, Some(t0 + ms(60)), true);
+        assert!((m.rate().unwrap() - 100_000.0).abs() < 1_000.0);
     }
 }

@@ -427,7 +427,9 @@ impl Conn {
                     return;
                 }
                 frame::PONG => {
-                    if let Some(at) = f.payload.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) {
+                    if let Some(no) = frame::arrived(&f.payload) {
+                        self.out.on_arrived(no);
+                    } else if let Some(at) = f.payload.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) {
                         let now = self.epoch.elapsed().as_nanos() as u64;
                         if let Some(rtt) = now.checked_sub(at) {
                             self.out.on_rtt(Duration::from_nanos(rtt));

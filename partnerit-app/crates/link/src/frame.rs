@@ -27,7 +27,7 @@ pub const AUTOMATIC_INPUT: u8 = 6;
 pub const ACK: u8 = 7;
 /// A part of a binary message of a frame stream that is not its last; the message ends with a DATA frame.
 pub const PART: u8 = 8;
-/// Channel 0, u64 LE: the core asks for a PONG with the same payload (the round trip).
+/// Channel 0, u64 LE: the core asks for a PONG with the same payload (the round trip), or [`arrival_ping`].
 pub const PING: u8 = 9;
 /// Channel 0, the payload of the PING it answers.
 pub const PONG: u8 = 10;
@@ -124,6 +124,22 @@ pub(crate) fn u32_payload(n: u32) -> [u8; 4] {
 
 pub(crate) fn read_u32(payload: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(payload.get(..4)?.try_into().ok()?))
+}
+
+/// The payload of the PING behind a binary message of a view: the message's number and a 1, which tells it from the
+/// clock of the other PINGs. Every window answers it, because a PONG repeats whatever the PING carried.
+pub(crate) fn arrival_ping(no: u64) -> [u8; 9] {
+    let mut p = [1u8; 9];
+    p[..8].copy_from_slice(&no.to_le_bytes());
+    p
+}
+
+/// The number of [`arrival_ping`] in a PONG's payload.
+pub(crate) fn arrived(payload: &[u8]) -> Option<u64> {
+    match payload.split_first_chunk::<8>() {
+        Some((no, [1])) => Some(u64::from_le_bytes(*no)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
