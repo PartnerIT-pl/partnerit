@@ -187,7 +187,7 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
             }
         }
         "ssh_command_result" | "ssh_job_result" | "rdp_exec_result" => data.get("exit_code").and_then(Value::as_i64).map(|c| if c == 0 { "ok" } else { "failed" }),
-        "ssh_connect_failed" | "ticket_renewal_failed" | "rdp_connect_failed" | "vnc_connect_failed" | "rdp_exec_timeout" | "ssh_forward_failed" | "tools_start_failed" | "web_crashed" | "app_update_failed" => Some("failed"),
+        "ssh_connect_failed" | "ticket_renewal_failed" | "rdp_connect_failed" | "vnc_connect_failed" | "console_connect_failed" | "rdp_exec_timeout" | "ssh_forward_failed" | "tools_start_failed" | "web_crashed" | "app_update_failed" => Some("failed"),
         // A tunnel of a web session the core runs that did not open (job-kps7, job-m9st, job-3ie8, job-jh8v); its restarts
         // and its close are steps without an outcome.
         "kube_forward_failed" | "ssm_forward_failed" | "iap_forward_failed" | "bastion_forward_failed" => Some("failed"),
@@ -217,7 +217,7 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
         // Every other kind that says by its name that something was refused (job-10b, job-7qhx.20; the check of
         // `scripts/audit-kinds.mjs` finds the kinds in the sources and wants each of them here and in `audit-rules.ts`).
         "app_connection_refused" | "approval_redeem_refused" | "operator_step_refused" | "clipboard_blocked" | "display_input_blocked" | "rdp_exec_refused"
-        | "rdp_person_refused" | "ssh_person_refused" | "vnc_person_refused" | "web_person_refused" | "web_input_blocked" | "web_lease_refused"
+        | "rdp_person_refused" | "ssh_person_refused" | "vnc_person_refused" | "console_input_blocked" | "console_lease_refused" | "console_person_refused" | "web_person_refused" | "web_input_blocked" | "web_lease_refused"
         | "web_origin_refused" | "web_relay_refused" | "web_host_refused" => Some("refused"),
         // The person's answer to a question about a secret: not entered because the question failed, or because it was
         // cancelled, timed out or no window was there to ask.

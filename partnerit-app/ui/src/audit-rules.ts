@@ -46,6 +46,7 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'ticket_renewal_failed':
     case 'rdp_connect_failed':
     case 'vnc_connect_failed':
+    case 'console_connect_failed':
     case 'rdp_exec_timeout':
     case 'ssh_forward_failed':
     case 'tools_start_failed':
@@ -98,6 +99,9 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'rdp_person_refused':
     case 'ssh_person_refused':
     case 'vnc_person_refused':
+    case 'console_input_blocked':
+    case 'console_lease_refused':
+    case 'console_person_refused':
     case 'web_person_refused':
     case 'web_input_blocked':
     case 'web_lease_refused':
