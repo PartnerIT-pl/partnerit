@@ -157,12 +157,15 @@ pub struct Stream {
     pub size: watch::Sender<(u16, u16)>,
     /// Ends the stream; the owner then drops the sender of `output`.
     pub stop: Box<dyn Fn() + Send + Sync>,
+    /// The owner's word for why the stream ended, asked when the terminal finishes: it becomes the close reason that every
+    /// attached view gets, in place of `exited`, `killed` or `server_stop`. `None` leaves those.
+    pub why: Box<dyn Fn() -> Option<&'static str> + Send + Sync>,
 }
 
 /// What a terminal's screen belongs to.
 enum Far {
     Program(Arc<Master>),
-    Stream { size: watch::Sender<(u16, u16)>, stop: Box<dyn Fn() + Send + Sync> },
+    Stream { size: watch::Sender<(u16, u16)>, stop: Box<dyn Fn() + Send + Sync>, why: Box<dyn Fn() -> Option<&'static str> + Send + Sync> },
 }
 
 impl Far {
@@ -242,9 +245,9 @@ impl Term {
     pub fn start_stream(spec: Spec, stream: Stream, events: Arc<Mutex<EventHub>>) -> Arc<Term> {
         let (cols, rows) = screen::clamp_size(spec.size.0, spec.size.1);
         let (input, input_rx) = Input::queue();
-        let Stream { output, input: to_far, size, stop } = stream;
+        let Stream { output, input: to_far, size, stop, why } = stream;
         size.send_replace((cols, rows));
-        let term = Term::make(spec, (cols, rows), Far::Stream { size, stop }, input, 0, Vec::new(), events);
+        let term = Term::make(spec, (cols, rows), Far::Stream { size, stop, why }, input, 0, Vec::new(), events);
         tokio::spawn(write_stream(to_far, input_rx));
         tokio::spawn(pump_stream(term.clone(), output));
         term
@@ -524,11 +527,15 @@ impl Term {
         let tail = st.model.flush_pending();
         broadcast(&st, &tail);
         let (exit_code, signal) = status.as_ref().map(pty::exit_parts).unwrap_or((None, None));
-        let reason = match self.ended_by.load(Ordering::SeqCst) {
+        let told = match &st.far {
+            Some(Far::Stream { why, .. }) => why(),
+            _ => None,
+        };
+        let reason = told.unwrap_or_else(|| match self.ended_by.load(Ordering::SeqCst) {
             ENDED_BY_KILL => "killed",
             ENDED_BY_STOP => "server_stop",
             _ => "exited",
-        };
+        });
         let f = Finish { exit_code, signal, reason, finished_ms: now_ms() };
         let payload = serde_json::to_vec(&f.json()).expect("a close reason serialises");
         let attaches = std::mem::take(&mut st.attaches);

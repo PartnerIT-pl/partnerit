@@ -1500,7 +1500,7 @@ impl Services {
             if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the SSH sessions timed out");
             }
-            if tokio::time::timeout(END_LIMIT, r.console.end(reason)).await.is_err() {
+            if tokio::time::timeout(END_LIMIT, r.console.end(code, reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the device consoles timed out");
             }
             if tokio::time::timeout(END_LIMIT, r.rdp.end(code, reason)).await.is_err() {
@@ -1649,7 +1649,7 @@ impl Services {
             eprintln!("[PartnerIT] ending the SSH sessions timed out");
         }
         let rdp = tokio::time::timeout(END_LIMIT, r.rdp.end_sessions("ended_all", reason)).await.unwrap_or(0);
-        let console = tokio::time::timeout(END_LIMIT, r.console.end_sessions(reason)).await.unwrap_or(0);
+        let console = tokio::time::timeout(END_LIMIT, r.console.end_sessions("ended_all", reason)).await.unwrap_or(0);
         let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "console": console, "display": display.displays, "programs": display.programs, "holds": holds });
         let ctx = Context { user_id: r.login_user.clone(), ..Context::default() };
         let data = json!({ "ended": ended, "window": window });

@@ -56,7 +56,7 @@
 //! (`{kind, id, cli, terminal}` as the sessions rows' holders: `agent` with the CLI and the tab of a launch of this
 //! window, `selftest`, or `other`; `id` the short identifier); `purpose` (the agent's words, redacted); `inherits`
 //! (`shell` for SSH: the account, also after `su` or `sudo`, the directory and the running programs; `desktop` for RDP
-//! and VNC; `page` for web: the window says it in its own words); `share_lines_asked` (the lines the agent asked to
+//! and VNC; `console` for a device's console; `page` for web: the window says it in its own words); `share_lines_asked` (the lines the agent asked to
 //! see, 0 when none; the window's control still starts at 0); `share_lines_max`; `asked_at_ms` and `expires_at_ms`;
 //! `outside` (only when the agent runs in a workspace and the session's host is not in it:
 //! `{agent_workspace, hosts}`, [`OutsideView`]; Hand over then also lets the agent use that host until it ends).
@@ -311,6 +311,7 @@ fn inherits(protocol: &str) -> &'static str {
     match protocol {
         "ssh" => "shell",
         "web" => "page",
+        "console" => "console",
         _ => "desktop",
     }
 }
@@ -1151,6 +1152,8 @@ mod tests {
 
     #[tokio::test]
     async fn handover_checks_its_arguments_and_the_session_before_asking() {
+        // The window says in its own words what a console's agent gets.
+        assert_eq!(PROTOCOLS.map(inherits), ["shell", "desktop", "desktop", "page", "console"]);
         let f = fixture();
         let c1 = conv("one");
         let e = f.h.request(&c1, RequestArgs { protocol: "telnet".into(), ..args("x") }).await.unwrap_err();

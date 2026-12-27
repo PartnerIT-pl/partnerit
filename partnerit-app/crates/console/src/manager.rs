@@ -255,7 +255,6 @@ pub struct ConsoleSession {
     paused_by: Mutex<Option<(String, u64)>>,
     action: tokio::sync::Mutex<()>,
     created_ms: u64,
-    end_note: Mutex<Option<String>>,
     /// What an agent has read: the conversation and the line its next output begins with.
     reader: Mutex<Option<(ConversationId, u64)>>,
     /// The line of a password question the person did not answer: it is not asked again.
@@ -329,8 +328,7 @@ impl ConsoleSession {
     }
 
     fn end_text(&self) -> Option<String> {
-        let e = self.wire.end()?;
-        Some(lock(&self.end_note).clone().unwrap_or(e.text))
+        self.wire.end().map(|e| e.text)
     }
 
     /// What the device waits for now; a prompt is remembered.
@@ -859,9 +857,11 @@ impl ConsoleManager {
         let term = match term {
             Ok(t) => t,
             Err(e) => {
-                wire.close("the terminal could not be used");
+                // Why the far end ended it, if it did, before the close says otherwise.
+                let lost = wire.end().filter(|e| e.code != "ended");
+                wire.close("failed", "the terminal could not be used");
                 let _ = self.client.rm(&address).await;
-                let f = match wire.end().filter(|e| e.code != "disconnect") {
+                let f = match lost {
                     Some(end) => Fail::new(code::BUSY, "connect_failed", format!("{} answered and then the connection ended: {}. Tell the user.", to.label(), end.text)),
                     None => terminal(e),
                 };
@@ -881,7 +881,6 @@ impl ConsoleManager {
             paused_by: Mutex::default(),
             action: tokio::sync::Mutex::new(()),
             created_ms: now_ms(),
-            end_note: Mutex::default(),
             reader: Mutex::default(),
             declined: Mutex::default(),
             account_typed: AtomicBool::new(false),
@@ -916,7 +915,14 @@ impl ConsoleManager {
             }
             Destination::Serial { port, line } => {
                 let r = if self.settings.any_device { serial::open_device(port, std::path::Path::new(port), *line) } else { serial::open(port, *line) };
-                r.map(Far::Serial).map_err(|e| Fail::new(code::BUSY, e.code(), e.advice()))
+                r.map(Far::Serial).map_err(|e| {
+                    let f = Fail::new(code::BUSY, e.code(), e.advice());
+                    match e {
+                        serial::OpenError::Denied { group: Some(g), .. } => f.with("group", json!(g)),
+                        serial::OpenError::Busy { by: Some(p), .. } => f.with("program", json!(p)),
+                        _ => f,
+                    }
+                })
             }
         }
     }
@@ -928,7 +934,7 @@ impl ConsoleManager {
             let (me, s) = (self.me.clone(), s.clone());
             Unanswered::new(move || {
                 if let (Some(m), Ok(rt)) = (me.upgrade(), tokio::runtime::Handle::try_current()) {
-                    rt.spawn(async move { m.end_session(&s, "application", "the call ended before the person answered").await });
+                    rt.spawn(async move { m.end_session(&s, "application", "agent_disconnected", "the call ended before the person answered").await });
                 }
             })
         };
@@ -941,7 +947,7 @@ impl ConsoleManager {
                 Ok(())
             }
             Err(r) => {
-                self.end_session(s, "application", "the person did not allow the host").await;
+                self.end_session(s, "application", "host_refused", "the person did not allow the host").await;
                 Err(r.into())
             }
         }
@@ -973,14 +979,13 @@ impl ConsoleManager {
 
     // ---- the end
 
-    async fn end_session(&self, s: &Arc<ConsoleSession>, by: &str, why: &str) {
-        record(&self.audit, &s.ctx, "console_disconnect", json!({"by": by, "reason": why}));
-        self.close(s, why).await;
+    async fn end_session(&self, s: &Arc<ConsoleSession>, by: &str, code: &'static str, why: &str) {
+        record(&self.audit, &s.ctx, "console_disconnect", json!({"by": by, "reason": why, "code": code}));
+        self.close(s, code, why).await;
     }
 
-    async fn close(&self, s: &Arc<ConsoleSession>, why: &str) {
-        *lock(&s.end_note) = Some(why.into());
-        s.wire.close(why);
+    async fn close(&self, s: &Arc<ConsoleSession>, code: &'static str, why: &str) {
+        s.wire.close(code, why);
         let _ = tokio::time::timeout(Duration::from_secs(2), s.wire.wait_ended()).await;
         self.cleanup(s).await;
     }
@@ -1010,10 +1015,11 @@ impl ConsoleManager {
             return;
         }
         let end = s.wire.end();
-        let reason = s.end_text().unwrap_or_else(|| "the session was closed".into());
+        let code = end.as_ref().map_or("ended", |e| e.code);
+        let reason = end.map_or_else(|| "the session was closed".into(), |e| e.text);
         lock(&self.ended).insert(s.name(), (reason.clone(), s.passage.opener().cloned()));
         event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.clone() });
-        record(&self.audit, &s.ctx, "console_ended", json!({"interface": s.interface().as_str(), "code": end.map_or("disconnect", |e| e.code), "reason": reason, "after_s": now_ms().saturating_sub(s.created_ms) / 1000}));
+        record(&self.audit, &s.ctx, "console_ended", json!({"interface": s.interface().as_str(), "code": code, "reason": reason, "after_s": now_ms().saturating_sub(s.created_ms) / 1000}));
         self.responder.withdraw(&s.name());
         self.book.leases().forget(&s.id());
         // The window's tab has its own attach and keeps what it shows.
@@ -1021,11 +1027,12 @@ impl ConsoleManager {
         let _ = self.client.rm(&s.address).await;
     }
 
-    /// Ends every console (logout, the end of the core). Returns how many were open.
-    pub async fn end_all(&self, reason: &str) -> usize {
+    /// Ends every console (logout, "end all", the end of the core). Returns how many were open. `code`: `login_ended`,
+    /// `core_stopped` or `ended_all`.
+    pub async fn end_all(&self, code: &'static str, reason: &str) -> usize {
         let all = self.all();
         for s in &all {
-            self.end_session(s, "application", reason).await;
+            self.end_session(s, "application", code, reason).await;
         }
         let watchers: Vec<_> = std::mem::take(&mut *lock(&self.watchers));
         for h in watchers {
@@ -1628,7 +1635,7 @@ impl ConsoleManager {
             .with("session", json!(s.name())));
         }
         let at = s.stem();
-        self.end_session(&s, "agent", "disconnected by the agent").await;
+        self.end_session(&s, "agent", "agent_disconnected", "disconnected by the agent").await;
         let left = if at.is_empty() { "" } else { " A device does not log out by itself when the line is closed: whoever opens it next finds the login and the mode it was left in." };
         Ok(json!({"session": s.name(), "state": "DISCONNECTED", "message": format!("The console is closed.{left}")}))
     }
@@ -1662,7 +1669,7 @@ impl ConsoleManager {
         let Some(s) = self.by_name(name) else { return false };
         let ctx = if s.person.is_some() { s.ctx.user_context() } else { s.ctx.audit_context() };
         record_with(&self.audit, &ctx, &s.name(), "console_disconnect", json!({"by": "user", "user": by}));
-        self.close(&s, "disconnected by the user").await;
+        self.close(&s, "client_disconnected", "disconnected by the user").await;
         true
     }
 

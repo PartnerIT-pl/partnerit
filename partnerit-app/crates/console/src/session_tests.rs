@@ -6,7 +6,7 @@ use crate::serial::LineRequest;
 use crate::testing::{pair, serial_switch, telnet_switch, Seen, FAKE_PASSWORD};
 use partnerit_approvals::{ApprovalId, Approvals, Config, Panel, PanelDecision};
 use partnerit_audit::{SystemClock, Writer, WriterConfig};
-use partnerit_core_client::{Client, ClientOptions, InProcessTransport};
+use partnerit_core_client::{Client, ClientOptions, InProcessTransport, Output};
 use partnerit_credentials::Secret;
 use partnerit_desktop_tools::Fail;
 use partnerit_identity::ConversationId;
@@ -92,6 +92,21 @@ impl Fx {
     }
 }
 
+/// The close reason of a console's terminal, which is what the window's tab reads, once it has ended.
+async fn close_reason(mut view: partnerit_core_client::Subscription) -> String {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match view.recv().await {
+                Some(Output::Closed(r)) => return r.reason,
+                Some(_) => {}
+                None => return "the stream ended without a reason".into(),
+            }
+        }
+    })
+    .await
+    .expect("the terminal ended")
+}
+
 fn out(v: &Value) -> &str {
     v["output"].as_str().unwrap()
 }
@@ -153,12 +168,14 @@ async fn telnet_login_commands_pages_and_the_end() {
     assert!(out(&v).contains("cold restart") && v["current_line"] == "sw-fake#show", "{v:#}");
     ok(fx.keys(&["C-c"]).await);
 
+    let view = fx.m.terminal_handle(v["session"].as_str().unwrap()).unwrap().subscribe();
     let v = fx.send("exit").await;
     assert_eq!(v["ended_by"], "closed", "{v:#}");
+    assert_eq!(close_reason(view).await, "connection_closed");
     let f = fx.m.send(&fx.who, None, "show version", None, Wanted::default()).await.expect_err("the session has ended");
     assert_eq!(f.kind, "no_session");
     let log = fx.audit();
-    assert!(log.contains("console_connected") && log.contains("closed_by_device") && log.contains("console_password_prompt"));
+    assert!(log.contains("console_connected") && log.contains("\"code\":\"connection_closed\"") && log.contains("console_password_prompt"));
     assert!(!log.contains(FAKE_PASSWORD) && !log.contains("fake-wrong"));
     assert!(fx.client.list_owned(true).await.unwrap().is_empty(), "the terminal is gone with its session");
 }
@@ -275,6 +292,7 @@ async fn a_serial_console_and_its_unplugging() {
     let f = fx.m.connect(&fx.who, to, None, None, Wanted::default()).await.expect_err("one at a time");
     assert_eq!(f.kind, "already_connected");
     // The adapter is unplugged: the pseudo-terminal's other end closes.
+    let view = fx.m.terminal_handle(v["session"].as_str().unwrap()).unwrap().subscribe();
     fx.m.send(&fx.who, None, "exit", None, Wanted::default()).await.unwrap();
     device.join().unwrap();
     assert!(seen.has("exit"));
@@ -285,8 +303,9 @@ async fn a_serial_console_and_its_unplugging() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(fx.m.list().is_empty());
+    assert_eq!(close_reason(view).await, "port_gone");
     let log = fx.audit();
-    assert!(log.contains("port_gone") || log.contains("connection_lost"), "{log}");
+    assert!(log.contains("\"code\":\"port_gone\""), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -337,6 +356,7 @@ async fn a_pause_stops_the_agent_and_lets_the_person_type() {
     let id = fx.m.list()[0].id;
     assert_eq!(fx.m.window_input_allowed(id).unwrap_err().code(), "session_not_paused");
     let (m, who) = (fx.m.clone(), fx.who.clone());
+    let view = fx.m.terminal_handle(&name).unwrap().subscribe();
     let slow = tokio::spawn(async move { m.send(&who, None, "show slow\nshow version", None, Wanted::default()).await });
     until(&seen, "show slow").await;
     assert!(fx.m.pause_by_user(&name, "user-test"));
@@ -352,7 +372,8 @@ async fn a_pause_stops_the_agent_and_lets_the_person_type() {
     // Another conversation: not its session, and a takeover is the person's.
     let other = ConversationId::external("conversation-other").unwrap();
     assert_eq!(fx.m.read(&other, Some(&name), Wanted::default()).await.unwrap_err().kind, "held_by_other_conversation");
-    assert_eq!(fx.m.end_all("the core stops").await, 1);
+    assert_eq!(fx.m.end_all("core_stopped", "the core stops").await, 1);
+    assert_eq!(close_reason(view).await, "core_stopped");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -377,7 +398,7 @@ async fn hostile_and_dead_servers() {
     let (_device, path) = pair();
     let v = ok(fx.m.connect(&fx.who, Destination::serial(path.to_str().unwrap(), &LineRequest::default()).unwrap(), None, None, Wanted::default()).await);
     assert!(v["end_is_certain"] == false && v["notes"].to_string().contains("only after Enter"), "{v:#}");
-    fx.m.end_all("the test ends").await;
+    fx.m.end_all("core_stopped", "the test ends").await;
 }
 
 /// Removes the container of the test, however it ends.
@@ -409,11 +430,16 @@ async fn a_real_telnet_server_from_the_login_to_the_logout() {
     fx.person.answers.lock().unwrap().push(PASSWORD);
     let v = ok(fx.m.connect(&fx.who, telnet(port), Some("tester"), None, Wanted::default()).await);
     assert_eq!((v["password"].as_str(), v["ended_by"].as_str()), (Some("provided"), Some("prompt")), "{v:#}");
+    let session = v["session"].as_str().unwrap().to_string();
+    let view = fx.m.terminal_handle(&session).unwrap().subscribe();
     let v = fx.send("echo $((40 + 2)); stty size").await;
     assert!(out(&v).contains("\n42\n") && out(&v).contains("50 160") && v["ended_by"] == "prompt", "the size reached the server: {v:#}");
     // A shell's own rules at a shell's prompt.
     fx.held(fx.m.send(&fx.who, None, "rm -rf /home/tester/*", None, Wanted::default()).await);
     let v = fx.send("exit").await;
     assert_eq!(v["ended_by"], "closed", "{v:#}");
-    assert!(!fx.audit().contains(PASSWORD));
+    // The server ended it, and the window's tab is told so.
+    assert_eq!(close_reason(view).await, "connection_closed");
+    let log = fx.audit();
+    assert!(log.contains("\"code\":\"connection_closed\"") && !log.contains(PASSWORD), "{log}");
 }

@@ -9,7 +9,7 @@ use crate::telnet::Telnet;
 use partnerit_pty::server::{Core, Stream};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -27,10 +27,16 @@ pub enum Far {
     Serial(Port),
 }
 
+/// The code of an end nobody gave a reason for: the terminal was closed under the wire.
+const UNKNOWN: &str = "ended";
+
 /// Why a session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct End {
-    /// `disconnect`, `closed_by_device`, `port_gone`, `connection_lost`, `flood`: for records and the window.
+    /// For records and the window, the words of the desktops' ends where they mean the same: `client_disconnected` (the
+    /// person), `agent_disconnected`, `login_ended`, `core_stopped`, `ended_all`, `host_refused`, `connection_closed` (the
+    /// device closed the connection), `network_lost`, `port_gone` (the serial adapter is gone), `failed`, `ended` (no reason).
+    /// It is also the close reason of the console's terminal (`partnerit_pty::server::Stream::why`), which the page reads.
     pub code: &'static str,
     /// The same in words (English).
     pub text: String,
@@ -38,13 +44,16 @@ pub struct End {
 
 enum Control {
     Break(oneshot::Sender<Result<(), String>>),
-    Close(String),
+    Close,
 }
 
 /// The handle of a running wire.
 pub struct Wire {
     control: mpsc::UnboundedSender<Control>,
-    ended: watch::Receiver<Option<End>>,
+    /// Set by whoever ends the wire first: its task, or [`Wire::close`].
+    end: Arc<OnceLock<End>>,
+    /// True once the task is over.
+    done: watch::Receiver<bool>,
     echoes: Arc<AtomicBool>,
 }
 
@@ -57,25 +66,22 @@ impl Wire {
         rx.await.map_err(|_| gone())?
     }
 
-    /// Closes the wire; `why` is the reason of the records.
-    pub fn close(&self, why: &str) {
-        let _ = self.control.send(Control::Close(why.to_string()));
+    /// Closes the wire; `code` and `why` are the end of the records, unless it has ended already.
+    pub fn close(&self, code: &'static str, why: &str) {
+        let _ = self.end.set(End { code, text: why.to_string() });
+        let _ = self.control.send(Control::Close);
     }
 
+    /// Why the wire ended or is being closed.
     pub fn end(&self) -> Option<End> {
-        self.ended.borrow().clone()
+        self.end.get().cloned()
     }
 
+    /// Waits until the wire's task is over.
     pub async fn wait_ended(&self) -> End {
-        let mut rx = self.ended.clone();
-        loop {
-            if let Some(e) = rx.borrow_and_update().clone() {
-                return e;
-            }
-            if rx.changed().await.is_err() {
-                return self.end().unwrap_or(End { code: "connection_lost", text: "the session's task ended".into() });
-            }
-        }
+        let mut rx = self.done.clone();
+        let _ = rx.wait_for(|done| *done).await;
+        self.end().unwrap_or(End { code: UNKNOWN, text: "the session's task ended".into() })
     }
 
     /// Whether a Telnet server announced that it shows what is typed; true for a serial port, whose device decides by
@@ -125,17 +131,21 @@ pub fn start(core: &Core, far: Far, size: (u16, u16), labels: BTreeMap<String, S
     let (in_tx, in_rx) = mpsc::channel(16);
     let (size_tx, size_rx) = watch::channel(size);
     let (control, control_rx) = mpsc::unbounded_channel();
-    let (ended_tx, ended) = watch::channel(None);
+    let (done_tx, done) = watch::channel(false);
+    let cell: Arc<OnceLock<End>> = Arc::default();
     let echoes = Arc::new(AtomicBool::new(matches!(far, Far::Serial(_))));
     let stop = control.clone();
+    let (stopped, told) = (cell.clone(), cell.clone());
     let stream = Stream {
         output: out_rx,
         input: in_tx,
         size: size_tx,
         // The terminal was killed: the end of the login, or of the core.
         stop: Box::new(move || {
-            let _ = stop.send(Control::Close("the terminal was closed".into()));
+            let _ = stopped.set(End { code: UNKNOWN, text: "the terminal was closed".into() });
+            let _ = stop.send(Control::Close);
         }),
+        why: Box::new(move || told.get().map(|e| e.code).filter(|c| *c != UNKNOWN)),
     };
     let address = core.run_stream(shown, labels, size, stream)?;
     let (io, telnet, device) = match far {
@@ -149,12 +159,16 @@ pub fn start(core: &Core, far: Far, size: (u16, u16), labels: BTreeMap<String, S
         }
     };
     let task = Task { io, telnet, device, echoes: echoes.clone(), out: out_tx, typed: in_rx, size: size_rx, control: control_rx, waiting: Vec::new(), replies: 0 };
+    let ended = cell.clone();
     tokio::spawn(async move {
+        let mut task = task;
         let end = task.run().await;
-        // Before the terminal's end is told: whoever sees that end asks for the reason.
-        ended_tx.send_replace(Some(end));
+        // Before the task's sender of output is dropped, which ends the terminal: its close reason is this end.
+        let _ = ended.set(end);
+        drop(task);
+        done_tx.send_replace(true);
     });
-    Ok((Wire { control, ended, echoes }, address))
+    Ok((Wire { control, end: cell, done, echoes }, address))
 }
 
 struct Task {
@@ -182,7 +196,7 @@ enum Did {
 }
 
 impl Task {
-    async fn run(mut self) -> End {
+    async fn run(&mut self) -> End {
         let mut buf = vec![0u8; 16 * 1024];
         let mut sizes = true;
         loop {
@@ -196,10 +210,11 @@ impl Task {
                 r = self.io.read(&mut buf) => Did::Read(r),
             };
             match did {
-                Did::Control(None) => return End { code: "disconnect", text: "the session was dropped".into() },
-                Did::Control(Some(Control::Close(why))) => {
+                Did::Control(None) => return End { code: UNKNOWN, text: "the session was dropped".into() },
+                Did::Control(Some(Control::Close)) => {
                     self.last_write().await;
-                    return End { code: "disconnect", text: why };
+                    // The end is the one `close` gave.
+                    return End { code: UNKNOWN, text: "the session was closed".into() };
                 }
                 Did::Control(Some(Control::Break(done))) => {
                     let r = self.send_break().await;
@@ -210,7 +225,7 @@ impl Task {
                     self.replies = self.replies.min(self.waiting.len());
                 }
                 Did::Wrote(Err(e)) => return self.lost(Some(e)),
-                Did::Typed(None) => return End { code: "disconnect", text: "the terminal was closed".into() },
+                Did::Typed(None) => return End { code: UNKNOWN, text: "the terminal was closed".into() },
                 Did::Typed(Some(b)) => match &self.telnet {
                     Some(t) => self.waiting.extend(t.typed(&b)),
                     None => self.waiting.extend(b),
@@ -232,13 +247,13 @@ impl Task {
                             self.replies += r.reply.len();
                             self.waiting.extend(r.reply);
                             if self.replies > REPLIES_WAITING {
-                                return End { code: "flood", text: "the Telnet server asked for options without end and read no answer".into() };
+                                return End { code: "failed", text: "the Telnet server asked for options without end and read no answer".into() };
                             }
                             r.output
                         }
                     };
                     if !output.is_empty() && !self.show(output).await {
-                        return End { code: "disconnect", text: "the terminal was closed".into() };
+                        return End { code: UNKNOWN, text: "the terminal was closed".into() };
                     }
                 }
             }
@@ -286,9 +301,9 @@ impl Task {
         let reason = e.as_ref().map(|e| format!(" ({e})")).unwrap_or_default();
         match &self.device {
             Some(d) if cfg!(unix) && !std::path::Path::new(d).exists() => End { code: "port_gone", text: format!("the serial port {d} is gone: the adapter was unplugged") },
-            Some(d) => End { code: "connection_lost", text: format!("the serial port {d} could not be read any more{reason}") },
-            None if e.is_none() => End { code: "closed_by_device", text: "the device closed the connection".into() },
-            None => End { code: "connection_lost", text: format!("the connection was lost{reason}") },
+            Some(d) => End { code: "failed", text: format!("the serial port {d} could not be read any more{reason}") },
+            None if e.is_none() => End { code: "connection_closed", text: "the device closed the connection".into() },
+            None => End { code: "network_lost", text: format!("the connection was lost{reason}") },
         }
     }
 }
