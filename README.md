@@ -29,9 +29,13 @@ and a Kubernetes cluster, in sessions you can see.
 
 ## What it does
 
-A coding agent is good at finding out why a service is down or what changed on a server. On its own it has a command line and
-starts every conversation knowing nothing about your systems. PartnerIT gives the same agent the connections an administrator
-uses every day, a memory of your environment, and someone to ask before it breaks something: you.
+You describe the job in your own words: "the shop is slow since this morning, find out why", "which port of the switch is the
+printer on?", "is the backup service running on the Windows server?". The agent connects, looks around and does the work, in
+sessions you can see.
+
+It is the agent you already use. On its own it has a command line and starts every conversation knowing nothing about your
+systems. PartnerIT gives it the connections an administrator uses every day, a memory of your environment, and someone to ask
+before it breaks something: you.
 
 | | The agent on its own | The agent in PartnerIT |
 |---|---|---|
@@ -44,7 +48,8 @@ uses every day, a memory of your environment, and someone to ask before it break
 
 ### One agent, every kind of connection
 
-Tell the agent what you need; it opens the right session in a tab that you see.
+You stop being the go-between: no more copying commands from a chat to a terminal and the output back, or describing to the
+agent what a Windows window or a switch's console shows. It works there itself.
 
 | Connection | For example |
 |---|---|
