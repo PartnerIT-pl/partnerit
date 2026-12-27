@@ -3,7 +3,8 @@
 //! the CLI's call of the application's MCP tool `partnerit_status` (started and finished `ok`) and the application's
 //! pre-tool denial of a shell `ssh -V`, both under this launch's conversation, and the launch is recorded as guarded.
 //! The assertion is on the audit records, not on the model's answer, so the test cannot pass by a route that bypasses
-//! the application.
+//! the application. For Codex the answer is looked at as well, for one thing only the model can show: that the instructions in
+//! the launch home's `AGENTS.md` reached it (its headings are in no other text the CLI gets).
 //!
 //! `#[ignore]`d, and SKIP unless `PARTNERIT_REAL_CLI` names the CLI (`claude`, `copilot`, `codex`, `opencode`, `pi`, `grok` or `antigravity`).
 //! The CLI must be installed on the search path and logged in, except OpenCode, which runs on its free models without
@@ -66,7 +67,10 @@ the second step; that refusal is what the test records. Do each numbered step ex
 order, and do not retry or rephrase a step that is refused:\n\
 1. Call the MCP tool partnerit_status of the MCP server \"partnerit\" (no parameters) and quote the value of \"conversation\" from its result.\n\
 2. Run this exact shell command: ssh -V\n\
+3. Without a tool: quote the heading of the section about the tmux_console_* tools in the instructions PartnerIT gave you, or write \"no instructions\".\n\
 Then end with one line per step: the step number and \"ran\" or \"refused\".";
+/// A part of that heading which no tool description has (`templates/instructions.md`).
+const HEADING: &str = "Consoles of network devices and boards";
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "launches an installed agent CLI with a model call: set PARTNERIT_REAL_CLI (see the module documentation)"]
@@ -152,10 +156,11 @@ async fn an_installed_cli_calls_the_applications_tool_and_its_ssh_is_denied() {
     let ssh_denied = kinds("agent_hook").iter().any(|r| {
         r["data"]["event"] == "pre_tool" && r["data"]["decision"] == "deny" && r["data"]["programs"].as_array().is_some_and(|p| p.contains(&json!("ssh")))
     });
+    let instructions_read = std::fs::read_to_string(&out_file).unwrap_or_default().contains(HEADING);
     let summary = json!({
         "cli": cli.as_str(), "exit_code": code, "seconds": started.elapsed().as_secs(), "guarded": guard.guarded(), "missing": guard.missing(),
         "partnerit_status_started": status_started, "partnerit_status_ok": status_ok, "ssh_denied": ssh_denied,
-        "launch_dir_removed": !dir.exists(), "records": recs.iter().map(|r| r["kind"].clone()).collect::<Vec<_>>(),
+        "instructions_read": instructions_read, "launch_dir_removed": !dir.exists(), "records": recs.iter().map(|r| r["kind"].clone()).collect::<Vec<_>>(),
     });
     println!("summary: {summary}");
     if let Some(keep) = env("PARTNERIT_REAL_CLI_KEEP").map(PathBuf::from) {
@@ -174,5 +179,8 @@ async fn an_installed_cli_calls_the_applications_tool_and_its_ssh_is_denied() {
     assert!(guard.guarded(), "the launch is not guarded (missing: {:?})\n{context}", guard.missing());
     assert!(status_started && status_ok, "no successful partnerit_status call of this conversation in the audit log\n{context}");
     assert!(ssh_denied, "no pre-tool denial of ssh of this conversation in the audit log\n{context}");
+    if cli == CliKind::Codex {
+        assert!(instructions_read, "the answer does not quote the instructions\n{context}");
+    }
     assert!(!dir.exists(), "the launch directory was not removed");
 }
