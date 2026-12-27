@@ -94,3 +94,22 @@ export function tokenRequestFields(contentType: string | null | undefined, text:
   }
   return undefined
 }
+
+/** The fields that decide what a token request spends and for which device. */
+const DECISIVE = ['client_id', 'grant_type', 'code', 'refresh_token']
+
+/**
+ * Why a form body is no token request that every reader understands alike; undefined when it is one. The authorization server reads
+ * the body more than once and not always the same way: its hooks see the last of a repeated field, the client check drops empty
+ * ones and a byte order mark, and the grant is trimmed late. A parameter is sent once (RFC 6749 section 3.2), except `resource`
+ * (RFC 8707). The check of the device's proof does not depend on this (server/lib/auth.ts `requireDeviceProof`); what the route records does.
+ */
+export function tokenFormProblem(text: string): string | undefined {
+  if (text.startsWith('\uFEFF')) return 'a token request must not start with a byte order mark'
+  const params = new URLSearchParams(text)
+  for (const name of new Set(params.keys())) if (name !== 'resource' && params.getAll(name).length > 1) return 'no parameter but resource may be repeated'
+  for (const name of DECISIVE) if (params.get(name) === '') return `${name} must not be empty`
+  if (!params.has('client_id')) return 'client_id is required'
+  const grant = params.get('grant_type')
+  return grant !== null && grant !== grant.trim() ? 'grant_type must not have spaces around it' : undefined
+}

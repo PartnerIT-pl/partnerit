@@ -1,10 +1,12 @@
 // Unit check of the device's key (server/lib/device-keys.ts) through the library's own token endpoint: the first login that proves a
 // key registers it, a login without that proof is refused afterwards, no other key takes its place, and a renewal registers the
-// key of a device that was signed in before devices had keys. Interactive and delegated codes are both redeemed.
+// key of a device that was signed in before devices had keys. Interactive and delegated codes are both redeemed. A body that the
+// hooks and the library could read differently (a repeated or empty `client_id`, a byte order mark, a space after the grant) spends
+// nothing, at the server's route and at the library behind it alike.
 // Run as `npx tsx tests/device-key-unit.ts` (DATABASE_URL, AUTH_SECRET and BASE_URL set); the rows it creates are removed
 // at the end; one PASS/FAIL line per assertion.
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from 'node:crypto'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { createAccountWithPassword } from '../server/lib/accounts'
 import { createAuth } from '../server/lib/auth'
 import { RESOURCE_ID, SCOPES } from '../server/lib/constants'
@@ -12,7 +14,8 @@ import { createDb } from '../server/lib/db'
 import { deviceProofMessage, type ProofPurpose } from '../server/lib/device-keys'
 import { revokeDevice } from '../server/lib/devices'
 import { loadEnv } from '../server/lib/env'
-import { device, oauthClient, oauthRefreshToken, session, user, verification } from '../server/db/schema'
+import { device, deviceDelegation, oauthClient, oauthRefreshToken, session, user, verification, windowKey } from '../server/db/schema'
+import { serveAuthRoute } from './lib/auth-route'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -60,20 +63,23 @@ const proof = (core: Core, purpose: ProofPurpose, clientId: string, secret: stri
   device_signature: sign(null, deviceProofMessage({ purpose, server, device: clientId, secret }), core.secret).toString('base64url'),
 })
 /** A code as the authorization endpoint (or the delegation, `delegatedFrom`) leaves it, and what redeems it. */
-async function code(userId: string, clientId: string, delegatedFrom?: string) {
+async function code(userId: string, clientId: string, delegatedFrom?: string, windowKeyOfLogin?: string) {
   const [value, verifier, sessionId] = [randomBytes(24).toString('hex'), randomBytes(32).toString('base64url'), randomUUID()]
   const now = new Date()
   const expiresAt = new Date(Date.now() + 60_000)
   await db.insert(session).values({ id: sessionId, token: randomUUID(), userId, expiresAt, createdAt: now, updatedAt: now })
   sessions.push(sessionId)
-  const query = { response_type: 'code', client_id: clientId, scope: SCOPES.join(' '), code_challenge: hash(verifier), code_challenge_method: 'S256' }
+  const query = { response_type: 'code', client_id: clientId, scope: SCOPES.join(' '), code_challenge: hash(verifier), code_challenge_method: 'S256', ...(windowKeyOfLogin ? { window_key: windowKeyOfLogin } : {}) }
   const record = { type: 'authorization_code', query, sessionId, userId, authTime: Date.now(), resource: [RESOURCE_ID], ...(delegatedFrom ? { delegatedFrom } : {}) }
   await db.insert(verification).values({ id: randomUUID(), identifier: hash(value), value: JSON.stringify(record), expiresAt, createdAt: now, updatedAt: now })
+  if (delegatedFrom) await db.insert(deviceDelegation).values({ id: randomUUID(), fromClientId: delegatedFrom, toClientId: clientId, userId, codeHash: hash(value), sessionId })
   return { value, verifier }
 }
 const redeem = (clientId: string, c: { value: string; verifier: string }, extra: Record<string, string> = {}) =>
   post('/oauth2/token', { grant_type: 'authorization_code', code: c.value, code_verifier: c.verifier, client_id: clientId, resource: RESOURCE_ID, ...extra })
 const keyOf = async (clientId: string) => (await db.select({ key: device.publicKey }).from(device).where(eq(device.clientId, clientId)))[0]?.key ?? null
+
+const route = await serveAuthRoute({ auth, db, env })
 
 try {
   const a = await createAccountWithPassword(auth, { email: EMAILS[0]!, name: 'Device Key A', password: 'device-key-fake-password-1', roles: ['operator'] })
@@ -141,6 +147,70 @@ try {
   const tokens = await db.select({ id: oauthRefreshToken.id }).from(oauthRefreshToken).where(eq(oauthRefreshToken.clientId, f))
   check(both.filter((x) => x.status === 200).length === 1 && (await keyOf(f)) === [core, other][winner]?.key && tokens.length === 1, 'of two first logins at once one gets the device', both.map((x) => x.text).join(' | ').replace(/"(access|refresh)_token":"[^"]*"/g, '"$1_token":"…"'))
 
+  // ---- a body that the hooks and the library could read differently ----
+  const live = async (clientId: string) => (await db.select({ id: oauthRefreshToken.id }).from(oauthRefreshToken).where(and(eq(oauthRefreshToken.clientId, clientId), isNull(oauthRefreshToken.revoked)))).length
+  const stateOf = async (clientId: string) => JSON.stringify([await live(clientId), (await db.select().from(device).where(eq(device.clientId, clientId)))[0]])
+  const kept = async (value: string) => (await db.select({ id: verification.id }).from(verification).where(eq(verification.identifier, hash(value)))).length === 1
+  const senders: Array<[string, (body: string) => Promise<{ status: number; text: string }>]> = [
+    ['the route', async (body) => {
+      const res = await fetch(`${route.url}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body })
+      return { status: res.status, text: await res.text() }
+    }],
+    ['the library behind it', async (body) => {
+      const res = await auth.handler(new Request(`${env.baseUrl}/api/auth/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body }))
+      return { status: res.status, text: await res.text() }
+    }],
+  ]
+  const g = await newDevice()
+  c = await code(a.id, g)
+  r = await redeem(g, c, proof(core, 'login', g, c.value))
+  const renewable = String(r.json.refresh_token)
+  const windowKeyOf = newCore().key
+  const variants: Array<[string, (grant: string, rest: string) => string]> = [
+    ['client_id and an empty client_id', (grant, rest) => `grant_type=${grant}&client_id=${g}&${rest}&client_id=`],
+    ['a byte order mark before client_id', (grant, rest) => `\uFEFFclient_id=${g}&grant_type=${grant}&${rest}`],
+    ['an empty client_id', (grant, rest) => `grant_type=${grant}&client_id=&${rest}`],
+    ['no client_id', (grant, rest) => `grant_type=${grant}&${rest}`],
+    ['the id of another device', (grant, rest) => `grant_type=${grant}&client_id=${e}&${rest}`],
+  ]
+  const spaced: typeof variants[number] = ['a space after the grant', (grant, rest) => `grant_type=${grant}%20&client_id=${g}&${rest}`]
+  const refused = (x: { status: number; text: string }) => (x.status === 400 || x.status === 401) && !x.text.includes('_token"')
+  for (const [sender, send] of senders) {
+    for (const delegated of [false, true]) {
+      for (const [name, body] of [...variants, spaced]) {
+        c = await code(a.id, g, delegated ? 'dku-from' : undefined, windowKeyOf)
+        const before = await stateOf(g)
+        const x = await send(body('authorization_code', `code=${c.value}&code_verifier=${c.verifier}&resource=${encodeURIComponent(RESOURCE_ID)}`))
+        check(refused(x) && (await kept(c.value)) && (await stateOf(g)) === before, `${sender}: ${delegated ? 'a delegated' : 'a'} code of a device with a key is not redeemed with ${name}, and stays unused`, `${x.status} ${x.text.replace(/_token":"[^"]*"/g, '_token":"…"')}`)
+      }
+    }
+    for (const [name, body] of variants) {
+      const before = await stateOf(g)
+      const x = await send(body('refresh_token', `refresh_token=${renewable}&resource=${encodeURIComponent(RESOURCE_ID)}`))
+      check(refused(x) && (await stateOf(g)) === before, `${sender}: a renewal with ${name} is refused and rotates nothing`, `${x.status} ${x.text.replace(/_token":"[^"]*"/g, '_token":"…"')}`)
+    }
+  }
+  const [form] = senders.map(([, send]) => send)
+  const resource = `resource=${encodeURIComponent(RESOURCE_ID)}`
+  for (const [name, repeated] of [['grant_type', 'grant_type=authorization_code'], ['code', 'code='], ['client_id', `client_id=${g}`], ['device_signature', 'device_signature=a&device_signature=b']] as const) {
+    c = await code(a.id, g)
+    const x = await form!(`grant_type=authorization_code&client_id=${g}&code=${c.value}&code_verifier=${c.verifier}&${resource}&${repeated}`)
+    check(x.status === 400 && x.text.includes('"invalid_request"') && (await kept(c.value)), `the route refuses a repeated ${name}`, `${x.status} ${x.text.slice(0, 200)}`)
+  }
+  const renewed = await form!(`grant_type=refresh_token&client_id=${g}&refresh_token=${renewable}&${resource}&refresh_token=`)
+  check(renewed.status === 400 && renewed.text.includes('"invalid_request"'), 'the route refuses a repeated refresh_token', renewed.text.slice(0, 200))
+
+  // What the route and the hooks record of a request they accept.
+  const registeredWindow = async () => (await db.select({ key: windowKey.publicKey }).from(windowKey).where(and(eq(windowKey.userId, a.id), eq(windowKey.publicKey, windowKeyOf)))).length
+  check((await registeredWindow()) === 0, 'none of the refused requests registered the window key of its code')
+  c = await code(a.id, g, 'dku-from', windowKeyOf)
+  const older = await live(g)
+  const fine = await form!(new URLSearchParams({ grant_type: 'authorization_code', client_id: g, code: c.value, code_verifier: c.verifier, resource: RESOURCE_ID, ...proof(core, 'delegation', g, c.value) }).toString())
+  const [grant] = await db.select({ redeemedAt: deviceDelegation.redeemedAt }).from(deviceDelegation).where(eq(deviceDelegation.codeHash, hash(c.value)))
+  const [seen] = await db.select({ userId: device.userId, firstSeenAt: device.firstSeenAt }).from(device).where(eq(device.clientId, g))
+  check(fine.status === 200 && older === 1 && (await live(g)) === 1 && !!grant?.redeemedAt && seen?.userId === a.id && !!seen.firstSeenAt && (await registeredWindow()) === 1,
+    'a delegated code redeemed with its proof is recorded: the device seen, the delegation finished, one live refresh token, the window key registered', JSON.stringify([fine.status, older, await live(g), grant, seen]))
+
   // The way to start over is the recorded revocation of the device.
   const revoked = await revokeDevice(db, d, b.id)
   const [row] = await db.select({ by: device.revokedBy, at: device.revokedAt }).from(device).where(eq(device.clientId, d))
@@ -149,8 +219,10 @@ try {
   const [withProof, without] = [await redeem(d, c, proof(core, 'login', d, c.value)), await redeem(d, c)]
   check(withProof.json.error === 'invalid_client' && without.json.error === 'invalid_client', 'the revoked device is refused, which makes its core register as a new one, an older core too', withProof.text + without.text)
 } finally {
+  await route.close()
   if (clients.length) {
     await db.delete(oauthRefreshToken).where(inArray(oauthRefreshToken.clientId, clients))
+    await db.delete(deviceDelegation).where(inArray(deviceDelegation.toClientId, clients))
     await db.delete(device).where(inArray(device.clientId, clients))
     await db.delete(oauthClient).where(inArray(oauthClient.clientId, clients))
   }

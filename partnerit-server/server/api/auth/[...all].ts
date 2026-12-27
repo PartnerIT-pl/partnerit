@@ -2,7 +2,7 @@ import { AUTH_MAX_BODY_BYTES, CLIENT_IP_HEADER } from '../../lib/constants'
 import { answerTooLarge, BodyTooLarge, readLimitedBody } from '../../lib/body-limit'
 import { finishDelegatedRedemption } from '../../lib/delegation-records'
 import { markDeviceSeen } from '../../lib/devices'
-import { carriesOauthQuery, forwardedCookies, tokenRequestFields } from '../../lib/request-guard'
+import { carriesOauthQuery, forwardedCookies, tokenFormProblem, tokenRequestFields } from '../../lib/request-guard'
 
 // Hands every /api/auth/* request to the authorization server.
 //
@@ -16,7 +16,8 @@ import { carriesOauthQuery, forwardedCookies, tokenRequestFields } from '../../l
 // After a successful token request it also records the device: a new login binds the device to the user and sets
 // "first seen" (a device keeps the first user who signs in on it), a refresh moves "last seen". This runs here, around the library, so that it does not depend on
 // how the provider's endpoint hands back its response. The fields are read as the library reads them (by the Content-Type), and a token
-// request of any other type is refused, so the record cannot be skipped by a body that is read one way here and another way there.
+// request of any other type is refused, so the record cannot be skipped by a body that is read one way here and another way there. For the same reason a form whose
+// fields are repeated or empty is refused (server/lib/request-guard.ts `tokenFormProblem`).
 
 /** The `sub` of the access token a token response carries (our own response, just issued; nothing is verified here). */
 async function subjectOfTokenResponse(response: Response): Promise<string | undefined> {
@@ -58,6 +59,12 @@ export default defineEventHandler(async (event) => {
   if (!fields) {
     setResponseStatus(event, 400)
     return { error: 'invalid_request', error_description: 'a token request is application/x-www-form-urlencoded or JSON' }
+  }
+  // JSON has no repeated fields, and the token endpoint refuses it by its media type.
+  const problem = isTokenRequest && !/^application\/([a-z0-9.+-]*\+)?json/i.test(headers.get('content-type') ?? '') ? tokenFormProblem(text) : undefined
+  if (problem) {
+    setResponseStatus(event, 400)
+    return { error: 'invalid_request', error_description: problem }
   }
   const authorizationLogin = hasBody && carriesOauthQuery(text)
   const cookie = forwardedCookies(headers.get('cookie'), { authorizationLogin })

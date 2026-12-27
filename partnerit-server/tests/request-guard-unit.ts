@@ -1,7 +1,7 @@
 // Unit check of the request guard (server/lib/request-guard.ts): a request body that names `oauth_query` in any spelling is
-// recognised, so the browser session cookie is not honoured for it. No server or database. Run as
+// recognised, so the browser session cookie is not honoured for it; a token request with a repeated or empty field is refused. No server or database. Run as
 // `npx tsx tests/request-guard-unit.ts`; one PASS/FAIL line per assertion.
-import { carriesOauthQuery, forwardedCookies } from '../server/lib/request-guard'
+import { carriesOauthQuery, forwardedCookies, tokenFormProblem } from '../server/lib/request-guard'
 
 let fails = 0
 const check = (ok: boolean, message: string) => {
@@ -26,4 +26,13 @@ for (const [name, body] of [['an empty body', ''], ['an unrelated JSON', '{"emai
   check(!carriesOauthQuery(body), `${name} is not taken for it`)
 }
 check(forwardedCookies('better-auth.session_token=a; x=1', { authorizationLogin: carriesOauthQuery('oauth%5Fquery=x') }) === 'x=1', 'the session cookie is dropped for a request with an encoded key')
+
+const login = 'grant_type=authorization_code&client_id=dev-1&code=x&code_verifier=y&resource=r'
+const renewal = 'grant_type=refresh_token&client_id=dev-1&refresh_token=x&resource=r'
+for (const good of [login, renewal, `${login}&resource=r2`]) check(tokenFormProblem(good) === undefined, `an ordinary token request passes (${good})`)
+for (const bad of [
+  ...['client_id=', 'client_id=dev-2', '%63lient_id=', 'grant_type=x', 'code=', 'code_verifier=z', 'device_key=a&device_key=b'].map((more) => `${login}&${more}`),
+  `${renewal}&refresh_token=`, `\uFEFF${login}`, login.replace('dev-1', ''), login.replace('client_id=dev-1&', ''), login.replace('code=x', 'code='), renewal.replace('refresh_token=x', 'refresh_token='),
+  login.replace('authorization_code', 'authorization_code%20'), login.replace('authorization_code', '+authorization_code'),
+]) check(tokenFormProblem(bad) !== undefined, `a token request that could be read in two ways is refused (${JSON.stringify(bad)})`)
 process.exit(fails ? 1 : 0)

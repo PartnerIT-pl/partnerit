@@ -160,25 +160,38 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
       }
     }),
   }
+  // What a token request spends is read as the library reads it, and its device is taken from the record of the code or the refresh
+  // token, never from the body alone: the library reads `client_id` from the raw body again (it drops empty values and a byte order
+  // mark, and a repeated field is not the last one there) and trims `grant_type` after the hooks have run. A request whose body names
+  // another device than the record, or none, is refused here, so no such difference can turn into a check that is skipped.
+  const grantOf = (body: unknown) => {
+    const grant = (body as { grant_type?: unknown } | undefined)?.grant_type
+    return typeof grant === 'string' ? grant.trim() : undefined
+  }
+  const invalidGrant = (reason: string) => new APIError('BAD_REQUEST', { error: 'invalid_grant', error_description: reason })
+  type CodeRecord = { userId: string; clientId: string; delegated: boolean; windowKey: unknown }
+  /** The record of an authorization code; undefined for a code this server does not know, which the library refuses. */
+  const recordOfCode = async (ctx: Parameters<typeof getOAuthProviderApi>[0], code: string): Promise<CodeRecord | undefined> => {
+    const row = await ctx.context.internalAdapter.findVerificationValue(await getOAuthProviderApi(ctx, provider).hashToken(code, 'authorization_code'))
+    if (!row) return undefined
+    let value: { userId?: unknown; delegatedFrom?: unknown; query?: { client_id?: unknown; window_key?: unknown } } | null
+    try {
+      value = JSON.parse(row.value) as typeof value
+    } catch {
+      value = null
+    }
+    if (typeof value?.userId !== 'string' || typeof value.query?.client_id !== 'string') throw invalidGrant('malformed verification value')
+    return { userId: value.userId, clientId: value.query.client_id, delegated: value.delegatedFrom !== undefined, windowKey: value.query.window_key }
+  }
   // When an authorization code is exchanged, the key it carries is read before the library consumes the code, and
-  // registered for the code's user once the exchange has succeeded.
+  // registered for the code's user once the exchange has succeeded. `requireDeviceProof` has checked the device of the request.
   const pendingWindowKeys = new WeakMap<object, { userId: string; key: string; deviceId: string }>()
   const readWindowKeyOfCode = {
-    matcher: (ctx: { path?: string; body?: { grant_type?: unknown } }) => ctx.path === '/oauth2/token' && ctx.body?.grant_type === 'authorization_code',
+    matcher: (ctx: { path?: string; body?: unknown }) => ctx.path === '/oauth2/token' && grantOf(ctx.body) === 'authorization_code',
     handler: createAuthMiddleware(async (ctx) => {
-      const body = ctx.body as { code?: unknown; client_id?: unknown }
-      if (typeof body.code !== 'string' || typeof body.client_id !== 'string') return
-      const hash = await getOAuthProviderApi(ctx, provider).hashToken(body.code, 'authorization_code')
-      const row = await ctx.context.internalAdapter.findVerificationValue(hash)
-      if (!row) return
-      try {
-        const value = JSON.parse(row.value) as { userId?: unknown; query?: { window_key?: unknown; client_id?: unknown } }
-        if (typeof value.userId === 'string' && isWindowKey(value.query?.window_key) && value.query?.client_id === body.client_id) {
-          pendingWindowKeys.set(ctx.context, { userId: value.userId, key: value.query.window_key, deviceId: body.client_id })
-        }
-      } catch {
-        // not a record of ours: the library refuses the code itself
-      }
+      const { code } = ctx.body as { code?: unknown }
+      const record = typeof code === 'string' ? await recordOfCode(ctx, code) : undefined
+      if (record && isWindowKey(record.windowKey)) pendingWindowKeys.set(ctx.context, { userId: record.userId, key: record.windowKey, deviceId: record.clientId })
     }),
   }
   const registerWindowKeyOfLogin = {
@@ -197,26 +210,19 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
   const pendingDeviceKeys = new WeakMap<object, { deviceId: string; userId: string; key: string; login: boolean }>()
   const deviceRefused = (error: 'device_proof_required' | 'device_proof_invalid' | 'device_proof_refused') =>
     new APIError('UNAUTHORIZED', { error, error_description: 'this device is known to the server, and the request does not prove that it comes from it' })
-  /** What a token request spends, and for whom: undefined for one the library refuses by itself. */
-  const spent = async (ctx: Parameters<typeof getOAuthProviderApi>[0], body: Record<string, unknown>): Promise<{ secret: string; userId: string; purpose: ProofPurpose } | undefined> => {
-    const { hashToken } = getOAuthProviderApi(ctx, provider)
-    if (body.grant_type === 'authorization_code' && typeof body.code === 'string') {
-      const row = await ctx.context.internalAdapter.findVerificationValue(await hashToken(body.code, 'authorization_code'))
-      if (!row) return undefined
-      try {
-        const value = JSON.parse(row.value) as { userId?: unknown; delegatedFrom?: unknown; query?: { client_id?: unknown } }
-        if (typeof value.userId !== 'string' || value.query?.client_id !== body.client_id) return undefined
-        return { secret: body.code, userId: value.userId, purpose: value.delegatedFrom === undefined ? 'login' : 'delegation' }
-      } catch {
-        return undefined // not a record of ours
-      }
+  /** What a token request spends, for whom and by which device; undefined when this server has no such code or token (the library refuses it). */
+  const spent = async (ctx: Parameters<typeof getOAuthProviderApi>[0], body: Record<string, unknown>): Promise<{ secret: string; userId: string; deviceId: string; purpose: ProofPurpose } | undefined> => {
+    const grant = grantOf(body)
+    if (grant === 'authorization_code' && typeof body.code === 'string') {
+      const record = await recordOfCode(ctx, body.code)
+      return record && { secret: body.code, userId: record.userId, deviceId: record.clientId, purpose: record.delegated ? 'delegation' : 'login' }
     }
-    if (body.grant_type === 'refresh_token' && typeof body.refresh_token === 'string' && typeof body.client_id === 'string') {
+    if (grant === 'refresh_token' && typeof body.refresh_token === 'string') {
       const [row] = await db
-        .select({ userId: schema.oauthRefreshToken.userId })
+        .select({ userId: schema.oauthRefreshToken.userId, deviceId: schema.oauthRefreshToken.clientId })
         .from(schema.oauthRefreshToken)
-        .where(and(eq(schema.oauthRefreshToken.token, await hashToken(body.refresh_token, 'refresh_token')), eq(schema.oauthRefreshToken.clientId, body.client_id)))
-      return row?.userId ? { secret: body.refresh_token, userId: row.userId, purpose: 'renewal' } : undefined
+        .where(eq(schema.oauthRefreshToken.token, await getOAuthProviderApi(ctx, provider).hashToken(body.refresh_token, 'refresh_token')))
+      return row && { secret: body.refresh_token, ...row, purpose: 'renewal' }
     }
     return undefined
   }
@@ -224,18 +230,20 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
     matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/token',
     handler: createAuthMiddleware(async (ctx) => {
       const body = (ctx.body ?? {}) as Record<string, unknown>
-      if (typeof body.client_id !== 'string') return
       const spends = await spent(ctx, body)
-      const known = spends && (await deviceKeyOf(db, body.client_id))
-      if (!spends || !known) return
-      const key = provedKey(body, deviceProofMessage({ purpose: spends.purpose, server: env.baseUrl, device: body.client_id, secret: spends.secret }))
+      if (!spends) return
+      if (typeof body.client_id !== 'string' || !body.client_id) throw new APIError('BAD_REQUEST', { error: 'invalid_request', error_description: 'client_id is required, once' })
+      if (body.client_id !== spends.deviceId) throw invalidGrant('issued to another client_id') // the library's own answer for it
+      const known = await deviceKeyOf(db, spends.deviceId)
+      if (!known) return // revoked or unknown: `invalid_client` of the library
+      const key = provedKey(body, deviceProofMessage({ purpose: spends.purpose, server: env.baseUrl, device: spends.deviceId, secret: spends.secret }))
       const login = spends.purpose !== 'renewal'
       if (login) {
         const sent = body.device_key !== undefined || body.device_signature !== undefined
         // A valid proof of another key is told apart: only then does the core give its device up and register as a new one.
         if (known.publicKey ? key !== known.publicKey : sent && !key) throw deviceRefused(key ? 'device_proof_refused' : sent ? 'device_proof_invalid' : 'device_proof_required')
       }
-      if (known.publicKey === null && key) pendingDeviceKeys.set(ctx.context, { deviceId: body.client_id, userId: spends.userId, key, login })
+      if (known.publicKey === null && key) pendingDeviceKeys.set(ctx.context, { deviceId: spends.deviceId, userId: spends.userId, key, login })
     }),
   }
   const registerDeviceKeyOfRequest = {
