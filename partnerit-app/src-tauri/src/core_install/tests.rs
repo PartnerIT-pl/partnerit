@@ -1438,6 +1438,9 @@ async fn win11_an_installation_leaves_the_core_running_for_the_links_after_it() 
 /// that logon. On the VM `User`'s RDP logon is not elevated (UAC), so the run is expected to end at `check_elevation`,
 /// after the stop; where the logon is elevated it installs into Program Files, which the test then tells to remove.
 ///
+/// With `PIT_OLD_CORE_ENDED=1` the old core has ended before the update: nothing to stop is success, and the person reads only
+/// the core's own words, no error of PowerShell (job-vc0y).
+///
 /// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_a_second_login -- --ignored --nocapture
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the win11 VM"]
@@ -1446,10 +1449,13 @@ async fn win11_a_second_login_stops_the_person_s_old_core() {
     let (links, dir) = crate::rdp_link::tests::win11_links();
     let said: Arc<Mutex<Vec<String>>> = Arc::default();
     let lines = said.clone();
+    let steps: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let all = steps.clone();
     let emit: Emit = Arc::new(move |name, p| {
         if name == "core-install-output" || name == "core-install-step" {
             println!("PIT-P4GC {name} {p}");
             lock(&lines).push(p["line"].as_str().unwrap_or_default().to_string());
+            lock(&all).push(p);
         }
     });
     let (version, local) = win11_core();
@@ -1473,6 +1479,11 @@ async fn win11_a_second_login_stops_the_person_s_old_core() {
     assert_eq!(running.len(), 1, "one core runs: {cores}");
     let pid = running[0].to_string();
 
+    let ended = std::env::var("PIT_OLD_CORE_ENDED").is_ok();
+    if ended {
+        println!("PIT-P4GC ended first: {}", win11_kept_job(&links, &person, &format!("Stop-Process -Id {pid} -Force; Start-Sleep -Seconds 2; [bool](Get-Process -Id {pid} -ErrorAction SilentlyContinue)")).await);
+    }
+
     // The update by another account.
     let new = installs(version);
     new.probe_rdp("p1", "pitstd").await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
@@ -1484,8 +1495,11 @@ async fn win11_a_second_login_stops_the_person_s_old_core() {
     let kinds: Vec<&str> = plan["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
     assert!(kinds.contains(&"stop_old_core"), "{kinds:?}");
     lock(&said).clear();
+    lock(&steps).clear();
     let outcome = new.run(plan["id"].as_str().unwrap(), true).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
     println!("PIT-P4GC outcome {outcome}");
+    let stop = plan["steps"].as_array().unwrap().iter().find(|s| s["kind"] == "stop_old_core").map(|s| s["id"].clone()).unwrap();
+    let stopped: Vec<Value> = lock(&steps).iter().filter(|p| p["step"] == stop).map(|p| p.get("line").or(p.get("state")).cloned().unwrap_or_default()).collect();
 
     // The clean-up comes before the checks, so a failed one leaves nothing on the VM. A logon right after another
     // account's session does not always start the worker (seen on the VM): retried.
@@ -1509,6 +1523,8 @@ async fn win11_a_second_login_stops_the_person_s_old_core() {
     let _ = std::fs::remove_dir_all(dir);
     assert!(outcome["state"] == "installed" || outcome["code"] == "windows_elevation_needs_consent", "{outcome}");
     assert!(!lock(&said).iter().any(|l| l.contains("was not stopped")), "the person's connection served the stop");
+    let words = if ended { "No core runs.".to_string() } else { format!("stopped {pid}") };
+    assert_eq!(stopped, ["running", words.as_str(), "done"], "what the person reads of the stop");
     assert_eq!(left.as_deref(), Ok("running False"), "the person's old core (process {pid}) was stopped");
 }
 
