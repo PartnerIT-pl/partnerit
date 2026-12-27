@@ -98,8 +98,8 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
         Some(n) => n.to_owned(),
         None => return Outcome::failed("file_unreadable", None, None),
     };
-    // `stop_old_core` of `elevated_login` runs first, over the person's connection: on a client Windows the
-    // administrator's logon below ends it.
+    // `stop_old_core` of `elevated_login` runs first, over the person's connection, which is closed after
+    // it.
     for s in steps.iter().filter(|s| s.place == Place::RemoteWindows && s.kind == "stop_old_core") {
         sink.step(s.id, "running", None);
         let command = s.commands.join("\r\n");
@@ -107,6 +107,12 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
             _ = stop_persons_core(rdp, owner, person, &command, s.id, sink.as_ref()) => {}
             _ = cancel.changed() => return Outcome::Cancelled { step: Some(s.id) },
         }
+    }
+    // The administrator's logon starts after the person's connection has ended. A client Windows has one session at a time,
+    // and while the person's is still connected it ends the administrator's logon after half a minute (`rdp_logon_ended`,
+    // each time on the win11 VM). A Windows Server would let both stay; the person signs in again there for the link.
+    if let Some(person) = person {
+        rdp.close_kept_to_other(person, target).await;
     }
     let opened = tokio::select! {
         s = rdp.kept_or_worker_session(session, target) => s,
@@ -238,7 +244,7 @@ pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTa
 
 /// The `stop_old_core` step of `elevated_login`: the person's core stops through the person's own connection, which
 /// the probe kept; the administrator's logon cannot reach it. Never a new logon, which would ask for the person's
-/// password again and, on a client Windows, end the administrator's session. Without that connection the step says so
+/// password again. Without that connection the step says so
 /// and the run goes on: the installation then reports the file in use when the core still runs.
 async fn stop_persons_core(rdp: &Arc<RdpLinks>, owner: &str, person: Option<&RdpTarget>, command: &str, id: usize, sink: &dyn Sink) {
     let kept = match person {

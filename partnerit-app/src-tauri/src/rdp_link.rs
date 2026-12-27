@@ -1151,6 +1151,16 @@ impl RdpLinks {
         n
     }
 
+    /// Closes the connection kept for `target`, unless it is the one that serves `next` (the same account).
+    pub(crate) async fn close_kept_to_other(&self, target: &RdpTarget, next: &RdpTarget) {
+        if kept_key(target) == kept_key(next) {
+            return;
+        }
+        if let Some(ws) = self.take_kept(target) {
+            ws.close().await;
+        }
+    }
+
     /// Whether a connection is kept for `target` now.
     #[cfg(test)]
     pub(crate) fn has_kept(&self, target: &RdpTarget) -> bool {
@@ -2114,6 +2124,52 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
         tokio::time::sleep(Duration::from_secs(3)).await;
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!((lost_clicks, lost_keys), (0, 0));
+    }
+
+    /// job-4e9f on the win11 VM, through a core: `tmux_display_run` starts a program that does not take the front by itself,
+    /// `tmux_display_type` follows at once without a click, and the text is in the program, three starts in a row. A
+    /// `display_program_not_ready` is repeated, as its text tells the agent. Needs the core built with `test-driver`
+    /// installed per user on the VM.
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<VM address> cargo test -p partnerit-app win11_display_run_takes -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn win11_display_run_takes_the_text_typed_right_after_it() {
+        // The field's text goes to the clipboard as it changes.
+        const FORM: &str = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = 'PartnerIT typing check'; \
+            $x = New-Object System.Windows.Forms.TextBox; $x.Dock = 'Top'; $x.Add_TextChanged({ Set-Clipboard -Value ('typed:' + $x.Text) }); $f.Controls.Add($x); [void]$f.ShowDialog()";
+        let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+        let (links, dir) = win11_links();
+        let key = partnerit_link::WindowKeyPair::generate().unwrap();
+        let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
+        let hello = WindowHello { id: "w-win11-typing", key: &key, resume: None, desktop: None };
+        let (_, end, _questions) = links.link(&format!("rdp:User@{host}:3389"), &target, &hello, Options::default(), LinkAs::First).await.unwrap_or_else(|e| panic!("link: {} {e}", e.code()));
+        let open = win11_tool(&end, "tmux_display_open", json!({})).await;
+        assert_eq!(open["is_error"], false, "{open}");
+        let name = win11_json(&open)["session"].as_str().expect("the session's name").to_string();
+        let mut got = Vec::new();
+        for n in 0..3 {
+            let run = win11_tool(&end, "tmux_display_run", json!({ "command": FORM })).await;
+            println!("[win11] run {n}: {}", run["text"].as_str().unwrap_or_default().replace('\n', " "));
+            assert_eq!(run["is_error"], false, "{run}");
+            let text = format!("start{n}");
+            let mut refused = 0;
+            let typed = loop {
+                let r = win11_tool(&end, "tmux_display_type", json!({ "text": text })).await;
+                if refused < 10 && r["text"].as_str().unwrap_or_default().contains("display_program_not_ready") {
+                    refused += 1;
+                    continue;
+                }
+                break r;
+            };
+            println!("[win11] type {n} after {refused} refusals: {typed}");
+            got.push(typed["is_error"] == false && win11_clipboard_becomes(&end, &name, &format!("typed:{text}")).await);
+        }
+        let _ = win11_tool(&end, "tmux_display_close", json!({})).await;
+        end.close();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(got, [true; 3], "each program got the text typed after its start");
     }
 
     /// The check of job-4lj.28 on the win11 VM over an RDP link: `tmux_display_run` starts a program on the account's
