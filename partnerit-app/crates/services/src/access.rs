@@ -17,18 +17,18 @@
 //!   probed_at}`; each `Entry` also has `last_check`, and `probe` is the state of the automatic probe (both are added by
 //!   the command in `access_probe`).
 //!   `Entry` is `partnerit_kb::AccessEntry`: `{protocol, id, address|null, port|null, display|null, url|null,
-//!   product|null, label|null, account|null, domain|null, via|null, kubernetes?, aws_ssm?, gcp_iap?, azure_bastion?, reached_from:[string], last_used|null, retired,
+//!   product|null, label|null, account|null, domain|null, via|null, kubernetes?, aws_ssm?, gcp_iap?, azure_bastion?, core?, serial_port?, line?, reached_from:[string], last_used|null, retired,
 //!   sources:[Source], winner:"person"|"configuration"|"connection"|"agent"|null, conflict, differs:[Differs],
 //!   outdated:{reason:"gone", since}|null, needs_confirmation, updated}`, with `Source = {field, kind, value, date,
 //!   basis, confidence:"read"|"to_confirm"|null, fact_id, author?, gone_at?, elsewhere?, by_agent?}` (every fact that gives a field,
 //!   the winner of each field first; `elsewhere`: it came from another core, `by_agent`: a session an agent opened left it) and `Differs = {field, value, kind, date, basis}` (a value that lost to the winner).
-//!   Entries are ordered by protocol (ssh, rdp, vnc, web, others), current before outdated, then by id. Retired
+//!   Entries are ordered by protocol (ssh, rdp, vnc, web, telnet, serial, others), current before outdated, then by id. Retired
 //!   entries only with `includeRetired`. A `value` is an integer, a string, a boolean or a list of strings.
 //! - `kb_access_set {hostId, protocol, id?, address?, port?, display?, url?, product?, label?, account?, domain?, via?,
-//!   kubernetes?, awsSsm?, gcpIap?, azureBastion?, basis?}` → the `Entry`. Writes the person's facts of the given fields (a field that already has the person's
+//!   kubernetes?, awsSsm?, gcpIap?, azureBastion?, core?, serial_port?, line?, basis?}` → the `Entry`. Writes the person's facts of the given fields (a field that already has the person's
 //!   value writes nothing); without `id` the id is chosen (the port; the display's port for VNC; scheme, port and path
 //!   for web; prefixed by the address when it is not one of the host's own) and a new entry needs `port` (or `display`
-//!   for VNC, or `url` for web). Every field is checked before the first is written. Setting a field of a retired
+//!   for VNC, `url` for web, `serial_port` for serial, whose `core` is this one when none is given). Every field is checked before the first is written. Setting a field of a retired
 //!   entry brings it back. `basis` defaults to "entered in the Systems view".
 //!   A web entry with a tunnel (job-l24e) has one of `via`, `kubernetes`, `awsSsm`, `gcpIap`, `azureBastion`, in the forms
 //!   an `Entry` shows them: `account@host:port`, `<namespace>/service|pod/<name>:<port>`, `<instance>[/<host>]:<port>`,
@@ -111,6 +111,15 @@ pub struct Fields {
     pub gcp_iap: Option<String>,
     #[serde(default, rename = "azureBastion", alias = "azure_bastion")]
     pub azure_bastion: Option<String>,
+    /// Serial: the core whose computer has the port; this core when it is absent.
+    #[serde(default)]
+    pub core: Option<String>,
+    /// Serial: the port by its stable name.
+    #[serde(default, alias = "serialPort")]
+    pub serial_port: Option<String>,
+    /// Serial: the settings of the line (`9600 8N1`).
+    #[serde(default)]
+    pub line: Option<String>,
 }
 
 impl Fields {
@@ -131,6 +140,9 @@ impl Fields {
         out.extend(text("aws_ssm", &self.aws_ssm));
         out.extend(text("gcp_iap", &self.gcp_iap));
         out.extend(text("azure_bastion", &self.azure_bastion));
+        out.extend(text("core", &self.core));
+        out.extend(text("serial_port", &self.serial_port));
+        out.extend(text("line", &self.line));
         out
     }
 }
@@ -247,6 +259,12 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
     let own: Vec<String> = host.addresses.iter().filter_map(|a| host_part(&a.address)).collect();
     let id = match id.map(str::trim).filter(|i| !i.is_empty()) {
         Some(id) => id.to_string(),
+        None if protocol == "serial" => {
+            let (Some(core), Some(port)) = (&fields.core, &fields.serial_port) else {
+                return Err(detail("kb_invalid", "a new serial entry needs a serial_port and the core whose computer has it"));
+            };
+            partnerit_feed::partnerit_kb::serial_id(core.trim(), port.trim())
+        }
         None => {
             let url = fields.url.as_deref().map(partnerit_feed::partnerit_kb::reduce_access_url).transpose().map_err(map_kb)?;
             default_access_id(&protocol, fields.address.as_deref(), fields.port, fields.display, url.as_deref(), &own)
@@ -374,6 +392,10 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, Ap
 /// `kb_access_set`.
 pub async fn kb_access_set(services: &Arc<Services>, host_id: String, protocol: String, id: Option<String>, fields: Fields, basis: Option<String>) -> Result<AccessEntry, ApiError> {
     let s = services.clone();
+    let mut fields = fields;
+    if protocol.trim().eq_ignore_ascii_case("serial") && fields.serial_port.is_some() && fields.core.as_deref().is_none_or(|c| c.trim().is_empty()) {
+        fields.core = Some(services.require()?.knowledge.as_ref().map(|k| k.core_label().0).filter(|c| !c.is_empty()).ok_or_else(|| ApiError::new("kb_unavailable"))?);
+    }
     let (host, w) = blocking(move || {
         let (registry, kb, _) = context(&s)?;
         let w = set(&registry, &kb, &s.user_label(), &host_id, &protocol, id.as_deref(), &fields, basis.as_deref())?;
@@ -533,6 +555,8 @@ mod tests {
             aws_ssm: None,
             gcp_iap: None,
             azure_bastion: None,
+            serial_port: None,
+            line: None,
             core: "alice@jump-example (core-aaaa)".into(),
             command: "connected to web01.example.test from jump-example".into(),
         }

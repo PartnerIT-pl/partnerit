@@ -4,7 +4,7 @@
 use partnerit_secrets::scan;
 use time::OffsetDateTime;
 
-use crate::access::{binding_id, check_fact, default_id, group, is_binding_protocol, split_host_port, valid_id, AccessEntry, AccessKey, GoneFact, Writer};
+use crate::access::{binding_id, check_fact, default_id, group, is_binding_protocol, serial_id, split_host_port, valid_id, AccessEntry, AccessKey, GoneFact, Writer};
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Result};
 use crate::kb::{host_dir, line, new_uuid, rfc3339, ConnectionInput, ConnectionOutcome, Inner, Kb};
@@ -123,6 +123,16 @@ impl Kb {
         if let Some(k) = &input.azure_bastion {
             try_field("azure_bastion", Value::Text(k.clone()));
         }
+        if protocol == "serial" {
+            // Which computer the port belongs to is a part of the way in, not only of its history.
+            try_field("core", Value::Text(input.core.clone()));
+        }
+        if let Some(p) = &input.serial_port {
+            try_field("serial_port", Value::Text(p.clone()));
+        }
+        if let Some(l) = &input.line {
+            try_field("line", Value::Text(l.clone()));
+        }
         let get = |f: &str| checked.iter().find(|(n, _)| *n == f).map(|(_, v)| v.clone());
         let (address, port, display, url) = (get("address").map(|v| v.display()), get("port").and_then(int), get("display").and_then(int), get("url").map(|v| v.display()));
         let command = clean_command(&input.command);
@@ -132,6 +142,10 @@ impl Kb {
         let id = match &input.id {
             Some(id) if valid_id(id) => id.clone(),
             Some(id) => return Err(invalid("access id", id, "must be 1 to 32 characters of a-z, 0-9 and '-'")),
+            None if protocol == "serial" => {
+                let port = get("serial_port").ok_or_else(|| invalid("access entry", protocol, "needs a serial port"))?;
+                serial_id(&input.core, &port.display())
+            }
             None => {
                 let base = default_id(protocol, None, port, display, url.as_deref(), &own).ok_or_else(|| invalid("access entry", protocol, "needs a port, a display or a url"))?;
                 // The entry of that id is known at another address: this is another way in (two networks), not the same.

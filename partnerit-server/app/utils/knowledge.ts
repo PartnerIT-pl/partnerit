@@ -2,9 +2,10 @@
 // colon (`system:<uuid>`, `host:<uuid>`, `area:<id>`): it travels percent-encoded, in the page's address and in the API's.
 import type { AccessEntry, Fact, Named, RegistryHost, RegistryRow } from './api-types'
 
-/** Where an access entry leads, as one line: a panel's address; otherwise `address:port`, or `address display :N` for a VNC display. Null when the entry names none (the host's recorded address is used). */
-export function accessTarget(entry: Pick<AccessEntry, 'address' | 'port' | 'display' | 'url'>): string | null {
+/** Where an access entry leads, as one line: a panel's address; the port and line of a serial console; otherwise `address:port`, or `address display :N` for a VNC display. Null when the entry names none (the host's recorded address is used). */
+export function accessTarget(entry: Pick<AccessEntry, 'address' | 'port' | 'display' | 'url' | 'serial_port' | 'line'>): string | null {
   if (entry.url) return entry.url
+  if (entry.serial_port) return [entry.serial_port, entry.line].filter(Boolean).join(' ')
   const address = entry.address ?? ''
   const where = entry.port != null ? `:${entry.port}` : entry.display != null ? ` :${entry.display}` : ''
   return `${address}${where}`.trim() || null
@@ -31,7 +32,7 @@ export function accessRoute(entry: Pick<AccessEntry, 'kubernetes' | 'aws_ssm' | 
 
 /** What a connection goes through, as opposed to where it goes. */
 const ROUTE_FIELDS = ['via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']
-const ADDRESS_FIELDS = ['address', 'port', 'display', 'url', 'context', 'profile', 'config', 'region', 'core']
+const ADDRESS_FIELDS = ['address', 'port', 'display', 'url', 'context', 'profile', 'config', 'region', 'core', 'serial_port', 'line']
 
 /**
  * What of an entry waits for a person's confirmation: the way itself, or only the route it goes through (then the address is

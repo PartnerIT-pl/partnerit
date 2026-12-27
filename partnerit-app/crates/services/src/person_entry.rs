@@ -31,6 +31,9 @@ pub struct Shown {
     pub aws_ssm: Option<String>,
     pub gcp_iap: Option<String>,
     pub azure_bastion: Option<String>,
+    pub core: Option<String>,
+    pub serial_port: Option<String>,
+    pub line: Option<String>,
     /// The context, profile, project or subscription of this core that the dialog showed for the entry's forward. It is
     /// not part of the entry (it is the record's link on this core), so the opening checks it when it chooses the link.
     pub binding: Option<String>,
@@ -52,6 +55,9 @@ impl Shown {
             ("aws_ssm", text(&self.aws_ssm, &e.aws_ssm)),
             ("gcp_iap", text(&self.gcp_iap, &e.gcp_iap)),
             ("azure_bastion", text(&self.azure_bastion, &e.azure_bastion)),
+            ("core", text(&self.core, &e.core)),
+            ("serial_port", text(&self.serial_port, &e.serial_port)),
+            ("line", text(&self.line, &e.line)),
         ]
         .into_iter()
         .find_map(|(field, other)| other.then_some(field))

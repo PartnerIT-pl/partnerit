@@ -19,8 +19,8 @@
 import { findSecret } from '../secret-check'
 
 export const ACCESS_PREFIX = 'access.'
-export const ACCESS_PROTOCOLS = ['ssh', 'rdp', 'vnc', 'web'] as const
-export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion', 'reached_from', 'last_used', 'retired'] as const
+export const ACCESS_PROTOCOLS = ['ssh', 'rdp', 'vnc', 'web', 'telnet', 'serial'] as const
+export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion', 'core', 'serial_port', 'line', 'reached_from', 'last_used', 'retired'] as const
 export const MAX_ACCESS_ID = 32
 
 /** The protocols whose entries are bindings: the context (or profile) with which one core reaches a cluster (or a cloud account). */
@@ -38,7 +38,7 @@ export const MAX_RIGHTS_BYTES = 1000
 /** The fields that say where an entry of a protocol leads, the best first. */
 export const identifyingFields = (protocol: string): readonly string[] =>
   protocol === 'web' ? ['url', 'address', 'port', 'display']
-    : protocol === 'k8s' ? ['context', 'config', 'server', 'core'] : protocol === 'cloud' ? ['profile', 'config', 'region', 'core'] : ['port', 'display', 'address', 'url']
+    : protocol === 'serial' ? ['serial_port', 'core', 'line', 'address'] : protocol === 'k8s' ? ['context', 'config', 'server', 'core'] : protocol === 'cloud' ? ['profile', 'config', 'region', 'core'] : ['port', 'display', 'address', 'url']
 /** What a connection goes through: it decides who sees it, so it is confirmed like the address. */
 export const ROUTE_FIELDS = ['via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']
 /** What no person can confirm: written only by a connection or the core's own check, and `retired`. */
@@ -210,6 +210,15 @@ const FORWARDS: Record<string, (s: string) => boolean> = {
   },
 }
 
+/** The name of a serial port of a core's computer: `COM3` or a path under `/dev/` (`valid_serial_port`). */
+const serialPort = (s: string): boolean =>
+  /^COM[1-9]\d{0,2}$/.test(s) || (s.length <= 300 && /^\/dev(\/[!-~]+)+$/.test(s) && !/['"`\\$;|&<>]/.test(s) && s.slice(5).split('/').every((p) => p !== '' && p !== '.' && p !== '..'))
+/** The settings of a serial line: `9600 8N1`, with ` rtscts` or ` xonxoff` (`valid_serial_line`). */
+const serialLine = (s: string): boolean => {
+  const found = /^([1-9]\d{0,7}) [5-8][NOE][12](?: (?:rtscts|xonxoff))?$/.exec(s)
+  return found !== null && Number(found[1]) >= 50 && Number(found[1]) <= 12_000_000
+}
+
 /**
  * Checks a fact of the family and returns its value in the stored form (a port as an integer, a URL reduced); null when the
  * fact is not valid. The writer decides which fields are allowed. Never called for a key outside the family.
@@ -230,6 +239,8 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
   if (field === 'via' && protocol !== 'vnc' && protocol !== 'web') return null
   if (Object.hasOwn(FORWARDS, field) && protocol !== 'web') return null
   if (field === 'domain' && protocol !== 'rdp') return null
+  if (['core', 'serial_port', 'line'].includes(field) && protocol !== 'serial') return null
+  if ((field === 'address' || field === 'port') && protocol === 'serial') return null
   if (field === 'reached_from') return Array.isArray(v) && v.every((i) => i.length > 0 && !/[\u0000-\u001f\u007f-\u009f]/.test(i)) ? v : null
   const text = scalarText(v)
   if (text === null) return null
@@ -264,6 +275,12 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
     case 'gcp_iap':
     case 'azure_bastion':
       return FORWARDS[field]!(text) ? text : null
+    case 'core':
+      return oneLine(text, 300)
+    case 'serial_port':
+      return serialPort(text) ? text : null
+    case 'line':
+      return serialLine(text) ? text : null
     case 'retired':
       return typeof v === 'boolean' ? v : text === 'true' ? true : text === 'false' ? false : null
     case 'last_used':
@@ -395,6 +412,10 @@ export interface AccessEntry {
   gcp_iap: string | null
   /** A web panel on a private Azure VM, on the subscription's record: `<bastion group>/<bastion>/<VM group>/<VM>:<port>`. */
   azure_bastion: string | null
+  /** A serial entry: the core whose computer has the port, the port by its stable name and the settings of the line. */
+  core: string | null
+  serial_port: string | null
+  line: string | null
   reached_from: string[]
   last_used: string | null
   retired: boolean
@@ -489,7 +510,7 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     out.push({
       protocol, id,
       address: text('address'), port: int('port'), display: int('display'), url: text('url'), product: text('product'), label: text('label'), account: text('account'),
-      domain: text('domain'), via: text('via'), kubernetes: text('kubernetes'), aws_ssm: text('aws_ssm'), gcp_iap: text('gcp_iap'), azure_bastion: text('azure_bastion'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
+      domain: text('domain'), via: text('via'), kubernetes: text('kubernetes'), aws_ssm: text('aws_ssm'), gcp_iap: text('gcp_iap'), azure_bastion: text('azure_bastion'), core: protocol === 'serial' ? text('core') : null, serial_port: text('serial_port'), line: text('line'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
       sources, winner: winnerField ? winners.get(winnerField)!.kind : null, conflict: differs.length > 0, differs,
       outdated: goneSince && !liveConfiguration ? { reason: 'gone', since: iso(goneSince) } : null,
       needs_confirmation: [...identifying, ...ROUTE_FIELDS].some((f) => !UNCONFIRMABLE_FIELDS.includes(f) && winners.has(f) && !settled(winners.get(f)!)),
@@ -504,7 +525,7 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     return i < 0 ? ACCESS_PROTOCOLS.length : i
   }
   const byBytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
-  // By protocol (the four known ones first), what is current before what is outdated, then by id.
+  // By protocol (the known ones first), what is current before what is outdated, then by id.
   out.sort((a, b) => known(a.protocol) - known(b.protocol) || byBytes(a.protocol, b.protocol) || Number(!!a.outdated) - Number(!!b.outdated) || Number(a.retired) - Number(b.retired) || byBytes(a.id, b.id))
   return out
 }

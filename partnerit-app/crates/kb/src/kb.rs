@@ -150,6 +150,11 @@ pub struct ConnectionInput {
     /// (`<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`), job-jh8v.
     #[serde(default)]
     pub azure_bastion: Option<String>,
+    /// The serial port of the core's computer, by its stable name, and the settings of the line.
+    #[serde(default)]
+    pub serial_port: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
     /// The core that connected: `<account>@<computer> (<instance>)`.
     pub core: String,
     /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.

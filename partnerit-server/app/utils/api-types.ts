@@ -360,6 +360,10 @@ export interface AccessEntry {
   aws_ssm?: string | null
   gcp_iap?: string | null
   azure_bastion?: string | null
+  /** A serial port of a core's computer; absent from an older server. */
+  core?: string | null
+  serial_port?: string | null
+  line?: string | null
   reached_from: string[]
   last_used: string | null
   retired: boolean

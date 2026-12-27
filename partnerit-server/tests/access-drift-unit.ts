@@ -42,7 +42,7 @@ same('what nobody confirms', strings(/fn confirmable\(field: &str\) -> bool \{\s
 // `match protocol.as_str() { "web" => [..], .., _ => [..] }`
 const arms = /let identifying = match protocol\.as_str\(\) \{([\s\S]*?)\};/.exec(rust)?.[1] ?? ''
 const parsed = [...arms.matchAll(/(?:"(\w+)"|_) => \[([^\]]*)\]/g)]
-check(parsed.length === 4, 'the identifying fields are read from access.rs', String(parsed.length))
+check(parsed.length === 5, 'the identifying fields are read from access.rs', String(parsed.length))
 for (const [, protocol, fields] of parsed) same(`what identifies a ${protocol ?? 'machine'} entry`, strings(fields), server.identifyingFields(protocol ?? 'ssh'))
 
 process.exit(fails > 0 ? 1 : 0)

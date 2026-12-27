@@ -256,6 +256,16 @@ for (const [field, value] of [
 ] as const) refused(`access.web[p].${field}`, value, 'agent', `${field} of the form ${value} is refused`)
 ok('access.web[p].via', 'jump@gw.example:22', 'person', 'jump@gw.example:22', 'a web panel behind an SSH host has its SSH end')
 refused('access.ssh[22].via', 'jump@gw.example:22', 'person', 'an ssh entry has no via')
+const adapter = '/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_TEST0001-if00-port0'
+for (const writer of ['person', 'agent', 'connection'] as const) {
+  ok('access.serial[a].serial_port', adapter, writer, adapter, `${writer}: a serial port by its stable name is taken`)
+  ok('access.serial[a].line', '115200 8N1 rtscts', writer, '115200 8N1 rtscts', `${writer}: the settings of the line are taken`)
+  ok('access.serial[a].core', 'admin@jump-example (core-aaaa)', writer, 'admin@jump-example (core-aaaa)', `${writer}: the core of the port is taken`)
+}
+for (const [field, value] of [['serial_port', '/etc/passwd'], ['serial_port', '/dev/../etc/passwd'], ['serial_port', 'COM0'], ['serial_port', '/dev/a;b'], ['line', '9600'], ['line', '40 8N1'], ['line', '9600 9N1'], ['line', '9600 8N1 other'], ['port', 23], ['address', 'sw01']] as const)
+  refused(`access.serial[a].${field}`, value, 'person', `a serial entry takes no ${field} ${value}`)
+refused('access.telnet[23].serial_port', 'COM3', 'person', 'only a serial entry has a serial port')
+ok('access.telnet[23].port', '23', 'agent', 23, 'a telnet entry has a port')
 for (const state of ['needs_person', 'tool_missing', 'failed']) ok('access.k8s[p].state', state, 'connection', state, `the state ${state} of a binding is taken`)
 const rights = (bytes: number) => `shop: ${'e'.repeat(bytes - 'shop: '.length)}`
 ok('access.k8s[p].rights', rights(1000), 'connection', rights(1000), 'rights of 1000 bytes are taken')

@@ -44,6 +44,7 @@ impl KnowledgeLayer {
     fn record_way(&self, host: &Host, protocol: &str, c: &Connection, by_agent: bool) -> Result<ConnectionOutcome, partnerit_kb::Error> {
         let (core, core_host) = self.core_label();
         let target = match (&c.url, &c.address, c.port, c.display) {
+            _ if c.serial_port.is_some() => format!("serial port {}", c.serial_port.as_deref().unwrap_or_default()),
             (Some(u), ..) => u.clone(),
             (None, Some(a), Some(p), _) => format!("{a}:{p}"),
             (None, Some(a), None, Some(d)) => format!("{a} display {d}"),
@@ -65,6 +66,8 @@ impl KnowledgeLayer {
             aws_ssm: c.aws_ssm.clone(),
             gcp_iap: c.gcp_iap.clone(),
             azure_bastion: c.azure_bastion.clone(),
+            serial_port: c.serial_port.clone(),
+            line: c.line.clone(),
             core,
             command: format!("connected to {target}{from}"),
         };

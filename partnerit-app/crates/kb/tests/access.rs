@@ -38,7 +38,7 @@ fn connection(protocol: &str, address: &str, port: i64, account: &str) -> Connec
         domain: None,
         via: None,
         kubernetes: None,
-        aws_ssm: None, gcp_iap: None, azure_bastion: None,
+        aws_ssm: None, gcp_iap: None, azure_bastion: None, serial_port: None, line: None,
         core: "alice@jump-example (core-aaaa)".into(),
         command: format!("connected to {address}:{port} from jump-example"),
     }
@@ -657,4 +657,35 @@ fn the_documents_still_render_with_entries_present() {
     assert!(doc.contains("2222"), "{doc}");
     assert!(doc.contains("management VLAN") && doc.contains("https://web.example.test:9090"), "{doc}");
     assert!(kb.system_digest(&partnerit_kb::Target::host(HOST_A).unwrap(), &cat, 4000).is_ok());
+}
+
+#[test]
+fn a_serial_console_is_kept_with_its_core_and_a_telnet_one_with_its_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-27T10:00:00Z"));
+    let port = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0";
+    let serial = |core: &str| ConnectionInput { address: None, port: None, account: None, serial_port: Some(port.into()), line: Some("115200 8N1".into()), core: core.into(), command: "opened".into(), ..connection("serial", "x", 1, "x") };
+    kb.record_connection(HOST_A, &serial("alice@jump-example (core-aaaa)"), None).unwrap();
+    kb.record_connection(HOST_A, &serial("alice@jump-example (core-aaaa)"), None).unwrap();
+    kb.record_connection(HOST_A, &serial("bob@lab (core-bbbb)"), None).unwrap();
+    kb.record_connection(HOST_A, &connection("telnet", "sw01.example.test", 23, "fake-admin"), None).unwrap();
+    let all = entries(&kb);
+    let of = |p: &str| all.iter().filter(|e| e.protocol == p).collect::<Vec<_>>();
+    assert_eq!((of("serial").len(), of("telnet").len()), (2, 1), "one port of two computers is two ways in: {all:?}");
+    let one = of("serial").into_iter().find(|e| e.core.as_deref().is_some_and(|c| c.contains("core-aaaa"))).unwrap();
+    // The adapter's serial number is a name, not a secret.
+    assert_eq!((one.serial_port.as_deref(), one.line.as_deref(), one.address.as_deref(), one.needs_confirmation), (Some(port), Some("115200 8N1"), None, false));
+    assert_eq!((of("telnet")[0].address.as_deref(), of("telnet")[0].port), (Some("sw01.example.test"), Some(23)));
+
+    let refused = |key: &str, value: &str| kb.add_agent_fact(HOST_A, None, &agent(key, value)).unwrap_err().to_string();
+    for (key, value) in [
+        ("access.serial[x].serial_port", "/etc/shadow"),
+        ("access.serial[x].serial_port", "/dev/../etc/shadow"),
+        ("access.serial[x].serial_port", "/dev/ttyS0; reboot"),
+        ("access.serial[x].line", "fast"),
+        ("access.serial[x].address", "10.0.0.1"),
+        ("access.telnet[x].line", "9600 8N1"),
+    ] {
+        assert!(!refused(key, value).is_empty(), "{key} {value}");
+    }
 }

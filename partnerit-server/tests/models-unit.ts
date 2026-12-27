@@ -230,18 +230,19 @@ check(lookupRefused({ v: 1, fingerprints: [{ kind: 'password', value: 'v' }] })?
 check(lookupRefused({ v: 1, fingerprints: [{ kind: 'ssh-host-key', value: 'v' }], machine_name: 'x'.repeat(256) })?.includes('machine_name') === true, 'an overlong machine name is refused')
 
 // ---- the kinds the pages offer ----
-// The desktop application writes these RDP, VNC and web kinds (crates/rdp-tools, crates/vnc-tools, crates/web-tools); each
+// The desktop application writes these RDP, VNC, console and web kinds (crates/rdp-tools, crates/vnc-tools, crates/console, crates/web-tools); each
 // one needs an entry in the filter list and a label in both catalogues.
 const desktopKinds = [
   'rdp_connect', 'rdp_connected', 'rdp_connect_failed', 'rdp_disconnect', 'rdp_ended', 'rdp_resized', 'rdp_drive', 'rdp_worker', 'rdp_exec_sent', 'rdp_exec_result',
   'rdp_exec_timeout', 'rdp_put', 'rdp_input_blocked', 'rdp_lease_refused', 'rdp_paused', 'rdp_resumed', 'rdp_password_prompt', 'rdp_certificate_prompt',
   'vnc_connect', 'vnc_connected', 'vnc_connect_failed', 'vnc_disconnect', 'vnc_ended', 'vnc_resized', 'vnc_lease_refused', 'vnc_paused', 'vnc_resumed', 'vnc_password_prompt',
+  'console_connect', 'console_password_prompt', 'console_connected', 'console_connect_failed', 'console_send', 'console_keys', 'console_break', 'console_ended', 'console_disconnect', 'console_paused', 'console_resumed', 'console_input_blocked', 'console_lease_refused', 'console_person_refused',
   'web_opened', 'web_navigated', 'web_origin_allowed', 'web_origin_refused', 'web_click', 'web_key', 'web_text', 'web_select', 'web_dialog', 'web_certificate',
   'web_secret_provided', 'web_secret_cancelled', 'web_file_chooser', 'web_download', 'web_tab', 'web_paused', 'web_resumed', 'web_user_asked', 'web_input_blocked',
   'web_lease_refused', 'web_crashed', 'web_disconnect', 'web_ended',
 ]
 const listed: readonly string[] = AUDIT_KINDS
-check(desktopKinds.every((k) => listed.includes(k)), 'every RDP, VNC and web kind is in the filter list', desktopKinds.filter((k) => !listed.includes(k)).join())
+check(desktopKinds.every((k) => listed.includes(k)), 'every RDP, VNC, console and web kind is in the filter list', desktopKinds.filter((k) => !listed.includes(k)).join())
 check(new Set(AUDIT_KINDS).size === AUDIT_KINDS.length, 'no kind is listed twice')
 const labelOf = (catalogue: { auditKind: Record<string, string> }, kind: string) => catalogue.auditKind[kind]
 check(AUDIT_KINDS.every((k) => labelOf(en, k) && labelOf(pl, k)), 'every listed kind has an English and a Polish label', AUDIT_KINDS.filter((k) => !labelOf(en, k) || !labelOf(pl, k)).join())

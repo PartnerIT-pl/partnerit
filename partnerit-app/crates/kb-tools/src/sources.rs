@@ -71,6 +71,9 @@ pub struct Connection {
     /// (`<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`, job-jh8v); the session is recorded on the
     /// subscription's record.
     pub azure_bastion: Option<String>,
+    /// The serial port of the core's computer, by its stable name, and the settings of the line (`9600 8N1`).
+    pub serial_port: Option<String>,
+    pub line: Option<String>,
 }
 
 /// A failure of a source's command channel: the kind word (`no_worker`, `paused`, `held_by_other_conversation`,
@@ -91,7 +94,7 @@ pub struct PsOutput {
 
 /// The sessions of one protocol.
 pub trait SessionSource: Send + Sync {
-    /// `rdp`, `vnc` or `web`: the word agents and the facts use.
+    /// `rdp`, `vnc`, `web`, `telnet` or `serial`: the word agents and the facts use.
     fn protocol(&self) -> &'static str;
     /// The names of the open sessions.
     fn sessions(&self) -> Vec<String>;
@@ -211,6 +214,17 @@ pub fn vnc_direct_far_end(host: &str) -> FarEnd {
     }
 }
 
+/// The far end of a Telnet console: the address connected to. Telnet shows nothing that identifies the machine.
+pub fn telnet_far_end(host: &str, port: u16) -> FarEnd {
+    match host_part(host) {
+        None => FarEnd::Unknown { reason: "the Telnet server's address is not known".into() },
+        Some(h) if is_loopback(&h) => FarEnd::Unknown { reason: "the Telnet server runs on the core's own computer, which is not a host of the registry".into() },
+        // A console server gives each device behind it a port of its own: its address is none of theirs.
+        Some(_) if port != 23 => FarEnd::Unknown { reason: format!("port {port} of {host} may be a console server's port for another device: only the user knows which one") },
+        Some(h) => FarEnd::Address { what: format!("the Telnet server's address {host}"), host: h },
+    }
+}
+
 /// The far end of a web session: the host of the current page's origin.
 pub fn web_far_end(origin: &str) -> FarEnd {
     let o = origin.trim().to_ascii_lowercase();
@@ -290,6 +304,8 @@ mod tests {
         assert!(matches!(vnc_direct_far_end("10.0.0.9"), FarEnd::Address { host, .. } if host == "10.0.0.9"));
         assert!(matches!(vnc_direct_far_end("127.0.0.1"), FarEnd::Unknown { .. }) && matches!(vnc_direct_far_end("localhost"), FarEnd::Unknown { .. }));
         assert!(matches!(vnc_direct_far_end(""), FarEnd::Unknown { .. }));
+        assert!(matches!(telnet_far_end("sw01.example.test", 23), FarEnd::Address { host, .. } if host == "sw01.example.test"));
+        assert!(matches!(telnet_far_end("sw01.example.test", 2001), FarEnd::Unknown { .. }) && matches!(telnet_far_end("127.0.0.1", 23), FarEnd::Unknown { .. }));
         assert!(matches!(web_far_end("https://grafana.example.test"), FarEnd::Address { host, .. } if host == "grafana.example.test"));
         assert!(matches!(web_far_end("http://127.0.0.1:3000"), FarEnd::Unknown { .. }));
         assert!(matches!(web_far_end("about:blank"), FarEnd::Unknown { .. }));

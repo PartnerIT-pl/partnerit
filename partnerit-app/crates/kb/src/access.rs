@@ -50,10 +50,10 @@ use crate::model::{PERSON_AUTHOR_PREFIX, is_channel_name, is_connection_collecto
 pub const ACCESS_PREFIX: &str = "access.";
 
 /// The protocols the application opens sessions for; other channel names are accepted as entries too.
-pub const ACCESS_PROTOCOLS: [&str; 4] = ["ssh", "rdp", "vnc", "web"];
+pub const ACCESS_PROTOCOLS: [&str; 6] = ["ssh", "rdp", "vnc", "web", "telnet", "serial"];
 
 /// The fields of an entry, in the order the view lists them.
-pub const ACCESS_FIELDS: [&str; 16] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion", "reached_from", "last_used", "retired"];
+pub const ACCESS_FIELDS: [&str; 19] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion", "core", "serial_port", "line", "reached_from", "last_used", "retired"];
 
 /// The protocols whose entries are bindings (see the module).
 pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
@@ -147,6 +147,32 @@ pub fn valid_azure_bastion_forward(s: &str) -> bool {
     port_ok && matches!(parts.as_slice(), [g, b, vg, v] if resource_group_name(g) && bastion_name(b) && resource_group_name(vg) && vm_name(v))
 }
 
+/// The name of a serial port of a core's computer, the `serial_port` field of a serial entry: `COM3` or a path under `/dev/`.
+pub fn valid_serial_port(s: &str) -> bool {
+    if let Some(n) = s.strip_prefix("COM") {
+        return (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0');
+    }
+    s.len() <= 300 && s.strip_prefix("/dev/").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_graphic() && !b"'\"`\\$;|&<>".contains(&b)) && rest.split('/').all(|p| !p.is_empty() && p != "." && p != ".."))
+}
+
+/// The settings of a serial line as `partnerit-console` writes them: `9600 8N1`, with ` rtscts` or ` xonxoff`.
+pub fn valid_serial_line(s: &str) -> bool {
+    let mut words = s.split(' ');
+    let baud = words.next().is_some_and(|b| b.len() <= 8 && b.bytes().all(|c| c.is_ascii_digit()) && !b.starts_with('0') && b.parse::<u32>().is_ok_and(|b| (50..=12_000_000).contains(&b)));
+    let shape = matches!(words.next().map(str::as_bytes), Some([b'5'..=b'8', b'N' | b'O' | b'E', b'1' | b'2']));
+    baud && shape && matches!((words.next(), words.next()), (None | Some("rtscts" | "xonxoff"), None))
+}
+
+/// The id of the entry of one serial port of one core: the end of the port's name (there a name under `by-id` tells one adapter
+/// from another) and a hash of the core and the name. `ttyUSB0` of two computers are two ways in.
+pub fn serial_id(core: &str, port: &str) -> String {
+    let instance = core.rsplit_once(" (").map_or(core, |(_, i)| i.trim_end_matches(')')).trim();
+    let name = slug(port.rsplit('/').next().unwrap_or(port), usize::MAX);
+    let tail: String = name.chars().skip(name.chars().count().saturating_sub(23)).collect();
+    let hash = &crate::kb::sha256_hex(format!("{instance}\0{port}").as_bytes())[..8];
+    format!("{}-{hash}", if tail.trim_matches('-').is_empty() { "port" } else { tail.trim_matches('-') })
+}
+
 pub fn is_binding_protocol(protocol: &str) -> bool {
     BINDING_PROTOCOLS.contains(&protocol)
 }
@@ -231,7 +257,7 @@ pub fn parse_access_key(key: &str) -> Result<Option<AccessKey>> {
             return Err(bad("the field must be, for k8s, one of core, config, context, server, identity, rights, client_version, state, verified_at, label, last_used, retired; for cloud, one of core, config, profile, region, identity, login, state, verified_at, label, last_used, retired"));
         }
     } else if !ACCESS_FIELDS.contains(&field) {
-        return Err(bad("the field must be one of address, port, display, url, product, label, account, domain, via, reached_from, last_used, retired"));
+        return Err(bad("the field must be one of address, port, display, url, product, label, account, domain, via, core, serial_port, line, reached_from, last_used, retired"));
     }
     Ok(Some(AccessKey { protocol: protocol.to_string(), id: id.to_string(), field: field.to_string() }))
 }
@@ -426,6 +452,8 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
         ("via", _) if protocol != "vnc" && protocol != "web" => return denied("only a vnc or web entry has this field"),
         ("kubernetes" | "aws_ssm" | "gcp_iap" | "azure_bastion", _) if protocol != "web" => return denied("only a web entry has this field"),
         ("domain", _) if protocol != "rdp" => return denied("only an rdp entry has a domain"),
+        ("core" | "serial_port" | "line", _) if protocol != "serial" => return denied("only a serial entry has this field"),
+        ("address" | "port", _) if protocol == "serial" => return denied("a serial entry has a serial_port of a core's computer, not an address and a port"),
         _ => {}
     }
     let v = match field.as_str() {
@@ -500,6 +528,21 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
             let t = text_of(key, value)?;
             if !valid_azure_bastion_forward(&t) {
                 return Err(invalid("access value", key, "must be <bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>"));
+            }
+            Value::Text(t)
+        }
+        "core" => Value::Text(one_line(key, &text_of(key, value)?, 300)?),
+        "serial_port" => {
+            let t = text_of(key, value)?;
+            if !valid_serial_port(&t) {
+                return Err(invalid("access value", key, "must be the name of a serial port: COM3 or a path under /dev/"));
+            }
+            Value::Text(t)
+        }
+        "line" => {
+            let t = text_of(key, value)?;
+            if !valid_serial_line(&t) {
+                return Err(invalid("access value", key, "must be the settings of a serial line, for example `9600 8N1` or `115200 8N1 rtscts`"));
             }
             Value::Text(t)
         }
@@ -735,6 +778,15 @@ pub struct AccessEntry {
     /// subscription is the record's binding, so it is not part of the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub azure_bastion: Option<String>,
+    /// A serial entry: the core on whose computer the port is, `<account>@<computer> (<instance>)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<String>,
+    /// A serial entry: the port by its stable name (`/dev/serial/by-id/...`, `COM3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_port: Option<String>,
+    /// A serial entry: the settings of the line, `9600 8N1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
     /// The cores that connected through this entry: `<account>@<computer> (<instance>)`.
     pub reached_from: Vec<String>,
     /// The day of the newest successful login through this entry (`YYYY-MM-DD`).
@@ -743,7 +795,7 @@ pub struct AccessEntry {
     pub retired: bool,
     /// Every fact that gives a field, the winner of each field first.
     pub sources: Vec<AccessSource>,
-    /// The kind of the source that wins the entry's identifying field (`url` for web, else `port`, `display`,
+    /// The kind of the source that wins the entry's identifying field (`url` for web, `serial_port` for serial, else `port`, `display`,
     /// `address`): where the entry as a whole comes from.
     pub winner: Option<SourceKind>,
     /// Some field has another value in a source that did not win; `differs` lists them.
@@ -896,6 +948,7 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             "web" => ["url", "address", "port", "display"],
             "k8s" => ["context", "config", "server", "core"],
             "cloud" => ["profile", "config", "region", "core"],
+            "serial" => ["serial_port", "core", "line", "address"],
             _ => ["port", "display", "address", "url"],
         };
         // What the connection goes through decides who sees it, so it is confirmed like the address (`server` of a binding is
@@ -967,6 +1020,10 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             aws_ssm: text("aws_ssm"),
             gcp_iap: text("gcp_iap"),
             azure_bastion: text("azure_bastion"),
+            // A binding has its core in `binding`.
+            core: text("core").filter(|_| protocol == "serial"),
+            serial_port: text("serial_port"),
+            line: text("line"),
             reached_from,
             last_used: text("last_used"),
             retired,
@@ -981,7 +1038,7 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             id,
         });
     }
-    // By protocol (the four known ones first), what is current before what is outdated, then by id.
+    // By protocol (the known ones first), what is current before what is outdated, then by id.
     out.sort_by_key(|e| (ACCESS_PROTOCOLS.iter().position(|p| *p == e.protocol).unwrap_or(ACCESS_PROTOCOLS.len()), e.protocol.clone(), e.outdated.is_some(), e.retired, e.id.clone()));
     out
 }

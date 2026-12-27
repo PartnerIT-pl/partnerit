@@ -5,6 +5,7 @@ import { listAccess } from '../../../../../lib/manager/knowledge'
 // Query (all optional): include_retired (1: also the entries the person retired).
 // Answer: {"v":1, hosts:[{host_id, kind (host|cluster|cloud_account), provider, machine_name, entries:[{protocol, id, address, port, display, url, product, label, account, domain, via,
 //   kubernetes, aws_ssm, gcp_iap, azure_bastion (the forward of a web panel, or null),
+//   core, serial_port, line (a serial console: the core whose computer has the port, its name and its settings, or null),
 //   reached_from:[text], last_used, retired, winner (person, configuration, connection or agent: where the entry's identifying field comes from),
 //   conflict, differs:[{field, value, kind, date, basis}] (values that lost to the winning one), outdated:{reason:"gone", since}|null (a collector
 //   no longer finds it in the host's configuration), needs_confirmation (the identifying field rests on an agent or an unconfirmed collector),
