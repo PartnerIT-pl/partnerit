@@ -1221,7 +1221,8 @@ mod tests {
             assert!(ps_quote(&format!("a{c}; b")).unwrap_err().contains("U+"), "{c:?}");
             assert!(ps_word(&format!("a{c}; b")).starts_with("$(throw "), "{c:?}");
         }
-        // Run the quoted word through a real shell: it comes back unchanged.
+        // Run the quoted word through a real shell: it comes back unchanged. Windows has no `sh`; the word is for one of Linux.
+        #[cfg(unix)]
         for w in ["a b", "it's", "$HOME", "`id`", "x\"y", "back\\slash", "new\nline"] {
             let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", sq(w))).output().unwrap();
             assert_eq!(String::from_utf8(out.stdout).unwrap(), w);

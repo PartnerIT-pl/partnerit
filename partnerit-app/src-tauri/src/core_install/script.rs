@@ -343,6 +343,8 @@ mod tests {
         Step { id, kind: "install", place, condition: condition.map(str::to_string), commands: commands.iter().map(|s| s.to_string()).collect() }
     }
 
+    /// The script is for the computer it installs on, always a Unix one, so it runs only where the test has an `sh`.
+    #[cfg(unix)]
     fn run(script: &str, stdin: &[u8]) -> (String, i32) {
         use std::io::Write as _;
         let mut c = std::process::Command::new("sh").arg("-c").arg(wrap(script)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
@@ -364,6 +366,7 @@ mod tests {
     /// The composed script, run by this machine's `sh` as the root of a test (no sudo): steps run in order, a
     /// condition that fails skips, a failing command ends the run with its step and code, and the temporary folder
     /// is removed.
+    #[cfg(unix)]
     #[test]
     fn the_composed_script_runs_its_steps_and_stops_at_the_first_failure() {
         let m = Markers { nonce: "ab12".into() };
@@ -389,6 +392,7 @@ mod tests {
     }
 
     /// The file arrives on the standard input after `receive`, and no command before it reads that input.
+    #[cfg(unix)]
     #[test]
     fn only_the_receiving_step_reads_the_session_s_input() {
         let m = Markers { nonce: "cd34".into() };
