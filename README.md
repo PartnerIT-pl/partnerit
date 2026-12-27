@@ -165,6 +165,7 @@ The [Wiki](https://github.com/PartnerIT-pl/partnerit/wiki) describes every part:
 
 - **Use it:** [agents](https://github.com/PartnerIT-pl/partnerit/wiki/Agents),
   [SSH and approvals](https://github.com/PartnerIT-pl/partnerit/wiki/SSH-sessions-and-approvals),
+  [device consoles](https://github.com/PartnerIT-pl/partnerit/wiki/Device-consoles),
   [remote desktops and the browser](https://github.com/PartnerIT-pl/partnerit/wiki/Remote-desktops-and-browser),
   [clusters and clouds](https://github.com/PartnerIT-pl/partnerit/wiki/Clusters-and-clouds),
   [systems, knowledge base and issues](https://github.com/PartnerIT-pl/partnerit/wiki/Systems-knowledge-base-and-issues),
