@@ -321,19 +321,76 @@ if (!process.env.MERGE_MESH) {
     const took = await folded(tx, [deleted(DEVICES.b, chain[CHAIN]!)])
     check(took < 5000 && (await recordsLeft(tx, ends)) === 3, 'a chain over records of somebody else takes none of them, and no longer', `${Math.round(took)} ms, ${await recordsLeft(tx, ends)} records`)
   })
-  // Past the limit no merge is followed: fewer records go, never more, and nobody gets a right from it.
+  // ---- a mass of forged merges must not stop a manager's deletion from reaching what was truly merged
+  const target = uuid(0)
+  const truly = uuid(0xa0000)
+  const otherTarget = uuid(0xb0000)
+  const otherTruly = uuid(0xc0000)
+  const forged = MAX_MERGES_FOLLOWED + 1
+  const prefix = uuid(0).slice(0, 24)
+  /** `count` merges of the records from number `first` on into `kept`, stored without folding (only the reading of them matters). */
+  const flood = (tx: any, device: string, kept: string, first: number, count: number) => tx.execute(sql`insert into sync_item (device_id, user_id, stream, number, sha256, kind, subject, object, payload)
+    select ${device}, ${userOf(device)}, 'audit', 1000000 + n, ${'e'.repeat(64)}, 'kb_host_merged', ${prefix}::text || lpad(to_hex(n), 12, '0'), ${kept}::text, '{}'::jsonb from generate_series(${first}::int, ${first + count - 1}::int) as n`)
+  /** The same records registered by `device`, which makes its user their first reporter. */
+  const own = (tx: any, device: string, first: number, count: number) => tx.execute(sql`insert into record_owner (kind, record_id, user_id, item)
+    select 'host', ${prefix}::text || lpad(to_hex(n), 12, '0'), ${userOf(device)}, 0 from generate_series(${first}::int, ${first + count - 1}::int) as n`)
+  const flooded = async (name: string, forge: (tx: any) => Promise<unknown>, deletions: string[] = [target]) => {
+    await inRollback(async (tx) => {
+      await tx.insert(user).values([{ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' }])
+      await folded(tx, [target, truly, otherTarget, otherTruly].map((id) => created(DEVICES.a, id)))
+      await folded(tx, [merged(DEVICES.a, target, truly, 1), merged(DEVICES.a, otherTarget, otherTruly, 2)])
+      await forge(tx)
+      await tx.execute(sql`analyze sync_item`)
+      const took = await folded(tx, deletions.map((id) => deleted(DEVICES.m, id)))
+      const left = await recordsLeft(tx, deletions.length === 1 ? [target, truly] : [target, otherTarget, otherTruly])
+      // Untouched: the other pair; or what the flooded record absorbed, which stays only when a manager flooded it.
+      const others = await recordsLeft(tx, deletions.length === 1 ? [otherTarget, otherTruly] : [truly])
+      check(took < 5000 && left === 0 && others === (deletions.length === 1 ? 2 : name.startsWith('a manager') ? 1 : 0), name, `${Math.round(took)} ms, ${left} left, ${others} others`)
+      console.log(`# ${name}: ${Math.round(took)} ms`)
+    })
+  }
+  await flooded(`${forged} merges by a stranger into a record with one true merge: the manager's deletion takes both`, (tx) => flood(tx, DEVICES.b, target, 1, forged))
+  await flooded('nor when the stranger deletes that record too', async (tx) => {
+    await flood(tx, DEVICES.b, target, 1, forged)
+    await folded(tx, [deleted(DEVICES.b, target)])
+  })
+  await flooded('nor when the stranger registered the absorbed records first', async (tx) => {
+    await own(tx, DEVICES.b, 1, forged)
+    await flood(tx, DEVICES.b, target, 1, forged)
+  })
+  await flooded('nor with two accounts that share the mass', async (tx) => {
+    await tx.insert(user).values({ id: userOf('dev-da-c'), name: 'Other', email: 'da-c@example.invalid' })
+    const half = Math.ceil(forged / 2)
+    await own(tx, DEVICES.b, 1, half)
+    await flood(tx, DEVICES.b, target, 1, half)
+    await own(tx, 'dev-da-c', half + 1, half)
+    await flood(tx, 'dev-da-c', target, half + 1, half)
+  })
+  await flooded('two deletions on one page, one flooded by a stranger: both are followed', async (tx) => {
+    await own(tx, DEVICES.b, 1, forged)
+    await flood(tx, DEVICES.b, target, 1, forged)
+  }, [target, otherTarget])
+  await flooded('a manager\'s record with too many merges does not switch off the other deletion of the page', (tx) => flood(tx, DEVICES.m, target, 1, forged), [target, otherTarget])
+
+  // Past the limit no merge of the record is followed: fewer records go, never more, and nobody gets a right from it.
   await inRollback(async (tx) => {
     await tx.insert(user).values({ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' })
-    const many = Array.from({ length: MAX_MERGES_FOLLOWED + 1 }, (_, i) => uuid(i + 1))
-    await store(tx, [created(DEVICES.b, uuid(0)), created(DEVICES.b, many[0]!)]).then((items) => applyItems(tx, items))
-    // Stored without folding, which is about the reading of them only.
-    await tx.execute(sql`insert into sync_item (device_id, user_id, stream, number, sha256, kind, subject, object, payload)
-      select ${DEVICES.b}, ${userOf(DEVICES.b)}, 'audit', 1000000 + n, ${'e'.repeat(64)}, 'kb_host_merged', ${uuid(0).slice(0, 24)}::text || lpad(to_hex(n), 12, '0'), ${uuid(0)}::text, '{}'::jsonb from generate_series(1, ${many.length}::int) as n`)
-    const took = await folded(tx, [deleted(DEVICES.m, uuid(0))])
-    check(took < 5000 && (await recordsLeft(tx, [uuid(0)])) === 0 && (await recordsLeft(tx, [many[0]!])) === 1, 'past the limit of merges the deletion takes the named record alone', `${Math.round(took)} ms`)
-    await tx.execute(sql`delete from sync_item where stream = 'audit' and number = ${1000000 + many.length}`)
-    await folded(tx, [deleted(DEVICES.m, uuid(0))])
-    check((await recordsLeft(tx, [many[0]!])) === 0, 'at the limit they are followed')
+    await folded(tx, [created(DEVICES.b, target), created(DEVICES.b, uuid(1))])
+    await flood(tx, DEVICES.m, target, 1, forged)
+    const took = await folded(tx, [deleted(DEVICES.m, target)])
+    check(took < 5000 && (await recordsLeft(tx, [target])) === 0 && (await recordsLeft(tx, [uuid(1)])) === 1, 'past the limit of merges the deletion takes the named record alone', `${Math.round(took)} ms`)
+    await tx.execute(sql`delete from sync_item where stream = 'audit' and number = ${1000000 + forged}`)
+    await folded(tx, [deleted(DEVICES.m, target)])
+    check((await recordsLeft(tx, [uuid(1)])) === 0, 'at the limit they are followed')
+  })
+  // An accepted deletion outlives the role of who reported the merge, also through a rebuild.
+  await inRollback(async (tx) => {
+    await tx.insert(user).values({ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' })
+    await folded(tx, [created(DEVICES.a, target), created(DEVICES.a, truly), merged(DEVICES.m, target, truly, 3)])
+    await folded(tx, [deleted(DEVICES.m, target)])
+    await tx.update(user).set({ role: 'operator' }).where(eq(user.id, userOf(DEVICES.m)))
+    await rebuildModels(tx as unknown as Db)
+    check((await recordsLeft(tx, [target, truly])) === 0, 'a merged record stays deleted when its reporter loses the role and the models are rebuilt')
   })
 }
 for (const [name, data] of [['a text', { kept: HOST, absorbed: 'web01' }], ['a number', { kept: 7, absorbed: OLD }]] as const) {

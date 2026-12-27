@@ -40,7 +40,7 @@
 // Nothing is merged: two systems with one prefix stay two rows, and a host may have a placement in several systems
 // (registry_placement: one row per host and system, the latest (time, item id) of the pair wins). The read side reports
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
-import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import {
   beadsDatabase, beadsIssue, deletionAccepted, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
   registryLaunchWorkspace, registryPlacement, registryProduction, registryReach, registryScope,
@@ -744,6 +744,7 @@ export interface DeletionScope {
 }
 
 const MANAGER_ROLES = ['manager', 'admin']
+const isManager = (role: unknown) => String(role ?? '').split(',').some((x) => MANAGER_ROLES.includes(x.trim()))
 
 /** The audit record of a merge of two host records (crates/kb-tools/src/add.rs and collect.rs). */
 export const HOSTS_MERGED = 'kb_host_merged'
@@ -760,42 +761,108 @@ interface Merge {
 
 /**
  * The most merges (and records they lead to) one deletion follows. The records come from the uploads, so anybody can store any number of
- * them in any shape. Past the limit none is followed: only the records that were named themselves are deleted, and nobody gets a
- * right to delete from a merge, so the limit can leave records behind but never takes more.
+ * them in any shape. Past the limit none is followed: only the record that was named itself is deleted, and nobody gets a
+ * right to delete from a merge, so the limit can leave records behind but never takes more. Only merges that can count for a deletion
+ * are read at all (`countingMerges`), so a stranger's uploads do not use the limit up. It is also the most that the senders who are
+ * not managers have followed together.
  */
 export const MAX_MERGES_FOLLOWED = 10_000
 
+/** The most records of one call that are walked alone and found over the limit; then the rest of the call is left, so the time is bounded. */
+const MAX_FLOODED_WALKS = 20
+
+const texts = (list: readonly string[]) => sql`${sql.param(list)}::text[]`
+
+/**
+ * The condition of the stored merges `isMerge` that are read. A merge can count for a deletion (`deletionScopes`) only when its sender is
+ * a manager or an administrator, reported the absorbed record first, or sent a deletion of a host record; a record whose deletion is
+ * already accepted for everybody keeps its merges too (the role of who reported one may be gone since).
+ *
+ * The last two, and the first reporter of records of their own making, are open to anybody. So the senders who are not managers are taken
+ * from the one with the fewest such merges upwards while together they stay within `MAX_MERGES_FOLLOWED`, and the others are not read:
+ * a mass of forged merges, from one account or from several, only shuts out its senders. This looks at everything stored, so the result
+ * depends neither on the order of arrival nor on which records a call names.
+ */
+async function countingMerges(conn: Conn, isMerge: SQL): Promise<SQL> {
+  const managers = (await conn.select({ id: user.id, role: user.role }).from(user)).filter((r) => isManager(r.role)).map((r) => r.id)
+  const deleters = (await conn.selectDistinct({ userId: syncItem.userId }).from(syncItem).where(and(eq(syncItem.stream, 'registry'), eq(syncItem.kind, 'host_deleted'), isNull(syncItem.rejectedRule)))).map((r) => r.userId)
+  const canCount = and(isMerge, or(
+    sql`${syncItem.userId} = any(${texts([...managers, ...deleters])})`,
+    sql`exists (select 1 from ${recordOwner} where ${recordOwner.kind} = 'host' and ${recordOwner.recordId} = ${syncItem.subject} and ${recordOwner.userId} = ${syncItem.userId})`,
+    sql`exists (select 1 from ${deletionAccepted} where ${deletionAccepted.kind} = 'host' and ${deletionAccepted.recordId} = ${syncItem.subject})`,
+  )) as SQL
+  const senders = await conn
+    .select({ userId: syncItem.userId, merges: sql<number>`count(distinct (${syncItem.subject}, ${syncItem.object}))::int` })
+    .from(syncItem)
+    .where(and(canCount, isNotNull(syncItem.subject), isNotNull(syncItem.object)))
+    .groupBy(syncItem.userId)
+  const read = senders.filter((r) => managers.includes(r.userId)).map((r) => r.userId)
+  let total = 0
+  for (const s of senders.filter((r) => !managers.includes(r.userId)).sort((a, b) => a.merges - b.merges || (a.userId < b.userId ? -1 : 1))) {
+    total += s.merges
+    if (total <= MAX_MERGES_FOLLOWED) read.push(s.userId)
+    else console.warn(`read models: the merges of host records sent by user ${s.userId} (${s.merges}) are not followed: the limit is ${MAX_MERGES_FOLLOWED}`)
+  }
+  // `|| ''` keeps the database from looking the merges up by their sender: a step of the walk must go by the record (`mergesOf`),
+  // and by the sender it reads every merge of the sender at every step.
+  return and(canCount, sql`(${syncItem.userId} || '') = any(${texts(read)})`) as SQL
+}
+
 /**
  * The stored merges that lead from `ids`, through any number of merges: down to what they absorbed, or up to what absorbed them.
- * Two statements, whatever the shape: the database walks the merges and visits each record once (`union` drops what it has).
+ * The database walks the merges and visits each record once (`union` drops what it has). The records are walked together; only when
+ * that passes the limit is each walked alone, so that one with too many merges does not switch off the others.
  */
 async function mergesOf(conn: Conn, ids: string[], towards: 'absorbed' | 'kept'): Promise<Merge[]> {
   if (ids.length === 0) return []
   // The index of the items: `subject` is the absorbed record, `object` the kept one (`indexOf` in server/lib/sync.ts).
   const [from, to] = towards === 'absorbed' ? [syncItem.object, syncItem.subject] : [syncItem.subject, syncItem.object]
-  const isMerge = and(eq(syncItem.stream, 'audit'), eq(syncItem.kind, HOSTS_MERGED), isNull(syncItem.rejectedRule))
-  const texts = (list: string[]) => sql`${sql.param(list)}::text[]`
-  const tooMany = () => {
-    console.warn(`read models: more than ${MAX_MERGES_FOLLOWED} merges of host records lead from ${ids.length} deleted record(s); none is followed`)
-    return []
+  const isMerge = and(eq(syncItem.stream, 'audit'), eq(syncItem.kind, HOSTS_MERGED), isNull(syncItem.rejectedRule)) as SQL
+  // Most deletions have no merge at all.
+  if ((await conn.select({ id: syncItem.id }).from(syncItem).where(and(isMerge, sql`${from} = any(${texts(ids)})`)).limit(1)).length === 0) return []
+  const read = await countingMerges(conn, isMerge)
+
+  /** The merges that lead from `roots` and the records they reach; null past the limit. */
+  const walk = async (roots: string[]) => {
+    // `offset 0` keeps the lookup of one record's merges as it is written, so each uses an index instead of a join over all of them.
+    const walked = (await conn.execute(sql`
+      with recursive reached(id) as (
+        select unnest(${texts(roots)})
+        union
+        select step.id from reached cross join lateral (
+          select ${to} as id from ${syncItem} where ${read} and ${from} = reached.id offset 0
+        ) step where step.id is not null
+      ) select id from reached limit ${roots.length + MAX_MERGES_FOLLOWED + 1}`)) as unknown as { rows: Array<{ id: string }> }
+    if (walked.rows.length > roots.length + MAX_MERGES_FOLLOWED) return null
+    const reached = walked.rows.map((r) => r.id)
+    const rows = await conn
+      .selectDistinct({ kept: syncItem.object, absorbed: syncItem.subject, userId: syncItem.userId })
+      .from(syncItem)
+      .where(and(read, sql`${from} = any(${texts(reached)})`))
+      .limit(MAX_MERGES_FOLLOWED + 1)
+    if (rows.length > MAX_MERGES_FOLLOWED) return null
+    return { reached, merges: rows.filter((r): r is Merge => r.kept !== null && r.absorbed !== null && r.kept !== r.absorbed) }
   }
-  // `offset 0` keeps the lookup of one record's merges as it is written, so each uses an index instead of a join over all of them.
-  const walked = (await conn.execute(sql`
-    with recursive reached(id) as (
-      select unnest(${texts(ids)})
-      union
-      select step.id from reached cross join lateral (
-        select ${to} as id from ${syncItem} where ${isMerge} and ${from} = reached.id offset 0
-      ) step where step.id is not null
-    ) select id from reached limit ${ids.length + MAX_MERGES_FOLLOWED + 1}`)) as unknown as { rows: Array<{ id: string }> }
-  if (walked.rows.length > ids.length + MAX_MERGES_FOLLOWED) return tooMany()
-  const rows = await conn
-    .selectDistinct({ kept: syncItem.object, absorbed: syncItem.subject, userId: syncItem.userId })
-    .from(syncItem)
-    .where(and(isMerge, sql`${from} = any(${texts(walked.rows.map((r) => r.id))})`))
-    .limit(MAX_MERGES_FOLLOWED + 1)
-  if (rows.length > MAX_MERGES_FOLLOWED) return tooMany()
-  return rows.filter((r): r is Merge => r.kept !== null && r.absorbed !== null && r.kept !== r.absorbed)
+
+  const together = await walk(ids)
+  if (together) return together.merges
+  const roots = await conn.selectDistinct({ id: from }).from(syncItem).where(and(read, sql`${from} = any(${texts(ids)})`))
+  const found = new Map<string, Merge>()
+  // A record that an earlier walk reached leads to nothing that walk has not read.
+  const covered = new Set<string>()
+  let flooded = 0
+  for (const root of roots.map((r) => r.id!).sort()) {
+    if (covered.has(root)) continue
+    const one = await walk([root])
+    if (!one) {
+      console.warn(`read models: more than ${MAX_MERGES_FOLLOWED} merges of host records lead from the deleted record ${root}; none of them is followed`)
+      if (++flooded === MAX_FLOODED_WALKS) break
+      continue
+    }
+    for (const id of one.reached) covered.add(id)
+    for (const m of one.merges) found.set(`${m.kept} ${m.absorbed} ${m.userId}`, m)
+  }
+  return [...found.values()]
 }
 
 /** The merges by the record that was kept, in an order that does not depend on the database. */
@@ -837,7 +904,7 @@ export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_
   const creatorOf = new Map(creators.filter((r) => owners.get(r.id!) === r.userId).map((r) => [r.id, r.userId]))
   const senders = [...new Set([...sent.map((r) => r.userId), ...merges.map((m) => m.userId)])]
   const roles = senders.length ? await conn.select({ id: user.id, role: user.role }).from(user).where(inArray(user.id, senders)) : []
-  const managers = new Set(roles.filter((r) => String(r.role ?? '').split(',').some((x) => MANAGER_ROLES.includes(x.trim()))).map((r) => r.id))
+  const managers = new Set(roles.filter((r) => isManager(r.role)).map((r) => r.id))
   const mayDelete = (userId: string, id: string) => managers.has(userId) || creatorOf.get(id) === userId
   // A merge counts for a deletion only when its sender may delete the absorbed record for everybody, or is the one who deletes:
   // otherwise anybody could say that another's record was merged into one of their own and have a manager's deletion take it.
