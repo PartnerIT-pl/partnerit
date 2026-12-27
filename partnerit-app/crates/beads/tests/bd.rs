@@ -29,6 +29,19 @@ static GATE: Mutex<()> = Mutex::new(());
 /// creation (`bd init` takes about four seconds; a copy takes milliseconds). The tests that check the creation, the
 /// concurrent first write, the replacement of a database or a target other than a system make their own.
 static TEMPLATES: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+/// The directories of the templates, removed when the test process ends (`remove_templates`).
+static TEMPLATE_ROOTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+// The C library's: it runs when the harness returns and when it exits after a failed test. A `static` is never dropped.
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+}
+
+extern "C" fn remove_templates() {
+    for root in TEMPLATE_ROOTS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        let _ = fs::remove_dir_all(root);
+    }
+}
 type Snapshot = BTreeMap<String, (bool, u64, Option<SystemTime>)>;
 static BASELINE: OnceLock<Snapshot> = OnceLock::new();
 
@@ -139,7 +152,8 @@ fn template_dir(prefix: &str) -> PathBuf {
     if let Some(dir) = all.get(prefix) {
         return dir.clone();
     }
-    // Outside the repository, one directory per test process; the directories of processes that are gone are removed.
+    // Outside the repository, one directory per test process, removed at its end; those of processes that were killed
+    // are removed by a later run.
     let base = std::env::temp_dir();
     for e in fs::read_dir(&base).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -152,6 +166,15 @@ fn template_dir(prefix: &str) -> PathBuf {
     }
     let root = base.join(format!("partnerit-beads-template-{}-{prefix}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
+    {
+        let mut roots = TEMPLATE_ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+        if roots.is_empty() {
+            // SAFETY: registers a function without arguments, which only removes directories.
+            assert_eq!(unsafe { atexit(remove_templates) }, 0);
+        }
+        // Before the database is made, so a template that fails half made goes too.
+        roots.push(root.clone());
+    }
     let maker = Beads::new(Config::new(&root, "tester"), VerifiedBd::locate(None).unwrap()).unwrap();
     let db = maker.database(Target::system(SYSTEM_A).unwrap(), prefix).unwrap();
     db.ensure_created().unwrap();
