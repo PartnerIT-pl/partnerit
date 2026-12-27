@@ -129,7 +129,8 @@ async fn text_restored_from_the_history_is_withheld() {
 
 impl Fx {
     async fn reference_of_title(&self, title: &str) {
-        for _ in 0..100 {
+        // Up to 30 s: a page can take long on Windows while the other tests run their browsers.
+        for _ in 0..600 {
             if self.s.web.tabs().iter().any(|t| t.title == title) {
                 return;
             }

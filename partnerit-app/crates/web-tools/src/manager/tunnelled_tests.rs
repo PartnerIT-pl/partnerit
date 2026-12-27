@@ -162,7 +162,9 @@ async fn tunnelled_asking(dir: &std::path::Path, responder: Arc<dyn WebResponder
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(30);
+    // A session leaves the list when its browser's profile is removed. Measured on Windows with the browsers of eight tests at
+    // once: up to 6 s for the browser's end and 15 s for the removal alone, so 30 s were sometimes too few.
+    let end = Instant::now() + Duration::from_secs(90);
     while !done() {
         assert!(Instant::now() < end, "{what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
