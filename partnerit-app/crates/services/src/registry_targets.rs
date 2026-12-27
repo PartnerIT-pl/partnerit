@@ -27,7 +27,7 @@
 //!   `TargetRow = {record_id, short_id, kind:"cluster"|"cloud_account", provider:"aws"|"azure"|"gcp"|null, label,
 //!   identity_confirmed, addresses:[string], account:{record, account, cluster, region}|null (the account of an EKS
 //!   cluster), production:"suggested"|"confirmed"|null, counts_as_production, systems:[PlacementView], ways:[Way],
-//!   gone_ways:[{binding, config, context|null, profile|null}], other_cores:[OtherWay], reachable_from:[{instance, host,
+//!   gone_ways:[{binding, config, context|null, profile|null}], other_cores:[OtherWay], web_entries:[AccessEntry], reachable_from:[{instance, host,
 //!   account, last_connected, this_core}], collection_disabled, last_collection:{runs:[{collector, collected_at, complete,
 //!   reported}], at|null, report|null, reported_at|null, reported_by:"person"|"agent"|null}}`.
 //!   `PlacementView = {system:{id, name, prefix}, namespaces, regions, resource_groups, tags, whole, production:"suggested"|"confirmed"|null,
@@ -39,7 +39,9 @@
 //!   `failed`, or none (never checked). `meaning` is `usable`, `needs_login`, `needs_person`, `not_reached`, `tool_missing`,
 //!   `do_not_use` (moved or ambiguous), `failed` or `not_checked`. `OtherWay = {core, config, context, profile, region,
 //!   state, meaning, verified_at}` of another core (`core` is `<account>@<computer> (<instance>)`). A record with empty `ways`
-//!   is reached only by other cores. `last_collection.runs` are kept; `report` (every command of the last collection of this
+//!   is reached only by other cores. `web_entries` are the web pages recorded behind a tunnel into the record, as `host_access`
+//!   gives an entry (without `last_check`); `kb_access_set`, `kb_access_confirm` and `kb_access_retire` change them with the
+//!   record's id as `hostId` (job-x4mf). `last_collection.runs` are kept; `report` (every command of the last collection of this
 //!   core) is kept until the core stops.
 //! - `registry_context_link {context, config?, name?, systemId?, scope?, decision?}` → `{state:"linked", record:TargetRow,
 //!   created, identified, placement:"placed"|"already"|null}` or `{state:"undecided", refusal:"cluster_rebuilt"|

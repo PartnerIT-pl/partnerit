@@ -10,6 +10,7 @@
 // access.ts with the protocol `k8s` (a context) or `cloud` (a profile); linking it again brings it back.
 // The collection of a cluster or an account is switched off and on with `kbApi` settings (`kb_settings_set`).
 import { invoke } from '@tauri-apps/api/core'
+import type { AccessEntry } from './access'
 
 export type TargetKind = 'cluster' | 'cloud_account'
 export type ProductionMark = 'suggested' | 'confirmed'
@@ -171,6 +172,9 @@ export interface TargetRow {
   ways: Way[]
   gone_ways: GoneWay[]
   other_cores: OtherWay[]
+  /** The web pages recorded behind a tunnel into the record; absent from a core of an earlier version. They are changed
+   *  like a host's ways in (access.ts `accessApi`), with the record's id. */
+  web_entries?: AccessEntry[]
   reachable_from: ReachView[]
   collection_disabled: boolean
   last_collection: LastCollection

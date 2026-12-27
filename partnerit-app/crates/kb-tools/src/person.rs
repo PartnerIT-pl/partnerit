@@ -259,6 +259,9 @@ pub struct TargetRow {
     pub ways: Vec<Way>,
     pub gone_ways: Vec<GoneWay>,
     pub other_cores: Vec<OtherWay>,
+    /// The web pages recorded behind a tunnel into the record, for the list of its ways in (job-x4mf). The commands of a
+    /// host's ways in (`kb_access_set`, `kb_access_confirm`, `kb_access_retire`) change them, with the record's id.
+    pub web_entries: Vec<partnerit_kb::AccessEntry>,
     pub reachable_from: Vec<ReachView>,
     /// The person switched the collection of this record off (`kb_settings_set`).
     pub collection_disabled: bool,
@@ -573,9 +576,8 @@ impl KnowledgeLayer {
             ),
             RecordKind::Host => (Vec::new(), Vec::new()),
         };
-        let other_cores = self
-            .kb
-            .access_entries(&h.id, &h.systems, false)
+        let (web_entries, bindings): (Vec<_>, Vec<_>) = self.kb.access_entries(&h.id, &h.systems, false).into_iter().partition(|e| e.protocol == "web");
+        let other_cores = bindings
             .into_iter()
             .filter(|e| e.protocol == "k8s" || e.protocol == "cloud")
             .filter_map(|e| e.binding)
@@ -614,6 +616,7 @@ impl KnowledgeLayer {
             ways,
             gone_ways,
             other_cores,
+            web_entries,
             reachable_from: reach,
             collection_disabled: self.settings.switches(&h.id, None).collection_disabled,
             last_collection: LastCollection { at: runs.iter().map(|r| r.collected_at.clone()).max(), runs, report: recent.as_ref().map(|r| r.report.clone()), reported_at: recent.as_ref().map(|r| r.at.clone()), reported_by: recent.map(|r| r.by) },
