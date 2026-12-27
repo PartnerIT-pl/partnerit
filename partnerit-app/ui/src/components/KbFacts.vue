@@ -17,7 +17,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AgentFact, CollectedFact, FactValue, HostFacts } from '../kb-api'
 import { kb, systemRow } from '../kb'
-import { authorText, collectorName, kbErrorText, shortId, when } from '../kb-text'
+import { authorText, collectorName, isClearedAccess, kbErrorText, shortId, when } from '../kb-text'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -156,7 +156,8 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
               <StatusBadge v-if="f.conflict" tone="warning" icon="alert" data-testid="kb-agent-fact-conflict">{{ t('kb.facts.conflict') }}</StatusBadge>
             </p>
             <p class="kb-fact-value" data-testid="kb-agent-fact-value">
-              <template v-for="(p, i) in valueParts(f.value)" :key="i"><span v-if="p.marker" class="redacted">{{ p.text }}</span><template v-else>{{ p.text }}</template></template>
+              <span v-if="isClearedAccess(f.key, f.value)" class="muted" data-testid="kb-agent-fact-cleared">{{ t('kb.facts.cleared') }}</span>
+              <template v-for="(p, i) in valueParts(f.value)" v-else :key="i"><span v-if="p.marker" class="redacted">{{ p.text }}</span><template v-else>{{ p.text }}</template></template>
             </p>
             <div v-if="f.conflict" class="kb-fact-dispute" data-testid="kb-agent-fact-dispute">
               <p>
@@ -176,7 +177,7 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
                 @click="showCollected(h, f)"
               >{{ t('kb.facts.showCollected') }}</button>
             </div>
-            <p v-else-if="collectedOf(h, f)" class="kb-fact-agrees muted" data-testid="kb-agent-fact-agrees"><Icon name="check" />{{ t('kb.facts.agrees') }}</p>
+            <p v-else-if="collectedOf(h, f) && !isClearedAccess(f.key, f.value)" class="kb-fact-agrees muted" data-testid="kb-agent-fact-agrees"><Icon name="check" />{{ t('kb.facts.agrees') }}</p>
             <p class="kb-fact-meta">
               <span data-testid="kb-agent-fact-author">{{ authorText(t, te, f.author) }}</span>
               <span class="muted">{{ when(f.recorded_at) }}</span>

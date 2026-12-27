@@ -38,6 +38,7 @@ import { answerConfirm, checkFromDialog, closeDialog, dialogDismissed, openRelea
 import type { Mismatch } from '../updates'
 import ApproveButton from './ui/ApproveButton.vue'
 import CopyCommand from './ui/CopyCommand.vue'
+import DetailText from './ui/DetailText.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -305,7 +306,7 @@ function openCores(): void {
             </div>
             <details v-if="failure.detail" class="tools-failed-details" data-testid="update-details">
               <summary>{{ t('updates.failure.details') }}</summary>
-              <code class="tools-failed-detail">{{ failure.code }}: {{ failure.detail }}</code>
+              <code class="tools-failed-detail"><DetailText :text="`${failure.code}: ${failure.detail}`" /></code>
             </details>
           </template>
 

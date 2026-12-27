@@ -35,6 +35,9 @@ export function when(ts: string | null | undefined): string {
   return ts ? dateTime(ts) : ''
 }
 
+/** Whether the person emptied this field of a way in: the fact is an empty text (`is_cleared` in crates/kb/src/access.rs). */
+export const isClearedAccess = (key: string, value: unknown): boolean => value === '' && key.startsWith('access.')
+
 /** The start of a UUID, as the application's own short identifiers. */
 export const shortId = (id: string) => id.slice(0, 8)
 

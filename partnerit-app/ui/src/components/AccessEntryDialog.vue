@@ -40,6 +40,8 @@ const inside = computed(() => isTarget(host.value) || Boolean(target.value))
 const name = computed(() => target.value?.label ?? (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
 const own = computed(() => hostPart(host.value?.address))
 const editing = props.edit !== null
+/** A saved address can be changed and not emptied (the core refuses it), so the form does not offer the host's own for an empty one. */
+const hasAddress = Boolean(props.edit?.address)
 
 const protocol = ref<Protocol>((props.edit?.protocol as Protocol) ?? props.protocol ?? (inside.value ? 'web' : 'ssh'))
 const waysOn = computed(() => recordedWays(inside.value ? { kind: target.value?.kind ?? host.value?.kind, provider: target.value ? providerOf(target.value) : null } : null))
@@ -151,13 +153,20 @@ function validate(all: boolean, only?: string): EntryFields | null {
   return { ...out, ...emptied(p, port) }
 }
 
+/** The keyboard goes to the first field with an error; in a small window its message would be under the docked buttons. */
+function toError(): void {
+  const field = document.querySelector<HTMLElement>('.access-entry-dialog [aria-invalid=true]')
+  field?.focus()
+  field?.closest('.field')?.scrollIntoView({ block: 'center' })
+}
+
 async function save(): Promise<void> {
   if (busy.value) return
   problem.value = null
   const fields = validate(true)
   if (!fields) {
     // The keyboard goes to the first field with an error, where its message is read.
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('.access-entry-dialog [aria-invalid=true]')?.focus())
+    requestAnimationFrame(toError)
     return
   }
   busy.value = true
@@ -174,7 +183,7 @@ async function save(): Promise<void> {
     const needed = err.code === 'kb_access_field_needed' ? String((err.data as { field?: string } | undefined)?.field) : ''
     if (needed === 'address' || needed === 'port') {
       errors.value = { ...errors.value, [needed]: kbErrorText(t, te, err) }
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('.access-entry-dialog [aria-invalid=true]')?.focus())
+      requestAnimationFrame(toError)
       return
     }
     problem.value = err.code === 'kb_invalid' && protocol.value === 'web' && way.value.way !== 'direct' ? t('connect.entry.wayRefused') : kbErrorText(t, te, err)
@@ -231,9 +240,9 @@ const blur = (k: string) => validate(false, k)
           </FormField>
         </template>
         <template v-else-if="protocol !== 'serial'">
-          <FormField id="access-address" :label="t('connect.field.address')" :optional="Boolean(own) || editing" :hint="own ? t('connect.entry.addressHint', { address: own }) : t('connect.entry.addressHintNone')" :error="errors.address">
+          <FormField id="access-address" :label="t('connect.field.address')" :optional="!hasAddress && (Boolean(own) || editing)" :hint="own && !hasAddress ? t('connect.entry.addressHint', { address: own }) : t('connect.entry.addressHintNone')" :error="errors.address">
             <template #default="{ describedby, invalid }">
-              <input class="input" id="access-address" v-model="f.address" type="text" name="address" autocomplete="off" autocapitalize="none" spellcheck="false" :required="!own && !editing" :aria-describedby="describedby" :aria-invalid="invalid" :autofocus="editing" data-testid="access-entry-address" @input="errors.address = null" />
+              <input class="input" id="access-address" v-model="f.address" type="text" name="address" autocomplete="off" autocapitalize="none" spellcheck="false" :required="hasAddress || (!own && !editing)" :aria-describedby="describedby" :aria-invalid="invalid" :autofocus="editing" data-testid="access-entry-address" @input="errors.address = null" />
             </template>
           </FormField>
           <FormField id="access-port" :label="t('connect.field.port')" optional :hint="t('connect.field.portEmpty', { port: DEFAULT_PORT[protocol] })" :error="errors.port">

@@ -1291,11 +1291,16 @@ details.kb-collector-groups > .kb-collectors {
   align-items: baseline;
 }
 
+/* Its line is that of its words, as of the name and the date beside it, not the foot of the icon. */
 .host-differs {
   display: inline-flex;
   gap: var(--space-1);
-  align-items: center;
+  align-items: baseline;
   color: var(--warning);
+}
+
+.host-differs > .icon {
+  align-self: center;
 }
 
 .host-lookup {

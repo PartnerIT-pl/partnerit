@@ -15,7 +15,7 @@ const kindOf = (kind: string, author: string | null) => (kind === 'agent' && aut
     <summary>{{ t('knowledge.access.sourcesCount', { n: n(entry.sources.length) }) }}</summary>
     <ul class="plain-list">
       <li v-for="source in entry.sources" :key="source.fact_id">
-        <code>{{ source.field }}</code> <FactValue :value="source.value" />
+        <code>{{ source.field }}</code> <FactValue :value="source.value" :cleared="source.value === ''" />
         <span class="cell-sub">
           {{ kindOf(source.kind, source.author) }}<template v-if="source.kind === 'agent' && source.author && authorOf(source.author).kind === 'agent'"> (<AuthorName :author="source.author" />)</template>,
           <TimeUtc :value="source.date" minutes />

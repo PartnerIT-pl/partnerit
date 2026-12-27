@@ -36,7 +36,8 @@
 //   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
 //   webentries=1           web panels recorded inside the cluster prod-eu and the subscription shop-azure (with targets=on)
 //   accessdialog=add|edit  the access-entry dialog of the host shown (kbsel); accessproto=rdp|vnc|web the protocol
-//                          chosen; accesserr=secret|invalid|way: saved and refused as a secret, sent with
+//                          chosen; accesserr=exists (with access=route) a panel recorded already, needed the saved address
+//                          cleared, or secret|invalid|way: saved and refused as a secret, sent with
 //                          a bad port, or refused for its tunnel; empty: Save pressed with nothing entered or the saved product cleared
 //   ask=<host>             "Ask an agent to find it" for the host; askto=new chooses "Start a new agent"; askempty=1
 //                          empties the task and presses Send; asksend=1 presses Send (the notifications that follow)
@@ -497,6 +498,10 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         const stored = (f: string) => ({ awsSsm: 'aws_ssm', gcpIap: 'gcp_iap', azureBastion: 'azure_bastion' })[f] ?? f
         if (q.get('accesserr') === 'way') fail('kb_invalid', { detail: 'azure_bastion must be <bastion group>/<bastion>/<VM group>/<VM>:<port>' })
         const old = list.find((e) => e.protocol === args.protocol && e.id === id)
+        // The core's refusals: an address that is needed, and a panel recorded already.
+        if (args.address === null && !['web', 'serial'].includes(String(args.protocol))) fail('kb_access_field_needed', { field: 'address', detail: 'fake detail of the core' })
+        const same = args.protocol === 'web' && !args.id ? list.find((e) => e.protocol === 'web' && !e.retired && e.url === args.url) : undefined
+        if (same) fail('kb_access_entry_exists', { protocol: 'web', entry: same.id, url: same.url, label: same.label })
         const next = entry({ ...(old ?? { protocol: String(args.protocol), id, sources: [] }), retired: false, needs_confirmation: false, winner: 'person' })
         for (const f of fields) if (args[f] !== undefined) (next as unknown as Record<string, unknown>)[stored(f)] = args[f]
         next.sources = [...fields.filter((f) => args[f] != null).map((f) => src(stored(f), 'person', args[f] as string, '2026-12-15', '')), ...(old?.sources ?? [])]
@@ -860,6 +865,12 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       if (err === 'way' || err === 'empty') {
         // way: the core refuses the tunnel; empty: a saved product cleared, or nothing entered in a new entry.
         type(el<HTMLInputElement>('[data-testid=access-entry-product]'), '')
+        el<HTMLElement>('[data-testid=access-entry-save]')?.click()
+        await until(() => el('[data-testid=access-entry-problem], .access-entry-dialog [aria-invalid=true]'))
+      }
+      if (err === 'exists' || err === 'needed') {
+        // exists: the address of a panel recorded already; needed: the saved address cleared.
+        type(el<HTMLInputElement>(`[data-testid=access-entry-${err === 'exists' ? 'url' : 'address'}]`), err === 'exists' ? 'https://panel.example.test/' : '')
         el<HTMLElement>('[data-testid=access-entry-save]')?.click()
         await until(() => el('[data-testid=access-entry-problem], .access-entry-dialog [aria-invalid=true]'))
       }

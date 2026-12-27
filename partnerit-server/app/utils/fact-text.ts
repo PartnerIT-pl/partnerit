@@ -7,6 +7,10 @@ export function factText(value: unknown): string {
   return ''
 }
 
+/** Whether a person emptied this field of a way in: the fact is an empty text, which no other writer may record (`isCleared` in
+ *  server/lib/models/access.ts). */
+export const isClearedAccess = (key: string, value: unknown): boolean => value === '' && key.startsWith('access.')
+
 /** Whether the value has a shape the server stores, or is none. The pages show any other as it is (components/FactValue.vue). */
 export const isFactValue = (value: unknown): boolean =>
   value === null || value === undefined || ['string', 'number', 'boolean'].includes(typeof value) || (Array.isArray(value) && value.every((v) => typeof v === 'string'))

@@ -1005,6 +1005,7 @@
     "found": "Znalezione systemy: {count}",
     "caption": "Systemy: {count}",
     "empty": "Nie przesłano żadnej wiedzy",
+    "valueCleared": "Usunięte przez osobę",
     "valueOdd": "Nieoczekiwany rodzaj wartości, pokazany tak, jak go zapisano.",
     "emptyOwn": "Nie masz tu jeszcze żadnych systemów",
     "scopeOwn": "Widzisz systemy, które Twoje stacje zgłosiły jako pierwsze, oraz te, których opis pobrały. Aby dodać inny, dołącz do niego w aplikacji hosta, klaster lub konto. Kierownicy widzą wszystkie systemy.",

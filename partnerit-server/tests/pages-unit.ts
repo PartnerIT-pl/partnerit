@@ -5,6 +5,7 @@
 // server did not answer can be repeated, also when the server had done it. No server and no browser. Run as
 // `npx tsx tests/pages-unit.ts`.
 import { ref } from 'vue'
+import { isClearedAccess } from '../app/utils/fact-text'
 import { messages, provide, render, setupOf, textOf } from './lib/pages'
 
 let fails = 0
@@ -344,6 +345,10 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   const shown = async (value: unknown, as?: string) => textOf(await render('ContentValue', { fact: fact(value), as }))
   check((await shown('argocd:shop', 'manager')) === 'Argo CD: shop' && (await shown('ebs.csi.aws.com, default', 'driver')) === 'ebs.csi.aws.com' && (await shown(false)) === 'No' && (await shown(['a', 'b'])) === 'ab' && (await shown('a\nb')) === 'a\nb' && (await shown(7)) === '7', 'the usual values read as before')
   check(!HIDDEN.test(await render('FactValue', { value: `a${RLO}b` })) && !HIDDEN.test(await render('FactValue', { value: [`a${RLO}b`] })) && !HIDDEN.test(await render('ContentValue', { fact: fact(`helm:a${RLO}b`), as: 'manager' })), 'a direction mark in the text of a fact stands as its code')
+  // A field of a way in that a person emptied is an empty text; the same text elsewhere is no value.
+  const entry = { sources: [{ fact_id: 'f1', field: 'account', value: '', kind: 'person', author: null, date: '2026-12-27T09:00:00Z', gone_at: null, basis: '' }] }
+  check(textOf(await render('AccessSources', { entry })).includes(messages.en.knowledge.valueCleared), 'a field of a way in that a person emptied says so')
+  check(isClearedAccess('access.ssh[main].account', '') && !isClearedAccess('access.ssh[main].account', 'root') && !isClearedAccess('app.note', ''), 'and only such a field counts as emptied')
 }
 
 // ---- what an agent wrote beside a value ----

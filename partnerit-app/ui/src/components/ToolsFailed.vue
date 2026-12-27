@@ -19,6 +19,7 @@ import { showView } from '../panels'
 import { errorText } from '../text'
 import { auditFailure, retryTools, tools, toolsFailure } from '../tools'
 import { focusActiveTerminal } from '../workspace'
+import DetailText from './ui/DetailText.vue'
 import Icon from './ui/Icon.vue'
 import { vCard } from '../scroll-ends'
 
@@ -99,7 +100,7 @@ async function retry(): Promise<void> {
       <details class="tools-failed-details">
         <summary>{{ t('tools.failed.details') }}</summary>
         <p v-if="audit" class="tools-failed-since">{{ t('tools.audit.since', { time: recentTime(audit.since), step: t(`tools.audit.step.${audit.operation}`) }) }}</p>
-        <code class="tools-failed-detail" data-testid="tools-failed-detail">{{ audit?.reason ?? reason?.detail }}</code>
+        <code class="tools-failed-detail" data-testid="tools-failed-detail"><DetailText :text="audit?.reason ?? reason?.detail" /></code>
       </details>
     </div>
     <div class="link-band-actions">

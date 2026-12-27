@@ -14,7 +14,7 @@
 // With more than one core linked, a select under the list chooses the core Check and the probe run through
 // (job-w646.18; forms/forms: a select for one choice among a list that varies). The default is the core that lists the
 // host; a check through another core is shown with its entry, marked "Not stored", and is gone with the next reading.
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   accessApi,
@@ -80,12 +80,39 @@ watch(
 
 const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', telnet: 'terminal', serial: 'terminal' }
 const key = (e: AccessEntry) => `${e.protocol}:${e.id}`
+const suggestionKey = (s: ProbeSuggestion) => `${s.protocol}:${s.id}`
 const rowId = (e: AccessEntry) => `access-${e.protocol}-${e.id}`
 /** The core that a check of the entry runs through: a serial port is seen only by the core whose computer has it. Undefined while
  *  this window is not linked to that one. */
 const checksVia = (e: AccessEntry) => (e.protocol !== 'serial' ? via.value : !e.core ? core : viaChoices.value.find((c) => c.id === coreOfInstance(e.core!)?.id)?.id)
 /** The entry's own name: the person's label, else the product, else nothing (the protocol and target say it). */
 const nameOf = (e: AccessEntry) => e.label ?? e.product ?? null
+
+const section = ref<HTMLElement | null>(null)
+/**
+ * What was pressed may be gone with its row or its mark, and the focus with it: the keyboard goes on from the same row, else
+ * from the next one, else from the one before, else from Add a way in. `order`: the rows before the change. Focus that the
+ * person moved meanwhile stays where it is.
+ */
+async function keepKeyboard(rows: string, order: string[], from: string, control: string): Promise<void> {
+  await nextTick()
+  if (document.activeElement && document.activeElement !== document.body) return
+  const at = order.indexOf(from)
+  const left = new Map([...(section.value?.querySelectorAll<HTMLElement>(rows) ?? [])].map((el) => [el.dataset.key, el]))
+  const row = [...order.slice(at), ...order.slice(0, at).reverse()].map((k) => left.get(k)).find(Boolean)
+  const next = row?.querySelector<HTMLElement>(control) ?? row?.querySelector<HTMLElement>('button') ?? section.value?.querySelector<HTMLElement>('[data-testid=access-add]')
+  next?.focus()
+}
+const onEntry = async (e: AccessEntry, done: () => Promise<void>) => {
+  const order = entries.value.map(key)
+  await done()
+  await keepKeyboard('[data-testid=access-entry]', order, key(e), '[data-testid=access-connect]')
+}
+const onSuggestion = async (s: ProbeSuggestion, done: () => void | Promise<void>) => {
+  const order = ways.value.suggestions.map(suggestionKey)
+  await done()
+  await keepKeyboard('[data-testid=access-suggestion]', order, suggestionKey(s), '[data-testid=access-suggestion-add]')
+}
 
 async function act(id: string, fn: () => Promise<string | null>): Promise<void> {
   if (busy.value) return
@@ -112,24 +139,25 @@ const check = (e: AccessEntry) =>
   })
 
 const confirm = (e: AccessEntry) =>
-  act(`confirm:${key(e)}`, async () => {
+  onEntry(e, () => act(`confirm:${key(e)}`, async () => {
     await accessApi.confirm(props.host.host_id, e.protocol, e.id, toConfirm(e), core)
     await loadWays(props.host.host_id, core)
     return t('connect.list.confirmed', { target: targetText(e, fallback.value) })
-  })
+  }))
 
 const retire = (e: AccessEntry) =>
-  act(`retire:${key(e)}`, async () => {
+  onEntry(e, () => act(`retire:${key(e)}`, async () => {
     await accessApi.retire(props.host.host_id, e.protocol, e.id, core)
     await loadWays(props.host.host_id, core)
     return t('connect.list.retired', { target: targetText(e, fallback.value) })
-  })
+  }))
 
 const add = (s: ProbeSuggestion) =>
-  act(`add:${s.protocol}:${s.id}`, async () => {
+  onSuggestion(s, () => act(`add:${suggestionKey(s)}`, async () => {
     await addSuggestion(props.host.host_id, s, core)
     return t('connect.suggest.added', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}` })
-  })
+  }))
+const drop = (s: ProbeSuggestion) => onSuggestion(s, () => dropSuggestion(props.host.host_id, s, core))
 
 /** Why the probe found nothing to add, in the core's words (`Probed.outcome`, job-w646.19): the host answered, but only
  *  with what is listed; its name does not resolve from the core; it has no address; or nothing answered. */
@@ -168,7 +196,7 @@ const listActions = computed<RowAction[]>(() => [
 </script>
 
 <template>
-  <section class="kb-part access" aria-labelledby="access-title" data-testid="access" :data-count="entries.filter((e) => !e.retired).length" :data-probe="ways.data?.probe">
+  <section ref="section" class="kb-part access" aria-labelledby="access-title" data-testid="access" :data-count="entries.filter((e) => !e.retired).length" :data-probe="ways.data?.probe">
     <div class="kb-part-head">
       <h4 id="access-title" class="kb-section-title">{{ t('connect.list.title') }} <span class="muted">{{ entries.filter((e) => !e.retired).length }}</span></h4>
       <span class="actions">
@@ -183,6 +211,7 @@ const listActions = computed<RowAction[]>(() => [
         v-for="e in entries"
         :id="rowId(e)"
         :key="key(e)"
+        :data-key="key(e)"
         class="access-entry"
         data-testid="access-entry"
         :data-protocol="e.protocol"
@@ -250,14 +279,14 @@ const listActions = computed<RowAction[]>(() => [
     <section v-if="ways.suggestions.length" class="access-suggestions" aria-labelledby="access-suggest-title" data-testid="access-suggestions">
       <h5 id="access-suggest-title" class="access-suggest-title"><Icon name="bulb" />{{ t('connect.suggest.title') }}</h5>
       <ul class="kb-placement-list">
-        <li v-for="s in ways.suggestions" :key="`${s.protocol}:${s.id}`" class="kb-placement access-suggestion" data-testid="access-suggestion" :data-protocol="s.protocol">
+        <li v-for="s in ways.suggestions" :key="suggestionKey(s)" :data-key="suggestionKey(s)" class="kb-placement access-suggestion" data-testid="access-suggestion" :data-protocol="s.protocol">
           <span class="kb-placement-name">
             <Icon :name="ICON[s.protocol] ?? 'server'" />
             <span>{{ t('connect.suggest.line', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}`, detail: s.detail }) }}</span>
           </span>
           <span class="actions">
             <button type="button" class="btn btn-sm" :aria-disabled="busy !== null" data-testid="access-suggestion-add" @click="add(s)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
-            <button type="button" class="btn btn-sm btn-quiet" data-testid="access-suggestion-drop" @click="dropSuggestion(host.host_id, s, core)">{{ t('connect.suggest.drop') }}</button>
+            <button type="button" class="btn btn-sm btn-quiet" data-testid="access-suggestion-drop" @click="drop(s)">{{ t('connect.suggest.drop') }}</button>
           </span>
         </li>
       </ul>

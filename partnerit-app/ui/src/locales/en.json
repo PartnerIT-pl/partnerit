@@ -2400,6 +2400,7 @@
       "collectedValue": "Collected value:",
       "conflictHint": "A collector read another value for this item. The collected value counts: the document shows it.",
       "showCollected": "Show the collected fact",
+      "cleared": "Removed by the person",
       "agrees": "Agrees with the collected value",
       "disputed": "An agent recorded another value",
       "toConfirm": "To be confirmed: read, but its meaning could not be checked",
@@ -3357,7 +3358,7 @@
       "rdp_certificate_changed": "The Windows computer presented another certificate than the one this window trusts.",
       "rdp_auth_failed": "Windows did not accept the account or its password.",
       "rdp_account_restricted": "Windows does not let this account sign in over RDP now.",
-      "rdp_logon_held": "Another account is signed in on the Windows computer, so Windows did not finish this account's sign-in.",
+      "rdp_logon_held": "Another account is signed in on the Windows computer, or this account has another session there that does not respond, so Windows did not finish the sign-in.",
       "rdp_cancelled": "The sign-in to Windows was cancelled.",
       "rdp_nla_unavailable": "The Windows computer does not offer Network Level Authentication, which the window requires.",
       "rdp_failed": "The RDP connection to the Windows computer failed.",
@@ -3624,7 +3625,7 @@
         "rdp_run_box_missing": "A policy may turn off Win+R. If this window has used the core before, start partnerit-core in that session yourself, then try again. Otherwise ask the computer's administrator to allow the Run box.",
         "rdp_input_not_seen": "Try again, and do not use that session meanwhile.",
         "rdp_no_picture": "Try again.",
-        "rdp_logon_held": "Ask the person signed in at the computer to sign out or to let the session go, then try again.",
+        "rdp_logon_held": "Sign out that account or session at the computer, or ask the person there to do it, then try again.",
         "rdp_logon_ended": "Signing in again usually works.",
         "ssh_client_missing": "Install the OpenSSH client, version 8.4 or later (on Windows: the optional feature “OpenSSH Client” in Settings, Optional features; on Linux: your distribution's openssh-client package), then try again. You can also link the core over the web (WSS) or RDP.",
         "ssh_client_unsupported": "Update the OpenSSH client to version 8.4 or later (on Windows: the optional feature “OpenSSH Client” in Settings, Optional features; on Linux: your distribution's openssh-client package), then try again. You can also link the core over the web (WSS) or RDP."
@@ -4365,8 +4366,8 @@
     "opening": "Opening the Windows session on {computer} over Remote Desktop…",
     "logonHeld": {
       "session_busy": "Another account is signed in at {computer}. Windows is asking that account, at the computer, to let its session go: answer there, or wait. PartnerIT waits up to a minute.",
-      "session_contention": "Another account is signed in at {computer}. Windows asks whether to take its session over, in a dialog this connection cannot show: sign that account out at the computer, or wait. PartnerIT waits up to a minute.",
-      "reconnection": "Windows asks whether to reconnect the session on {computer}, in a dialog this connection cannot show. If another account is signed in there, sign it out at the computer, or wait. PartnerIT waits up to a minute.",
+      "session_contention": "Another account is signed in at {computer}, or this account has another session there that does not respond. Windows asks whether to end that session, in a dialog this connection cannot show: sign it out at the computer, or wait. PartnerIT waits up to a minute.",
+      "reconnection": "Windows asks whether to reconnect the session on {computer}, in a dialog this connection cannot show. If another account, or another session of this account, is open there, sign it out at the computer, or wait. PartnerIT waits up to a minute.",
       "disconnect_refused": "The account signed in at {computer} refused to let its session go. The session can open only after that account signs out."
     },
     "openWaiting": "The Windows session is open. The picture comes back in a moment.",
@@ -4653,7 +4654,7 @@
       "account": "The host refused the login: the account is locked, disabled or expired. An administrator of the host has to unlock it.",
       "passwordExpired": "The host refused the login: the account's password has expired or has to be changed first. Change it on the host, then connect again.",
       "noRight": "The host refused the login: this account has no right to log on remotely. Use another account or have the right granted.",
-      "busy": "Another person is signed in on this computer, and Windows did not let the session go. Try again when they have signed out.",
+      "busy": "Another account is signed in on this computer, or this account has another session there that does not respond, so Windows did not finish the sign-in. Try again when that session is signed out.",
       "foreignListener": "Another account of the core's computer listens on this port ({account}), so nothing was sent to it and no password was asked for. Check the port. If you mean that account's VNC server, enter that account with the computer's address in “Through SSH” and connect again.",
       "desktopSizeVnc": "A VNC session cannot show a desktop of this size: it is empty, or larger than 8192x8192 pixels. Check that the host has an active screen, set a smaller resolution if needed, then connect again.",
       "desktopTooLarge": "The host's desktop has {size} pixels, more than a session can show. Set a lower resolution on the host, then connect again."

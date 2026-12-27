@@ -1005,6 +1005,7 @@
     "found": "Systems found: {count}",
     "caption": "Systems: {count}",
     "empty": "No knowledge was uploaded",
+    "valueCleared": "Removed by a person",
     "valueOdd": "Unexpected kind of value, shown as it was stored.",
     "emptyOwn": "You have no systems here yet",
     "scopeOwn": "You see the systems that your stations reported first and those whose description they downloaded. To add another one, attach a host, a cluster or an account to it in the application. Managers see every system.",

@@ -29,6 +29,7 @@ import { ui } from '../panels'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
 import BrandLockup from './ui/BrandLockup.vue'
+import DetailText from './ui/DetailText.vue'
 import Icon from './ui/Icon.vue'
 import PlainText from './ui/PlainText.vue'
 import { focusHeir } from '../focus-heir'
@@ -159,7 +160,7 @@ function openCores(): void {
       <p v-if="checkFailed" class="field-hint core-failed-check" data-testid="core-failed-check-failed"><Icon name="cloudOff" /><span>{{ checkFailedText }}</span></p>
       <details v-if="failed.detail && !failed.taken_over" class="tools-failed-details" data-testid="core-failed-details">
         <summary>{{ t('cores.failed.details') }}</summary>
-        <code class="tools-failed-detail">{{ failed.code }}: {{ failed.detail }}</code>
+        <code class="tools-failed-detail"><DetailText :text="`${failed.code}: ${failed.detail}`" /></code>
       </details>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-failed-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div ref="actions" class="actions">

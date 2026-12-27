@@ -2400,6 +2400,7 @@
       "collectedValue": "Wartość odczytana:",
       "conflictHint": "Kolektor odczytał dla tej pozycji inną wartość. Obowiązuje wartość odczytana i to ją pokazuje dokument.",
       "showCollected": "Pokaż odczytany fakt",
+      "cleared": "Usunięte przez osobę",
       "agrees": "Zgodny z wartością odczytaną",
       "disputed": "Agent zapisał inną wartość",
       "toConfirm": "Do potwierdzenia: odczytano, ale nie udało się sprawdzić znaczenia",
@@ -3357,7 +3358,7 @@
       "rdp_certificate_changed": "Komputer z Windows przedstawił inny certyfikat niż ten, któremu ufa to okno.",
       "rdp_auth_failed": "Windows nie przyjął konta albo hasła.",
       "rdp_account_restricted": "Windows nie pozwala teraz temu kontu zalogować się przez RDP.",
-      "rdp_logon_held": "Na komputerze z Windows jest zalogowane inne konto, więc Windows nie dokończył logowania tego konta.",
+      "rdp_logon_held": "Na komputerze z Windows jest zalogowane inne konto albo to konto ma tam drugą sesję, która nie odpowiada, więc Windows nie dokończył logowania.",
       "rdp_cancelled": "Logowanie do Windows zostało anulowane.",
       "rdp_nla_unavailable": "Komputer z Windows nie oferuje uwierzytelniania na poziomie sieci (NLA), którego wymaga okno.",
       "rdp_failed": "Połączenie RDP z komputerem z Windows nie powiodło się.",
@@ -3624,7 +3625,7 @@
         "rdp_run_box_missing": "Win+R mogą wyłączać zasady. Jeśli to okno używało już tego rdzenia, uruchom partnerit-core w tamtej sesji samodzielnie i spróbuj ponownie. W przeciwnym razie poproś administratora komputera o włączenie okna Uruchamianie.",
         "rdp_input_not_seen": "Spróbuj ponownie i nie korzystaj w tym czasie z tamtej sesji.",
         "rdp_no_picture": "Spróbuj ponownie.",
-        "rdp_logon_held": "Poproś osobę zalogowaną przy komputerze, żeby się wylogowała albo zwolniła sesję, a potem spróbuj ponownie.",
+        "rdp_logon_held": "Wyloguj tamto konto lub tamtą sesję przy komputerze albo poproś o to osobę, która przy nim jest, a potem spróbuj ponownie.",
         "rdp_logon_ended": "Zwykle wystarczy zalogować się ponownie.",
         "ssh_client_missing": "Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej (w Windows: funkcja opcjonalna „Klient OpenSSH” w Ustawieniach, w części Funkcje opcjonalne; w Linuksie: pakiet openssh-client z repozytorium dystrybucji) i spróbuj ponownie. Możesz też połączyć się z rdzeniem przez sieć (WSS) albo RDP.",
         "ssh_client_unsupported": "Zaktualizuj klienta OpenSSH do wersji 8.4 lub nowszej (w Windows: funkcja opcjonalna „Klient OpenSSH” w Ustawieniach, w części Funkcje opcjonalne; w Linuksie: pakiet openssh-client z repozytorium dystrybucji) i spróbuj ponownie. Możesz też połączyć się z rdzeniem przez sieć (WSS) albo RDP."
@@ -4365,8 +4366,8 @@
     "opening": "Otwieranie sesji Windows na {computer} przez Pulpit zdalny…",
     "logonHeld": {
       "session_busy": "Na {computer} jest zalogowane inne konto. Windows pyta to konto, przy komputerze, czy zwolni sesję: odpowiedz tam albo zaczekaj. PartnerIT czeka najwyżej minutę.",
-      "session_contention": "Na {computer} jest zalogowane inne konto. Windows pyta, czy przejąć jego sesję, w oknie, którego to połączenie nie pokazuje: wyloguj tamto konto przy komputerze albo zaczekaj. PartnerIT czeka najwyżej minutę.",
-      "reconnection": "Windows pyta, czy ponownie połączyć sesję na {computer}, w oknie, którego to połączenie nie pokazuje. Jeśli jest tam zalogowane inne konto, wyloguj je przy komputerze albo zaczekaj. PartnerIT czeka najwyżej minutę.",
+      "session_contention": "Na {computer} jest zalogowane inne konto albo to konto ma tam drugą sesję, która nie odpowiada. Windows pyta, czy zakończyć tamtą sesję, w oknie, którego to połączenie nie pokazuje: wyloguj ją przy komputerze albo zaczekaj. PartnerIT czeka najwyżej minutę.",
+      "reconnection": "Windows pyta, czy ponownie połączyć sesję na {computer}, w oknie, którego to połączenie nie pokazuje. Jeśli jest tam otwarta sesja innego konta albo druga sesja tego konta, wyloguj ją przy komputerze albo zaczekaj. PartnerIT czeka najwyżej minutę.",
       "disconnect_refused": "Konto zalogowane na {computer} nie zgodziło się zwolnić sesji. Sesja otworzy się dopiero wtedy, gdy to konto się wyloguje."
     },
     "openWaiting": "Sesja Windows jest otwarta. Obraz wróci za chwilę.",
@@ -4653,7 +4654,7 @@
       "account": "Host odrzucił logowanie: konto jest zablokowane, wyłączone albo wygasło. Musi je odblokować administrator hosta.",
       "passwordExpired": "Host odrzucił logowanie: hasło konta wygasło albo trzeba je najpierw zmienić. Zmień je na hoście i połącz się ponownie.",
       "noRight": "Host odrzucił logowanie: to konto nie ma prawa do logowania zdalnego. Użyj innego konta albo poproś o nadanie tego prawa.",
-      "busy": "Na tym komputerze jest zalogowana inna osoba, a Windows nie zwolnił sesji. Spróbuj ponownie, gdy się wyloguje.",
+      "busy": "Na tym komputerze jest zalogowane inne konto albo to konto ma tam drugą sesję, która nie odpowiada, więc Windows nie dokończył logowania. Spróbuj ponownie, gdy tamta sesja zostanie wylogowana.",
       "foreignListener": "Na tym porcie nasłuchuje inne konto na komputerze rdzenia ({account}), więc nic do niego nie wysłano i nie zapytano o hasło. Sprawdź port. Jeśli chodzi o serwer VNC tego konta, wpisz to konto i adres komputera w polu „Przez SSH” i połącz się ponownie.",
       "desktopSizeVnc": "Sesja VNC nie pokaże pulpitu o takim rozmiarze: jest pusty albo większy niż 8192x8192 pikseli. Sprawdź, czy host ma włączony ekran, w razie potrzeby ustaw mniejszą rozdzielczość i połącz się ponownie.",
       "desktopTooLarge": "Pulpit hosta ma {size} pikseli, więcej, niż sesja może pokazać. Ustaw na hoście mniejszą rozdzielczość i połącz się ponownie."

@@ -454,6 +454,18 @@ const AGENT: Record<string, AgentFact[]> = {
       origin: { from: 'server', device: 'd3v1ce00-0000-4000-8000-000000000002', remote_host: REMOTE, imported_at: ago(150) },
       redacted: 1,
     }),
+    // The person emptied the account of a way in.
+    agentFact({
+      id: 'afact-0005',
+      key: 'access.ssh.main.account',
+      subject: 'config',
+      value: '',
+      basis: 'entered in the Systems view',
+      protocol: 'other',
+      session: null,
+      author: 'user:alice.example',
+      recorded_at: ago(2),
+    }),
   ],
 }
 

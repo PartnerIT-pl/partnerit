@@ -73,6 +73,7 @@ import { useShortWindow } from '../short-window'
 import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import LoadingState from './ui/LoadingState.vue'
+import DetailText from './ui/DetailText.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import StepTrail from './ui/StepTrail.vue'
 import WaitTime from './ui/WaitTime.vue'
@@ -1164,7 +1165,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
         <p v-if="failure.next" class="field-hint" data-testid="core-install-next"><PlainText :text="failure.next" /></p>
         <details v-if="failure.technical" class="tools-failed-details" data-testid="core-install-technical">
           <summary>{{ t('cores.install.outcome.details') }}</summary>
-          <code class="tools-failed-detail">{{ failure.technical }}</code>
+          <code class="tools-failed-detail"><DetailText :text="failure.technical" /></code>
         </details>
       </template>
     </template>
@@ -1208,7 +1209,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     </p>
     <details v-if="problem && problemDetail" class="tools-failed-details" data-testid="core-install-problem-detail">
       <summary>{{ t('cores.install.outcome.details') }}</summary>
-      <code class="tools-failed-detail">{{ problemDetail }}</code>
+      <code class="tools-failed-detail"><DetailText :text="problemDetail" /></code>
     </details>
     <div v-if="busy && busy !== 'run'" ref="busyEl" class="core-register-busy" tabindex="-1" data-testid="core-install-busy" :data-busy="busy">
       <LoadingState :label="busyText" />

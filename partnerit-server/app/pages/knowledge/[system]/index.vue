@@ -273,10 +273,10 @@ function otherSystems(hostId: string): AlsoIn[] {
                         <dt>{{ t('knowledge.collectorSays') }}</dt>
                         <dd><FactValue :value="fact.collected_value ?? fact.value" /><FactSender :facts="[fact]" /></dd>
                         <dt>{{ t('knowledge.agentSays') }}</dt>
-                        <dd><FactValue :value="fact.agent.value" /><FactSender :facts="[fact.agent]" /></dd>
+                        <dd><FactValue :value="fact.agent.value" :cleared="isClearedAccess(fact.key, fact.agent.value)" /><FactSender :facts="[fact.agent]" /></dd>
                       </dl>
                     </div>
-                    <template v-else><FactValue :value="fact.value" /><FactSender :facts="[fact]" /></template>
+                    <template v-else><FactValue :value="fact.value" :cleared="isClearedAccess(fact.key, fact.value)" /><FactSender :facts="[fact]" /></template>
                   </td>
                   <td :data-label="whereLabel"><HostRef :id="fact.host_id" :name="fact.host_name ?? nameOf(fact.host_id)" :kind="recordOf(fact.host_id)?.kind" :with-id="false" /></td>
                   <td class="col-sources" :data-label="t('knowledge.source')" :data-source="fact.source ?? 'collected'">

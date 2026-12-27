@@ -1187,6 +1187,8 @@ const VIEWS = [
   ['tw-edit-refused', 'view=kb&targets=on&targetsel=shop-azure&webentries=1&accessdialog=edit&accessproto=web&accesserr=way'],
   ['tw-host-ssh', 'view=kb&kbsel=web01&accessdialog=add&accessproto=web&webway=ssh&webwayfill=1'],
   ['tw-host-emptied', 'view=kb&kbsel=web01&accessdialog=edit&accessproto=web&accesserr=empty'],
+  ['tw-host-exists', 'view=kb&kbsel=web01&access=route&accessdialog=add&accessproto=web&accesserr=exists'],
+  ['con-edit-needed', 'view=kb&kbsel=web01&access=console&accessdialog=edit&accessproto=telnet&accesserr=needed'],
   ['tw-host-kept', 'view=kb&kbsel=web01&access=route&accessdialog=edit&accessproto=web'],
   ['kt-report', 'view=kb&targets=on&targetsel=prod-eu&targetdo=commands'],
   ['kt-production', 'view=kb&targets=on&targetsel=prod-eu&targetdo=production'],
@@ -4641,7 +4643,7 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=windows-session-outcome][data-code=rdp_logon_held]')`)
     const heldEnd = await evaluate(`document.querySelector('[data-testid=windows-session-outcome-text]').textContent`)
     const busy = await evaluate(`document.querySelector('[data-testid=display-disconnected]')?.dataset.logonHeld ?? ''`)
-    ok(heldEnd.includes('Another account is signed in') && heldEnd.includes('try again') && busy === '', 'a logon still held at the end is refused with its text and advice, and the held line is gone', `${busy}: ${heldEnd}`)
+    ok(heldEnd.includes('Another account is signed in') && heldEnd.includes('another session') && heldEnd.includes('try again') && busy === '', 'a logon still held at the end is refused with its text and advice, and the held line is gone', `${busy}: ${heldEnd}`)
 
     await open(`cores=windows&display=window-disconnected&winsession=password${extra}`)
     await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]') === document.activeElement`)
@@ -6732,6 +6734,104 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await waitFor(`!document.querySelector('[data-testid=kb-note-form]')`)
     ok((await count('kb_note_edit')) === 2, 'replacing it is a press of its own', 'not saved')
+  })
+
+  // The ways into a host: what is pressed goes away with its row or its mark, and the keyboard goes on in the list (AccessList.vue).
+  await group(mode, 'the keyboard in the ways into a host', async (ok) => {
+    const rows = () => evaluate(`[...document.querySelectorAll('[data-testid=access-entry]')].map((r) => r.dataset.protocol + ':' + r.dataset.id)`)
+    const at = () => evaluate(`(() => { const a = document.activeElement, r = a?.closest('[data-testid=access-entry]'); return (r ? r.dataset.protocol + ':' + r.dataset.id + ' ' : '') + (a?.dataset.testid ?? a?.tagName) })()`)
+    const row = (id) => `[data-testid=access-entry][data-protocol="${id.split(':')[0]}"][data-id="${id.split(':')[1]}"]`
+    const confirming = `[data-testid=access-entry][data-confirm]`
+    await open(`view=kb&kbsel=web01${extra}`)
+    await waitFor(`document.querySelector('${confirming}')`)
+    const mark = await evaluate(`(() => { const r = document.querySelector('${confirming}'); return r.dataset.protocol + ':' + r.dataset.id })()`)
+    await evaluate(`document.querySelector('${row(mark)} [data-testid=access-confirm]').focus()`)
+    await settled('access-confirm')
+    for (let n = 0; n < 25 && (await evaluate(`document.querySelector('${row(mark)} [data-testid=access-confirm]')?.dataset.step === 'show'`)); n++) await key('Enter')
+    await settled('access-confirm')
+    await key('Enter')
+    await waitFor(`!document.querySelector('${row(mark)}').dataset.confirm`)
+    await sleep(200)
+    ok((await at()) === `${mark} access-connect`, 'after Confirm the keyboard is on Connect of the same row', await at())
+
+    await menuItem(row(mark), 'access-edit')
+    await waitFor(`document.querySelector('[data-testid=access-entry-dialog]')`)
+    await evaluate(`document.querySelector('[data-testid=access-entry-label]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=access-entry-dialog]')`)
+    await sleep(200)
+    ok((await at()) === `${mark} access-row-menu`, 'after Edit it is back on the menu of the row', await at())
+
+    // From the first row to the last one: the next row each time, the one before after the last, and the list's button at the end.
+    let list = await rows()
+    const second = list[1]
+    while (list.length) {
+      const gone = list.length > 2 || list.length === 1 ? 0 : 1
+      const next = list.length === 1 ? 'access-add' : `${list[gone ? 0 : 1]} access-connect`
+      await menuItem(row(list[gone]), 'access-retire')
+      await waitFor(`!document.querySelector('${row(list[gone])}')`)
+      await sleep(200)
+      ok((await at()) === next, `after Retire with ${list.length - 1} left it is on ${next === 'access-add' ? 'Add a way in' : gone ? 'the row before' : 'the next row'}`, `${await at()}, not ${next}`)
+      list = await rows()
+    }
+    await menuItem('.access > .kb-part-head', 'access-retired-toggle')
+    await waitFor(`document.querySelector('${row(second)}[data-retired]')`)
+    ok((await at()) === 'access-menu', 'Show retired leaves the keyboard on its menu', await at())
+
+    // What the probe found: added or put aside, its row goes too.
+    await open(`view=kb&kbsel=bare${extra}`)
+    await waitFor(`document.querySelectorAll('[data-testid=access-suggestion]').length === 2`)
+    await evaluate(`document.querySelector('[data-testid=access-suggestion-add]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelectorAll('[data-testid=access-suggestion]').length === 1`)
+    await sleep(200)
+    ok((await at()) === 'access-suggestion-add', 'after a suggestion is added the keyboard is on the next one', await at())
+    await evaluate(`document.querySelector('[data-testid=access-suggestion-drop]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await at()) === 'access-add', 'and after the last one is put aside on Add a way in', await at())
+  })
+
+  // The core's refusals of a way in, and a saved tunnel that is taken away (AccessEntryDialog.vue).
+  await group(mode, 'a way in the core does not take', async (ok) => {
+    const call = () => evaluate(`JSON.stringify(window.__preview.calls.findLast((c) => c.cmd === 'kb_access_set')?.args ?? null)`).then(JSON.parse)
+    const field = (id) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); return { required: f.required, said: (f.getAttribute('aria-describedby') ?? '').split(' ').map((i) => document.getElementById(i)?.textContent.trim() ?? '').join(' ') } })()`)
+    const dialog = () => waitFor(`document.querySelector('[data-testid=access-entry-dialog]')`)
+    await open(`view=kb&kbsel=web01&access=console&accessdialog=edit&accessproto=telnet${extra}`)
+    await dialog()
+    const before = await field('access-entry-address')
+    ok(before.required && !before.said.includes('empty'), 'a saved address is not offered to be left empty', JSON.stringify(before))
+    await fill('access-entry-address', '')
+    await evaluate(`document.querySelector('[data-testid=access-entry-address]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await active()) === 'access-entry-address' && (await field('access-entry-address')).said.includes('cannot do without'), 'emptied all the same, the refusal is at the field, with the keyboard', `${await active()}: ${JSON.stringify(await field('access-entry-address'))}`)
+
+    await setup({ width: 800, height: 600, scale: 2 })
+    await open(`view=kb&kbsel=web01&access=console&accessdialog=edit&accessproto=telnet&accesserr=needed${extra}`)
+    await sleep(300)
+    const seen = await evaluate(`(() => { const f = document.querySelector('[data-testid=access-entry-address]'); const m = f.closest('.field').querySelector('.field-error').getBoundingClientRect(); const top = document.querySelector('.access-entry-dialog > .actions').getBoundingClientRect().top; return { top: Math.round(f.getBoundingClientRect().top), message: Math.round(m.bottom), buttons: Math.round(top) } })()`)
+    ok(seen.top >= 0 && seen.message <= seen.buttons, '800 x 600, 200 % text: the field and its message are both above the buttons', JSON.stringify(seen))
+    await setup({})
+
+    await open(`view=kb&kbsel=web01&access=route&accessdialog=add&accessproto=web${extra}`)
+    await dialog()
+    await fill('access-entry-url', 'https://panel.example.test/')
+    await evaluate(`document.querySelector('[data-testid=access-entry-url]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=access-entry-problem]')`)
+    const said = await evaluate(`document.querySelector('[data-testid=access-entry-problem]').textContent.trim()`)
+    ok(said.includes('https://panel.example.test/') && !said.includes('{'), 'a panel that is recorded already is refused with its address', said)
+
+    await open(`view=kb&kbsel=web01&access=route&accessdialog=edit&accessproto=web${extra}`)
+    await dialog()
+    await evaluate(`document.querySelector('[data-testid=web-way-choice][data-way=ssh] input').focus()`)
+    await key('ArrowUp')
+    ok(!(await shown('web-way-via')), 'Directly takes the fields of the saved tunnel away', 'they stay')
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=access-entry-dialog]')`)
+    const sent = await call()
+    ok(sent?.via === null && !(await evaluate(`document.querySelector('[data-testid=access-entry][data-protocol=web]').textContent.includes('jump.example.test')`)), 'the saved tunnel is sent as emptied and the row no longer names it', JSON.stringify(sent))
   })
 
   // What the probe of the default ports came to (job-w646.19): a host that answered only with what is listed is not
