@@ -7,7 +7,7 @@
 use partnerit_web::framing::Framer;
 use partnerit_web::local::proxy::{OpenError, Opener, Upstream};
 use partnerit_web::local::{LocalBrowser, LocalOptions};
-use partnerit_web::{find_browser, Browser, LaunchOptions, SessionOptions, WebSession, WindowChannel};
+use partnerit_web::{find_browser, Browser, BrowserKind, LaunchOptions, MouseButton, SessionOptions, UserInput, WebSession, WindowChannel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -41,32 +41,8 @@ async fn pages() -> u16 {
     port
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_local_browser_opens_a_page_through_its_relays() {
-    if find_browser(None).is_err() {
-        eprintln!("SKIPPED: no Chromium-family browser is installed");
-        return;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let port = pages().await;
-    let opened = Arc::new(Mutex::new(Vec::new()));
-    let seen = opened.clone();
-    let opener: Opener = Arc::new(move |host: String, p: u16| {
-        let seen = seen.clone();
-        Box::pin(async move {
-            seen.lock().unwrap().push(format!("{host}:{p}"));
-            if p != port {
-                return Err(OpenError::Refused("not the test page".into()));
-            }
-            let s = TcpStream::connect(("127.0.0.1", p)).await.map_err(|e| OpenError::Failed(e.to_string()))?;
-            Ok(Box::new(s) as Box<dyn Upstream>)
-        })
-    });
-    let mut opts = LocalOptions::new(root.path().join("window"));
-    opts.headless = true;
-    opts.extra_switches = vec!["--no-sandbox".into()];
-    let lb = LocalBrowser::start(&opts, "ai-web-local", "w1", opener).await.expect("the window starts the browser");
-
+/// The core's session on the window's browser: the records carried between them as the link carries them.
+async fn core_session(lb: &LocalBrowser, root: &std::path::Path) -> WebSession {
     // The link: the core's records to the window's gate, the browser's records to the core.
     let bridge = lb.bridge().clone();
     let (channel, records) = WindowChannel::new();
@@ -94,9 +70,39 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     });
 
     let (browser, events) = Browser::in_window(channel.clone(), records, lb.executable().clone(), Duration::from_secs(10)).await.expect("the core connects");
-    let opts = SessionOptions { launch: LaunchOptions::new(root.path().join("core")), download_dir: root.path().join("downloads"), viewport: (1024, 700), routes: Default::default() };
+    let opts = SessionOptions { launch: LaunchOptions::new(root.join("core")), download_dir: root.join("downloads"), viewport: (1024, 700), routes: Default::default() };
     let (ws, mut session_events) = WebSession::start(browser, events, opts).await.expect("the session starts");
     tokio::spawn(async move { while session_events.recv().await.is_some() {} });
+    ws
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_browser_opens_a_page_through_its_relays() {
+    if find_browser(None).is_err() {
+        eprintln!("SKIPPED: no Chromium-family browser is installed");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let port = pages().await;
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    let opener: Opener = Arc::new(move |host: String, p: u16| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            seen.lock().unwrap().push(format!("{host}:{p}"));
+            if p != port {
+                return Err(OpenError::Refused("not the test page".into()));
+            }
+            let s = TcpStream::connect(("127.0.0.1", p)).await.map_err(|e| OpenError::Failed(e.to_string()))?;
+            Ok(Box::new(s) as Box<dyn Upstream>)
+        })
+    });
+    let mut opts = LocalOptions::new(root.path().join("window"));
+    opts.headless = true;
+    opts.extra_switches = vec!["--no-sandbox".into()];
+    let lb = LocalBrowser::start(&opts, "ai-web-local", "w1", opener).await.expect("the window starts the browser");
+
+    let ws = core_session(&lb, root.path()).await;
     let tab = ws.tabs()[0].tab.clone();
     ws.decide_origin(&format!("http://127.0.0.1:{port}"), true);
     let n = ws.navigate(&tab, &format!("http://127.0.0.1:{port}/"), Duration::from_secs(20)).await;
@@ -114,6 +120,107 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     assert!(strangers.is_empty(), "the browser asked for hosts of its own after {IDLE_SECONDS} s: {strangers:?}");
     let _ = ws.close().await;
     lb.close();
+}
+
+/// The browsers of this computer, each kind once.
+fn browsers() -> Vec<std::path::PathBuf> {
+    let mut all: Vec<_> = ["chromium", "google-chrome-stable", "microsoft-edge-stable"]
+        .into_iter()
+        .flat_map(|n| std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(move |d| d.join(n)).collect::<Vec<_>>())
+        .filter(|p| p.is_file())
+        .collect();
+    all.dedup_by(|a, b| a.file_name() == b.file_name());
+    if all.is_empty() {
+        all.extend(find_browser(None).ok().map(|b| b.path));
+    }
+    all
+}
+
+/// job-a9rl: no page gathers a UDP candidate, however its tab was opened. Edge gives a tab that opens with an address the
+/// WebRTC setting only after its first page has run, and the person opens such tabs with a middle, Ctrl or Shift click.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_in_a_new_tab_gathers_no_udp_candidate() {
+    // The page gathers for itself and for an empty frame it makes, and reports the number.
+    const GATHER: &str = "<!doctype html><title>Opened</title><body><script>(async()=>{let udp=0;const f=document.createElement('iframe');document.body.append(f);
+        await Promise.all([window,f.contentWindow].map(async w=>{if(!w.RTCPeerConnection)return;const pc=new w.RTCPeerConnection({iceServers:[]});pc.createDataChannel('c');
+        pc.onicecandidate=e=>{if(e.candidate&&/ udp /i.test(e.candidate.candidate))udp++};await pc.setLocalDescription(await pc.createOffer());
+        await new Promise(r=>{const t=setTimeout(r,3000);pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);r()}}})}));
+        fetch('/report'+location.search+'&udp='+udp)})()</script>";
+    const START: &str = "<!doctype html><title>Links</title><a id=a href='/open?how=x' style='position:fixed;inset:0;background:#ddd'>open</a>
+        <script>let n=0;a.onmousedown=()=>{a.href='/open?how='+['middle','ctrl','shift','plain'][n++]}</script>";
+    let all = browsers();
+    if all.is_empty() {
+        eprintln!("SKIPPED: no Chromium-family browser is installed");
+    }
+    for exe in all {
+        let reports = Arc::new(Mutex::new(Vec::<String>::new()));
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let got = reports.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let got = got.clone();
+                tokio::spawn(async move {
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&req).into_owned();
+                    let path = text.split(' ').nth(1).unwrap_or_default();
+                    let body = match path.split('?').next().unwrap_or_default() {
+                        "/start" => START,
+                        "/open" => GATHER,
+                        "/report" => {
+                            got.lock().unwrap().push(path.split_once('?').unwrap().1.to_string());
+                            ""
+                        }
+                        _ => "",
+                    };
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        let opener: Opener = Arc::new(move |_: String, p: u16| {
+            Box::pin(async move {
+                if p != port {
+                    return Err(OpenError::Refused("not the test page".into()));
+                }
+                TcpStream::connect(("127.0.0.1", p)).await.map(|s| Box::new(s) as Box<dyn Upstream>).map_err(|e| OpenError::Failed(e.to_string()))
+            })
+        });
+        let root = tempfile::tempdir().unwrap();
+        let mut opts = LocalOptions::new(root.path().join("window"));
+        opts.headless = true;
+        opts.executable = Some(exe.clone());
+        opts.extra_switches = vec!["--no-sandbox".into()];
+        let lb = LocalBrowser::start(&opts, "ai-web-local", "w1", opener).await.unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+        let ws = core_session(&lb, root.path()).await;
+        let tab = ws.tabs()[0].tab.clone();
+        ws.decide_origin(&format!("http://127.0.0.1:{port}"), true);
+        ws.navigate(&tab, &format!("http://127.0.0.1:{port}/start"), Duration::from_secs(20)).await.expect("the page with the link");
+        let key = |code: &str, down| UserInput::Key { code: code.into(), key: None, down };
+        let press = |button| [UserInput::Button { button, down: true }, UserInput::Button { button, down: false }];
+        for (n, (button, held)) in [(MouseButton::Middle, None), (MouseButton::Left, Some("ControlLeft")), (MouseButton::Left, Some("ShiftLeft")), (MouseButton::Left, None)].into_iter().enumerate() {
+            let mut events = vec![UserInput::Move { x: 200.0, y: 200.0 }];
+            events.extend(held.map(|c| key(c, true)));
+            events.extend(press(button));
+            events.extend(held.map(|c| key(c, false)));
+            ws.input_from_user(&tab, &events).unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while reports.lock().unwrap().len() <= n && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        let got = reports.lock().unwrap().clone();
+        eprintln!("{}: {got:?}", exe.display());
+        assert_eq!(got, ["how=middle&udp=0", "how=ctrl&udp=0", "how=shift&udp=0", "how=plain&udp=0"], "{}", exe.display());
+        let _ = ws.close().await;
+        lb.close();
+    }
 }
 
 /// job-5hx2: a managed policy that lets single sites use WebRTC over UDP is refused too, although the check's own page does
@@ -194,6 +301,11 @@ async fn a_local_browser_that_bypasses_its_proxy_is_refused() {
         opts.extra_switches = vec!["--no-sandbox".into(), switch.into()];
         let started = std::time::Instant::now();
         let r = LocalBrowser::start(&opts, "ai-web-local", "w1", opener).await;
+        if what == "WebRTC over UDP" && !matches!(find_browser(None).unwrap().kind, BrowserKind::Chromium | BrowserKind::Chrome) {
+            // The window takes WebRTC out of this browser's pages (job-a9rl), so its own setting opens no way out.
+            r.expect("nothing is left to refuse").close();
+            continue;
+        }
         let e = r.expect_err(what);
         assert_eq!(e.code(), "proxy_bypassed", "{what}: {e}");
         assert!(e.to_string().contains("proxy"), "{what}: {e}");

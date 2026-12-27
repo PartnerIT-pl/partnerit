@@ -12,7 +12,10 @@
 //! 1. a background tab opens `http://partnerit-proxy-check.invalid/<token>/name` (a reserved name that never
 //!    resolves): only the proxy can answer it, and it does so itself, without relaying;
 //! 2. the page served there gathers WebRTC candidates without any server and reports how many are UDP ones (the
-//!    switch's policy gathers none; a browser that may use UDP directly gathers the workstation's host candidate);
+//!    switch's policy gathers none; a browser that may use UDP directly gathers the workstation's host candidate), for
+//!    itself and for an empty frame it makes. The check's tab opens with its address, as a link opened in a new tab
+//!    does: the case in which Edge does not apply the policy in time, where the window takes WebRTC out of the pages
+//!    (`takes_webrtc_out` in `mod.rs`, job-a9rl) and the check shows whether that worked;
 //! 3. a second tab opens `http://127.0.0.1:<port>/<token>/loopback`, where `<port>` is a listener of the window: the
 //!    proxy answers it when the browser sends loopback through the proxy, the listener sees it when the browser
 //!    connects directly.
@@ -91,10 +94,11 @@ impl std::fmt::Debug for ProxyCheck {
 /// The check page: gathers WebRTC candidates without a server (at most 3 s) and reports the UDP ones.
 fn page(token: &str) -> String {
     format!(
-        "<!doctype html><title>PartnerIT</title><script>(async()=>{{let udp=0;try{{const pc=new RTCPeerConnection({{iceServers:[]}});\
+        "<!doctype html><title>PartnerIT</title><body><script>(async()=>{{let udp=0;const f=document.createElement('iframe');document.body.append(f);\
+         await Promise.all([window,f.contentWindow].map(async w=>{{try{{const pc=new w.RTCPeerConnection({{iceServers:[]}});\
          pc.createDataChannel('c');pc.onicecandidate=e=>{{if(e.candidate&&/ udp /i.test(e.candidate.candidate||''))udp++}};\
          await pc.setLocalDescription(await pc.createOffer());await new Promise(r=>{{const t=setTimeout(r,3000);\
-         pc.onicegatheringstatechange=()=>{{if(pc.iceGatheringState==='complete'){{clearTimeout(t);r()}}}}}});pc.close()}}catch(e){{}}\
+         pc.onicegatheringstatechange=()=>{{if(pc.iceGatheringState==='complete'){{clearTimeout(t);r()}}}}}});pc.close()}}catch(e){{}}}}));\
          fetch('/{token}/webrtc?udp='+udp,{{cache:'no-store'}})}})()</script>"
     )
 }
@@ -221,6 +225,7 @@ impl Drop for ProxyCheck {
 /// gone before it returns.
 pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
     let mut targets = Vec::new();
+    bridge.hold_for_check(true).await;
     for url in check.urls() {
         // An ordinary background tab, which the person's browser window shows for a moment. Not a hidden one
         // (`hidden: true`): measured with Chromium 159, a hidden tab does not get the browser's WebRTC setting and
@@ -233,6 +238,7 @@ pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
     }
     let mut verdict = check.verdict(CHECK_TIMEOUT).await;
     check.finish();
+    bridge.hold_for_check(false).await;
     if verdict.is_ok() {
         let (policies, target) = policies(bridge).await;
         targets.extend(target);
