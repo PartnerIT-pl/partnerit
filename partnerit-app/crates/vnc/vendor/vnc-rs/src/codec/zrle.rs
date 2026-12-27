@@ -3,9 +3,15 @@ use std::future::Future;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tracing::error;
 
-use super::{initialized_vec, zlib::ZlibReader};
+use super::zlib::ZlibStream;
 
-fn read_run_length(reader: &mut ZlibReader, remaining: usize) -> Result<usize, VncError> {
+/// PartnerIT: more than the longest tile (64x64 single pixels, each with its colour and the length of its run).
+const TILE: usize = 32 * 1024;
+
+fn read_run_length<S: AsyncRead + Unpin>(
+    reader: &mut ZlibStream<'_, S>,
+    remaining: usize,
+) -> Result<usize, VncError> {
     let mut run_length_part;
     let mut run_length = 1;
     loop {
@@ -21,8 +27,8 @@ fn read_run_length(reader: &mut ZlibReader, remaining: usize) -> Result<usize, V
     Ok(run_length)
 }
 
-fn copy_true_color(
-    reader: &mut ZlibReader,
+fn copy_true_color<S: AsyncRead + Unpin>(
+    reader: &mut ZlibStream<'_, S>,
     pixels: &mut Vec<u8>,
     pad: bool,
     compressed_bpp: usize,
@@ -80,10 +86,8 @@ impl Decoder {
         if data_len > crate::limits::compressed(rect) {
             return Err(VncError::InvalidImageData);
         }
-        let mut zlib_data = initialized_vec(data_len);
-        input.read_exact(&mut zlib_data).await?;
         let decompressor = self.decompressor.take().ok_or(VncError::InvalidImageData)?;
-        let mut reader = ZlibReader::new(decompressor, &zlib_data);
+        let mut reader = ZlibStream::new(decompressor, input, data_len);
 
         let bpp = format.bits_per_pixel as usize / 8;
         let pixel_mask = if format.true_color_flag != 0 {
@@ -132,6 +136,7 @@ impl Decoder {
                 };
                 let pixel_count = height as usize * width as usize;
 
+                reader.fill(TILE).await?;
                 let control = reader.read_u8()?;
                 let is_rle = control & 0x80 > 0;
                 let palette_size = control & 0x7f;
@@ -253,7 +258,7 @@ impl Decoder {
             y += height;
         }
 
-        self.decompressor = Some(reader.into_inner()?);
+        self.decompressor = Some(reader.into_inner().await?);
 
         Ok(())
     }

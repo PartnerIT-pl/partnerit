@@ -3,8 +3,6 @@ use std::future::Future;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tracing::error;
 
-use super::initialized_vec;
-
 async fn read_run_length<S>(reader: &mut S, remaining: usize) -> Result<usize, VncError>
 where
     S: AsyncRead + Unpin,
@@ -81,8 +79,11 @@ impl Decoder {
         if data_len > crate::limits::compressed(rect) {
             return Err(VncError::InvalidImageData);
         }
-        let mut zlib_data = initialized_vec(data_len);
-        input.read_exact(&mut zlib_data).await?;
+        // PartnerIT: the bytes are not used, so they are not held.
+        let mut unused = AsyncReadExt::take(&mut *input, data_len as u64);
+        if tokio::io::copy(&mut unused, &mut tokio::io::sink()).await? < data_len as u64 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
 
         let bpp = format.bits_per_pixel as usize / 8;
         let pixel_mask = if format.true_color_flag != 0 {

@@ -36,7 +36,7 @@ use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
 use partnerit_secrets::IncidentSink;
 use partnerit_vnc::{
-    ConnectError, ConnectInfo, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials, MouseButton, Secret,
+    ConnectError, ConnectInfo, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials, Frame, MouseButton, Secret,
     Security, Session, SessionError, Target,
 };
 use serde_json::{json, Value};
@@ -292,6 +292,20 @@ fn large_picture(r: Region) -> Result<Option<String>, String> {
         ));
     }
     Ok((u64::from(r.width) * u64::from(r.height) > 3840 * 2160).then(|| "The picture is larger than a 4K screen and may be shrunk before you see it: small text and the grid's labels can be unreadable. Take `region` for the part you work with; its grid keeps the desktop's coordinates, so a click on what the labels say lands there.".to_string()))
+}
+
+/// The desktop for a screenshot of `region`, with the hint of [`large_picture`]. Its size is checked before it is copied: a server
+/// may announce a desktop of 256 MiB.
+fn picture(region: Option<Region>, size: (u16, u16), frame: impl FnOnce() -> Frame) -> Result<(Frame, Option<String>), String> {
+    let check = |w: u16, h: u16| {
+        let (w, h) = (u32::from(w), u32::from(h));
+        large_picture(region.map_or(Ok(Region { x: 0, y: 0, width: w, height: h }), |r| r.within(w, h))?)
+    };
+    let large = check(size.0, size.1)?;
+    let f = frame();
+    // The desktop may have changed its size meanwhile.
+    let large = if (f.width, f.height) == size { large } else { check(f.width, f.height)? };
+    Ok((f, large))
 }
 
 impl VncManager {
@@ -1186,9 +1200,8 @@ impl VncManager {
             self.connected(&s)?;
             let _g = self.action(&s).await?;
             self.still(&s, who)?;
-            let f = s.vnc.frame();
+            let (f, large) = picture(region, s.vnc.size(), || s.vnc.frame()).map_err(Fail::usage)?;
             let (w, h) = (u32::from(f.width), u32::from(f.height));
-            let large = large_picture(region.map_or(Ok(Region { x: 0, y: 0, width: w, height: h }), |r| r.within(w, h)).map_err(Fail::usage)?).map_err(Fail::usage)?;
             let (bytes, r) = grid::screenshot(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
             let fmt = bytes.format.clone();
             image = Some(partnerit_mcp::ToolImage { data: bytes.data, mime_type: bytes.mime_type.into() });
@@ -1700,7 +1713,17 @@ mod tests {
 
 #[cfg(test)]
 mod large_picture_tests {
-    use super::{grid, large_picture, Region};
+    use super::{grid, large_picture, picture, Frame, Region};
+
+    #[test]
+    fn a_picture_that_is_refused_is_not_copied() {
+        assert!(picture(None, (8192, 8192), || panic!("copied")).unwrap_err().contains("8192x8192"));
+        let part = Some(Region { x: 0, y: 0, width: 100, height: 100 });
+        let small = |width, height| move || Frame { width, height, rgba: Vec::new() };
+        assert!(picture(part, (8192, 8192), small(8192, 8192)).is_ok());
+        // It grew between the check and the copy.
+        assert!(picture(None, (1024, 768), small(8192, 8192)).is_err());
+    }
 
     #[test]
     fn a_large_desktop_is_shown_with_a_hint_and_its_regions_keep_the_desktop_s_coordinates() {

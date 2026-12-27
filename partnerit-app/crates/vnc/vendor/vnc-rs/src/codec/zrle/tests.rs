@@ -87,3 +87,70 @@ async fn valid_modes_and_persistent_compression_preserve_pixels() {
         assert_eq!(pixels, expected);
     }
 }
+
+/// A server's largest rectangle does not have to fit in memory: the compressed bytes are read, and inflated, in pieces.
+#[tokio::test]
+async fn a_large_rectangle_is_decoded_in_pieces() {
+    // 512x512 pixels that do not compress, as raw tiles.
+    let (mut data, mut x) = (Vec::new(), 1u32);
+    for _ in 0..64 {
+        data.push(0);
+        for _ in 0..64 * 64 * 3 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            data.push((x >> 24) as u8);
+        }
+    }
+    let mut compressor = flate2::Compress::new(flate2::Compression::fast(), true);
+    let mut packed = Vec::with_capacity(data.len() * 2);
+    compressor
+        .compress_vec(&data, &mut packed, flate2::FlushCompress::Sync)
+        .unwrap();
+    assert!(packed.len() > 700_000, "{}", packed.len());
+
+    let mut input = packed.as_slice();
+    let mut stream = ZlibStream::new(flate2::Decompress::new(true), &mut input, packed.len());
+    let mut most = 0;
+    for tile in data.chunks(1 + 64 * 64 * 3) {
+        stream.fill(TILE).await.unwrap();
+        most = most.max(stream.held());
+        let mut got = vec![0; tile.len()];
+        std::io::Read::read_exact(&mut stream, &mut got).unwrap();
+        assert!(got == tile, "the tile differs");
+    }
+    assert!(stream.into_inner().await.is_ok());
+    assert!(most <= 128 * 1024, "{most} bytes were held");
+
+    // The decoder reads that way, and asks the connection for a piece at a time.
+    struct Largest<'a>(&'a [u8], usize);
+    impl AsyncRead for Largest<'_> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            self.1 = self.1.max(buf.remaining());
+            std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+    let mut packet = (packed.len() as u32).to_be_bytes().to_vec();
+    packet.extend(&packed);
+    let mut input = Largest(&packet, 0);
+    let pixels = Mutex::new(0);
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width: 512,
+        height: 512,
+    };
+    Decoder::new()
+        .decode(&PixelFormat::rgba(), &rect, &mut input, &|event| {
+            if let VncEvent::RawImage(_, p) = event {
+                *pixels.lock().unwrap() += p.len();
+            }
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+    assert_eq!(pixels.into_inner().unwrap(), 512 * 512 * 4);
+    assert!(input.1 <= 128 * 1024, "{} bytes asked for at once", input.1);
+}
