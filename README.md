@@ -13,6 +13,8 @@ your systems over SSH, RDP, VNC, web panels, device consoles (Telnet or a serial
 
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/PartnerIT-pl/partnerit)](https://github.com/PartnerIT-pl/partnerit/releases/latest)
+[![Platforms: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue)](#install)
+[![Downloads](https://img.shields.io/github/downloads/PartnerIT-pl/partnerit/total?label=downloads)](https://github.com/PartnerIT-pl/partnerit/releases)
 [![CodeQL](https://github.com/PartnerIT-pl/partnerit/actions/workflows/codeql.yml/badge.svg)](https://github.com/PartnerIT-pl/partnerit/actions/workflows/codeql.yml)
 ![Telemetry: none](https://img.shields.io/badge/telemetry-none-brightgreen)
 ![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)
