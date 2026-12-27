@@ -2629,7 +2629,7 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'session-audit' && (await expanded()) === 'true', 'Enter opens it on the first action', await active())
     const boxes = `(() => { const m = document.activeElement.closest('.menu').getBoundingClientRect(), b = ${button}.getBoundingClientRect(); return { m, b } })()`
     ok(await evaluate(`(() => { const { m, b } = ${boxes}; return m.left >= 0 && m.right <= innerWidth && m.top >= 0 && m.bottom <= innerHeight && (Math.abs(m.top - b.bottom) < 12 || Math.abs(b.top - m.bottom) < 12) && m.left < b.right && m.right > b.left })()`), 'at its button, inside the window', await evaluate(`JSON.stringify(${boxes})`))
-    for (const [k, wanted, what] of [['ArrowDown', 'session-disconnect', 'Arrow Down goes to the next'], ['ArrowDown', 'session-audit', 'and from the last round to the first'], ['End', 'session-disconnect', 'End goes to the last'], ['Home', 'session-audit', 'Home to the first'], ['D', 'session-disconnect', 'a letter goes to the action that starts with it']]) {
+    for (const [k, wanted, what] of [['ArrowDown', 'session-takeover', 'Arrow Down goes to the next'], ['ArrowDown', 'session-disconnect', 'and to the one after it'], ['ArrowDown', 'session-audit', 'and from the last round to the first'], ['End', 'session-disconnect', 'End goes to the last'], ['Home', 'session-audit', 'Home to the first'], ['D', 'session-disconnect', 'a letter goes to the action that starts with it']]) {
       await key(k)
       ok((await active()) === wanted, what, await active())
     }
