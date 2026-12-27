@@ -9,7 +9,7 @@ import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import type { AgentView } from './api'
 import type { HostRow, SystemRow } from './kb-api'
-import { pressInRowMenu, closeViewTab } from './selftest-menu'
+import { pressInRowMenu, pressTool, closeViewTab } from './selftest-menu'
 import { workspace } from './workspace'
 import type { WorkspacesList } from './workspace-scope'
 
@@ -88,9 +88,11 @@ export function scopeSteps(k: ScopeKit) {
     await waitFor('the form of a workspace', () => byId('workspace-form'), 5000)
     if (inside && (byId('workspace-form-parent') as HTMLSelectElement | null)?.value !== inside) throw new Error('the form does not stand inside the workspace it was opened from')
     fill('workspace-form-name', name)
+    // The organisation of a test run may have a workspace of this name from another case, which arrives by itself.
+    const before = new Set((await workspaces()).workspaces.map((w) => w.id))
     byId('workspace-form-save')!.click()
     await waitFor(`the tree with "${name}"`, () => byId('workspaces-dialog')?.dataset.step === 'tree' && [...document.querySelectorAll('[data-testid=workspace-row]')].some((r) => textOf(r).includes(name)), 10000)
-    const row = (await workspaces()).workspaces.find((w) => w.name === name)
+    const row = (await workspaces()).workspaces.find((w) => w.name === name && !before.has(w.id))
     if (!row) throw new Error(`the core has no workspace "${name}"`)
     if ((row.parent ?? null) !== (inside ?? null)) throw new Error(`"${name}" stands in ${row.parent ?? 'no workspace'}`)
     return row.id
@@ -137,11 +139,20 @@ export function scopeSteps(k: ScopeKit) {
   async function showPage(kind: 'system' | 'host', id: string): Promise<void> {
     await openView('kb')
     const row = () => item('kb-system', id) ?? item('kb-host', id) ?? item('kb-unassigned-host', id)
-    if (byId('kb-detail')?.dataset.id !== id) (await waitFor(`the ${kind} in the list`, row, 10000)).click()
+    // On a narrow window the page of the selected row waits behind the list.
+    if (byId('kb-detail')?.dataset.id !== id || !shown(byId('kb-detail'))) (await waitFor(`the ${kind} in the list`, row, 10000)).click()
     await waitFor(`the page of the ${kind}`, () => byId('kb-detail')?.dataset.id === id && shown(byId('kb-detail')), 10000)
   }
 
   // ---- the agent
+
+  /** "Start agent" with the stand-in in the workspace `into`. */
+  async function startIn(into: string, directory: string): Promise<ScopeTab> {
+    pressTool('start-agent')
+    await waitFor('the form', () => byId('agent-start'), 5000)
+    choose('agent-workspace', into)
+    return submitAgent(directory)
+  }
 
   /** Chooses the stand-in and the directory in the open "Start agent" form and starts it. */
   async function submitAgent(directory: string): Promise<ScopeTab> {
@@ -190,5 +201,5 @@ export function scopeSteps(k: ScopeKit) {
     return asked
   }
 
-  return { openView, closeView, addWorkspace, addSystem, addHost, showPage, submitAgent, printed, agentCall, answerSsh }
+  return { openView, closeView, addWorkspace, addSystem, addHost, showPage, startIn, submitAgent, printed, agentCall, answerSsh }
 }

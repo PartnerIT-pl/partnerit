@@ -45,6 +45,9 @@ const LIMIT_DIRECT: Duration = Duration::from_secs(480);
 /// The workspaces and issues cases fill many forms; the first also logs in over SSH four times.
 #[cfg(feature = "ui-selftest")]
 const LIMIT_SCOPES: Duration = Duration::from_secs(420);
+/// Eight agents and their desktops one after another; two windows that wait for each other and for a refusal's minute.
+#[cfg(feature = "ui-selftest")]
+const LIMIT_WORKSPACES: Duration = Duration::from_secs(600);
 
 /// The web case starts a browser per session and answers several questions.
 #[cfg(feature = "ui-selftest")]
@@ -151,9 +154,10 @@ pub fn setup(app: &tauri::App) {
         Ok("rdp" | "rdp-powershell") => LIMIT_RDP,
         Ok("web") => LIMIT_WEB,
         Ok("direct") => LIMIT_DIRECT,
-        Ok("workspaces" | "issues" | "machines") => LIMIT_SCOPES,
+        Ok("workspaces" | "issues" | "machines" | "cluster") => LIMIT_SCOPES,
+        Ok("workspace-protocols" | "workspaces-shared" | "workspaces-peer") => LIMIT_WORKSPACES,
         Ok("agent") => LIMIT_AGENT,
-        Ok("agent-paid") => LIMIT_AGENT_PAID,
+        Ok("agent-paid" | "workspace-paid") => LIMIT_AGENT_PAID,
         Ok("login-grace") => LIMIT_GRACE,
         Ok("incidents" | "incidents-after") => LIMIT_INCIDENTS,
         Ok("sync" | "sync-after") => LIMIT_SYNC,

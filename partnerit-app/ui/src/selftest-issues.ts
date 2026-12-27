@@ -7,15 +7,18 @@
 //   3. A comment, closing with a reason (an empty one is refused), opening it again.
 //   4. An issue that an agent makes with its tool `bd` appears in the open view without a refresh and is marked with the agent.
 //   5. The filters by system and by host.
-//   6. "Give to an agent": the start proposes the workspace of the issue's system although no start was made there; the
+//   6. The edit form: what it holds, the host and the text changed and saved, only what the person changed (an agent changed the
+//      priority meanwhile), an empty title refused, Cancel.
+//   7. The tree: an issue made inside another from its page, one that waits for it, and the keys that fold, unfold and open.
+//   8. "Give to an agent": the start proposes the workspace of the issue's system although no start was made there; the
 //      agent's first prompt names the issue and holds nothing of its text; the agent reads and claims it, and the open view
 //      shows that.
 // Each step compares the page with what the core answers; the script reads the audit log afterwards.
 import { agentOf } from './services'
 import { app } from './state'
 import { issuesApi, type IssueRow } from './issues-api'
-import { byId, choose, fill, item, scopeSteps, shown, textOf, visible, type CallResult, type ScopeKit } from './selftest-scope-kit'
-import { pressTool } from './selftest-menu'
+import { byId, choose, fill, item, scopeSteps, shown, sleep, textOf, visible, type CallResult, type ScopeKit } from './selftest-scope-kit'
+import { pressInRowMenu, pressTool } from './selftest-menu'
 import { closeTab } from './workspace'
 import { lastStarted } from './workspace-scope'
 
@@ -30,11 +33,14 @@ const TEXT = [
 ].join('\n')
 const COMMENT = 'Selftest comment: asked the owner.'
 const REASON = 'Selftest reason: renewed.'
+const EDITED = 'Renew the certificate of the shop and of the mail'
+const INSIDE = 'Order the certificate'
+const WAITS = 'Install the certificate'
 
 export async function issuesCase(k: ScopeKit): Promise<void> {
   const { step, call, waitFor, waitForAsync } = k
   const s = scopeSteps(k)
-  const id = { workspace: '', one: '', two: '', host: '', issue: '', agents: '' }
+  const id = { workspace: '', one: '', two: '', host: '', issue: '', agents: '', child: '', waits: '' }
   k.report.issues = id
   let workdir = ''
 
@@ -231,6 +237,124 @@ export async function issuesCase(k: ScopeKit): Promise<void> {
     const core = async (q: Parameters<typeof issuesApi.list>[0]) => (await issuesApi.list(q)).issues.map((i: IssueRow) => i.id).join()
     if ((await core({ target: target(id.two) })) !== id.agents || (await core({ host: id.host })) !== id.issue) throw new Error('the core narrows another way')
     return 'two by system, two by host'
+  })
+
+  await step('"Edit" holds what is stored; an empty title is refused; only what the person changed is sent, and Cancel keeps nothing', async () => {
+    await openIssue(id.issue)
+    const value = (testid: string) => (byId(testid) as HTMLInputElement | HTMLSelectElement | null)?.value
+    const edit = async () => {
+      byId('issue-edit')!.click()
+      await waitFor('the form', () => byId('issue-form')?.dataset.edit === 'true', 5000)
+    }
+    const saved = async () => {
+      byId('issue-form-save')!.click()
+      await waitFor('the form to close', () => {
+        if (byId('issue-form-problem')) throw new Error(textOf(byId('issue-form-problem')))
+        return !byId('issue-form')
+      }, 30000)
+    }
+    await edit()
+    const held = [value('issue-form-title'), value('issue-form-description'), value('issue-form-host'), value('issue-form-priority'), value('issue-form-type')]
+    if (JSON.stringify(held) !== JSON.stringify([TITLE, TEXT, id.host, '1', 'task'])) throw new Error(`the form holds ${JSON.stringify(held)}`)
+    if (byId('issue-form-target')) throw new Error('the form offers to move the issue to another system')
+    fill('issue-form-title', '  ')
+    byId('issue-form-save')!.click()
+    await waitFor('the missing title at its field', () => byId('issue-form-title-error'), 5000)
+    fill('issue-form-title', EDITED)
+    // Meanwhile an agent changes the priority, which the form still shows as it was.
+    ok(await call('bd', { system: PREFIX.one, args: ['update', id.issue, '--priority=3'] }), 'bd update')
+    await saved()
+    const core = await waitForAsync('the new title in the core', async () => {
+      const now = await issuesApi.show(target(id.one), id.issue)
+      return now.title === EDITED ? now : null
+    }, 15000)
+    if (core.priority !== 3 || core.description !== TEXT || core.host?.host_id !== id.host) throw new Error(`the core holds priority ${core.priority}, host ${core.host?.host_id}, text ${JSON.stringify(core.description)}`)
+    await waitFor('the new title on the page', () => byId('issue-detail-title')?.textContent?.trim() === EDITED, 15000)
+    await edit()
+    if (value('issue-form-priority') !== '3') throw new Error(`the form shows the priority ${value('issue-form-priority')}`)
+    choose('issue-form-host', '')
+    choose('issue-form-type', 'bug')
+    fill('issue-form-description', '')
+    await saved()
+    await waitForAsync('the change in the core', async () => {
+      const now = await issuesApi.show(target(id.one), id.issue)
+      return !now.host && now.issue_type === 'bug' && !now.description
+    }, 15000)
+    await waitFor('the page without a text and a host', () => byId('issue-no-text') && !byId('issue-host'), 15000)
+    await edit()
+    fill('issue-form-title', 'Not to be kept')
+    byId('issue-form-cancel')!.click()
+    await waitFor('the form to close', () => !byId('issue-form'), 5000)
+    await edit()
+    if (value('issue-form-title') !== EDITED) throw new Error('the cancelled text came back')
+    // As it was, for the steps that follow.
+    fill('issue-form-title', TITLE)
+    fill('issue-form-description', TEXT)
+    choose('issue-form-host', id.host)
+    await saved()
+    await waitFor('the first title on the page', () => byId('issue-detail-title')?.textContent?.trim() === TITLE, 15000)
+    return 'title, text, host and type; the agent\'s priority stayed'
+  })
+
+  await step('the tree shows an issue inside another and one that waits; the keys and the arrow fold, unfold and open', async () => {
+    await openIssue(id.issue)
+    pressInRowMenu(detail(), 'issue-add-inside')
+    await waitFor('the form', () => byId('issue-form'), 5000)
+    fill('issue-form-title', INSIDE)
+    byId('issue-form-save')!.click()
+    await waitFor('the form to close', () => {
+      if (byId('issue-form-problem')) throw new Error(textOf(byId('issue-form-problem')))
+      return !byId('issue-form')
+    }, 30000)
+    id.child = (await waitForAsync('the issue inside', async () => (await issuesApi.list({ status: 'all' })).issues.find((i) => i.title === INSIDE), 15000)).id
+    ok(await call('bd', { system: PREFIX.one, args: ['create', `--title=${WAITS}`, '--type=task', '--priority=2'] }), 'bd create')
+    id.waits = (await waitForAsync('the issue that waits', async () => (await issuesApi.list({ status: 'all' })).issues.find((i) => i.title === WAITS), 15000)).id
+    ok(await call('bd', { system: PREFIX.one, args: ['dep', 'add', id.waits, id.child] }), 'bd dep add')
+    await toList()
+    byId('issues-look-tree')!.click()
+    const nodes = () => [...document.querySelectorAll<HTMLElement>('[data-testid=issues-tree] [role=treeitem]')].filter(shown).map((n) => `${n.dataset.id}@${n.getAttribute('aria-level')}${n.dataset.waits ? 'w' : ''}`)
+    const expect = (what: string, ...want: string[]) =>
+      waitFor(what, () => [...nodes()].sort().join() === [...want].sort().join(), 15000).catch(() => {
+        throw new Error(`${what}: the tree shows ${nodes().join(', ')}, expected ${want.join(', ')}`)
+      })
+    const whole = [`${id.issue}@1`, `${id.child}@2`, `${id.waits}@3w`, `${id.agents}@1`]
+    await expect('the whole tree', ...whole)
+    const order = nodes()
+    if (order.indexOf(whole[1]!) !== order.indexOf(whole[0]!) + 1 || order.indexOf(whole[2]!) !== order.indexOf(whole[1]!) + 1) throw new Error(`the tree is in the order ${order.join(', ')}`)
+    const node = (issue: string) => document.querySelector<HTMLElement>(`[data-testid=issues-tree] [role=treeitem][data-id="${issue}"]`)!
+    const key = async (name: string) => {
+      ;(document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
+      await sleep(100)
+    }
+    const at = (issue: string) => waitFor(`the keyboard on ${issue}`, () => document.activeElement === node(issue), 3000)
+    node(id.issue).focus()
+    await at(id.issue)
+    if (node(id.issue).getAttribute('aria-expanded') !== 'true' || node(id.agents).hasAttribute('aria-expanded')) throw new Error('the tree does not say what can be unfolded')
+    await key('ArrowLeft')
+    await expect('the first issue folded', `${id.issue}@1`, `${id.agents}@1`)
+    if (node(id.issue).getAttribute('aria-expanded') !== 'false') throw new Error('the folded issue is not said to be folded')
+    await key('ArrowRight')
+    await expect('unfolded again', ...whole)
+    await key('ArrowRight')
+    await at(id.child)
+    await key('ArrowDown')
+    await at(id.waits)
+    await key('ArrowLeft')
+    await at(id.child)
+    node(id.child).querySelector<HTMLElement>('.issue-fold')!.click()
+    await expect('the issue inside folded with its arrow', `${id.issue}@1`, `${id.child}@2`, `${id.agents}@1`)
+    if (shown(detail()) && detail()?.dataset.id === id.child) throw new Error('the arrow opened the issue')
+    node(id.child).querySelector<HTMLElement>('.issue-fold')!.click()
+    await expect('the whole tree again', ...whole)
+    node(id.child).focus()
+    await key('Enter')
+    await waitFor('the issue inside on its page', () => detail()?.dataset.id === id.child && detail()?.dataset.status && shown(detail()), 15000)
+    if (detail()!.querySelectorAll(`[data-testid=issue-dep][data-id="${id.issue}"]`).length !== 1 || !detail()!.querySelector(`[data-testid=issue-dep][data-id="${id.waits}"]`)) throw new Error('its page does not name the issue it is in and the one that waits for it')
+    onlyText('the tree')
+    await toList()
+    byId('issues-look-open')!.click()
+    await waitFor('the open list', () => byId('issues-view')?.dataset.look === 'open', 5000)
+    return order.join(', ')
   })
 
   await step('"Give to an agent" starts the agent in the workspace of the issue\'s system, with the issue as its first task', async () => {

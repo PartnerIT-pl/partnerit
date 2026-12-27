@@ -111,6 +111,10 @@
 //   workspaces  start with the stored login; workspaces of systems and hosts, the isolation of an agent started in one and the
 //            question before it connects outside it, against the local sshd container (free; the agent is the stand-in): see
 //            selftest-workspaces.ts
+//   workspace-protocols  the same question before an RDP, a VNC and a web connection (free): see selftest-workspace-protocols.ts
+//   workspaces-shared, workspaces-peer  two windows of one organisation, each with a core and a person of its own, at the same
+//            time: what one changes in the tree arrives in the other (free): see selftest-workspaces-shared.ts
+//   workspace-paid  a real Claude Code in a workspace, one short run: see selftest-workspace-paid.ts
 //   issues   start with the stored login; the view Issues with an issue of the person and one of an agent, and "Give to an
 //            agent" (free, no container; the agent is the stand-in): see selftest-issues.ts
 //   cluster  start with the stored login; the Kubernetes screens of Systems against a real API server (k3s in a local
@@ -153,6 +157,9 @@ import { clusterCase } from './selftest-cluster'
 import { issuesCase } from './selftest-issues'
 import type { ScopeKit } from './selftest-scope-kit'
 import { workspacesCase } from './selftest-workspaces'
+import { workspacePaidCase } from './selftest-workspace-paid'
+import { workspaceProtocolsCase } from './selftest-workspace-protocols'
+import { workspacesPeerCase, workspacesSharedCase } from './selftest-workspaces-shared'
 
 type I18n = Awaited<ReturnType<typeof setupI18n>>
 
@@ -2315,6 +2322,24 @@ Then report the exact output of step 2.`
     report.agent = { answered }
   }
 
+  /** What the cases of workspaces, issues, machines and clusters borrow (selftest-scope-kit.ts). */
+  const scopeKit = (): ScopeKit => ({
+    step,
+    call,
+    waitFor,
+    waitForAsync,
+    report,
+    workspaceOpens,
+    workdir: () =>
+      waitForAsync('the services and the directory of the agents', async () => {
+        const st = await agentState()
+        return st.running ? st.workdir : null
+      }),
+    agentRunning: (tab) => agentRunning(tab),
+    type: (tab, text) => type(tab.session, text),
+    wholeLines: (tab) => wholeLines(tab.session.term),
+  })
+
   // ---- the work mode: the first-start choice, the standalone workspace, the settings
 
   const radio = (id: string) => byId(id) as HTMLInputElement | null
@@ -2867,7 +2892,7 @@ Then report the exact output of step 2.`
       if (!added || added.connected !== false) throw new Error(`the registry holds ${JSON.stringify(added)}`)
       pressInRowMenu(document.querySelector<HTMLElement>('.kb-detail-head'), 'kb-host-delete')
       await waitFor('the question with what is removed', () => byId('host-delete-name') && byId('host-delete-list'), 10000)
-      await approve(byId('host-delete-ok'))
+      await approve(byId('host-delete-ok'), true)
       await waitFor('the missing name to be said', () => byId('host-delete-name-error'), 3000)
       if (!(await listed())) throw new Error('the host was deleted without its name')
       const { confirm_name } = await invoke<{ confirm_name: string }>('registry_host_delete_info', { hostId: added.host_id })
@@ -3330,31 +3355,22 @@ Then report the exact output of step 2.`
         agentRunning: (tab) => agentRunning(tab),
         type: (tab, text) => type(tab.session, text),
         lines: (tab) => bufferLines(tab.session.term),
+        scope: scopeKit(),
       })
       break
     case 'machines':
     case 'workspaces':
+    case 'workspace-protocols':
+    case 'workspaces-shared':
+    case 'workspaces-peer':
+    case 'workspace-paid':
     case 'issues': {
-      const kit: ScopeKit = {
-        step,
-        call,
-        waitFor,
-        waitForAsync,
-        report,
-        workspaceOpens,
-        workdir: () =>
-          waitForAsync('the services and the directory of the agents', async () => {
-            const st = await agentState()
-            return st.running ? st.workdir : null
-          }),
-        agentRunning: (tab) => agentRunning(tab),
-        type: (tab, text) => type(tab.session, text),
-        wholeLines: (tab) => wholeLines(tab.session.term),
-      }
+      const kit = scopeKit()
       if (testCase === 'machines') {
         const [ssh, twin] = [await invoke<MachinesKit['ssh']>('selftest_ssh_target'), await invoke<MachinesKit['ssh']>('selftest_vnc_target')]
         await machinesCase({ ...kit, ssh, twinPort: twin.port })
-      } else await (testCase === 'issues' ? issuesCase(kit) : workspacesCase(kit))
+      } else if (testCase === 'workspace-paid') await workspacePaidCase(kit, (await agentState()).model)
+      else await { workspaces: workspacesCase, 'workspace-protocols': workspaceProtocolsCase, 'workspaces-shared': workspacesSharedCase, 'workspaces-peer': workspacesPeerCase, issues: issuesCase }[testCase](kit)
       break
     }
     case 'core-replaced':

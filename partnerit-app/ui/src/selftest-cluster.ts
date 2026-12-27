@@ -13,10 +13,12 @@
 //   5. A held command: an agent (the stand-in of tests/window/stand-in, no model) sends `kubectl --context prod-eu delete
 //      namespace shop` to the pre-tool hook; the approval panel names the cluster, its system and Production above the
 //      command; the person refuses it.
-//   6. The same context then points to a rebuilt cluster (the script switches the container behind the wrapper and the
+//   6. The system is moved to the workspace "Client B"; an agent that works in "Client A" asks for a live check of the context: the
+//      question comes before any call to the cluster, Refuse calls nothing, Allow (a second agent) checks it (job-8k2v).
+//   7. The same context then points to a rebuilt cluster (the script switches the container behind the wrapper and the
 //      kubeconfig on the signal "rebuild"): Check now makes the context "do not use", "Decide" opens the question, nothing is
 //      chosen beforehand, submitting without an answer is refused, the answer "the same cluster" is stored.
-//   7. The context is unlinked (it is listed under "Not linked yet" again) and the record is deleted by typing its name.
+//   8. The context is unlinked (it is listed under "Not linked yet" again) and the record is deleted by typing its name.
 // The script then checks the cluster (the namespace is still there, no delete reached the API server), the audit log and that
 // no token, key or certificate of the kubeconfig is in a file of the window's data directory. Everything the person does is a
 // click or a typed field; only the held command comes from the agent's side.
@@ -26,6 +28,7 @@ import { targetsApi, type TargetRow } from './targets-api'
 import { pressBeside, pressInRowMenu, pressTool } from './selftest-menu'
 import { closeTab, type Tab } from './workspace'
 import { approve } from './selftest-press'
+import { scopeSteps, signal, textOf, visible, type ScopeKit } from './selftest-scope-kit'
 
 /** What selftest.ts lends the case. */
 export interface ClusterKit {
@@ -43,6 +46,8 @@ export interface ClusterKit {
   agentRunning: (tab: Tab) => Promise<unknown>
   type: (tab: Tab, text: string) => void
   lines: (tab: Tab) => string[]
+  /** For the steps of an agent in a workspace. */
+  scope: ScopeKit
 }
 
 // The names the script writes into the kubeconfig and the cluster (tests/e2e-window.sh, `cluster`).
@@ -336,6 +341,54 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     return `"${said}"; refused (${approval})`
   })
 
+  await step('an agent of another workspace asks for a live check of the cluster: the question comes first, Refuse calls nothing, Allow checks it', async () => {
+    const s = scopeSteps(k.scope)
+    const base = await k.workdir()
+    await s.openView('kb')
+    visible('kb-back')?.click()
+    ;(await waitFor('the way to the first workspace', () => visible('kb-workspaces'), 10000)).click()
+    await waitFor('the form of the first workspace', () => byId('workspaces-dialog')?.dataset.step === 'form', 5000)
+    const wa = await s.addWorkspace('Client A')
+    const wb = await s.addWorkspace('Client B')
+    byId('workspaces-close')!.click()
+    await waitFor('the dialog to close', () => !byId('workspaces-dialog'), 5000)
+    await invoke('registry_system_workspace_set', { system: systemId, workspace: wb })
+    await closeSystems()
+    const ask = () => visible('connect-ask')
+    const check = { verify: CONTEXT }
+
+    const first = await s.startIn(wa, `${base}/cluster`)
+    const listed = await s.agentCall(first, 'kb_targets', {})
+    if (listed.is_error || listed.text.includes(SYSTEM) || listed.text.includes('Client B')) throw new Error(`the list of the agent: ${listed.text.slice(0, 400)}`)
+    await signal('cluster-ws-before')
+    const refused = s.agentCall(first, 'kb_targets', check, 120000)
+    refused.catch(() => undefined)
+    const q = await waitFor('the question', ask, 20000)
+    if (q.dataset.protocol !== 'kubernetes') throw new Error(`the question is about ${q.dataset.protocol}`)
+    const said = textOf(q)
+    for (const w of ['Client A', 'Client B', SYSTEM]) if (!said.includes(w)) throw new Error(`the question does not name ${w}: "${said}"`)
+    await sleep(3000)
+    q.querySelector<HTMLElement>('[data-testid=connect-ask-refuse]')!.click()
+    const no = await refused
+    if (!no.is_error || !no.text.includes('outside_workspace') || no.text.includes(SYSTEM) || no.text.includes('Client B')) throw new Error(`the refused check answered: ${no.text.slice(0, 400)}`)
+    await sleep(1000)
+    await signal('cluster-ws-refused')
+    await closeTab(first.key)
+
+    const second = await s.startIn(wa, `${base}/cluster`)
+    const allowed = s.agentCall(second, 'kb_targets', check, 120000)
+    allowed.catch(() => undefined)
+    await approve((await waitFor('the question of the second agent', ask, 20000)).querySelector<HTMLElement>('[data-testid=connect-ask-allow]'))
+    const yes = await allowed
+    if (yes.is_error || !yes.text.includes('checked')) throw new Error(`the allowed check answered: ${yes.text.slice(0, 400)}`)
+    await signal('cluster-ws-allowed')
+    const again = await s.agentCall(second, 'kb_targets', check, 60000)
+    if (again.is_error || ask()) throw new Error('the second check asked again or failed')
+    await closeTab(second.key)
+    result.workspace_question = said
+    return `"${said}"`
+  })
+
   await step('the same context points to a rebuilt cluster: the question has no answer chosen, an empty one is refused, "the same cluster" is stored', async () => {
     await showRecord()
     const before = await only()
@@ -393,7 +446,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     const name = (await targetsApi.deleteInfo(recordId)).confirm_name
     await waitFor('the field of the name', () => byId('target-delete-name'), 10000)
     if (!byId('target-delete-stays')?.textContent?.trim()) throw new Error('the dialog does not say that the cluster stays')
-    await approve(byId('target-delete-ok'))
+    await approve(byId('target-delete-ok'), true)
     await waitFor('the refusal without the name', () => byId('target-delete-name-error'), 5000)
     if ((await list()).records.length !== 1) throw new Error('the record was deleted without its name')
     fill('target-delete-name', name)

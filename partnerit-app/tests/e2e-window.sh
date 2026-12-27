@@ -142,9 +142,22 @@
 # signals the script counts the connections in the container's log: the question and the refusal must add none, Allow must
 # add one. Afterwards it reads the audit log and looks for the fake password and the fake secrets.
 #
+# The workspace-protocols case (job-8k2v) asks the same question before an RDP, a VNC and a web connection, free, against the
+# containers of tests/xrdp, tests/vnc and tests/web. A counter of connections (tests/window/counting_proxy.py) stands before
+# each: none may come between the agent's call and the end of the refusal. The question before a cluster is in the cluster case.
+#
+# The workspaces-shared case (job-8k2v) runs two windows at once, free: two cores and two persons of one organisation, against
+# the sshd container (ui/src/selftest-workspaces-shared.ts). What one changes in the tree of workspaces must arrive in the other
+# without a restart; the second one deletes the workspace in which an agent of the first works. The cores read the tree every 3
+# seconds (`refresh` of the login's tuning), the product does it every ten minutes.
+#
+# The workspace-paid case (job-8k2v) is one short paid run of Claude Code (haiku) in a workspace: the audit log must show its own
+# system answered, the other one refused, and one connection outside, after the person's answer. Its outputs are kept and reused
+# like those of the agent-paid cases (tmp/e2e-window/workspace-paid); it runs when claude is among PARTNERIT_E2E_CLIS.
+#
 # The issues case (job-37e2) drives the view Issues, free and without a container (ui/src/selftest-issues.ts): an issue of
-# the person with a system and a host, commented, closed and opened again, one an agent makes with `bd`, HTML in both shown
-# as text, the filters, and "Give to an agent" with the stand-in. Afterwards the script reads the audit log, which must hold
+# the person with a system and a host, commented, changed in its form, closed and opened again, one an agent makes with `bd`, HTML in
+# both shown as text, the filters, the tree and its keys, and "Give to an agent" with the stand-in. Afterwards the script reads the audit log, which must hold
 # no text of an issue.
 #
 # The cluster case (job-iwj4.7) drives the Kubernetes screens of Systems against a real API server: k3s in a local container
@@ -157,7 +170,8 @@
 # has the stand-in agent send `kubectl --context prod-eu delete namespace shop` to the pre-tool hook (held; the panel names the
 # cluster, its system and Production above the command; refused), is told by the script's driver that the cluster was rebuilt
 # (signal "rebuild": the wrapper's container and the kubeconfig are switched) and answers the question, then unlinks and deletes the
-# record. Afterwards the script checks that nothing but offline `config` calls came before "listed" (the wrapper's log and the API
+# record. In between an agent of another workspace asks for a live check of the context: the person's question comes before any call
+# to the cluster (job-8k2v). Afterwards the script checks that nothing but offline `config` calls came before "listed" (the wrapper's log and the API
 # server's own audit log), that no call changed the cluster (the held command is measured with a dry run on the server) and the namespace is still there, the audit log of the window, and that
 # no token or certificate authority of the kubeconfig is in a file of the window's data directory.
 #
@@ -169,7 +183,7 @@
 # destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp rdp-powershell vnc web direct workspaces machines issues cluster display-window revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp rdp-powershell vnc web direct workspaces workspace-protocols workspaces-shared workspace-paid machines issues cluster display-window revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -238,6 +252,7 @@ VNCSSH_PORT=""
 WEBPAGES="partnerit-e2e-window-web-$$"
 WEBPAGES_PORT=""
 WEBPAGES_TLS_PORT=""
+COUNTER=""                               # the pid of tests/window/counting_proxy.py while it runs
 K3S="partnerit-k3s-e2e-window-$$"
 K3S_B="$K3S-b"
 K3S_IMAGE=rancher/k3s:v1.37.3-k3s1
@@ -252,6 +267,7 @@ stop_cores() {
 }
 cleanup() {
   stop_cores "$WORK"
+  [ -n "$COUNTER" ] && kill "$COUNTER" 2>/dev/null
   fixture_down
   docker stop -t 1 "$SSHD" >/dev/null 2>&1
   docker stop -t 1 "$XRDP" >/dev/null 2>&1
@@ -1035,6 +1051,49 @@ PY
   if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "workspaces: a stand-in process is left"; else pass "workspaces: no stand-in process is left"; fi
 }
 
+# The two windows of the workspaces-shared case: when the first has made its tree, the second one, of the other person, runs beside it.
+shared_driver() {
+  local until=$((SECONDS+120)) dir=$PARTNERIT_SELFTEST_DIR email=$PARTNERIT_SELFTEST_EMAIL totp=$PARTNERIT_SELFTEST_TOTP_FILE
+  until [ -e "$dir/signal-ws-shared" ]; do
+    kill -0 "$1" 2>/dev/null && [ $SECONDS -lt $until ] || { fail "workspaces-shared: the first window never made its tree"; return; }
+    sleep 0.1
+  done
+  export PARTNERIT_SELFTEST_DIR=$PEER_DIR PARTNERIT_SELFTEST_EMAIL=$PEER PARTNERIT_SELFTEST_TOTP_FILE="$WORK/$PEER.totp"
+  RUN_FORCED=1 run_case workspaces-peer en_US.UTF-8
+  export PARTNERIT_SELFTEST_DIR=$dir PARTNERIT_SELFTEST_EMAIL=$email PARTNERIT_SELFTEST_TOTP_FILE=$totp
+}
+
+check_shared_case() {
+  local found
+  docker logs -t "$SSHD" 2>&1 | grep ' Connection from' | while read -r t rest; do echo "$(date -d "$t" +%s.%N) $rest"; done >"$WORK/shared.connections"
+  if python3 "$APP/tests/window/workspace_assert.py" shared "$PARTNERIT_SELFTEST_DIR" "$WORK/shared.connections"; then pass "workspaces-shared: no connection before the answer, one after Allow, both answers in the audit log"
+  else fail "workspaces-shared: the connections or the audit log are not as expected"; fi
+  if python3 "$APP/tests/window/workspace_assert.py" peer "$PEER_DIR"; then pass "workspaces-shared: the deletion is recorded where it was made"; else fail "workspaces-shared: the audit log of the second window is not as expected"; fi
+  found=$(grep -rlF -e "$SSH_PASSWORD" "$WORK" "$PARTNERIT_SELFTEST_DIR" "$PEER_DIR" 2>/dev/null)
+  if [ -z "$found" ]; then pass "workspaces-shared: the fake password is in no file of the run"; else fail "workspaces-shared: the fake password was found in: $found"; fi
+}
+
+# The counter of connections before the xrdp, VNC and web containers; sets COUNTER and COUNT_PORT[<name>].
+declare -A COUNT_PORT
+start_counter() {
+  local name port
+  rm -f "$WORK/counter.ports"
+  python3 "$APP/tests/window/counting_proxy.py" "$WORK/counter.log" "$WORK/counter.ports" "rdp=$XRDP_PORT" "vnc=$VNC_PORT" "web=$WEBPAGES_PORT" 2>"$WORK/counter.err" &
+  COUNTER=$!
+  for _ in $(seq 1 50); do [ -e "$WORK/counter.ports" ] && break; sleep 0.1; done
+  [ -e "$WORK/counter.ports" ] || { echo "FAIL: the counter of connections did not start"; cat "$WORK/counter.err"; return 1; }
+  while read -r name port; do COUNT_PORT[$name]=$port; done <"$WORK/counter.ports"
+}
+
+check_protocols_case() {
+  local found
+  if python3 "$APP/tests/window/workspace_assert.py" protocols "$PARTNERIT_SELFTEST_DIR" "$WORK/counter.log"; then pass "workspace-protocols: RDP, VNC and web: no connection before the answer nor after Refuse, one session per allowed connect, both answers in the audit log"
+  else fail "workspace-protocols: the connections or the audit log are not as expected"; fi
+  found=$(grep -rlF -e "$RDP_PASSWORD" -e "$VNC_PASSWORD" "$WORK" "$PARTNERIT_SELFTEST_DIR" 2>/dev/null)
+  if [ -z "$found" ]; then pass "workspace-protocols: the fake passwords are in no file of the run"; else fail "workspace-protocols: a fake password was found in: $found"; fi
+  if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "workspace-protocols: a stand-in process is left"; else pass "workspace-protocols: no stand-in process is left"; fi
+}
+
 # After the issues case: each act of the person and of the agent is recorded, without the issue's text.
 check_issues_case() {
   python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "issues: the audit log holds the issue's creation, comment, closing, reopening and hand-over, and no text of it" || fail "issues: the audit log is not as expected"
@@ -1048,7 +1107,9 @@ def want(cond, what):
     if not cond:
         print(f"  {what}"); ok = False
 made = of("issue_created")
-want(len(made) == 1, f"issue_created: {len(made)} records, expected 1 (the person's)")
+want(len(made) == 2, f"issue_created: {len(made)} records, expected 2 (the person's, the second inside the first)")
+changed = [d(r) for r in of("issue_changed") if r.get("conversation") is None]
+want([sorted(c.get("changed", [])) for c in changed] == [["title"], ["description", "host", "type"], ["description", "host", "title"]], f"issue_changed: {[c.get('changed') for c in changed]}, expected only what the person changed")
 issue = d(made[0]).get("issue") if made else None
 for kind in ("issue_commented", "issue_closed", "issue_reopened", "issue_given_to_agent"):
     want(len(of(kind)) == 1 and d(of(kind)[0]).get("issue") == issue, f"{kind}: {[d(r) for r in of(kind)]}, expected one of {issue}")
@@ -1056,8 +1117,8 @@ launch = of("agent_launch_workspace")
 want(len(launch) == 1 and d(launch[0]).get("name") == "Client orders", f"agent_launch_workspace: {[d(r) for r in launch]}")
 if launch and of("issue_given_to_agent"):
     want(d(of("issue_given_to_agent")[0]).get("conversation") == launch[0].get("conversation"), "the issue was given to another conversation than the launch")
-person = [r for k in ("issue_created", "issue_commented", "issue_closed", "issue_reopened", "issue_given_to_agent") for r in of(k)]
-for text in ("Renew the certificate", "issue-html", "it ends soon", "Selftest comment", "Selftest reason"):
+person = [r for k in ("issue_created", "issue_changed", "issue_commented", "issue_closed", "issue_reopened", "issue_given_to_agent") for r in of(k)]
+for text in ("Renew the certificate", "Order the certificate", "issue-html", "it ends soon", "Selftest comment", "Selftest reason"):
     want(not [r for r in person if text in json.dumps(r)], f"the text of the issue ({text!r}) is in a record of the person's acts")
 calls = [r for r in recs if r["kind"].startswith("tool_call") and "bd" in json.dumps(d(r))]
 want(calls, "no tool call of bd is recorded")
@@ -1248,6 +1309,8 @@ if any(r["kind"] in ("approval_approved", "approval_used") for r in recs): print
 print(f"  {len(recs)} records")
 sys.exit(0 if ok else 1)
 PY
+  if python3 "$APP/tests/window/workspace_assert.py" cluster "$PARTNERIT_SELFTEST_DIR" "$K3S_DIR/calls.log"; then pass "cluster: an agent of another workspace reached the cluster only after the person allowed it"
+  else fail "cluster: the calls or the audit log of the agent of another workspace are not as expected"; fi
   # The kubeconfig's secrets are in no file of the window's data directory or of its run, and the audit log (inside it) has none.
   found=$(grep -rlF -f "$secrets" "$PARTNERIT_SELFTEST_DIR" "$WORK/cluster.json" "$WORK/cluster.err" 2>/dev/null)
   if [ -z "$found" ]; then pass "cluster: no token or certificate authority of the kubeconfig is in a file of the window's data directory"
@@ -1772,6 +1835,72 @@ if want workspaces; then                        # job-xg9w: workspaces and an ag
   else
     FAILS=$((FAILS+1))
   fi
+fi
+if want workspace-protocols; then               # job-8k2v: the question before RDP, VNC and web (free)
+  if start_xrdp && start_vnc && start_web_pages && start_counter; then
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-protocols"   # a registry of its own
+    wd="$WORK/protocols-agent-work"; mkdir -p "$PARTNERIT_SELFTEST_DIR" "$wd/a"
+    reseed
+    RDP_PASSWORD=test-only-fake-password; VNC_PASSWORD=test-only-fake-vnc-pw   # visibly fake, from the images
+    PARTNERIT_SELFTEST_RDP_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_RDP_PORT=${COUNT_PORT[rdp]} PARTNERIT_SELFTEST_RDP_PASSWORD=$RDP_PASSWORD \
+      PARTNERIT_SELFTEST_VNC_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_VNC_PORT=${COUNT_PORT[vnc]} PARTNERIT_SELFTEST_VNC_PASSWORD=$VNC_PASSWORD \
+      PARTNERIT_SELFTEST_WEB_URL="http://127.0.0.1:${COUNT_PORT[web]} https://127.0.0.1:$WEBPAGES_TLS_PORT" \
+      PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" \
+      run_case workspace-protocols en_US.UTF-8
+    check_protocols_case
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+    kill "$COUNTER" 2>/dev/null; COUNTER=""
+    docker stop -t 1 "$XRDP" "$VNC" "$VNCSSH" "$WEBPAGES" >/dev/null 2>&1; XRDP_PORT="" VNC_PORT="" VNCSSH_PORT="" WEBPAGES_PORT="" WEBPAGES_TLS_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+fi
+if want workspaces-shared; then                 # job-8k2v: one tree in two windows, each with its core and its person (free)
+  PEER=bob@example.invalid
+  if start_sshd && helper ensure-user "$PEER" operator >/dev/null; then
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR MAIN_TUNING=$PARTNERIT_SELFTEST_TUNING
+    SSH_PASSWORD=fake-ssh-password-0001                   # visibly fake, from tests/sshd/Dockerfile
+    export PARTNERIT_SELFTEST_TUNING="$PARTNERIT_SELFTEST_TUNING,refresh=3"
+    PEER_DIR="$WORK/app-peer"; wd="$WORK/shared-agent-work"; mkdir -p "$PEER_DIR" "$WORK/app-shared" "$wd/a"
+    export PARTNERIT_SELFTEST_DIR=$PEER_DIR PARTNERIT_SELFTEST_EMAIL=$PEER PARTNERIT_SELFTEST_TOTP_FILE="$WORK/$PEER.totp"
+    reseed
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-shared" PARTNERIT_SELFTEST_EMAIL=$EMAIL PARTNERIT_SELFTEST_TOTP_FILE="$WORK/$EMAIL.totp"
+    reseed
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+    PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" \
+      run_case workspaces-shared en_US.UTF-8 shared_driver
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    check_shared_case
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR PARTNERIT_SELFTEST_TUNING=$MAIN_TUNING
+    docker stop -t 1 "$SSHD" >/dev/null 2>&1 && SSHD_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+fi
+if want workspace-paid && [[ " $CLIS " == *" claude "* ]]; then   # job-8k2v: a real Claude Code in a workspace (paid, outputs reused)
+  st="$OUT/workspace-paid"
+  if ! needs workspace-paid; then
+    echo "# workspace-paid: reusing saved outputs ($st)"
+    node "$APP/tests/window/report.mjs" workspace-paid "$st/run.json" "$(cat "$st/run.code")" || FAILS=$((FAILS+1))
+  elif start_sshd; then
+    fresh_state "$st"
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-ws-paid"     # a registry of its own
+    wd="$WORK/ws-paid-agent-work"; mkdir -p "$PARTNERIT_SELFTEST_DIR" "$wd"
+    reseed
+    PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=fake-ssh-password-0001 \
+      PARTNERIT_SELFTEST_AGENT_CLI=claude PARTNERIT_SELFTEST_AGENT_MODEL=haiku PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case workspace-paid en_US.UTF-8
+    echo "$(date -Is) claude workspace" >>"$OUT/paid-runs.log"
+    cp "$WORK/workspace-paid.json" "$st/run.json"; cp "$WORK/workspace-paid.err" "$st/run.err"; echo "$RUN_CODE" >"$st/run.code"
+    cp "$(audit_file)" "$st/audit.jsonl"
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+    docker stop -t 1 "$SSHD" >/dev/null 2>&1 && SSHD_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+  if [ -e "$st/audit.jsonl" ] && python3 "$APP/tests/window/workspace_assert.py" paid "$st/audit.jsonl"; then pass "workspace-paid: Claude Code saw its own system and not the other one, and connected outside once, after the person's answer"
+  else fail "workspace-paid: the audit log is not as expected"; fi
 fi
 if want machines; then                          # job-vm1m, job-fo46, job-jqvx: one host key on two machines, an agent's programs (free)
   if start_sshd && docker run --rm -d --name "$TWIN" --hostname partnerit-e2e-twin -p 127.0.0.1::22 partnerit-test-sshd:local >/dev/null; then

@@ -5,7 +5,8 @@ export const restShown: string[] = []
 
 // The self-test presses a button that approves something as a person can: it first shows the rest of a question that does not
 // fit (reached.ts), and presses once the button takes the press (settle.ts).
-export async function approve(button: HTMLElement | null | undefined): Promise<void> {
+// `refused`: the button stands for "not yet" (a name still has to be typed) and is pressed all the same, to be told why.
+export async function approve(button: HTMLElement | null | undefined, refused = false): Promise<void> {
   if (!button) throw new Error('no button to approve with')
   const start = performance.now()
   const end = start + 8000
@@ -19,7 +20,7 @@ export async function approve(button: HTMLElement | null | undefined): Promise<v
       restShown.push(`${button.dataset.testid}: ${r?.className} ${r?.clientHeight} of ${r?.scrollHeight} px in ${window.innerWidth}x${window.innerHeight}`)
       if (++shows > 12) throw new Error(`${button.dataset.testid} asks for the rest without an end (${restShown.slice(-3).join('; ')})`)
       button.click()
-    } else if (button.dataset.step !== 'show' && button.getAttribute('aria-disabled') !== 'true') break
+    } else if (button.dataset.step !== 'show' && (refused || button.getAttribute('aria-disabled') !== 'true')) break
     await new Promise((r) => setTimeout(r, 50))
   }
   button.click()
