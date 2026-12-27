@@ -55,7 +55,8 @@
 //! The host writes `tool_call_started` / `tool_call_finished` for every call. The started record carries the summary
 //! of [`summarise_args`]: the target as the agent named it, the subcommand, the issue id when the call names one, the
 //! option names and the lengths of the free text (titles, descriptions, notes), never the text itself. The finished
-//! record carries the outcome (`ok`, or the error code above).
+//! record carries the outcome (`ok`, or the error code above). A refusal of `bd` itself is `open_children`, `issue_blocked` or
+//! `issue_claimed`, and `bd_failed` when it is none of the three.
 //!
 //! # Difference from the original knowledge base (PP)
 //!
@@ -609,7 +610,8 @@ fn lib_error(e: &Error, scoped: bool) -> ToolError {
         Error::Failed { subcommand, code, stderr } => {
             let text = cut(partnerit_secrets::redact(stderr.expose()).text, 2048);
             let code = code.map_or("none (killed by a signal)".to_string(), |c| c.to_string());
-            fail("bd_failed", format!("bd {subcommand} failed with exit code {code}: {}{}", text.trim(), refusal_hint(subcommand, &text)))
+            let refusal = Refusal::of(subcommand, &text);
+            fail(refusal.map_or("bd_failed", Refusal::code), format!("bd {subcommand} failed with exit code {code}: {}{}", text.trim(), refusal.map_or(String::new(), |r| r.hint(subcommand))))
         }
         Error::TimedOut { subcommand, seconds } => fail("timed_out", format!("bd {subcommand} did not finish within {seconds} s and was stopped, because one call may not hold the database longer. A write may have been applied in part: read the issue back before you repeat it. Narrow the command, for example with --limit or one issue id")),
         // The library names the target that has the prefix, which may be a system outside the workspace.
@@ -621,25 +623,53 @@ fn lib_error(e: &Error, scoped: bool) -> ToolError {
     }
 }
 
-/// What to do after a refusal of `bd` itself (not of this tool): `close`, `update` and `unclaim` refuse an issue that has
-/// open children, a live blocker or a claim of another actor, and say `--force` in their message. The agent is told the
-/// choices in its own terms; the text of `bd` stays in front of it.
-fn refusal_hint(subcommand: &str, stderr: &str) -> String {
-    if !matches!(subcommand, "close" | "update" | "unclaim") {
-        return String::new();
+/// Why `bd` itself (not this tool) refused a call: `close`, `update` and `unclaim` refuse an issue that has open children, a
+/// live blocker or a claim of another actor, and say `--force` in their message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    OpenChildren,
+    Blocked,
+    Claimed,
+    /// Another reason that `--force` overrides.
+    Other,
+}
+
+impl Refusal {
+    fn of(subcommand: &str, stderr: &str) -> Option<Refusal> {
+        if !matches!(subcommand, "close" | "update" | "unclaim") {
+            return None;
+        }
+        let lower = stderr.to_lowercase();
+        if lower.contains("open child") {
+            Some(Refusal::OpenChildren)
+        } else if lower.contains("blocked by") || lower.contains("live blocker") {
+            Some(Refusal::Blocked)
+        } else if lower.contains("assignee is") || lower.contains("claimed by") || lower.contains("held by") {
+            Some(Refusal::Claimed)
+        } else {
+            lower.contains("--force").then_some(Refusal::Other)
+        }
     }
-    let lower = stderr.to_lowercase();
-    let force = if subcommand == "unclaim" { "repeat with --force" } else { "repeat the call with --force" };
-    if lower.contains("open child") {
-        format!(" [Nothing was changed. The issue has open children: close them first (`children <id>` lists them), or, when it must close with them open, {force}.]")
-    } else if lower.contains("blocked by") || lower.contains("live blocker") {
-        format!(" [Nothing was changed. An open issue blocks this one: close or remove the blocker first (`dep list <id>`), or {force} to override it.]")
-    } else if lower.contains("assignee is") || lower.contains("claimed by") || lower.contains("held by") {
-        format!(" [Nothing was changed. Another actor holds the claim: leave the issue to them and add a note, or, when the claim is abandoned, {force}.]")
-    } else if lower.contains("--force") {
-        " [Nothing was changed. `bd` offers --force to override this refusal; use it only when the refusal is not meant to stop you.]".to_string()
-    } else {
-        String::new()
+
+    /// The code of the error, which is all the audit log has of the reason (job-s18g): the text of `bd` can name an issue.
+    fn code(self) -> &'static str {
+        match self {
+            Refusal::OpenChildren => "open_children",
+            Refusal::Blocked => "issue_blocked",
+            Refusal::Claimed => "issue_claimed",
+            Refusal::Other => "bd_failed",
+        }
+    }
+
+    /// The agent's choices in its own terms; the text of `bd` stays in front of it.
+    fn hint(self, subcommand: &str) -> String {
+        let force = if subcommand == "unclaim" { "repeat with --force" } else { "repeat the call with --force" };
+        match self {
+            Refusal::OpenChildren => format!(" [Nothing was changed. The issue has open children: close them first (`children <id>` lists them), or, when it must close with them open, {force}.]"),
+            Refusal::Blocked => format!(" [Nothing was changed. An open issue blocks this one: close or remove the blocker first (`dep list <id>`), or {force} to override it.]"),
+            Refusal::Claimed => format!(" [Nothing was changed. Another actor holds the claim: leave the issue to them and add a note, or, when the claim is abandoned, {force}.]"),
+            Refusal::Other => " [Nothing was changed. `bd` offers --force to override this refusal; use it only when the refusal is not meant to stop you.]".to_string(),
+        }
     }
 }
 

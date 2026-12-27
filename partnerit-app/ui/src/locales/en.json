@@ -1533,6 +1533,10 @@
       "too_large": "Too large",
       "screenshot_too_large": "Too large",
       "internal": "Internal error",
+      "open_children": "The issue has open children",
+      "issue_blocked": "Another issue blocks it",
+      "issue_claimed": "Someone else has the issue",
+      "bd_failed": "bd reported an error",
       "su_not_checked": "The account after su was not checked"
     },
     "json": "As JSON",

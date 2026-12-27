@@ -1533,6 +1533,10 @@
       "too_large": "Za duże",
       "screenshot_too_large": "Za duże",
       "internal": "Błąd wewnętrzny",
+      "open_children": "Zadanie ma otwarte podzadania",
+      "issue_blocked": "Blokuje je inne zadanie",
+      "issue_claimed": "Zadanie ma ktoś inny",
+      "bd_failed": "Błąd programu bd",
       "su_not_checked": "Nie sprawdzono konta po su"
     },
     "json": "Jako JSON",

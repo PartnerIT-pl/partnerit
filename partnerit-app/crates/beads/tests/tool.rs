@@ -539,7 +539,7 @@ async fn unclaim_force_and_a_refused_close_work_and_say_what_to_do() {
     let parent = create(vec!["--title=parent".into(), "--type=epic".into()]).await;
     let _child = create(vec!["--title=child".into(), format!("--parent={parent}")]).await;
     let (text, err) = run(&a, json!(["close", parent, "--reason=done"])).await;
-    assert!(err && text.contains("bd_failed") || err, "{text}");
+    assert!(err, "{text}");
     assert!(text.contains("open child") && text.contains("close them first") && text.contains("--force") && text.contains("Nothing was changed"), "{text}");
     let (text, err) = run(&a, json!(["close", parent, "--force", "--reason=done anyway"])).await;
     assert!(!err && text.contains("\"status\": \"closed\""), "{text}");
@@ -584,6 +584,9 @@ async fn unclaim_force_and_a_refused_close_work_and_say_what_to_do() {
 
     // The audit records `unclaim` as such, also when it was written as an update, and no text.
     let log = fx.audit();
+    // The reason of each refusal of `bd` is its code there (job-s18g).
+    let finished = |code: &str| log.iter().filter(|r| r["kind"] == "tool_call_finished" && r["data"]["outcome"]["code"] == code).count();
+    assert_eq!((finished("open_children"), finished("issue_blocked"), finished("issue_claimed"), finished("bd_failed")), (1, 1, 2, 0));
     let summaries: Vec<String> = log
         .iter()
         .filter(|r| r["kind"] == "tool_call_started" && r["data"]["tool"] == "bd")
