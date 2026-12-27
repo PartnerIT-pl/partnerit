@@ -437,3 +437,32 @@ mod tests {
         assert_eq!(f.read(Duration::from_secs(10)).unwrap().len(), 1);
     }
 }
+
+/// The host key read with Windows' own OpenSSH and the environment the application gives it. `ssh -G` prints the known-hosts
+/// file with backslashes there, and the folder of an account can have a space in its name.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn the_host_key_is_read_with_the_openssh_of_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("John Smith");
+        std::fs::create_dir(&home).unwrap();
+        let key = home.join("key");
+        let made = Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&key).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("SKIPPED the_host_key_is_read_with_the_openssh_of_windows: no OpenSSH in PATH");
+            return;
+        }
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        let known = home.join("known_hosts");
+        std::fs::write(&known, format!("[192.0.2.7]:2222 {public}")).unwrap();
+        let options = ["-F", "NUL", "-p", "2222", "-o", &format!("UserKnownHostsFile=\"{}\"", known.display())].map(String::from);
+        let env = crate::SshSettings::from_environment().env;
+        let read = read_known(Path::new("ssh"), &options, &env, "tester@192.0.2.7", "192.0.2.7", 2222);
+        assert_eq!(read.names, ["[192.0.2.7]:2222"]);
+        assert_eq!(read.keys.len(), 1, "{read:?}");
+        assert!(read.keys[0].to_string().contains("SHA256:"), "{read:?}");
+    }
+}

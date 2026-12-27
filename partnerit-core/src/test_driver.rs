@@ -253,9 +253,14 @@ fn descendants_named(processes: &[(u32, u32, String)], root: u32, name: &str) ->
 pub fn isolate_ssh(home: PathBuf) -> Arc<dyn Fn(&mut SshSettings) + Send + Sync> {
     Arc::new(move |s: &mut SshSettings| {
         let _ = std::fs::create_dir_all(&home);
-        s.env.clear();
+        // Windows: the product's own environment stays, because OpenSSH needs the variables of a logon there and `ssh-keygen` is
+        // found through its PATH: a test core identifies its hosts as the product does.
+        #[cfg(not(windows))]
+        {
+            s.env.clear();
+            s.env.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+        }
         s.env.insert("HOME".into(), home.to_string_lossy().into_owned());
-        s.env.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
         s.env.insert("LANG".into(), "C.UTF-8".into());
         s.env.insert("TERM".into(), "xterm-256color".into());
         s.extra_args = [

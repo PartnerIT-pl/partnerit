@@ -2067,6 +2067,7 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
             assert_eq!(state["ssh_processes"], 0, "ssh runs before the answer");
             let result = result.as_ref().unwrap();
             assert_eq!((result["is_error"] == true, result["text"].as_str().unwrap_or_default().contains("outside_workspace")), (refused, refused), "{result}");
+            assert!(refused || !result["text"].as_str().unwrap_or_default().contains("host_not_identified"), "the core reads the key of the host: {result}");
         }
     }
 

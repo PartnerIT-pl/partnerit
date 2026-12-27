@@ -260,6 +260,11 @@ impl SshSettings {
                 env.insert(k.to_string(), v);
             }
         }
+        // Windows: also the variables of a logon, the same that the terminal gives `ssh`. Without `ProgramData` (and `SystemRoot`)
+        // the OpenSSH of Windows ends at once with 255, so `ssh -G` and `ssh-keygen` of `evidence.rs` read no host key and no
+        // SSH host was identified.
+        #[cfg(windows)]
+        env.extend(partnerit_core_client::EnvPolicy::user().vars().clone());
         env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
         SshSettings {
             program: PathBuf::from("ssh"),
