@@ -1184,6 +1184,11 @@ mod tests {
     fn the_directory_of_a_command_is_the_one_it_runs_in() {
         let of = |tool: &str, input: Value, cwd: Option<&str>| tool_use(&json!({"tool_name": tool, "tool_input": input, "cwd": cwd})).runs_in;
         let shell = |workdir: &str| of("shell", json!({"command": "x", "workdir": workdir}), Some("/srv/w"));
+        // job-espc: absolute is what is absolute on either system, whatever this program runs on, because the CLI may run on another.
+        for (cwd, workdir) in [("/srv/w", "/srv/x"), (r"C:\w", r"D:\x"), (r"C:\w", "D:/x"), (r"C:\w", r"\\server\share\x")] {
+            assert_eq!(of("shell", json!({"command": "x", "workdir": workdir}), Some(cwd)).as_deref(), Some(workdir));
+            assert_eq!(of("Bash", json!({"command": "x"}), Some(cwd)).as_deref(), Some(cwd));
+        }
         assert_eq!(of("shell", json!({"command": "x"}), Some("/srv/w")).as_deref(), Some("/srv/w"));
         assert_eq!(shell("/srv/other").as_deref(), Some("/srv/other"));
         assert_eq!(shell("sub/./x").as_deref(), Some("/srv/w/sub/x"));
