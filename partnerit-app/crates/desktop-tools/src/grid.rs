@@ -87,6 +87,8 @@ pub struct Canvas {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Where on the desktop its first pixel is: what is drawn is given in the coordinates of the desktop.
+    origin: (u32, u32),
 }
 
 impl Canvas {
@@ -94,11 +96,12 @@ impl Canvas {
         if rgba.len() != (width as usize) * (height as usize) * 4 {
             return Err(format!("The desktop's picture is damaged: {} bytes arrived for a {width}x{height} pixel frame, which needs {}. No screenshot was made. Take a screenshot again; when it repeats, tell the user.", rgba.len(), (width as usize) * (height as usize) * 4));
         }
-        Ok(Canvas { width, height, rgba })
+        Ok(Canvas { width, height, rgba, origin: (0, 0) })
     }
 
-    /// Blends `c` (straight alpha) over pixel (`x`, `y`); outside the image nothing happens.
+    /// Blends `c` (straight alpha) over the desktop's pixel (`x`, `y`); outside the image nothing happens.
     pub fn blend(&mut self, x: u32, y: u32, c: [u8; 4]) {
+        let (Some(x), Some(y)) = (x.checked_sub(self.origin.0), y.checked_sub(self.origin.1)) else { return };
         if x >= self.width || y >= self.height {
             return;
         }
@@ -135,14 +138,19 @@ impl Canvas {
 
     /// `add_grid`: the lines first, then the labels over them.
     pub fn add_grid(&mut self) {
-        let (w, h) = (self.width, self.height);
+        self.add_grid_of(self.origin.0 + self.width, self.origin.1 + self.height);
+    }
+
+    /// The part of the grid of a `w` x `h` desktop that is in this image.
+    fn add_grid_of(&mut self, w: u32, h: u32) {
+        let ((left, top), right, bottom) = (self.origin, (self.origin.0 + self.width).min(w), (self.origin.1 + self.height).min(h));
         for x in (GRID_STEP..w).step_by(GRID_STEP as usize) {
-            for y in 0..h {
+            for y in top..bottom {
                 self.blend(x, y, LINE_RGBA);
             }
         }
         for y in (GRID_STEP..h).step_by(GRID_STEP as usize) {
-            for x in 0..w {
+            for x in left..right {
                 // The crossing gets both lines, as ImageMagick's two overlapping strokes did.
                 self.blend(x, y, LINE_RGBA);
             }
@@ -162,7 +170,7 @@ impl Canvas {
             let start = ((y as usize) * (self.width as usize) + r.x as usize) * 4;
             out.extend_from_slice(&self.rgba[start..start + (r.width as usize) * 4]);
         }
-        Canvas { width: r.width, height: r.height, rgba: out }
+        Canvas { width: r.width, height: r.height, rgba: out, origin: (self.origin.0 + r.x, self.origin.1 + r.y) }
     }
 
     /// The image as an 8-bit RGB PNG.
@@ -224,16 +232,30 @@ pub fn screenshot(width: u32, height: u32, rgba: Vec<u8>, region: Option<Region>
         None => full,
     };
     let c = if r == full { c } else { c.crop(r) };
+    Ok((encoded(&c)?, r))
+}
+
+/// [`screenshot`] of a part `r` (inside the desktop) whose pixels alone were copied: the same picture as the one cut out of the whole
+/// `width` x `height` desktop.
+pub fn screenshot_of_part(width: u32, height: u32, r: Region, rgba: Vec<u8>, grid: bool) -> Result<Screenshot, String> {
+    let mut c = Canvas { origin: (r.x, r.y), ..Canvas::new(r.width, r.height, rgba)? };
+    if grid {
+        c.add_grid_of(width, height);
+    }
+    encoded(&c)
+}
+
+fn encoded(c: &Canvas) -> Result<Screenshot, String> {
     let png = c.png()?;
     let hint = "Ask for a smaller region (region=\"x,y,width,height\"), or drop the grid, and take the screenshot again.";
     if png.len() <= partnerit_mcp::MAX_IMAGE_BYTES {
-        return Ok((Screenshot { data: png, mime_type: "image/png", format: "PNG".into() }, r));
+        return Ok(Screenshot { data: png, mime_type: "image/png", format: "PNG".into() });
     }
     let png_kib = png.len() / 1024;
     for q in JPEG_QUALITIES {
         let jpeg = c.jpeg(q)?;
         if jpeg.len() <= partnerit_mcp::MAX_IMAGE_BYTES {
-            return Ok((Screenshot { data: jpeg, mime_type: "image/jpeg", format: format!("JPEG quality {q} (the PNG was {png_kib} KiB, over the limit)") }, r));
+            return Ok(Screenshot { data: jpeg, mime_type: "image/jpeg", format: format!("JPEG quality {q} (the PNG was {png_kib} KiB, over the limit)") });
         }
     }
     partnerit_mcp::check_image_size(png.len(), hint)?;
@@ -364,6 +386,21 @@ mod tests {
         assert_eq!(r, Region { x: 1500, y: 800, width: 100, height: 100 });
         assert!(screenshot(1600, 900, white(1600, 900), Some(Region { x: 1600, y: 0, width: 1, height: 1 }), true).is_err());
         assert!(screenshot(10, 10, vec![0; 3], None, true).is_err());
+    }
+
+    /// Only the part was copied, and the picture is the same, labels at its edges included.
+    #[test]
+    fn a_part_that_was_copied_alone_gives_the_same_picture() {
+        let (w, h) = (640u32, 480u32);
+        let rgba = photo(w, h);
+        for (x, y, width, height) in [(0, 0, 640, 480), (150, 250, 200, 100), (99, 199, 3, 3), (104, 5, 40, 120), (3, 192, 120, 9), (539, 379, 101, 101), (639, 479, 1, 1)] {
+            let r = Region { x, y, width, height };
+            let part = Canvas::new(w, h, rgba.clone()).unwrap().crop(r).rgba;
+            for grid in [true, false] {
+                assert_eq!(screenshot_of_part(w, h, r, part.clone(), grid).unwrap().data, screenshot(w, h, rgba.clone(), Some(r), grid).unwrap().0.data, "{r} {grid}");
+            }
+        }
+        assert!(screenshot_of_part(w, h, Region { x: 0, y: 0, width: 2, height: 2 }, vec![0; 3], true).is_err());
     }
 
     #[test]

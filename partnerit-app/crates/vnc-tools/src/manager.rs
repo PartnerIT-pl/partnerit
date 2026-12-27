@@ -36,7 +36,7 @@ use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
 use partnerit_secrets::IncidentSink;
 use partnerit_vnc::{
-    ConnectError, ConnectInfo, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials, Frame, MouseButton, Secret,
+    ConnectError, ConnectInfo, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials, MouseButton, Part, Secret,
     Security, Session, SessionError, Target,
 };
 use serde_json::{json, Value};
@@ -294,18 +294,11 @@ fn large_picture(r: Region) -> Result<Option<String>, String> {
     Ok((u64::from(r.width) * u64::from(r.height) > 3840 * 2160).then(|| "The picture is larger than a 4K screen and may be shrunk before you see it: small text and the grid's labels can be unreadable. Take `region` for the part you work with; its grid keeps the desktop's coordinates, so a click on what the labels say lands there.".to_string()))
 }
 
-/// The desktop for a screenshot of `region`, with the hint of [`large_picture`]. Its size is checked before it is copied: a server
-/// may announce a desktop of 256 MiB.
-fn picture(region: Option<Region>, size: (u16, u16), frame: impl FnOnce() -> Frame) -> Result<(Frame, Option<String>), String> {
-    let check = |w: u16, h: u16| {
-        let (w, h) = (u32::from(w), u32::from(h));
-        large_picture(region.map_or(Ok(Region { x: 0, y: 0, width: w, height: h }), |r| r.within(w, h))?)
-    };
-    let large = check(size.0, size.1)?;
-    let f = frame();
-    // The desktop may have changed its size meanwhile.
-    let large = if (f.width, f.height) == size { large } else { check(f.width, f.height)? };
-    Ok((f, large))
+/// The part of a `w` x `h` desktop that a screenshot of `region` shows, with the hint of [`large_picture`].
+fn shown_part(region: Option<Region>, w: u16, h: u16) -> Result<(Region, Option<String>), String> {
+    let (w, h) = (u32::from(w), u32::from(h));
+    let r = region.map_or(Ok(Region { x: 0, y: 0, width: w, height: h }), |r| r.within(w, h))?;
+    Ok((r, large_picture(r)?))
 }
 
 impl VncManager {
@@ -1200,9 +1193,18 @@ impl VncManager {
             self.connected(&s)?;
             let _g = self.action(&s).await?;
             self.still(&s, who)?;
-            let (f, large) = picture(region, s.vnc.size(), || s.vnc.frame()).map_err(Fail::usage)?;
-            let (w, h) = (u32::from(f.width), u32::from(f.height));
-            let (bytes, r) = grid::screenshot(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
+            let mut chosen = None;
+            let f = s
+                .vnc
+                .frame_of(|w, h| {
+                    let (r, large) = shown_part(region, w, h)?;
+                    chosen = Some((u32::from(w), u32::from(h), r, large));
+                    // Inside the desktop, so every number fits.
+                    Ok::<Part, String>(Part { x: r.x as u16, y: r.y as u16, width: r.width as u16, height: r.height as u16 })
+                })
+                .map_err(Fail::usage)?;
+            let (w, h, r, large) = chosen.expect("a part was chosen");
+            let bytes = grid::screenshot_of_part(w, h, r, f.rgba, grid).map_err(Fail::usage)?;
             let fmt = bytes.format.clone();
             image = Some(partnerit_mcp::ToolImage { data: bytes.data, mime_type: bytes.mime_type.into() });
             *s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
@@ -1713,16 +1715,15 @@ mod tests {
 
 #[cfg(test)]
 mod large_picture_tests {
-    use super::{grid, large_picture, picture, Frame, Region};
+    use super::{grid, large_picture, shown_part, Region};
 
     #[test]
-    fn a_picture_that_is_refused_is_not_copied() {
-        assert!(picture(None, (8192, 8192), || panic!("copied")).unwrap_err().contains("8192x8192"));
-        let part = Some(Region { x: 0, y: 0, width: 100, height: 100 });
-        let small = |width, height| move || Frame { width, height, rgba: Vec::new() };
-        assert!(picture(part, (8192, 8192), small(8192, 8192)).is_ok());
-        // It grew between the check and the copy.
-        assert!(picture(None, (1024, 768), small(8192, 8192)).is_err());
+    fn the_part_that_is_shown_is_chosen_by_its_own_size() {
+        assert!(shown_part(None, 8192, 8192).unwrap_err().contains("8192x8192"));
+        let part = Region { x: 8100, y: 0, width: 200, height: 100 };
+        assert_eq!(shown_part(Some(part), 8192, 8192), Ok((Region { width: 92, ..part }, None)));
+        assert!(shown_part(Some(part), 1024, 768).unwrap_err().contains("outside"));
+        assert_eq!(shown_part(None, 1024, 768).unwrap().0, Region { x: 0, y: 0, width: 1024, height: 768 });
     }
 
     #[test]

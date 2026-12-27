@@ -42,11 +42,20 @@ const REFRESH_IDLE: Duration = Duration::from_secs(1);
 /// The most wheel notches one event may send.
 const MAX_WHEEL_NOTCHES: i32 = 50;
 
-/// The whole desktop, RGBA, alpha 255.
+/// The whole desktop, or a part of it ([`Session::frame_of`]), RGBA, alpha 255.
 pub struct Frame {
     pub width: u16,
     pub height: u16,
     pub rgba: Vec<u8>,
+}
+
+/// A rectangle of the desktop, in its pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
 }
 
 impl std::fmt::Debug for Frame {
@@ -258,6 +267,20 @@ impl Fb {
             px[3] = 255;
         }
         Fb { width, height, rgba, painted: 0 }
+    }
+
+    /// A copy of the part that `choose` names, and of nothing else.
+    fn part<E>(&self, choose: impl FnOnce(u16, u16) -> Result<Part, E>) -> Result<Frame, E> {
+        let p = choose(self.width, self.height)?;
+        let (left, top) = (p.x.min(self.width), p.y.min(self.height));
+        let (width, height) = (p.width.min(self.width - left), p.height.min(self.height - top));
+        let line = usize::from(width) * 4;
+        let mut rgba = Vec::with_capacity(line * usize::from(height));
+        for y in top..top + height {
+            let at = (usize::from(y) * usize::from(self.width) + usize::from(left)) * 4;
+            rgba.extend_from_slice(&self.rgba[at..at + line]);
+        }
+        Ok(Frame { width, height, rgba })
     }
 
     fn fits(&self, r: &VncRect) -> bool {
@@ -551,6 +574,12 @@ impl Session {
     pub fn frame(&self) -> Frame {
         let fb = self.shared.fb.lock().unwrap_or_else(|p| p.into_inner());
         Frame { width: fb.width, height: fb.height, rgba: fb.rgba.clone() }
+    }
+
+    /// A copy of one part of the desktop. `choose` gets the size that the desktop has at that moment and names the part (what is
+    /// outside the desktop is cut off), or refuses, and then nothing is copied: a server may announce a desktop of 256 MiB.
+    pub fn frame_of<E>(&self, choose: impl FnOnce(u16, u16) -> Result<Part, E>) -> Result<Frame, E> {
+        self.shared.fb.lock().unwrap_or_else(|p| p.into_inner()).part(choose)
     }
 
     /// Subscribes to damaged regions (for the live view). The first update covers the whole desktop.
@@ -1193,6 +1222,24 @@ mod tests {
     fn clipboard_text_is_ascii_only() {
         assert_eq!(ascii_only("plain text 1"), ("plain text 1".to_owned(), 0));
         assert_eq!(ascii_only("zażółć €"), ("za???? ?".to_owned(), 5));
+    }
+
+    #[test]
+    fn only_the_part_that_is_asked_for_is_copied() {
+        let mut fb = Fb::new(5, 4);
+        for (i, px) in fb.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = i as u8;
+        }
+        let part = |x, y, width, height| fb.part(|_, _| Ok::<_, ()>(Part { x, y, width, height })).unwrap();
+        let first = |f: &Frame| f.rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>();
+        let f = part(1, 2, 3, 2);
+        assert_eq!((f.width, f.height, first(&f)), (3, 2, vec![11, 12, 13, 16, 17, 18]));
+        assert!(f.rgba.capacity() < fb.rgba.len());
+        assert_eq!(part(0, 0, 5, 4).rgba, fb.rgba);
+        let f = part(4, 3, 100, 100);
+        assert_eq!((f.width, f.height, first(&f)), (1, 1, vec![19]));
+        assert!(part(9, 9, 2, 2).rgba.is_empty());
+        assert_eq!(fb.part(|w, h| Err::<Part, _>((w, h))).unwrap_err(), (5, 4));
     }
 
     fn rect(x: u16, y: u16, width: u16, height: u16) -> VncRect {
