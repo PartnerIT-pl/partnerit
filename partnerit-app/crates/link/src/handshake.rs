@@ -1,6 +1,6 @@
 //! The handshake that opens every link (`PROTOCOL.md`, section 2): the accepting side's statement of the transport,
 //! the window's hello, the core's nonce and instance id, the window key's signature over them and the transport's
-//! binding value, and the core's welcome. The core's end of a link exists only after it ([`Verified::welcome`]), so no
+//! binding value, and the core's welcome. The core's end of a link exists only after the window's key was proved ([`Verified::open`]), so no
 //! call or stream of a window is acted on before its key has been proved. A window whose key the core does not accept
 //! yet may pair in the same handshake by proving a pairing code ([`pair`], [`crate::pairing`]).
 
@@ -569,10 +569,18 @@ impl io::Write for Bounded<'_> {
 /// Writes one handshake message as a DATA frame on channel 0. The frame is built in a buffer that never grows and is
 /// zeroed after writing, since a hello and a welcome carry resume tokens.
 pub(crate) async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -> Result<(), HandshakeError> {
+    write_frame(w, &message_frame(msg)?).await
+}
+
+fn message_frame<T: Serialize>(msg: &T) -> Result<Zeroizing<Vec<u8>>, HandshakeError> {
     let mut buf = Zeroizing::new(frame::header_in_place(0, DATA, MAX_HANDSHAKE_MESSAGE));
     serde_json::to_writer(Bounded(&mut buf), msg).map_err(|_| HandshakeError::Malformed("an outgoing handshake message is too long"))?;
     frame::finish_in_place(&mut buf);
-    w.write_all(&buf).await.map_err(io_error)?;
+    Ok(buf)
+}
+
+async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &[u8]) -> Result<(), HandshakeError> {
+    w.write_all(frame).await.map_err(io_error)?;
     w.flush().await.map_err(io_error)
 }
 
@@ -1333,10 +1341,21 @@ where
         self.pairing.is_some()
     }
 
-    /// Sends the welcome and opens the link: from here on the core's end reads the window's frames. Returns the hello
-    /// with the core's end. A pairing window first gets the core's proof of the code (`paired`); it is welcomed only
-    /// when the core now accepts its key, and refused with `window_key_not_accepted` otherwise.
-    pub async fn welcome(mut self, welcome: Welcome, opts: Options) -> Result<(Hello, CoreEnd, Requests), HandshakeError> {
+    /// Opens the link and sends the welcome at once: [`Verified::open`], then [`Opening::send`]. For a program that has
+    /// nothing to do between the two.
+    pub async fn welcome(self, welcome: Welcome, opts: Options) -> Result<(Hello, CoreEnd, Requests), HandshakeError> {
+        let (hello, end, requests, opening) = self.open(welcome, opts).await?;
+        opening.send().await?;
+        Ok((hello, end, requests))
+    }
+
+    /// Makes the core's end of the link and the welcome that waits to be sent ([`Opening::send`]). The program takes the
+    /// link into use in between: a window acts the moment it reads the welcome, so whatever it may rely on then (it is
+    /// the attached window, its questions are asked on this link) has to be true before. Until the welcome is sent
+    /// nothing of the window is read, and what the core sends on the link waits behind the welcome. A pairing window
+    /// first gets the core's proof of the code (`paired`); its link is opened only when the core now accepts its key, and
+    /// refused with `window_key_not_accepted` otherwise.
+    pub async fn open(mut self, welcome: Welcome, opts: Options) -> Result<(Hello, CoreEnd, Requests, Opening<R, W>), HandshakeError> {
         if let Some(p) = self.pairing.take() {
             if !self.keys.accepts(&self.hello.key) {
                 let e = HandshakeError::KeyNotAccepted;
@@ -1374,14 +1393,42 @@ where
             compression: zstd.then_some("zstd"),
             x11: !self.hello.x11.is_empty(),
         };
-        write_message(&mut self.write, &msg).await?;
-        let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts, zstd, welcome.events.clone());
-        Ok((self.hello, end, requests))
+        let welcome_frame = message_frame(&msg)?;
+        let (end, requests) = CoreEnd::new(opts, zstd, welcome.events.clone());
+        let opening = Opening { read: self.read, write: self.write, welcome: welcome_frame, end: end.clone() };
+        Ok((self.hello, end, requests, opening))
     }
 
     /// Refuses the link with a code and a message the window shows, and closes the stream.
     pub async fn refuse(mut self, code: &str, message: &str) {
         refuse_and_close(&mut self.write, &HandshakeError::Refused { code: code.into(), message: message.into() }).await;
+    }
+}
+
+/// A link whose welcome is not sent yet ([`Verified::open`]). The program always sends it ([`Opening::send`]), also when it
+/// closed the link meanwhile: the window then reads the welcome and the reason of the end behind it.
+pub struct Opening<R, W> {
+    read: R,
+    write: W,
+    /// The welcome as a frame, zeroed when dropped (it carries the resume token).
+    welcome: Zeroizing<Vec<u8>>,
+    end: CoreEnd,
+}
+
+impl<R, W> Opening<R, W>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    /// Sends the welcome; from here on the core's end reads the window's frames. A welcome that cannot be written within
+    /// [`CORE_TIME_LIMIT`] ends the link ([`CoreEnd::closed`]), so a program that attached it sees it end.
+    pub async fn send(mut self) -> Result<(), HandshakeError> {
+        let written = timeout(CORE_TIME_LIMIT, write_frame(&mut self.write, &self.welcome)).await.unwrap_or(Err(HandshakeError::Timeout));
+        match written {
+            Ok(()) => self.end.run(self.read, self.write),
+            Err(_) => self.end.fail(),
+        }
+        written
     }
 }
 

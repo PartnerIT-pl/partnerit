@@ -412,6 +412,13 @@ impl Keys {
         }
     }
 
+    /// The welcome that carried `taken` did not go out: the next window is shown them.
+    fn give_back(&self, taken: key_changes::Taken) {
+        if let Err(e) = self.changes.give_back(taken) {
+            eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
+        }
+    }
+
     /// Revokes the key of an attached window at its own request (`core_window_unpair`): it leaves `authorized_windows`,
     /// the change is audited (`by` `window`) and journalled, and the sweep closes the link. `Ok(false)` when the key
     /// was no longer accepted.
@@ -511,17 +518,28 @@ impl Links {
             }
         }
         authenticated();
-        let shown = keys.changes.to_show();
+        // Taken out of the journal before the welcome goes out: a window that links again at once is not shown them twice.
+        let shown = keys.changes.take(&key).unwrap_or_else(|e| {
+            eprintln!("[PartnerIT] the window key changes could not be read: {e}");
+            Default::default()
+        });
         let (begun, token) = sessions.begin(&key, verified.hello().resume.as_ref());
-        let welcome = Welcome { window_session: begun.session.clone(), resume_token: token, generation: begun.generation, key_changes: shown.clone(), events: begun.events.clone() };
+        let welcome = Welcome { window_session: begun.session.clone(), resume_token: token, generation: begun.generation, key_changes: shown.shown.clone(), events: begun.events.clone() };
         let transport = verified.transport();
-        let Ok((hello, end, requests)) = verified.welcome(welcome, Options::default()).await else { return };
-        // The link becomes the current one: the desktop of the programs the core starts from now on is the person's
-        // own on a local link, display sessions on any other (`partnerit_services::display`); a window attached before
-        // is told it was taken over.
+        let Ok((hello, end, requests, opening)) = verified.open(welcome, Options::default()).await else {
+            keys.give_back(shown);
+            return;
+        };
+        // The link becomes the current one before the welcome goes out, because the window acts as soon as it has read
+        // it: a link that is not attached yet has no operator window (a password question of an agent was refused as if
+        // nobody were there), no desktop values and no place in the events. The desktop of the programs the core starts
+        // from now on is the person's own on a local link, display sessions on any other (`partnerit_services::display`);
+        // a window attached before is told it was taken over.
         sessions.attach(&begun, end.clone(), window_session::LinkInfo { key: &key, window_id: &window_id, transport, desktop: hello.desktop.as_deref(), x11: &hello.x11 });
-        if let Err(e) = keys.changes.seen(&key, &shown) {
-            eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
+        if opening.send().await.is_err() {
+            // The link has ended; the sessions saw it.
+            keys.give_back(shown);
+            return;
         }
         let unpair: requests::Unpair = {
             let (keys, key) = (keys.clone(), key.clone());

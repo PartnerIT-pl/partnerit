@@ -69,7 +69,7 @@ fn a_window_resumes_its_session_after_its_link_broke_and_hears_what_it_missed() 
         assert!(probe(&mut events).await > seen + 1);
         assert_eq!(core.program().link_generation(), Some(second.generation));
 
-        // The records are written after the welcome went out: wait for them.
+        // The end of the first link is recorded beside the second one's welcome: wait for it.
         let core_data = core.data.clone();
         until("the links' records are written", || kinds(&core_data).iter().filter(|k| k.starts_with("core_link_")).count() >= 3).await;
         let opened = records(&core.data, "core_link_opened");
@@ -84,6 +84,48 @@ fn a_window_resumes_its_session_after_its_link_broke_and_hears_what_it_missed() 
         assert_eq!(closed.len(), 1, "{closed:?}");
         assert_eq!((closed[0]["data"]["generation"].as_u64(), closed[0]["data"]["reason"].as_str()), (Some(first.generation), Some("ended")));
     });
+    core.stop();
+}
+
+/// A window acts in the moment it reads its welcome: everything that holds for the attached window holds by then. Links
+/// follow each other as fast as they go, since what failed here (job-62fl, job-4qw4, job-npr) lasted microseconds.
+#[test]
+fn a_welcomed_window_is_the_attached_one_at_once() {
+    const LINKS: usize = 200;
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    let operator = core.program().services().operator();
+    // Late counts of each kind; all of them are reported, not only the first.
+    let (mut detached, mut old, mut shown_again) = (0, 0, 0);
+    rt::block_on(async {
+        let mut resume = None;
+        let mut previous = None;
+        for n in 0..LINKS {
+            let change = format!("change {n}");
+            let journal = partnerit_core::key_changes::KeyChanges::in_data_dir(&core.data);
+            let other = WindowKeyPair::generate().unwrap().public().to_text();
+            journal.add(partnerit_link::KeyChange { event: "window_key_revoked".into(), key: other, at: n as u64, window: None, label: Some(change.clone()), transport: None, by: "command".into() }, true).unwrap();
+            let (welcomed, window, _q) = link_resuming(&socket, &key, Transport::Local, None, resume.as_ref()).await.unwrap();
+            detached += usize::from(operator.window().as_str() != "attached" || !core.program().window_attached());
+            old += usize::from(core.program().link_generation() != Some(welcomed.generation));
+            assert!(welcomed.key_changes.iter().any(|c| c.label.as_deref() == Some(change.as_str())), "link {n}: the change is listed: {:?}", welcomed.key_changes);
+            // A second link at once: it is shown nothing again, and its first request is answered.
+            let (again, second, _q2) = link_resuming(&socket, &key, Transport::Local, None, Some(&resume_of(&welcomed))).await.unwrap();
+            shown_again += usize::from(!again.key_changes.is_empty());
+            assert_eq!(again.window_session, welcomed.window_session, "link {n}: resumed");
+            assert!(call(&second, "core_refused_steps", json!(null)).await["steps"].as_array().unwrap().is_empty());
+            resume = Some(resume_of(&again));
+            // Every other round the link has ended before the next one comes; in the others it is replaced.
+            if n % 2 == 0 {
+                second.close();
+            }
+            previous = Some((window, second));
+        }
+        drop(previous);
+    });
+    assert_eq!((detached, old, shown_again), (0, 0, 0), "of {LINKS}: welcomed and not attached, welcomed and not the current link, changes shown twice");
     core.stop();
 }
 
@@ -289,8 +331,7 @@ fn the_desktop_values_of_a_link_are_given_only_while_it_is_the_current_one() {
     rt::block_on(async {
         let d77 = serde_json::value::to_raw_value(&json!({"DISPLAY": ":77"})).unwrap();
         let (_, old, _q1) = link_as(&socket, &key, Transport::Local, Some(&d77)).await.unwrap();
-        // The core attaches the link right after its welcome went out.
-        until("the link's values are given", || place() == desktop(":77")).await;
+        assert_eq!(place(), desktop(":77"), "the values are given before the welcome goes out");
 
         // A newer link replaces the values; the end of the older link, which comes after, takes nothing back.
         let d88 = serde_json::value::to_raw_value(&json!({"DISPLAY": ":88"})).unwrap();
@@ -347,7 +388,7 @@ fn the_x11_display_of_an_ssh_link_goes_to_the_persons_terminals_of_the_current_l
         // A link that forwards X11: the welcome says a display arrived, and the person's terminal of this link has it.
         let (welcomed, first, _q1) = link_ssh_x11(&socket, &key, &forwarded).await.unwrap();
         assert!(welcomed.x11, "the welcome says the core holds the link's display");
-        until("the link's display is given", || place() == LinkPlace::Remote { x11: forwarded.clone() }).await;
+        assert_eq!(place(), LinkPlace::Remote { x11: forwarded.clone() }, "the link's display is given");
         let (text, opened) = open(first.clone()).await;
         assert!(text.contains("D=[localhost:10.0] A=[/home/op/.Xauthority] END"), "the terminal of the current link has the display: {text:?}");
         assert!(opened.get("display_unavailable").is_none_or(|v| v.is_null()), "{opened}");
@@ -355,13 +396,13 @@ fn the_x11_display_of_an_ssh_link_goes_to_the_persons_terminals_of_the_current_l
         // A newer link that forwards nothing replaces the values: its terminal has none of the older link's display.
         let (welcomed, second, _q2) = link_ssh_x11(&socket, &key, &[]).await.unwrap();
         assert!(!welcomed.x11, "forwarding asked for and no display arrived");
-        until("the newer link's place replaces the display", || place() == LinkPlace::Remote { x11: Vec::new() }).await;
+        assert_eq!(place(), LinkPlace::Remote { x11: Vec::new() }, "the newer link's place replaces the display");
         let (text, _) = open(second.clone()).await;
         assert!(!text.contains("localhost:10.0") && !text.contains(".Xauthority"), "a terminal of the link without a display: {text:?}");
 
         // A link that forwards, then ends: the display is withdrawn, the place stays a remote one.
         let (_, third, _q3) = link_ssh_x11(&socket, &key, &forwarded).await.unwrap();
-        until("the third link's display is given", || place() == LinkPlace::Remote { x11: forwarded.clone() }).await;
+        assert_eq!(place(), LinkPlace::Remote { x11: forwarded.clone() }, "the third link's display is given");
         third.close();
         until("the display of an ended link is withdrawn", || place() == LinkPlace::Remote { x11: Vec::new() } && core.program().link_generation().is_none()).await;
     });
@@ -384,8 +425,7 @@ fn only_a_listed_window_key_gets_a_link() {
         let (welcomed, window, _questions) = link(&socket, &listed).await.expect("a listed key is welcomed");
         let id = core.program().core();
         assert_eq!((welcomed.core.instance.as_str(), welcomed.core.host.as_str(), welcomed.core.account.as_str()), (id.instance.as_str(), id.host.as_str(), id.account.as_str()));
-        // (The welcome can arrive before the core notes the window.)
-        until("the core sees the window", || core.program().window_attached()).await;
+        assert!(core.program().window_attached(), "the welcomed window is the attached one");
         let status = call(&window, "tools_status", json!(null)).await;
         assert_eq!(status["state"], "ready", "{status}");
         let e = window.call("no_such_command", &raw("{}")).await.err().unwrap();

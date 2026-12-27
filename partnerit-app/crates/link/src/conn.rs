@@ -177,7 +177,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Where what the other end asks of this one goes. It is given to [`Conn::start`], so it exists before the first frame is
+/// Where what the other end asks of this one goes. It is given to [`Conn::new`], so it exists before the first frame is
 /// read: a frame may arrive in the same moment the link opens.
 pub(crate) enum Inbox {
     /// The core's end: the window's requests.
@@ -187,19 +187,17 @@ pub(crate) enum Inbox {
 }
 
 impl Conn {
+    /// A link whose stream is not read or written yet ([`Conn::run`]): what is sent on it waits, so the core's end can take
+    /// its place before the window learns that it is linked ([`crate::Verified::open`]).
     /// `inbox` also says which end this is. `compression`: both ends offered zstd in the handshake. `events` numbers the events the core's end emits (the
     /// window session's sequence); the window's end passes a fresh one it does not use.
-    pub(crate) fn start<R, W>(inbox: Inbox, read: R, write: W, opts: Options, compression: bool, events: EventSeq) -> Arc<Conn>
-    where
-        R: AsyncRead + Unpin + Send + 'static,
-        W: AsyncWrite + Unpin + Send + 'static,
-    {
+    pub(crate) fn new(inbox: Inbox, opts: Options, compression: bool, events: EventSeq) -> Arc<Conn> {
         let (closed, _) = watch::channel(false);
         let (side, requests, questions) = match inbox {
             Inbox::Requests(tx) => (Side::Core, Some(tx), None),
             Inbox::Questions(tx) => (Side::Window, None, Some(tx)),
         };
-        let conn = Arc::new(Conn {
+        Arc::new(Conn {
             side,
             out: Out::new(compression),
             compression,
@@ -219,7 +217,19 @@ impl Conn {
             next_channel: AtomicU32::new(1),
             next_question: AtomicU64::new(1),
             events: Mutex::new(EventsHub { seq: events, subscribers: Vec::new() }),
-        });
+        })
+    }
+
+    /// Reads and writes the link's frames on its stream from here on. Called once.
+    pub(crate) fn run<R, W>(self: &Arc<Self>, read: R, write: W)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let conn = self;
+        // Held until every task is listed: a link that ended before it ran ends in its writer at once, and that writer
+        // aborts the tasks it finds here.
+        let mut tasks = lock(&self.tasks);
         let wconn = conn.clone();
         let (reading, mut read_ended) = oneshot::channel::<()>();
         let mut wended = conn.closed.subscribe();
@@ -287,10 +297,10 @@ impl Conn {
             }
             rconn.fail_all();
         });
-        lock(&conn.tasks).extend([writer.abort_handle(), reader.abort_handle()]);
-        if side == Side::Core {
+        tasks.extend([writer.abort_handle(), reader.abort_handle()]);
+        if self.side == Side::Core {
             // The core measures the round trip for the pacing of desktop views and for the link quality (`pace.rs`).
-            let pconn = Arc::downgrade(&conn);
+            let pconn = Arc::downgrade(conn);
             let pinger = tokio::spawn(async move {
                 let mut tick = tokio::time::interval(crate::pace::PING_EVERY);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -303,9 +313,8 @@ impl Conn {
                     }
                 }
             });
-            lock(&conn.tasks).push(pinger.abort_handle());
+            tasks.push(pinger.abort_handle());
         }
-        conn
     }
 
     pub(crate) fn log(&self, line: &str) {

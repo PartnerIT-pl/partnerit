@@ -223,17 +223,26 @@ impl fmt::Debug for CoreEnd {
 }
 
 impl CoreEnd {
-    /// The core's end over a stream whose handshake is done: only [`crate::Verified::welcome`] opens one, so no
-    /// frame of a window is read before its key has been proved.
-    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options, compression: bool, events: EventSeq) -> (CoreEnd, Requests)
+    /// The core's end of a link whose window's key is proved: only [`crate::Verified::open`] makes one. Its stream is read
+    /// and written once [`CoreEnd::run`] has it; what is sent before waits.
+    pub(crate) fn new(opts: Options, compression: bool, events: EventSeq) -> (CoreEnd, Requests) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let conn = Conn::new(Inbox::Requests(tx), opts, compression, events);
+        let requests = Requests { conn: conn.clone(), rx };
+        (CoreEnd { inner: Arc::new(EndInner { conn }) }, requests)
+    }
+
+    pub(crate) fn run<R, W>(&self, read: R, write: W)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Inbox::Requests(tx), read, write, opts, compression, events);
-        let requests = Requests { conn: conn.clone(), rx };
-        (CoreEnd { inner: Arc::new(EndInner { conn }) }, requests)
+        self.conn().run(read, write);
+    }
+
+    /// The welcome could not be sent: the link has ended before it began.
+    pub(crate) fn fail(&self) {
+        self.conn().fail_all();
     }
 
     fn conn(&self) -> &Arc<Conn> {
@@ -486,7 +495,8 @@ mod tests {
             let (ours, theirs) = tokio::io::duplex(64 * 1024);
             let ((r, w), (_window_r, mut window_w)) = (tokio::io::split(ours), tokio::io::split(theirs));
             tokio::io::AsyncWriteExt::write_all(&mut window_w, &request).await.unwrap();
-            let (_core, mut requests) = CoreEnd::from_parts(r, w, Options::default(), false, EventSeq::default());
+            let (core, mut requests) = CoreEnd::new(Options::default(), false, EventSeq::default());
+            core.run(r, w);
             match timeout(Duration::from_secs(5), requests.recv()).await {
                 Ok(Some(Request::Call(call))) => assert_eq!(call.command, "first"),
                 other => panic!("link {n}: the first request was lost: {other:?}"),
@@ -500,7 +510,8 @@ mod tests {
         for n in 0..LINKS {
             let (ours, theirs) = tokio::io::duplex(64 * 1024);
             let ((r, w), (window_r, window_w)) = (tokio::io::split(ours), tokio::io::split(theirs));
-            let (core, _requests) = CoreEnd::from_parts(r, w, Options::default(), false, EventSeq::default());
+            let (core, _requests) = CoreEnd::new(Options::default(), false, EventSeq::default());
+            core.run(r, w);
             let _asked = core.ask("approval", None, None, &payload).unwrap();
             let (_window, mut questions) = WindowEnd::from_parts(window_r, window_w, Options::default(), false);
             match timeout(Duration::from_secs(5), questions.recv()).await {

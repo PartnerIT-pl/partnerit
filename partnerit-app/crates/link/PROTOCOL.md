@@ -38,9 +38,9 @@ WebSocket at once, each within 10 seconds, before the handshake's own limits app
 
 Every link opens with a handshake, and nothing else of the window is read before it ends. Its messages use the frame
 format of section 3: each is one DATA frame on channel 0 holding one JSON object whose `type` names it, at most 64 KiB
-of payload. They are not JSON-RPC. The core's end of the link (`CoreEnd`) exists only after the core has sent its
-welcome (`Verified::welcome`), so no call, subscription, terminal, relay or view of a window is acted on before its key
-has been proved and accepted. A frame of any other shape where a handshake message is due (a `ui.call`, a
+of payload. They are not JSON-RPC. The core's end of the link (`CoreEnd`) exists only after the window's key has been
+proved and accepted (`Verified::open`), and it reads the window's frames only after the welcome has gone out
+(`Opening::send`), so no call, subscription, terminal, relay or view of a window is acted on before. A frame of any other shape where a handshake message is due (a `ui.call`, a
 `terminal.attach`) ends the handshake with a refusal.
 
 ```
@@ -204,7 +204,9 @@ windows revoke`) or `window` (the window revoked its own key with `core_window_u
 with it. The window checks that `core.instance` is the one it signed and that the core's protocols are compatible with its own
 (`version_mismatch` otherwise); `core.version` may be another version. The
 link's frames (section 3) start with the next byte in both directions; a window may send its first call right behind
-its proof, and the core reads it once the welcome has gone out.
+its proof, and the core reads it once the welcome has gone out. The core attaches the link before it sends the welcome:
+a window that has read it is the attached one, so what it does next (a call, or a step that asks its person) counts as
+the attached window's.
 
 The core's program may still refuse a proved window (`Verified::refuse`) with a code and a message of its own.
 

@@ -54,7 +54,8 @@ impl WindowEnd {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Inbox::Questions(tx), read, write, opts, compression, Default::default());
+        let conn = Conn::new(Inbox::Questions(tx), opts, compression, Default::default());
+        conn.run(read, write);
         (WindowEnd { inner: Arc::new(EndInner { conn }) }, rx)
     }
 
