@@ -1204,15 +1204,16 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
             }
             std::future::pending::<()>().await
         };
-        tokio::select! {
-            r = ws.run(remove, Duration::from_secs(120)) => match r {
-                Ok((_, out)) => println!("PIT-UAC cleanup: {}", out.expose().trim()),
-                // The installation above is what this test is about.
-                Err(e) => println!("PIT-UAC cleanup: NOT removed, remove C:\\Program Files\\PartnerIT yourself: {} {e}", e.code()),
-            },
-            _ = answer_again => {}
-        }
+        // The job waits for the elevated removal at most its own limit; a clean-up that did not finish fails the test,
+        // or what it installed would stay on the VM unnoticed (job-rku9).
+        let cleaned = tokio::select! {
+            r = ws.run(remove, Duration::from_secs(120)) => r,
+            _ = answer_again => unreachable!("it never ends"),
+        };
         ws.close().await;
+        let left = "NOT removed, remove C:\\Program Files\\PartnerIT yourself";
+        let (_, out) = cleaned.unwrap_or_else(|e| panic!("PIT-UAC cleanup: {left}: {} {e}", e.code()));
+        assert_eq!(out.expose().trim(), "removed True", "PIT-UAC cleanup: {left}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }
