@@ -86,22 +86,20 @@ pub fn local_preferences() -> String {
     v.to_string()
 }
 
-/// Whether the window takes WebRTC out of every page of this browser instead of relying on the policy above (job-a9rl).
+/// Whether the window takes WebRTC out of every page of this browser instead of relying on the policy above (job-a9rl;
+/// how: `take_webrtc_out` in `browser.rs`).
 ///
 /// Measured with version 159, on Linux and on Windows: Edge applies the policy of the switch and of the preference to a tab
 /// only after the tab's first page has loaded. When a tab opens with an address (a middle, Ctrl or Shift click on a link,
 /// `Target.createTarget`), the scripts of that page and of its empty frames gather UDP candidates with the computer's
-/// address. Holding the tab before it runs, for a second too, does not bring the policy forward, and no switch or feature
-/// was found that does. A page that another page opens, a frame, and every later page of the tab obey. Chromium and Chrome
-/// obeyed in every case; a configured browser of another name was not measured and is treated like Edge.
+/// address. No switch or feature was found that brings the policy forward. A page that another page opens, a frame, and
+/// every later page of the tab obey. Chromium and Chrome obeyed in every case; a configured browser of another name was
+/// not measured and is treated like Edge.
 ///
 /// The cost: a page in Edge has no `RTCPeerConnection`, also not for the calls the policy would let through the proxy.
 fn takes_webrtc_out(kind: browser::BrowserKind) -> bool {
     !matches!(kind, browser::BrowserKind::Chromium | browser::BrowserKind::Chrome)
 }
-
-/// Run in every page and frame before their own scripts ([`Bridge::take_webrtc_out`]).
-const NO_WEBRTC_JS: &str = "for(const n of ['RTCPeerConnection','webkitRTCPeerConnection'])try{delete globalThis[n]}catch{}";
 
 /// How the window starts the browsers of local sessions.
 #[derive(Debug, Clone)]
@@ -137,8 +135,6 @@ struct BridgeState {
     waiting: HashMap<u64, tokio::sync::oneshot::Sender<Value>>,
     /// The page of the browser's own that the launch check reads ([`egress`]): not closed like others that are no web page.
     own_target: Option<String>,
-    /// The launch check runs: there is no core yet that lets a held tab go on ([`Bridge::take_webrtc_out`]).
-    checking: bool,
 }
 
 /// The browser's pipe and the core's stream of one session.
@@ -147,8 +143,6 @@ pub struct Bridge {
     to_pipe: Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>,
     gate: Gate,
     credential: Arc<Credential>,
-    /// See [`takes_webrtc_out`].
-    no_webrtc: bool,
     next_id: AtomicU64,
     ended: watch::Sender<bool>,
 }
@@ -157,23 +151,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The parameters of `Target.setAutoAttach`, as the core sends them (`session.rs`).
-fn hold_new(on: bool) -> Value {
-    json!({"autoAttach": on, "waitForDebuggerOnStart": on, "flatten": true})
-}
-
 fn record(v: &Value) -> Vec<u8> {
     encode(v)
 }
 
 impl Bridge {
-    fn new(gate: Gate, credential: Arc<Credential>, no_webrtc: bool, to_pipe: std::sync::mpsc::Sender<Vec<u8>>) -> Arc<Bridge> {
+    fn new(gate: Gate, credential: Arc<Credential>, to_pipe: std::sync::mpsc::Sender<Vec<u8>>) -> Arc<Bridge> {
         Arc::new(Bridge {
-            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, waiting_bytes: Arc::default(), answered: HashSet::new(), ended: false, waiting: HashMap::new(), own_target: None, checking: false }),
+            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, waiting_bytes: Arc::default(), answered: HashSet::new(), ended: false, waiting: HashMap::new(), own_target: None }),
             to_pipe: Mutex::new(Some(to_pipe)),
             gate,
             credential,
-            no_webrtc,
             next_id: AtomicU64::new(WINDOW_IDS),
             ended: watch::channel(false).0,
         })
@@ -341,29 +329,6 @@ impl Bridge {
         }
     }
 
-    /// A tab or a frame was attached: its pages lose `RTCPeerConnection` before any of their scripts runs
-    /// ([`takes_webrtc_out`]). The core attaches every tab and frame held (`waitForDebuggerOnStart`), and these calls go
-    /// into the pipe before the core hears of the target, so before it can let the target go on. `Page.enable` first:
-    /// without it Edge ran the script in the page itself, but not in the empty frames the page makes (measured).
-    fn take_webrtc_out(&self, p: &Value) {
-        let (Some(session), Some("page" | "iframe")) = (p["sessionId"].as_str(), p["targetInfo"]["type"].as_str()) else { return };
-        self.own_call("Page.enable", json!({}), Some(session));
-        self.own_call("Page.addScriptToEvaluateOnNewDocument", json!({"source": NO_WEBRTC_JS, "runImmediately": true}), Some(session));
-        if lock(&self.st).checking && p["waitingForDebugger"] == json!(true) {
-            self.own_call("Target.setAutoAttach", hold_new(true), Some(session));
-            self.own_call("Runtime.runIfWaitingForDebugger", json!({}), Some(session));
-        }
-    }
-
-    /// While the launch check runs, new tabs are held as the core holds them later, and let go by the window; the check
-    /// then sees what a tab of the session gets. Nothing for a browser that keeps to its policy by itself.
-    async fn hold_for_check(&self, on: bool) {
-        if self.no_webrtc {
-            lock(&self.st).checking = on;
-            self.window_call("Target.setAutoAttach", hold_new(on)).await;
-        }
-    }
-
     /// A record from the browser's pipe.
     fn from_browser(&self, raw: Vec<u8>) {
         let Some(msg) = crate::framing::parse(&raw) else {
@@ -378,9 +343,6 @@ impl Bridge {
                 let _ = tx.send(msg);
             }
             return;
-        }
-        if self.no_webrtc && msg.get("method").and_then(Value::as_str) == Some("Target.attachedToTarget") {
-            self.take_webrtc_out(&msg["params"]);
         }
         match gate::on_event(&msg) {
             EventAction::AnswerProxy { request, session } => {
@@ -506,7 +468,7 @@ impl LocalBrowser {
         launch.executable = opts.executable.clone();
         let mut extra = local_switches(proxy.port());
         extra.extend(opts.extra_switches.iter().cloned());
-        let started = match browser::start(&launch, &extra, opts.headless, &local_preferences()) {
+        let started = match browser::start(&launch, &extra, opts.headless, &local_preferences(), takes_webrtc_out) {
             Ok(s) => s,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -515,7 +477,7 @@ impl LocalBrowser {
         };
         let gate = Gate::new(&dir.join("downloads"), &dir.join("staging"));
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        let bridge = Bridge::new(gate, credential, takes_webrtc_out(started.exe.kind), tx);
+        let bridge = Bridge::new(gate, credential, tx);
         let mut to_browser = started.to_browser;
         std::thread::Builder::new()
             .name("partnerit-web-local-w".into())
@@ -636,7 +598,7 @@ mod tests {
         std::fs::create_dir_all(d.path().join("downloads")).unwrap();
         std::fs::create_dir_all(d.path().join("staging")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let b = Bridge::new(Gate::new(&d.path().join("downloads"), &d.path().join("staging")), Arc::new(Credential::new("partnerit", "test-only-value")), false, tx);
+        let b = Bridge::new(Gate::new(&d.path().join("downloads"), &d.path().join("staging")), Arc::new(Credential::new("partnerit", "test-only-value")), tx);
         (d, b, rx)
     }
 
@@ -736,30 +698,10 @@ mod tests {
         assert!(!root.join("sessions").exists() && !root.join("profiles").exists(), "nothing was made in it");
     }
 
-    /// job-a9rl: the script is on its way to the browser before the core hears of the tab, so before the core lets it run.
-    #[tokio::test]
-    async fn webrtc_is_taken_out_of_a_tab_before_the_core_hears_of_it() {
+    #[test]
+    fn webrtc_stays_only_in_browsers_that_keep_to_the_policy() {
         use browser::BrowserKind::*;
         assert_eq!([Chromium, Chrome, Edge, Other].map(takes_webrtc_out), [false, false, true, true]);
-        let (d, kept, pipe) = bridge();
-        let attached = |kind: &str| json!({"method": "Target.attachedToTarget", "params": {"sessionId": "S1", "waitingForDebugger": true, "targetInfo": {"targetId": "T1", "type": kind, "url": ""}}}).to_string().into_bytes();
-        kept.from_browser(attached("page"));
-        assert!(pipe.try_recv().is_err(), "a browser that keeps to its policy");
-        let (tx, pipe) = std::sync::mpsc::channel();
-        let b = Bridge::new(Gate::new(&d.path().join("downloads"), &d.path().join("staging")), Arc::new(Credential::new("partnerit", "test-only-value")), true, tx);
-        let sent = || pipe.try_iter().map(|r| json_of(&r)).inspect(|m| assert_eq!(m["sessionId"], "S1")).map(|m| m["method"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        let (_, mut core) = b.attach().unwrap();
-        for kind in ["page", "iframe"] {
-            b.from_browser(attached(kind));
-            assert_eq!(sent(), ["Page.enable", "Page.addScriptToEvaluateOnNewDocument"], "{kind}");
-            assert_eq!(json_of(&core.recv().await.unwrap())["method"], "Target.attachedToTarget");
-        }
-        b.from_browser(attached("worker"));
-        assert!(sent().is_empty(), "no WebRTC in a worker");
-        // During the launch check the window lets the tab go on itself.
-        lock(&b.st).checking = true;
-        b.from_browser(attached("page"));
-        assert_eq!(sent(), ["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"]);
     }
 
     #[test]

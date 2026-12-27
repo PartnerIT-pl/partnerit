@@ -255,8 +255,9 @@ pub(crate) struct Started {
 }
 
 /// Starts a browser with a fresh profile under `opts.profile_root`: the switches of every start, then `extra`
-/// (without `--headless=new` when `headless` is false), `preferences` written into the profile first.
-pub(crate) fn start(opts: &LaunchOptions, extra: &[String], headless: bool, preferences: &str) -> Result<Started> {
+/// (without `--headless=new` when `headless` is false), `preferences` written into the profile first. A browser of a kind
+/// that `no_webrtc` names gets the extension of [`take_webrtc_out`].
+pub(crate) fn start(opts: &LaunchOptions, extra: &[String], headless: bool, preferences: &str, no_webrtc: fn(BrowserKind) -> bool) -> Result<Started> {
     let exe = find_browser(opts.executable.as_deref())?;
     make_private_dir(&opts.profile_root)?;
     let profile = opts.profile_root.join(format!("{PROFILE_PREFIX}{}-{}", std::process::id(), PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)));
@@ -266,6 +267,9 @@ pub(crate) fn start(opts: &LaunchOptions, extra: &[String], headless: bool, pref
     let mut args: Vec<String> = SWITCHES.iter().filter(|s| headless || !(**s == "--headless=new" || s.starts_with("--window-size="))).map(|s| s.to_string()).collect();
     args.extend(extra.iter().cloned());
     join_features(&mut args);
+    if no_webrtc(exe.kind) {
+        take_webrtc_out(&profile, &mut args)?;
+    }
     args.push(format!("--user-data-dir={}", profile.display()));
     if headless {
         args.push(format!("--force-device-scale-factor={}", opts.device_scale));
@@ -278,6 +282,33 @@ pub(crate) fn start(opts: &LaunchOptions, extra: &[String], headless: bool, pref
             Err(e)
         }
     }
+}
+
+/// The directory in a profile with the extension that takes WebRTC out of every page.
+const NO_WEBRTC_DIR: &str = "partnerit-no-webrtc";
+/// Before any script of every document: also the empty ones and those a page makes itself (`about:`, `data:`, `blob:`).
+const NO_WEBRTC_MANIFEST: &str = r#"{"manifest_version":3,"name":"PartnerIT: no WebRTC","version":"1","content_scripts":[{"matches":["<all_urls>"],"match_about_blank":true,"match_origin_as_fallback":true,"all_frames":true,"run_at":"document_start","world":"MAIN","js":["off.js"]}]}"#;
+const NO_WEBRTC_JS: &str = "for(const n of ['RTCPeerConnection','webkitRTCPeerConnection'])try{delete globalThis[n]}catch{}\n";
+
+/// Gives the browser one extension, whose only content script removes `RTCPeerConnection` from every page (job-a9rl; why
+/// is in `local/mod.rs`, `takes_webrtc_out`), and lets no other extension in.
+///
+/// An extension and not `Page.addScriptToEvaluateOnNewDocument`: a tab that opens with an address requests its page before
+/// the browser reports the tab, and `waitForDebuggerOnStart` does not hold it, so a script sent over the protocol races
+/// with the page. Measured with Edge 159 on a busy computer: it came too late in 8 tabs of 50; the browser knows a content
+/// script before the first page exists, and it was in time in 80 of 80. The protocol script is not kept beside it: it
+/// would hide from the launch check that the extension did not load. A comma in the profile's path splits the switch's
+/// value; the extension is then not loaded and the check refuses the session.
+fn take_webrtc_out(profile: &Path, args: &mut Vec<String>) -> Result<()> {
+    let dir = profile.join(NO_WEBRTC_DIR);
+    let io = |e: std::io::Error| WebError::Io(format!("cannot write {}: {e}", dir.display()));
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    std::fs::write(dir.join("manifest.json"), NO_WEBRTC_MANIFEST).map_err(io)?;
+    std::fs::write(dir.join("off.js"), NO_WEBRTC_JS).map_err(io)?;
+    args.retain(|a| a != "--disable-extensions");
+    args.push(format!("--disable-extensions-except={}", dir.display()));
+    args.push(format!("--load-extension={}", dir.display()));
+    Ok(())
 }
 
 /// Chromium reads only the last `--disable-features`: the lists of all of them become one, in the place of the first.
@@ -294,7 +325,7 @@ static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Browser {
     /// Starts the browser with a fresh profile and waits for its first answer.
     pub async fn launch(opts: &LaunchOptions) -> Result<(Browser, mpsc::Receiver<Event>)> {
-        let st = start(opts, &opts.extra_switches, true, PREFERENCES)?;
+        let st = start(opts, &opts.extra_switches, true, PREFERENCES, |_| false)?;
         let (conn, events) = Connection::new(st.to_browser, st.from_browser, opts.call_timeout);
         let host = Host::Child { pid: st.pid, profile: st.profile, exited: st.exited };
         Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), user_agent: String::new(), host, closed: AtomicBool::new(false) }, events).await
@@ -743,6 +774,22 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         make_profile(&d.path().join("p"), PREFERENCES).unwrap();
         assert_eq!(d.path().join("p/Local State").exists(), cfg!(windows));
+    }
+
+    /// job-a9rl: the extension is there before the browser starts, it reaches every document, and no other one is let in.
+    #[test]
+    fn webrtc_is_taken_out_by_an_extension_of_the_profile() {
+        let d = tempfile::tempdir().unwrap();
+        let mut args: Vec<String> = SWITCHES.iter().map(|s| s.to_string()).collect();
+        take_webrtc_out(d.path(), &mut args).unwrap();
+        let dir = d.path().join(NO_WEBRTC_DIR);
+        assert!(!args.iter().any(|a| a == "--disable-extensions"));
+        assert!(args.contains(&format!("--load-extension={}", dir.display())) && args.contains(&format!("--disable-extensions-except={}", dir.display())));
+        let m: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        let script = &m["content_scripts"][0];
+        assert_eq!((&script["world"], &script["run_at"], &script["all_frames"]), (&json!("MAIN"), &json!("document_start"), &json!(true)));
+        assert!(script["match_about_blank"] == true && script["match_origin_as_fallback"] == true && dir.join(script["js"][0].as_str().unwrap()).is_file());
+        assert!(m["permissions"].is_null() && m["background"].is_null(), "it can do nothing else");
     }
 
     #[test]

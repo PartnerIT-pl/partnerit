@@ -225,7 +225,6 @@ impl Drop for ProxyCheck {
 /// gone before it returns.
 pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
     let mut targets = Vec::new();
-    bridge.hold_for_check(true).await;
     for url in check.urls() {
         // An ordinary background tab, which the person's browser window shows for a moment. Not a hidden one
         // (`hidden: true`): measured with Chromium 159, a hidden tab does not get the browser's WebRTC setting and
@@ -238,7 +237,6 @@ pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
     }
     let mut verdict = check.verdict(CHECK_TIMEOUT).await;
     check.finish();
-    bridge.hold_for_check(false).await;
     if verdict.is_ok() {
         let (policies, target) = policies(bridge).await;
         targets.extend(target);
