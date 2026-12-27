@@ -895,14 +895,19 @@ fn console_row(i: partnerit_console::SessionInfo, ttl: u64, holder: &impl Fn(&Co
 
 /// Every row of every kind: SSH, RDP, VNC, web, consoles, then the tunnels.
 pub fn rows_of(r: &Running) -> Vec<SessionRow> {
-    let mut rows = rows(&r.ssh, &r.agents, r.systems.as_deref());
-    rows.extend(rdp_rows(&r.rdp.mgr, &r.agents));
-    rows.extend(vnc_rows(&r.vnc.mgr, &r.agents));
-    rows.extend(web_rows(&r.web.mgr, &r.agents));
-    rows.extend(console_rows(&r.console.mgr, &r.agents));
-    rows.extend(tunnel_rows(&r.ssh, |n| r.web.mgr.is_opening(n)));
-    rows.extend(kube_tunnel_rows(&r.web.mgr));
-    if let Some(registry) = r.systems.as_deref() {
+    all_rows(&r.ssh, &r.rdp.mgr, &r.vnc.mgr, &r.web.mgr, &r.console.mgr, &r.agents, r.systems.as_deref())
+}
+
+/// [`rows_of`] from its layers. [`watch`] holds them one by one and sends the same list.
+fn all_rows(ssh: &SshManager, rdp: &RdpManager, vnc: &VncManager, web: &WebManager, console: &ConsoleManager, agents: &Agents, systems: Option<&Registry>) -> Vec<SessionRow> {
+    let mut rows = rows(ssh, agents, systems);
+    rows.extend(rdp_rows(rdp, agents));
+    rows.extend(vnc_rows(vnc, agents));
+    rows.extend(web_rows(web, agents));
+    rows.extend(console_rows(console, agents));
+    rows.extend(tunnel_rows(ssh, |n| web.is_opening(n)));
+    rows.extend(kube_tunnel_rows(web));
+    if let Some(registry) = systems {
         fill_workspaces_by_address(&mut rows, registry);
     }
     rows
@@ -1043,13 +1048,7 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
             let (Some(ssh), Some(rdp), Some(vnc), Some(web), Some(console), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade(), console.upgrade(), agents.upgrade()) else { return };
             crate::rdp_powershell::emit_changes(&ui, &rdp.mgr, &mut ps_seen);
             let systems = systems.as_ref().and_then(Weak::upgrade);
-            let mut now = rows(&ssh, &agents, systems.as_deref());
-            now.extend(rdp_rows(&rdp.mgr, &agents));
-            now.extend(vnc_rows(&vnc.mgr, &agents));
-            now.extend(web_rows(&web.mgr, &agents));
-            now.extend(console_rows(&console, &agents));
-            now.extend(tunnel_rows(&ssh, |n| web.mgr.is_opening(n)));
-            now.extend(kube_tunnel_rows(&web.mgr));
+            let now = all_rows(&ssh, &rdp.mgr, &vnc.mgr, &web.mgr, &console, &agents, systems.as_deref());
             if last.differ(&now, web_addresses(&web.mgr)) {
                 emit(&ui, now);
             }
@@ -1366,6 +1365,21 @@ mod tests {
             powershell: None,
             workspaces: vec![],
         }
+    }
+
+    #[test]
+    fn a_desktop_or_web_session_shows_the_workspace_of_the_host_at_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let place = registry.create_workspace("Beta", None, "alice.example").unwrap().id;
+        let evidence = partnerit_systems::Evidence::new("web01.example.test", 22, Some("web01"), vec![partnerit_systems::Fingerprint::new(partnerit_systems::FingerprintKind::SshHostKey, "SHA256", "SHA256:fakeFingerprint1").unwrap()]);
+        let partnerit_systems::Observation::New { host } = registry.observe(&evidence).unwrap() else { panic!("expected a new host") };
+        registry.set_host_workspace(&host.id, Some(&place)).unwrap();
+        let row = |kind, target: &str| SessionRow { kind, target: target.into(), ..ssh_row() };
+        let mut rows = [row("rdp", "web01.example.test:3389"), row("web", "https://WEB01.example.test/"), row("vnc", "other.example.test:5901"), row("ssh", "a@web01.example.test:22")];
+        fill_workspaces_by_address(&mut rows, &registry);
+        let names: Vec<Vec<&str>> = rows.iter().map(|r| r.workspaces.iter().map(|w| w.name.as_str()).collect()).collect();
+        assert_eq!(names, [vec!["Beta"], vec!["Beta"], vec![], vec![]], "an SSH row is filled by the key of its host, not here");
     }
 
     #[test]
