@@ -1,6 +1,7 @@
 // Unit checks of the labels a device reports at registration (server/lib/device-labels.ts) and of reading `core` out of
-// an audit record. Run by tests/e2e.sh as `npx tsx tests/device-labels-unit.ts`; one PASS/FAIL line per assertion.
+// an audit record, and of the short code of a login (server/lib/login-code.ts). Run by tests/e2e.sh as `npx tsx tests/device-labels-unit.ts`; one PASS/FAIL line per assertion.
 import { ACCOUNT_MAX, checkLabel, coreOf, HOST_MAX, LabelError } from '../server/lib/device-labels'
+import { loginCode } from '../server/lib/login-code'
 
 let fails = 0
 const check = (ok: boolean, message: string) => {
@@ -41,5 +42,13 @@ check(JSON.stringify(coreOf(record({ context: { core: { instance: 'i1', host: 'h
 check(coreOf(record({ core: { instance: 'i2' } }))?.instance === 'i2' && coreOf(record({ core: { instance: 'i2' } }))?.host === null, 'core is read from data.core, missing parts are null')
 check(coreOf(record({})) === null && coreOf(record({ context: { core: 'x' } })) === null && coreOf(null) === null && coreOf({}) === null, 'a record without a core gives null')
 check(coreOf(record({ core: { instance: 5, host: 'h'.repeat(400) } }))?.instance === null && coreOf(record({ core: { host: 'h'.repeat(400) } }))?.host?.length === HOST_MAX, 'non-text parts are null and long ones are clipped')
+
+// The login code: the value the window computes too (computed independently for this vector).
+const request = { response_type: 'code', client_id: 'client-1', redirect_uri: 'http://127.0.0.1:49152/callback', state: 'state-1', code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' }
+const codeOf = (changed: Record<string, string> = {}) => loginCode(new URLSearchParams({ ...request, ...changed }).toString())
+check(codeOf() === 'HD6M-EW82', 'the code of a request is the specified one')
+check(codeOf({ sig: 'x', exp: '1' }) === codeOf(), 'what the server adds to the signed query does not change it')
+check([{ client_id: 'client-2' }, { code_challenge: 'other' }, { state: 'state-2' }, { redirect_uri: 'http://127.0.0.1:49153/callback' }].every((changed) => codeOf(changed) !== codeOf()), 'another client, challenge, state or redirect address gives another code')
+check(codeOf({ code_challenge: '' }) === null && loginCode('') === null, 'a request without a challenge has no code')
 
 if (fails) process.exit(1)
