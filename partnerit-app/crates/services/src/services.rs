@@ -322,7 +322,7 @@ pub struct Services {
     standalone: bool,
     /// Set when the user may work, cleared when the login ends; a start that finds it cleared does nothing.
     wanted: AtomicBool,
-    /// The application is ending ([`Services::close_blocking`]): nothing starts the services again.
+    /// The application is ending ([`Services::end_blocking`]): nothing starts the services again.
     closing: AtomicBool,
     /// How the login that is starting the services came about (the `Login` record says which); read and cleared by
     /// the start. Nothing noted means the start from the stored login.
@@ -416,6 +416,41 @@ fn file_name_of(device: &str) -> String {
         "device".into()
     } else {
         s
+    }
+}
+
+/// Why the services end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// The login ended.
+    Login(partnerit_auth::EndReason),
+    /// The core program stops.
+    CoreStopped,
+}
+
+impl Ending {
+    /// What the records of the closed sessions say ("session closed: ...").
+    fn text(self) -> &'static str {
+        match self {
+            Ending::Login(reason) => end_text(reason),
+            Ending::CoreStopped => "core_stopped",
+        }
+    }
+
+    /// The reason of the `logout` record (`partnerit_audit::Event::Logout`).
+    fn logout_reason(self) -> &'static str {
+        match self {
+            Ending::Login(reason) => end_code(reason),
+            Ending::CoreStopped => "core_stopped",
+        }
+    }
+
+    /// The code of a desktop view's end (the table in `desktop_view.rs`).
+    fn view_code(self) -> &'static str {
+        match self {
+            Ending::Login(_) => "login_ended",
+            Ending::CoreStopped => "core_stopped",
+        }
     }
 }
 
@@ -1400,9 +1435,9 @@ impl Services {
     /// Ends the services (the end of the login, the window closing). Bounded; call it from a thread that is not a
     /// runtime worker.
     ///
-    /// `logout_reason` is the code of the `logout` record (see `partnerit_audit::Event::Logout`); it is written after
-    /// the SSH sessions ended (their closing records come first) and before the last upload.
-    pub fn stop_blocking(&self, reason: &str, logout_reason: &str) {
+    /// The `logout` record is written after the SSH sessions ended (their closing records come first) and before the last upload.
+    pub fn stop_blocking(&self, ending: Ending) {
+        let (reason, logout_reason, code) = (ending.text(), ending.logout_reason(), ending.view_code());
         self.wanted.store(false, Ordering::SeqCst);
         let stopped = rt::block_on(async {
             let _turn = self.lifecycle.lock().await;
@@ -1433,13 +1468,13 @@ impl Services {
             }
             // VNC before SSH: a tunnel is an `ssh` process of the SSH layer, and a session that ends first closes its own
             // tunnel and records the end of the login as the reason.
-            if tokio::time::timeout(END_LIMIT, r.vnc.end(reason)).await.is_err() {
+            if tokio::time::timeout(END_LIMIT, r.vnc.end(code, reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the VNC sessions timed out");
             }
             if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the SSH sessions timed out");
             }
-            if tokio::time::timeout(END_LIMIT, r.rdp.end(reason)).await.is_err() {
+            if tokio::time::timeout(END_LIMIT, r.rdp.end(code, reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the RDP sessions timed out");
             }
             r.watcher.abort();
@@ -1525,20 +1560,14 @@ impl Services {
         }
     }
 
-    /// The end of the application (the window closed): ends the services for good. The stop can take seconds (the last
+    /// The end of the core program: ends the services for good. The stop can take seconds (the last
     /// flush of the synchronisation), and the login worker may ask for the services meanwhile (every renewal does);
     /// without the mark, the start waiting for its turn would bring them back right after the end and leave a
-    /// password socket and sessions behind a closed window. A stop for the end of a login needs no such mark: there
+    /// password socket and sessions behind. A stop for the end of a login needs no such mark: there
     /// the login gate refuses the start, and a new login during the stop must be able to start the services.
-    pub fn close_blocking(&self, reason: &str) {
-        self.end_blocking(reason, "window_closed");
-    }
-
-    /// Ends the services for good, like [`Services::close_blocking`], with the `logout` record's reason given: the core
-    /// program stopping writes `core_stopped`.
-    pub fn end_blocking(&self, reason: &str, logout_reason: &str) {
+    pub fn end_blocking(&self) {
         self.closing.store(true, Ordering::SeqCst);
-        self.stop_blocking(reason, logout_reason);
+        self.stop_blocking(Ending::CoreStopped);
     }
 
     /// Whether a window is attached, and the refused steps (`crate::operator`).
@@ -1583,12 +1612,12 @@ impl Services {
         r.display_tools.settle().await;
         // The same order as the end of the login: the web and VNC before SSH (their tunnels are ssh), RDP.
         let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions(reason)).await.unwrap_or(0);
-        let vnc = tokio::time::timeout(END_LIMIT, r.vnc.end_sessions(reason)).await.unwrap_or(0);
+        let vnc = tokio::time::timeout(END_LIMIT, r.vnc.end_sessions("ended_all", reason)).await.unwrap_or(0);
         let ssh = r.ssh.list().len();
         if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
             eprintln!("[PartnerIT] ending the SSH sessions timed out");
         }
-        let rdp = tokio::time::timeout(END_LIMIT, r.rdp.end_sessions(reason)).await.unwrap_or(0);
+        let rdp = tokio::time::timeout(END_LIMIT, r.rdp.end_sessions("ended_all", reason)).await.unwrap_or(0);
         let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "display": display.displays, "programs": display.programs, "holds": holds });
         let ctx = Context { user_id: r.login_user.clone(), ..Context::default() };
         let data = json!({ "ended": ended, "window": window });
@@ -1602,7 +1631,7 @@ impl Services {
 
     /// The hook of the login gate.
     pub fn on_end_all(&self, reason: partnerit_auth::EndReason) {
-        self.stop_blocking(end_text(reason), end_code(reason));
+        self.stop_blocking(Ending::Login(reason));
     }
 
     /// The last password socket (self-test).
@@ -2014,7 +2043,7 @@ mod tests {
         std::fs::write(sealed.join("hooks.json"), "{}").unwrap();
         std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o500)).unwrap();
         let stopping = Instant::now();
-        services.stop_blocking("the test ended", "test");
+        services.stop_blocking(crate::services::Ending::CoreStopped);
         assert!(stopping.elapsed() < Duration::from_secs(4), "{:?}", stopping.elapsed());
         assert!(!launches.exists(), "the launch directories are removed");
     }

@@ -152,7 +152,7 @@ fn windows_exec_held_then_approved() {
         println!("     records from the held call on: {kinds:?}");
         assert!(kinds.iter().any(|k| k.contains("approval")), "no approval record: {kinds:?}");
 
-        mgr.end_all("test finished").await;
+        mgr.end_all("ended", "test finished").await;
     });
     let text = std::fs::read_to_string(&audit_path).unwrap();
     assert!(!text.contains(&password), "the password is in the audit log");

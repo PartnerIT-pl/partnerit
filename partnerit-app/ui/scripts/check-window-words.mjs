@@ -58,6 +58,8 @@ if (!errors.includes('the server stopped answering (')) wrong.push('crates/rdp n
 expect('a lost server', endWords('network_lost', 'the server stopped answering (no reply to a probe within 30 s)'), { sentence: true, why: { key: 'notAnswering' } })
 expect('the server\'s own text', endWords('server_ended', 'ended by the server: licence expired'), { sentence: true, why: { text: 'licence expired' } })
 expect('a failure keeps its text', endWords('failed', 'protocol error: bad tag'), { sentence: true, why: { text: 'protocol error: bad tag' } })
+expect('an end by an agent', endWords('agent_disconnected', 'disconnected by the agent'), { sentence: true, why: null })
+expect('a closed tunnel', endWords('tunnel_closed', 'the SSH tunnel ended'), { sentence: true, why: null })
 expect('an end from this window', endWords('client_disconnected', 'disconnected by the client'), { sentence: true, why: null })
 expect('a taken session', endWords('taken_over', 'another connection took over the session'), { sentence: true, why: null })
 expect('a view with an unreadable message', endWords('view_message_invalid', 'the core sent a message of the view that is not valid JSON'), { sentence: true, why: null })

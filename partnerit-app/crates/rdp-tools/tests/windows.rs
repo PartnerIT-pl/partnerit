@@ -255,7 +255,7 @@ async fn run(mgr: &RdpManager, who: &ConversationId, host: &str, port: u16, user
         assert!(start.elapsed() < Duration::from_secs(15), "the worker did not end: {alive:?}");
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    assert_eq!(mgr.end_all("test finished").await, 1);
+    assert_eq!(mgr.end_all("ended", "test finished").await, 1);
     assert!(!dir.exists(), "the session's drive directory is removed at the end");
     let text = std::fs::read_to_string(audit).unwrap();
     assert!(!text.contains(password), "the password is in the audit log");
@@ -354,7 +354,7 @@ async fn person(mgr: &Arc<RdpManager>, who: &ConversationId, host: &str, port: u
     mgr.user_powershell_run(SESSION, BY, "Stop-Process -Id $PID -Force").await.map_err(say).unwrap();
     is(State::NotAnswering, 30).await;
 
-    mgr.end_all("test finished").await;
+    mgr.end_all("ended", "test finished").await;
     assert!(!std::fs::read_to_string(audit).unwrap().contains(FAKE), "the password is in the audit log");
 }
 

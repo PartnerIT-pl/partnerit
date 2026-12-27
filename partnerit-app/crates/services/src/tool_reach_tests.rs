@@ -119,7 +119,7 @@ fn every_tool_declares_the_reach_that_was_decided_for_it() {
     services.want();
     crate::rt::handle().block_on(services.start());
     let offered: BTreeMap<String, Reach> = services.running().expect("the services run").host.registry().specs().into_iter().map(|s| (s.name, s.reach)).collect();
-    services.stop_blocking("the test ended", "test");
+    services.stop_blocking(crate::services::Ending::CoreStopped);
 
     let mut decided: BTreeMap<String, Reach> = TOOLS.iter().flat_map(|(reach, names)| names.iter().map(|n| (n.to_string(), *reach))).collect();
     // As the tests of the Beads layer: without the bundled program the tool is not offered.

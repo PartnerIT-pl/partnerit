@@ -141,10 +141,14 @@ impl std::error::Error for ConnectError {}
 /// Why a session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndReason {
-    /// [`crate::Session::disconnect`] was called.
+    /// [`crate::Session::disconnect`] was called: the person ended it, or the last handle went.
     ClientDisconnect,
-    /// [`crate::Manager::end_all`] ended it (logout, window close), with the caller's reason.
-    EndAll(String),
+    /// [`crate::Session::disconnect_by_agent`] was called.
+    AgentDisconnect,
+    /// The application ended it for a reason of its own ([`crate::Manager::end_all`],
+    /// [`crate::Session::end_by_application`]): the caller's stable code, which readers match on, and its text, which
+    /// they only show.
+    Application { code: &'static str, text: String },
     /// The connection closed. `vnc-rs` does not tell a server that closed it (a stopped server, a kicked viewer, an
     /// exclusive connection that replaced this one) from a network loss, so this covers both.
     ConnectionClosed,
@@ -157,7 +161,8 @@ impl EndReason {
     pub fn message(&self) -> String {
         match self {
             EndReason::ClientDisconnect => "disconnected by the client".into(),
-            EndReason::EndAll(r) => format!("ended by the application: {r}"),
+            EndReason::AgentDisconnect => "disconnected by the agent".into(),
+            EndReason::Application { text, .. } => format!("ended by the application: {text}"),
             EndReason::ConnectionClosed => "the connection closed (the server ended it, or the network broke)".into(),
             EndReason::Failed(r) => format!("the VNC engine failed: {r}"),
             EndReason::Protocol(r) => format!("protocol error: {r}"),

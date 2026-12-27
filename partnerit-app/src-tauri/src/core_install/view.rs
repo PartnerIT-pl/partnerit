@@ -228,7 +228,7 @@ async fn forward(session: Arc<Session>, sink: ViewSink, window: Arc<Semaphore>, 
 }
 
 /// The stable code of the session's end (the services' table, `desktop_view::rdp_end_code`; the window's connection
-/// knows no login, so `login_ended` and `window_closed` do not occur).
+/// knows no login and no agent, so their codes do not occur).
 fn end_code(r: &partnerit_rdp::EndReason) -> &'static str {
     use partnerit_rdp::EndReason as R;
     match r {

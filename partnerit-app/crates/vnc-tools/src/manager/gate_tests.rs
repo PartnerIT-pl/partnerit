@@ -116,7 +116,7 @@ async fn an_input_queued_before_an_approved_click_withdraws_it() {
     assert_eq!(f.kind, "session_changed", "{}", f.message);
     assert_eq!(fx.at(20, 20, 1).await.len(), 1, "the move: {:?}", fx.pointer.lock().unwrap());
     assert!(fx.at(10, 10, 1).await.is_empty(), "the withdrawn click reached the server: {:?}", fx.pointer.lock().unwrap());
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended", "test finished").await;
 }
 
 /// An approved click that waits first is checked and sent before the plain input behind it: all of its events reach
@@ -142,7 +142,7 @@ async fn an_approved_click_queued_first_is_sent_with_nothing_between() {
     let moved = fx.at(21, 21, 1).await;
     assert!(click.len() >= 3 && moved.len() == 1, "{:?}", fx.pointer.lock().unwrap());
     assert!(click.iter().all(|i| *i < moved[0]), "an input came between the approved click's events: {:?}", fx.pointer.lock().unwrap());
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended", "test finished").await;
 }
 
 /// The person's own session is theirs from the moment it can be found (`add_session` asserts the hold), and typing for an
@@ -176,7 +176,7 @@ async fn the_persons_session_is_held_from_the_start_and_taken_back_at_once() {
     settle().await;
     let n = keys.lock().unwrap().len();
     assert!(n < long.len() / 2, "{n} of {} characters", long.len());
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
 }
 
 /// job-6gq4: the window gets one line, so the guard sees one line, however it was cut into calls and keys; the person reads
@@ -213,7 +213,7 @@ async fn a_line_typed_in_several_calls_is_judged_as_one() {
     m.type_text(who, None, "ls", None).await.unwrap();
     m.type_text(who, None, " -la\n", None).await.unwrap();
     fx.typed_at_last("rm \nls -la\n").await;
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
 }
 
 /// Two calls at once: the second is judged with what the first typed, not with the line as it was when it came.
@@ -232,7 +232,7 @@ async fn a_line_completed_by_a_waiting_call_is_judged_when_its_turn_comes() {
     first.await.unwrap().unwrap_or_else(|f| panic!("{}", f.message));
     assert_eq!(second.await.unwrap().expect_err("held").kind, "held_for_approval");
     fx.typed_at_last("rm ").await;
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended", "test finished").await;
 }
 
 /// The session went to another conversation while a call waited, or while it was typing: nothing more of it is sent, and it
@@ -269,7 +269,7 @@ async fn a_call_that_lost_the_session_sends_and_sees_nothing() {
     settle().await;
     let n = fx.keys.lock().unwrap().len();
     assert!(n < long.len() / 2, "{n} of {} characters", long.len());
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended", "test finished").await;
 }
 
 #[path = "../../../tool-common/test-support/scripted_gate.rs"]
@@ -339,14 +339,14 @@ async fn the_two_workspace_questions_of_a_connect() {
     let v = connect(&agent).await.unwrap().unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
     m.move_to(&agent, v["session"].as_str(), 5, 5).await.unwrap_or_else(|f| panic!("{}", f.message));
     assert_eq!(m.sessions(&agent)["sessions"].as_array().unwrap().len(), 1);
-    m.end_all("test").await;
+    m.end_all("ended", "test").await;
 
     // An agent in no workspace: the gate is not asked.
     gate.answers(None, None);
     let n = gate.calls().len();
     connect(&free).await.unwrap().unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
     assert_eq!(gate.calls().len(), n);
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
 }
 
 /// What the agent left on a line is not known after the person used the keyboard or the mouse, or after an input that stopped
@@ -396,5 +396,84 @@ async fn the_persons_input_and_an_interruption_make_the_line_unknown() {
     person(vec![InputEvent::MouseMove { x: 31, y: 31 }]).await;
     assert_eq!(typing.await.unwrap().expect_err("typed on").kind, "paused");
     held(enter().await);
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
+}
+
+/// A tunnel whose end the test decides.
+struct FakeTunnel {
+    port: u16,
+    end: Arc<tokio::sync::watch::Sender<Option<String>>>,
+}
+
+impl Tunnel for FakeTunnel {
+    fn local_end(&self) -> TunnelEnd {
+        TunnelEnd::Tcp(self.port)
+    }
+    fn ssh_target(&self) -> String {
+        "tester@ssh.example:22".into()
+    }
+    fn remote(&self) -> String {
+        "127.0.0.1:5901".into()
+    }
+    fn host_fingerprints(&self) -> Vec<String> {
+        vec![]
+    }
+    fn ended(&self) -> Option<String> {
+        self.end.borrow().clone()
+    }
+    fn wait_ended(&self) -> crate::tunnel::BoxFuture<'_, String> {
+        let mut end = self.end.subscribe();
+        Box::pin(async move { end.wait_for(|e| e.is_some()).await.unwrap().clone().unwrap() })
+    }
+    fn close<'a>(&'a self, reason: &'a str) -> crate::tunnel::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.end.send_if_modified(|e| {
+                let open = e.is_none();
+                if open {
+                    *e = Some(reason.into());
+                }
+                open
+            });
+        })
+    }
+}
+
+struct FakeTunnels(u16, Arc<tokio::sync::watch::Sender<Option<String>>>);
+
+impl Tunnels for FakeTunnels {
+    fn open<'a>(&'a self, _: &'a ConversationId, _: &'a str, _: Option<i64>, _: &'a str, _: u16, _: &'a str) -> crate::tunnel::BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+        Box::pin(async { Ok(Box::new(FakeTunnel { port: self.0, end: self.1.clone() }) as Box<dyn Tunnel>) })
+    }
+}
+
+/// A closed tunnel is told from a closed connection (job-80x), whichever of the two is noticed first; a server that
+/// closes the connection while the tunnel stays is not the tunnel's end, although the session then closes the tunnel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_knows_whether_its_tunnel_ended_it() {
+    for case in ["the tunnel first", "the stream first", "only the stream"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let _ = serve(s, Arc::default(), Arc::default()).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let m = VncManager::new(audit, Arc::new(NoPassword), VncSettings::default());
+        let end = Arc::new(tokio::sync::watch::Sender::new(None));
+        m.set_tunnels(Arc::new(FakeTunnels(port, end.clone())));
+        let who = ConversationId::external("conversation-80x").unwrap();
+        let via = Via { target: "tester@ssh.example".into(), port: None };
+        let v = m.connect(&who, Some("127.0.0.1"), Some(5901), None, Some(via), None, None).await.unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
+        let s = m.session(v["session"].as_str().unwrap()).unwrap();
+        let why = "the SSH tunnel ended (test)";
+        if case != "the tunnel first" {
+            server.abort();
+            s.vnc().wait_ended().await;
+        }
+        if case != "only the stream" {
+            end.send_replace(Some(why.into()));
+        }
+        assert_eq!(s.ended_with_tunnel().await.as_deref(), (case != "only the stream").then_some(why), "{case}");
+    }
 }

@@ -244,10 +244,14 @@ impl std::error::Error for ConnectError {}
 /// Why a session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndReason {
-    /// [`crate::Session::disconnect`] was called.
+    /// [`crate::Session::disconnect`] was called: the person ended it, or the last handle went.
     ClientDisconnect,
-    /// [`crate::Manager::end_all`] ended it (logout, window close), with the caller's reason.
-    EndAll(String),
+    /// [`crate::Session::disconnect_by_agent`] was called.
+    AgentDisconnect,
+    /// The application ended it for a reason of its own ([`crate::Manager::end_all`],
+    /// [`crate::Session::end_by_application`]): the caller's stable code, which readers match on, and its text, which
+    /// they only show.
+    Application { code: &'static str, text: String },
     /// The server ended the connection without a specific reason. On xrdp a takeover by a second connection reads like
     /// this too (spike, Q7).
     ServerDisconnect,
@@ -276,7 +280,8 @@ impl EndReason {
     pub fn message(&self) -> String {
         match self {
             EndReason::ClientDisconnect => "disconnected by the client".into(),
-            EndReason::EndAll(r) => format!("ended by the application: {r}"),
+            EndReason::AgentDisconnect => "disconnected by the agent".into(),
+            EndReason::Application { text, .. } => format!("ended by the application: {text}"),
             EndReason::ServerDisconnect => "the server ended the connection (no reason given)".into(),
             EndReason::OtherConnection => "another connection took over the session".into(),
             EndReason::AdminDisconnect => "session disconnected by an administrator".into(),

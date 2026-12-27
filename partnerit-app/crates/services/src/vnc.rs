@@ -86,18 +86,18 @@ impl VncLayer {
     }
 
     /// The end of the login or of the window. Returns the number of sessions that were running.
-    pub async fn end(&self, reason: &str) -> usize {
+    pub async fn end(&self, code: &'static str, reason: &str) -> usize {
         self.prompts.cancel_all();
         self.views.close_all();
-        self.mgr.end_all(reason).await
+        self.mgr.end_all(code, reason).await
     }
 
     /// "End all": every session (and its tunnel) ends while the layer stays usable, so the question queue stays open.
     /// Returns the number of sessions that were running.
-    pub async fn end_sessions(&self, reason: &str) -> usize {
+    pub async fn end_sessions(&self, code: &'static str, reason: &str) -> usize {
         self.prompts.cancel_open();
         self.views.close_all();
-        self.mgr.end_all(reason).await
+        self.mgr.end_all(code, reason).await
     }
 }
 
@@ -418,7 +418,7 @@ pub(crate) mod tests {
         };
         let s = layer.mgr.session(&name).unwrap();
         let opened_at = Instant::now();
-        let opened = layer.views.open(s.vnc().clone(), s.paused(), ch);
+        let opened = layer.views.open(crate::desktop_view::VncSource::new(s.clone()), s.paused(), ch);
         assert_eq!((opened.control, opened.width, opened.height), ("agent", desktop.width, desktop.height));
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let raw_of = |m: &Frame| if let Frame::Raw(b) = m { Some(b.clone()) } else { None };
@@ -518,7 +518,7 @@ pub(crate) mod tests {
 
         // 8. The end of the login ends everything.
         assert_eq!(layer.views.count(), 1);
-        assert_eq!(layer.end("the user logged out").await, 1, "one session was running");
+        assert_eq!(layer.end("login_ended", "the user logged out").await, 1, "one session was running");
         assert!(vnc_rows_with(&layer.mgr, other).is_empty());
         assert!(s.vnc().end_reason().is_some());
         nothing_left(&layer).await;
@@ -876,7 +876,7 @@ pub(crate) mod tests {
         // The end of the login: VNC first. When it returns, the session and its tunnel are gone while the SSH layer has
         // not been asked to end anything yet.
         assert_eq!(ssh.mgr.forwards().len(), 1, "the tunnel is open before the end");
-        assert_eq!(layer.end("the user logged out").await, 1);
+        assert_eq!(layer.end("login_ended", "the user logged out").await, 1);
         assert!(ssh.mgr.forwards().is_empty(), "the VNC layer closed the tunnel before the SSH layer ended");
         assert!(tunnel_rows(&ssh.mgr, |_| false).is_empty());
         assert!(layer.mgr.list().is_empty());

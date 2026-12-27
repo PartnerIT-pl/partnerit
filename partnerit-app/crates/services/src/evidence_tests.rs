@@ -138,7 +138,7 @@ fn the_original_reaches_the_window_alone_and_the_redacted_excerpt_is_stored_and_
     assert!(r.incident_store().evidence(other).is_ok());
     let incidents = r.incident_store().clone();
     drop(r);
-    services.stop_blocking("the test ended", "test");
+    services.stop_blocking(crate::services::Ending::CoreStopped);
     assert!(incidents.evidence(other).is_err());
 
     for secret in [&a[4..], &b[4..]] {

@@ -93,7 +93,7 @@ impl Rdp {
 
     /// Ends every session and reports what is left.
     pub(crate) async fn finish(self) -> Value {
-        let ended = self.mgr.end_all("test driver finished").await;
+        let ended = self.mgr.end_all("ended", "test driver finished").await;
         let tasks = wait_no_tasks(Duration::from_secs(15)).await;
         json!({
             "ended": ended, "asked": self.script.asked.lock().unwrap().clone(), "live_session_tasks": tasks,
@@ -577,7 +577,7 @@ pub(crate) async fn cmd_rdp_cases(o: Opts) -> R<()> {
     );
     let v = k.call("connect-again", &c1, "tmux_rdp_connect", json!({"host": host, "port": port, "account": account})).await;
     let again = v["session"].as_str().is_some();
-    let ended = rdp.mgr.end_all("rdp-cases end_all").await;
+    let ended = rdp.mgr.end_all("ended", "rdp-cases end_all").await;
     let tasks = wait_no_tasks(Duration::from_secs(15)).await;
     let start = Instant::now();
     while sockets() > base_sockets && start.elapsed() < Duration::from_secs(15) {

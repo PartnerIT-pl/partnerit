@@ -82,20 +82,20 @@ impl RdpLayer {
     }
 
     /// The end of the login or of the window. Returns the number of sessions that were running.
-    pub async fn end(&self, reason: &str) -> usize {
+    pub async fn end(&self, code: &'static str, reason: &str) -> usize {
         self.prompts.cancel_all();
         self.views.close_all();
-        let n = self.mgr.end_all(reason).await;
+        let n = self.mgr.end_all(code, reason).await;
         let _ = std::fs::remove_dir_all(&self.drive_root);
         n
     }
 
     /// "End all": every session ends (each one's share directory with it) while the layer stays usable, so the
     /// question queue stays open and the drive root stays. Returns the number of sessions that were running.
-    pub async fn end_sessions(&self, reason: &str) -> usize {
+    pub async fn end_sessions(&self, code: &'static str, reason: &str) -> usize {
         self.prompts.cancel_open();
         self.views.close_all();
-        self.mgr.end_all(reason).await
+        self.mgr.end_all(code, reason).await
     }
 }
 
@@ -403,7 +403,7 @@ mod tests {
         // 5. The person disconnects.
         assert!(mgr.disconnect_by_user(&name, "user-test").await);
         assert!(mgr.list().is_empty());
-        layer.end("the test ended").await;
+        layer.end("login_ended", "the test ended").await;
         page.abort();
 
         let audit_text = std::fs::read_to_string(&audit_path).unwrap();
@@ -622,7 +622,7 @@ mod tests {
 
         // 6. The end of the login ends everything.
         assert_eq!(layer.views.count(), 1);
-        assert_eq!(layer.end("the user logged out").await, 1, "one session was running");
+        assert_eq!(layer.end("login_ended", "the user logged out").await, 1, "one session was running");
         assert!(layer.mgr.list().is_empty() && rdp_rows_with(&layer.mgr, other).is_empty());
         assert_eq!(layer.views.count(), 0);
         assert!(!runtime.join("rdp").exists(), "the drive directories are gone");

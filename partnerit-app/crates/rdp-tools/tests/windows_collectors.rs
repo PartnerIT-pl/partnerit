@@ -126,7 +126,7 @@ fn windows_collectors_through_the_worker() {
         }
         let sent_after = audit_records(&audit_path).iter().filter(|r| r.to_string().contains("\"rdp_exec_sent\"")).count();
         assert_eq!(sent_before, sent_after, "nothing was sent for the held command");
-        assert_eq!(mgr.end_all("test finished").await, 1);
+        assert_eq!(mgr.end_all("ended", "test finished").await, 1);
         failures
     });
 

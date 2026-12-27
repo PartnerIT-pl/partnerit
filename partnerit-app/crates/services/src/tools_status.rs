@@ -221,7 +221,7 @@ mod tests {
         running.audit().append(&Default::default(), event()).unwrap();
         partnerit_audit::verify(running.audit().path()).unwrap();
         drop(running);
-        services.stop_blocking("the test ended", "test");
+        services.stop_blocking(crate::services::Ending::CoreStopped);
     }
 
     #[test]

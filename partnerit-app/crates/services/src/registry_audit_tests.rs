@@ -71,5 +71,5 @@ fn naming_assigning_and_renaming_are_each_one_record_of_the_person() {
     let all = records();
     assert_eq!((all.len(), &all[5]["kind"], &all[5]["data"]["name"], registry.systems().len()), (6, &json!("target_unplaced"), &json!("prod-eu"), 1), "{all:#?}");
     drop(r);
-    services.stop_blocking("the test ended", "test");
+    services.stop_blocking(crate::services::Ending::CoreStopped);
 }

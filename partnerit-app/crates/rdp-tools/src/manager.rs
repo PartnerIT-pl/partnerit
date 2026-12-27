@@ -810,7 +810,7 @@ impl RdpManager {
 
     async fn end_unjudged(&self, s: &Arc<RdpSession>, why: &str) {
         record(&self.audit, &s.ctx, "rdp_disconnect", json!({"by": "application", "reason": why}));
-        let _ = s.rdp.disconnect().await;
+        let _ = s.rdp.end_by_application("host_refused", why).await;
         self.cleanup(s, why);
     }
 
@@ -1360,16 +1360,16 @@ impl RdpManager {
         }
         let n = s.name();
         record(&self.audit, &s.ctx, "rdp_disconnect", json!({"by": "agent"}));
-        let reason = s.rdp.disconnect().await;
+        let reason = s.rdp.disconnect_by_agent().await;
         self.cleanup(&s, &reason.message());
         Ok(json!({"session": n, "state": "DISCONNECTED", "message": "The RDP connection is closed and the session's share directory removed. The Windows session itself stays signed in on the server."}))
     }
 
-    /// Ends every session (logout, window close): keys released, connections closed, directories removed. Returns how
+    /// Ends every session (the end of the login, the core's stop, "end all"; `code` is the view's, `reason` its text): keys released, connections closed, directories removed. Returns how
     /// many were running.
-    pub async fn end_all(&self, reason: &str) -> usize {
+    pub async fn end_all(&self, code: &'static str, reason: &str) -> usize {
         let all = self.all();
-        let n = self.rdp.end_all(reason).await;
+        let n = self.rdp.end_all(code, reason).await;
         for s in &all {
             self.cleanup(s, reason);
         }

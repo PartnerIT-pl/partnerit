@@ -254,7 +254,7 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     c.sh(true, "echo stop > ~/thinclient_drives/ai/agent.gen");
     f.is(State::Ended, 15).await;
     assert_eq!(m.list()[0].powershell.reason, Some("closed"));
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
 
     // 9. The person's own desktop: the person starts PowerShell in it, and the custody decides whose commands it takes.
     let o = m
@@ -281,5 +281,5 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     assert!(poll(Duration::from_secs(15), || s.ps.page(None, None).entries.iter().any(|e| e.job == long && e.state == EntryState::Done).then_some(())).await.is_some());
     PersonSessions::take_back(&*m, own, BY).unwrap();
     m.user_powershell_run(own, BY, "echo mine-again").await.unwrap();
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
 }

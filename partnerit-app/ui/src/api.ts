@@ -1391,12 +1391,20 @@ export interface RdpViewOpened {
 /** Why a desktop session ended (src-tauri/src/desktop_view.rs, table at the top); `reason` is the English detail. */
 export type DesktopEndCode =
   | 'client_disconnected'
+  /** An agent disconnected the session it opened. */
+  | 'agent_disconnected'
+  /** The person did not allow the agent's work on the host. */
+  | 'host_refused'
   | 'login_ended'
-  | 'window_closed'
+  | 'core_stopped'
+  /** The person ended everything on the core. */
+  | 'ended_all'
   | 'server_ended'
   | 'taken_over'
   | 'network_lost'
   | 'connection_closed'
+  /** The SSH tunnel of the session ended. */
+  | 'tunnel_closed'
   | 'failed'
   | 'ended'
   /** A web session's browser ended by itself. */

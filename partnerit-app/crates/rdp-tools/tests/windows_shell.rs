@@ -156,6 +156,6 @@ fn windows_shell() {
             std::fs::rename(work.join("out").join(format!("{stem}.tmp")), work.join("out").join(format!("{stem}.txt"))).unwrap();
         }
         let _ = mgr.worker(&who, Some(SESSION), "stop").await;
-        println!("ended {} session(s)", mgr.end_all("shell stopped").await);
+        println!("ended {} session(s)", mgr.end_all("ended", "shell stopped").await);
     });
 }

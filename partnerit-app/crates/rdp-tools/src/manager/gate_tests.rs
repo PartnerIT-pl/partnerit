@@ -239,10 +239,10 @@ async fn approved_input_is_checked_and_sent_with_no_other_input_between() {
     assert_eq!(f.kind, "session_changed", "{}", f.message);
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(c.presses(), before + 1, "the withdrawn click reached the session");
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
 
     the_two_workspace_questions_of_a_connect(&m, c.port).await;
-    m.end_all("test finished").await;
+    m.end_all("ended", "test finished").await;
 }
 
 #[path = "../../../tool-common/test-support/scripted_gate.rs"]

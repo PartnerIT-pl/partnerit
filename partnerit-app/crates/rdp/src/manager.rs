@@ -100,14 +100,14 @@ impl Manager {
         self.map().keys().copied().collect()
     }
 
-    /// Ends every session at once (keys released, shutdown requested, sockets closed) with `reason` as
-    /// [`EndReason::EndAll`]. Returns the number of sessions that were still running.
-    pub async fn end_all(&self, reason: &str) -> usize {
+    /// Ends every session at once (keys released, shutdown requested, sockets closed) for the caller's `code` and
+    /// `reason` ([`EndReason::Application`]). Returns the number of sessions that were still running.
+    pub async fn end_all(&self, code: &'static str, reason: &str) -> usize {
         let sessions: Vec<Arc<Session>> = std::mem::take(&mut *self.map()).into_values().collect();
         let running = sessions.iter().filter(|s| s.end_reason().is_none()).count();
         let mut set = tokio::task::JoinSet::new();
         for s in sessions {
-            let reason = EndReason::EndAll(reason.to_owned());
+            let reason = EndReason::Application { code, text: reason.to_owned() };
             set.spawn(async move { s.end(reason).await });
         }
         while set.join_next().await.is_some() {}

@@ -362,7 +362,7 @@ impl Program {
         if let Some(login) = &self.login {
             login.stop();
         }
-        self.services.end_blocking("core_stopped", "core_stopped");
+        self.services.end_blocking();
         rt::block_on(self.manager.shutdown());
     }
 }

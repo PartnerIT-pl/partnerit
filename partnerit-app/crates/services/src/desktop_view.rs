@@ -39,13 +39,17 @@
 //!
 //! | code | meaning | produced by |
 //! |---|---|---|
-//! | `client_disconnected` | this application ended the session (the user's Disconnect or an agent's disconnect: the client libraries do not tell them apart) | RDP and VNC `ClientDisconnect`, web `Closed` |
-//! | `login_ended` | the login ended (logout, revocation, offline grace, expiry) | `EndAll` with any text but the window's |
-//! | `window_closed` | the application window was closed | `EndAll("the application window was closed")` |
+//! | `client_disconnected` | the person ended the session from the window | RDP and VNC `ClientDisconnect`, web `Closed` (which does not say who closed it) |
+//! | `agent_disconnected` | an agent disconnected the session it opened | RDP and VNC `AgentDisconnect` |
+//! | `host_refused` | the person did not allow the agent's work on the host the session reached | `Application`, `end_unjudged` of the tools |
+//! | `login_ended` | the login ended (logout, revocation, offline grace, expiry) | `Application`, `services::Ending::Login` |
+//! | `core_stopped` | the core program stopped | `Application`, `services::Ending::CoreStopped` |
+//! | `ended_all` | the person chose "end all" on the core | `Application`, `Services::end_all_work` |
 //! | `server_ended` | the server ended the session (no reason, an administrator, a logoff, a time limit, a shutdown, any reason text) | RDP `ServerDisconnect`, `AdminDisconnect`, `AdminLogoff`, `UserLogoff`, `IdleTimeout`, `SessionTimeLimit`, `ServerShutdown`, `ServerReboot`, `ServerReason` |
 //! | `taken_over` | another connection took the session over | RDP `OtherConnection` |
 //! | `network_lost` | the connection broke or the server stopped answering | RDP `ConnectionLost`, `NotAnswering` |
-//! | `connection_closed` | the connection closed and the library cannot say whether the server or the network did; this includes a dying SSH tunnel (there is no separate `tunnel_closed`: the VNC library sees only a closed stream) | VNC `ConnectionClosed` |
+//! | `connection_closed` | the connection closed and the library cannot say whether the server or the network did | VNC `ConnectionClosed` |
+//! | `tunnel_closed` | the SSH tunnel the session ran through ended | `VncSession::ended_with_tunnel` |
 //! | `browser_ended` | the browser of a web session ended by itself (it crashed, was killed, or its pipe broke) | web `BrowserExited` |
 //! | `failed` | a protocol error or an engine failure | `Protocol`, VNC `Failed` |
 //! | `ended` | the session ended and no reason was recorded | none |
@@ -116,6 +120,11 @@ pub trait Source: Send + Sync + 'static {
     fn end_message(&self) -> Option<String>;
     /// The stable code of the end (see the table at the top), once it has ended.
     fn end_code(&self) -> Option<&'static str>;
+    /// Called once the damage stream has ended and before [`Source::end_message`] and [`Source::end_code`]: a source that
+    /// learns why it ended a moment later waits here, for a bounded time.
+    fn settled(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
     /// Called with the number of updates the page has drawn (never more than are unacknowledged), so a source with a
     /// flow control of its own (the browser's screencast, one picture an update) can go on. RDP and VNC need nothing.
     fn ack_hook(&self) -> Option<AckHook> {
@@ -126,23 +135,13 @@ pub trait Source: Send + Sync + 'static {
 /// What a source does when the page has drawn `count` updates.
 pub type AckHook = Box<dyn Fn(usize) + Send + Sync>;
 
-/// The text `Services::close_blocking` gives when the window closes: the one `EndAll` text that is not a login's end.
-const WINDOW_CLOSED_TEXT: &str = "the application window was closed";
-
-fn end_all_code(text: &str) -> &'static str {
-    if text == WINDOW_CLOSED_TEXT {
-        "window_closed"
-    } else {
-        "login_ended"
-    }
-}
-
 /// The code of an RDP session's end.
 pub fn rdp_end_code(r: &partnerit_rdp::EndReason) -> &'static str {
     use partnerit_rdp::EndReason as R;
     match r {
         R::ClientDisconnect => "client_disconnected",
-        R::EndAll(t) => end_all_code(t),
+        R::AgentDisconnect => "agent_disconnected",
+        R::Application { code, .. } => code,
         R::OtherConnection => "taken_over",
         R::ServerDisconnect
         | R::AdminDisconnect
@@ -163,7 +162,8 @@ pub fn vnc_end_code(r: &partnerit_vnc::EndReason) -> &'static str {
     use partnerit_vnc::EndReason as R;
     match r {
         R::ClientDisconnect => "client_disconnected",
-        R::EndAll(t) => end_all_code(t),
+        R::AgentDisconnect => "agent_disconnected",
+        R::Application { code, .. } => code,
         R::ConnectionClosed => "connection_closed",
         R::Failed(_) | R::Protocol(_) => "failed",
     }
@@ -224,6 +224,43 @@ impl Source for Arc<partnerit_vnc::Session> {
     }
     fn end_code(&self) -> Option<&'static str> {
         partnerit_vnc::Session::end_reason(self).map(|r| vnc_end_code(&r))
+    }
+}
+
+/// A VNC session of the tools, which knows whether its SSH tunnel ended it.
+pub struct VncSource {
+    session: Arc<partnerit_vnc_tools::VncSession>,
+    /// Why the tunnel ended, when it ended the session.
+    tunnel: Option<String>,
+}
+
+impl VncSource {
+    pub fn new(session: Arc<partnerit_vnc_tools::VncSession>) -> VncSource {
+        VncSource { session, tunnel: None }
+    }
+}
+
+impl Source for VncSource {
+    fn size(&self) -> (u16, u16) {
+        Source::size(self.session.vnc())
+    }
+    fn damage(&self) -> Box<dyn Damage> {
+        Source::damage(self.session.vnc())
+    }
+    fn pointer(&self) -> (u16, u16, bool) {
+        Source::pointer(self.session.vnc())
+    }
+    fn settled(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move { self.tunnel = self.session.ended_with_tunnel().await })
+    }
+    fn end_message(&self) -> Option<String> {
+        self.tunnel.clone().or_else(|| Source::end_message(self.session.vnc()))
+    }
+    fn end_code(&self) -> Option<&'static str> {
+        if self.tunnel.is_some() {
+            return Some("tunnel_closed");
+        }
+        Source::end_code(self.session.vnc())
     }
 }
 
@@ -380,7 +417,7 @@ struct Forward {
 }
 
 impl Forward {
-    async fn run<S: Source>(mut self, session: S) {
+    async fn run<S: Source>(mut self, mut session: S) {
         let ch = self.channel.clone();
         ch.adapt(QUALITY_SIZES.to_vec(), START_LEVEL);
         let mut level = START_LEVEL;
@@ -424,6 +461,10 @@ impl Forward {
                 u = stream.next() => match u {
                     Some(u) => Some(u),
                     None => {
+                        tokio::select! {
+                            _ = self.cancelled.changed() => return,
+                            () = session.settled() => {}
+                        }
                         let reason = session.end_message().unwrap_or_else(|| "the session ended".into());
                         let code = session.end_code().unwrap_or("ended");
                         let _ = ch.send(json_message(&Control::Closed { code, reason }));
@@ -745,8 +786,9 @@ mod tests {
         use partnerit_rdp::EndReason as R;
         let cases = [
             (R::ClientDisconnect, "client_disconnected"),
-            (R::EndAll("the user logged out".into()), "login_ended"),
-            (R::EndAll(WINDOW_CLOSED_TEXT.into()), "window_closed"),
+            (R::AgentDisconnect, "agent_disconnected"),
+            (R::Application { code: "login_ended", text: "the user logged out".into() }, "login_ended"),
+            (R::Application { code: "core_stopped", text: "core_stopped".into() }, "core_stopped"),
             (R::OtherConnection, "taken_over"),
             (R::ServerDisconnect, "server_ended"),
             (R::AdminDisconnect, "server_ended"),
@@ -771,8 +813,9 @@ mod tests {
         use partnerit_vnc::EndReason as R;
         let cases = [
             (R::ClientDisconnect, "client_disconnected"),
-            (R::EndAll("the user's access was revoked".into()), "login_ended"),
-            (R::EndAll(WINDOW_CLOSED_TEXT.into()), "window_closed"),
+            (R::AgentDisconnect, "agent_disconnected"),
+            (R::Application { code: "login_ended", text: "the user's access was revoked".into() }, "login_ended"),
+            (R::Application { code: "core_stopped", text: "core_stopped".into() }, "core_stopped"),
             (R::ConnectionClosed, "connection_closed"),
             (R::Failed("x".into()), "failed"),
             (R::Protocol("x".into()), "failed"),

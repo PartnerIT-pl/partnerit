@@ -74,7 +74,7 @@ impl Vnc {
 
     /// Ends every session and reports what is left.
     pub(crate) async fn finish(self) -> Value {
-        let ended = self.mgr.end_all("test driver finished").await;
+        let ended = self.mgr.end_all("ended", "test driver finished").await;
         let tasks = wait_no_tasks(Duration::from_secs(15)).await;
         json!({"ended": ended, "asked": self.asked(), "live_session_tasks": tasks})
     }
@@ -429,7 +429,7 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
     );
     let v = k.call("connect-again", &c1, "tmux_vnc_connect", json!({"host": "127.0.0.1", "port": port})).await;
     let again = v["session"].as_str().is_some();
-    let ended = vnc.mgr.end_all("vnc-cases end_all").await;
+    let ended = vnc.mgr.end_all("ended", "vnc-cases end_all").await;
     let tasks = wait_no_tasks(Duration::from_secs(15)).await;
     let socks = wait_sockets(base_sockets).await;
     k.check("end_all: ends the session; no task, no socket left", again && ended == 1 && tasks == 0 && socks <= base_sockets, json!({"ended": ended, "tasks": tasks, "sockets": [socks, base_sockets]}));

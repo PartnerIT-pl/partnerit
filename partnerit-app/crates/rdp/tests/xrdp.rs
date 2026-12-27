@@ -631,12 +631,12 @@ async fn run(c: &Container, base: Baseline) {
     resize(c, &s, &events).await;
     step("end_all");
     let t = Instant::now();
-    assert_eq!(manager.end_all("test logout").await, 1);
+    assert_eq!(manager.end_all("login_ended", "test logout").await, 1);
     assert!(t.elapsed() < Duration::from_secs(3), "end_all took {:?}", t.elapsed());
-    assert_eq!(s.end_reason(), Some(EndReason::EndAll("test logout".into())));
+    assert_eq!(s.end_reason(), Some(EndReason::Application { code: "login_ended", text: "test logout".into() }));
     let ev = events.of(s.id());
     assert!(
-        matches!(ev.last(), Some(Event::Disconnected { reason: EndReason::EndAll(r), .. }) if r == "test logout"),
+        matches!(ev.last(), Some(Event::Disconnected { reason: EndReason::Application { text: r, .. }, .. }) if r == "test logout"),
         "Disconnected event: {ev:?}"
     );
     assert!(manager.list().is_empty());

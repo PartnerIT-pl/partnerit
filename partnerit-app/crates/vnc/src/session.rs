@@ -790,6 +790,16 @@ impl Session {
         self.end(EndReason::ClientDisconnect).await
     }
 
+    /// [`Session::disconnect`] at the request of an agent.
+    pub async fn disconnect_by_agent(&self) -> EndReason {
+        self.end(EndReason::AgentDisconnect).await
+    }
+
+    /// [`Session::disconnect`] by the application itself, for the reason `code` and `text` give.
+    pub async fn end_by_application(&self, code: &'static str, text: &str) -> EndReason {
+        self.end(EndReason::Application { code, text: text.to_owned() }).await
+    }
+
     pub(crate) async fn end(&self, reason: EndReason) -> EndReason {
         let task = self.task.lock().unwrap_or_else(|p| p.into_inner()).take();
         match task {
@@ -933,7 +943,7 @@ impl Runner {
     async fn run(mut self) {
         let _live = LiveGuard;
         let reason = self.main_loop().await;
-        let release = matches!(reason, EndReason::ClientDisconnect | EndReason::EndAll(_));
+        let release = matches!(reason, EndReason::ClientDisconnect | EndReason::AgentDisconnect | EndReason::Application { .. });
         self.shutdown(release).await;
         finish(&self.shared, reason, self.started.elapsed());
     }

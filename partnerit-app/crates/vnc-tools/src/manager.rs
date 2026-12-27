@@ -147,6 +147,8 @@ pub struct VncSession {
     /// The reason the application gives before it ends the session itself (disconnect, end of all), so the end
     /// watcher records it instead of the client's generic one.
     end_note: Mutex<Option<String>>,
+    /// Set by the end watcher of a session with a tunnel: why the tunnel ended, when it ended the session.
+    tunnel_end: tokio::sync::SetOnce<Option<String>>,
     /// The person's part of a session the person opened from the window (job-w646.5); `None` for an agent's session.
     pub(crate) person: Option<person::PersonState>,
     /// Who opened it, and whether the workspace gate let its opener have it.
@@ -201,6 +203,14 @@ impl VncSession {
 
     fn ended(&self) -> bool {
         self.vnc.end_reason().is_some()
+    }
+
+    /// Whether an ended session ended with its SSH tunnel, and why the tunnel did. The VNC client sees only a closed
+    /// stream, and `ssh` may exit a moment later, so this waits until the session's watcher has told the two apart
+    /// (a few seconds at most). `None` for a session without a tunnel, and when something else ended it.
+    pub async fn ended_with_tunnel(&self) -> Option<String> {
+        self.tunnel.as_ref()?;
+        tokio::time::timeout(TUNNEL_END_WAIT + Duration::from_secs(1), self.tunnel_end.wait()).await.ok().cloned().flatten()
     }
 
     /// Why the session ended: the tunnel's end when it ended, else the VNC client's reason.
@@ -741,7 +751,7 @@ impl VncManager {
     async fn end_unjudged(&self, s: &Arc<VncSession>, why: &str) {
         record(&self.audit, &s.ctx, "vnc_disconnect", json!({"by": "application", "reason": why}));
         *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some(why.into());
-        let _ = s.vnc.disconnect().await;
+        let _ = s.vnc.end_by_application("host_refused", why).await;
         self.cleanup(s, why).await;
     }
 
@@ -900,6 +910,7 @@ impl VncManager {
             created_ms: now_ms(),
             last_screenshot: Mutex::new(None),
             end_note: Mutex::new(None),
+            tunnel_end: tokio::sync::SetOnce::new(),
             person,
             passage,
         });
@@ -942,18 +953,24 @@ impl VncManager {
                     match tunnel_first {
                         // The tunnel ended first: the VNC connection through it is gone too.
                         Ok(why) => {
+                            let _ = s2.tunnel_end.set(Some(why.clone()));
                             let _ = s2.vnc.disconnect().await;
                             why
                         }
                         // The VNC connection ended: when the tunnel ends with it (ssh exited), the tunnel is the reason.
                         Err(r) if s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).is_some() => {
                             let note = s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_else(|| r.message());
+                            let _ = s2.tunnel_end.set(None);
                             t.close(&note).await;
                             note
                         }
                         Err(r) => match tokio::time::timeout(TUNNEL_END_WAIT, t.wait_ended()).await {
-                            Ok(why) => why,
+                            Ok(why) => {
+                                let _ = s2.tunnel_end.set(Some(why.clone()));
+                                why
+                            }
                             Err(_) => {
+                                let _ = s2.tunnel_end.set(None);
                                 t.close("the VNC session through the tunnel ended").await;
                                 r.message()
                             }
@@ -1132,20 +1149,20 @@ impl VncManager {
         let n = s.name();
         record(&self.audit, &s.ctx, "vnc_disconnect", json!({"by": "agent"}));
         *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some("disconnected by the agent".into());
-        let _ = s.vnc.disconnect().await;
+        let _ = s.vnc.disconnect_by_agent().await;
         self.cleanup(&s, "disconnected by the agent").await;
         let tunnel = if s.tunnel.is_some() { " The SSH tunnel is closed too." } else { "" };
         Ok(json!({"session": n, "state": "DISCONNECTED", "message": format!("The VNC connection is closed.{tunnel} The desktop itself keeps running on the server.")}))
     }
 
-    /// Ends every session (logout, window close): keys released, connections and tunnels closed. Returns how many
+    /// Ends every session (the end of the login, the core's stop, "end all"; `code` is the view's, `reason` its text): keys released, connections and tunnels closed. Returns how many
     /// were running.
-    pub async fn end_all(&self, reason: &str) -> usize {
+    pub async fn end_all(&self, code: &'static str, reason: &str) -> usize {
         let all = self.all();
         for s in &all {
             *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason.to_string());
         }
-        let n = self.vnc.end_all(reason).await;
+        let n = self.vnc.end_all(code, reason).await;
         for s in &all {
             self.cleanup(s, reason).await;
         }
