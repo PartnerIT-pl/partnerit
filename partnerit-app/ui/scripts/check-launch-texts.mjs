@@ -5,6 +5,7 @@
 // to English unnoticed. Needs a Node that runs TypeScript files (Node 22.18 or later).
 import { readFileSync } from 'node:fs'
 import { ANTIGRAVITY_KNOWN, antigravityWhyKey, cursorOnly, GROK_KNOWN, grokBringsKey, grokWhyKey, refusalKey, refusalTexts, warningKey, warningParts } from '../src/launch-texts.ts'
+import { CLOUD_BASES, CLOUD_SKIPS } from '../src/cloud-notes.ts'
 import { doubtKey } from '../src/cluster-doubts.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
@@ -305,6 +306,13 @@ let doubts = 0
     if (doubtKey(sentence, account) !== doubtKey(m[1].toLowerCase(), account)) fail(`gate/src/report.rs: the page does not know the sentence "${sentence}" of an older core`)
   }
   if (!text(doubtKey('a_newer_code', false))) fail('cluster-doubts.ts: a code of a newer core has no text')
+}
+// The codes of a held cluster or cloud command's notes, in both directions.
+for (const [type, known, group] of [['CloudSkip', CLOUD_SKIPS, 'cloud_skip'], ['CloudBasis', CLOUD_BASES, 'cloud_basis']]) {
+  const list = read('gate/src/report.rs').match(new RegExp(`pub enum ${type} \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? ''
+  const names = [...list.matchAll(/^ {4}([A-Z][A-Za-z]+),$/gm)].map((m) => m[1].replace(/(?!^)[A-Z]/g, '_$&').toLowerCase())
+  if (!names.length || names.length !== known.size) fail(`gate/src/report.rs: ${type} has ${names.length} codes, the page knows ${known.size}`)
+  for (const n of names) if (!known.has(n) || typeof catalogue.approvals?.note?.[group]?.[n] !== 'string') fail(`gate/src/report.rs: the page has no text for the ${type} "${n}"`)
 }
 if (doubts !== 4) fail(`${doubts} doubts about a cluster's name were read from the Rust sources, not 4`)
 

@@ -36,7 +36,10 @@
 //!   only `Get-*` cmdlets, `quser` and `Get-CimInstance`, runs inside `& { }` so its variables and
 //!   function disappear, does not change the current directory, and restores `$LASTEXITCODE` and
 //!   `$Error` afterwards.
-//! - Nothing runs for a cluster or cloud command (`kubectl`, `helm`, `aws`, …): its section says what the command line
+//! - A `kubectl` command is measured on its cluster with the person's login (job-yi5c): only dry runs on the server
+//!   (`--dry-run=server`) and `get`, whose arguments are built anew from lists; `kube` names the limits. A doubt about which
+//!   cluster it would be, or about what it names, ends the measurement and is said.
+//! - Nothing runs for the other cluster and cloud commands (`helm`, `aws`, …): their section says what the command line
 //!   names, and which context, namespace or profile applies ([`measure::cloud_report`]).
 //! - Nothing runs for a PowerShell or `cmd` command of the agent's own shell on Windows either; its section says that it was
 //!   not measured.
@@ -50,6 +53,7 @@ pub mod exec;
 pub mod format;
 pub mod git;
 pub mod hold;
+mod kube;
 pub mod limits;
 pub mod measure;
 pub mod powershell;
@@ -60,4 +64,4 @@ pub use exec::{DesktopState, ExecError, ExecOutput, LocalExecutor, PosixCommand,
 pub use hold::{ApprovalId, Clock, Decision, Gate, GateEvent, GateEventKind, HoldRequest, ManualClock, Observer, State, Status, SystemClock};
 pub use limits::Limits;
 pub use measure::{measure_all, Executors, HoldItem};
-pub use report::{ClusterDoubt, Note, Outcome, Report, Section};
+pub use report::{CloudBasis, CloudCount, CloudSkip, ClusterDoubt, Note, Outcome, Report, Section};

@@ -30,6 +30,7 @@
 //! the same interfaces (Terraform, k9s, an SDK).
 
 mod contexts;
+mod dry_run;
 mod reveal;
 mod tunnels;
 
@@ -48,6 +49,7 @@ use crate::reading::scan;
 use crate::shell::{split_assignment, Segment, Word};
 
 pub use contexts::{kube_commands, Choice, KubeCommand};
+pub use dry_run::{kube_plan, KubePlan, KubeReading, KubeSkip};
 pub use tunnels::{tunnel_launch, TUNNELS};
 pub(crate) use reveal::{field_matches, reveals, Found, Form, Reveal};
 

@@ -158,7 +158,7 @@
 # cluster, its system and Production above the command; refused), is told by the script's driver that the cluster was rebuilt
 # (signal "rebuild": the wrapper's container and the kubeconfig are switched) and answers the question, then unlinks and deletes the
 # record. Afterwards the script checks that nothing but offline `config` calls came before "listed" (the wrapper's log and the API
-# server's own audit log), that no call changed the cluster and the namespace is still there, the audit log of the window, and that
+# server's own audit log), that no call changed the cluster (the held command is measured with a dry run on the server) and the namespace is still there, the audit log of the window, and that
 # no token or certificate authority of the kubeconfig is in a file of the window's data directory.
 #
 # The display-window case (job-4lj.58) runs the separate windows of display sessions (src-tauri/src/display_windows.rs),
@@ -1174,7 +1174,7 @@ cluster_driver() {
 check_cluster_case() {
   local found secrets="$K3S_DIR/secrets.txt" ns
   docker exec "$K3S" cat /tmp/audit.log >"$K3S_DIR/api-a.log" 2>/dev/null; docker exec "$K3S_B" cat /tmp/audit.log >"$K3S_DIR/api-b.log" 2>/dev/null
-  python3 - "$PARTNERIT_SELFTEST_DIR/signal-listed" "$K3S_DIR/calls.log" "$K3S_DIR/api-a.log" "$K3S_DIR/api-b.log" <<'PY' && pass "cluster: nothing but offline config reads came before the list was shown; no call changed a cluster; the API servers saw only reads of the collector" || fail "cluster: the calls to kubectl or to the API servers are not as the case promises"
+  python3 - "$PARTNERIT_SELFTEST_DIR/signal-listed" "$K3S_DIR/calls.log" "$K3S_DIR/api-a.log" "$K3S_DIR/api-b.log" <<'PY' && pass "cluster: nothing but offline config reads came before the list was shown; no call changed a cluster; the API servers saw only reads and the dry run of the collector" || fail "cluster: the calls to kubectl or to the API servers are not as the case promises"
 import datetime, json, os, sys
 signal, calls, *apis = sys.argv[1:]
 at = os.stat(signal).st_mtime
@@ -1194,7 +1194,9 @@ after = [a for t, a in rows if t >= at]
 if not before or any(verb(a) != "config" for a in before):
     print(f"  before the list was shown: {len(before)} calls, verbs {sorted({verb(a) for a in before})}"); ok = False
 BAD = {"delete", "apply", "patch", "replace", "edit", "scale", "rollout", "drain", "cordon", "uncordon", "taint", "label", "annotate", "exec", "run", "expose", "set", "create", "cp", "attach", "port-forward", "debug"}
-bad = sorted({verb(a) for a in after} & BAD)
+# The held `delete` is measured with a dry run on the server (job-yi5c), which changes nothing.
+dry = [a for a in after if "--dry-run=server" in a.split()]
+bad = sorted({verb(a) for a in after if a not in dry} & BAD)
 if bad:
     print(f"  calls that change a cluster: {bad}"); ok = False
 print(f"  {len(before)} offline calls before the list, {len(after)} after; verbs after: {sorted({verb(a) for a in after})}")
@@ -1209,6 +1211,7 @@ for log in apis:
         mine += 1
         res = r.get("objectRef", {}).get("resource", "") or ""
         if ts(r) < at: print(f"  the API server saw a request of the collector before the list was shown: {r['verb']} {res}"); ok = False
+        elif dry and r["verb"] == "delete" and res == "namespaces": continue  # the dry run; that the namespace stays is checked below
         elif not (r["verb"] in ("get", "list") or (r["verb"] == "create" and res.startswith("selfsubject"))) or res in ("secrets", "pods"):
             print(f"  the API server saw {r['verb']} {res}"); ok = False
 if not mine: print("  the API servers saw no request of the collector at all"); ok = False

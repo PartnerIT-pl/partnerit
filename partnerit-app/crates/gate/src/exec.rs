@@ -189,8 +189,16 @@ impl LocalExecutor {
             .envs(GIT_ENV)
             // Untranslated messages: `git clean -n` is read by its `Would remove` lines.
             .env("LC_ALL", "C")
+            .envs(kubectl_env(program).iter().copied())
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .kill_on_drop(true);
+        if is_kubectl(program) {
+            // A plugin that signs in gets no page to open, and no variable of the application.
+            let own = std::env::vars_os().map(|(k, _)| k).filter(|k| k.to_string_lossy().starts_with("PARTNERIT_"));
+            for name in ["DISPLAY", "WAYLAND_DISPLAY"].map(OsString::from).into_iter().chain(own) {
+                cmd.env_remove(name);
+            }
+        }
         #[cfg(unix)]
         cmd.process_group(0);
         // Windows: never a console window of its own (CREATE_NO_WINDOW), whatever console the caller has.
@@ -231,6 +239,17 @@ impl LocalExecutor {
             timed_out_after_secs: timed_out.then_some(timeout.as_secs()),
         })
     }
+}
+
+/// Whether a program is a client of the cluster ([`crate::kube`]).
+fn is_kubectl(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    matches!(name.strip_suffix(".exe").unwrap_or(&name), "kubectl" | "oc")
+}
+
+/// No preferences file, which could add options, and no browser.
+fn kubectl_env(program: &str) -> &'static [(&'static str, &'static str)] {
+    if is_kubectl(program) { &[("KUBERC", "off"), ("BROWSER", "false")] } else { &[] }
 }
 
 impl PosixExecutor for LocalExecutor {

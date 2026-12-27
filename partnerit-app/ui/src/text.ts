@@ -1,4 +1,5 @@
 // Translated texts for things that come from Rust as codes plus data.
+import { CLOUD_BASES, CLOUD_SKIPS } from './cloud-notes'
 import { doubtKey } from './cluster-doubts'
 import { RISK_NAMES } from './risk-names'
 import type { AgentEnded, AgentView, ApiError, ApprovalEndedData, HoldOrigin, HoldSection, NotGuardedBecause } from './api'
@@ -179,8 +180,12 @@ export function outcomeText(t: T, s: HoldSection, web = false): string {
       return t('approvals.outcome.too_many_fragments', { title: str(o.title) })
     case 'unmeasured':
       return t('approvals.outcome.unmeasured', { what: t(`approvals.${web ? 'actionWeb' : 'action'}.${str(o.action)}`), labels: riskNames(t, o) })
-    case 'cloud':
-      return t(`approvals.outcome.cloud.${str(o.effect)}`, { label: str(o.label) })
+    case 'cloud': {
+      const effect = t(`approvals.outcome.cloud.${str(o.effect)}`, { label: str(o.label) })
+      // What the cluster answered to the measurement of a kubectl command (job-yi5c).
+      const m = o.measured as { of?: string; count?: number } | undefined
+      return m ? `${effect}. ${t(m.of === 'pods' ? 'approvals.outcome.cloud_pods' : 'approvals.outcome.cloud_objects', { count: str(m.count) })}` : effect
+    }
     default:
       return s.summary
   }
@@ -247,8 +252,15 @@ export function noteText(t: T, n: { kind: string; text: string } & Record<string
     }
     case 'cloud_warning':
       return t(`approvals.note.cloud_warning.${str(n.about)}`)
-    case 'cloud_unmeasured':
-      return n.preview == null ? t('approvals.note.cloud_unmeasured') : t('approvals.note.cloud_preview', { preview: str(n.preview) })
+    case 'cloud_basis':
+      return CLOUD_BASES.has(str(n.basis)) ? t(`approvals.note.cloud_basis.${str(n.basis)}`) : n.text
+    case 'cloud_unmeasured': {
+      // A core without the measurement of kubectl (up to 0.3.1) sends no reason, and its own sentence; a newer one may know more reasons.
+      const reason = str(n.reason)
+      if (!CLOUD_SKIPS.has(reason)) return n.text
+      const why = t(`approvals.note.cloud_skip.${reason}`)
+      return n.preview == null ? why : `${why} ${t('approvals.note.cloud_preview', { preview: str(n.preview) })}`
+    }
     default:
       return n.text
   }

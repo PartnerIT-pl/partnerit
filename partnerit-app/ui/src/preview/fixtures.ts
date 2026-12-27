@@ -347,12 +347,13 @@ export const holdCluster: HoldView = {
   remaining_ms: 4 * 60_000 + 30_000,
   sections: [
     {
-      title: 'kubectl --context prod-eu delete namespace checkout', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 'namespace checkout', place: 'namespace checkout on prod-eu (system Shop)' }, summary: '', items: [], more: 0,
+      title: 'kubectl --context prod-eu delete namespace checkout', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 'namespace checkout', place: 'namespace checkout on prod-eu (system Shop)', measured: { of: 'objects', count: 14 } }, summary: '', items: ['namespace/checkout', 'deployment.apps/web', 'persistentvolumeclaim/orders-data'], more: 11,
       notes: [
         { kind: 'cloud_cluster', text: '', cluster: 'prod-eu', systems: ['Shop'], production: true, doubt: 'moved', account: false },
         { kind: 'cloud_scope', text: '', scope: 'context', value: 'prod-eu' },
         { kind: 'cloud_warning', text: '', about: 'namespace' },
-        { kind: 'cloud_unmeasured', text: '', preview: 'kubectl --context prod-eu get all -n checkout' },
+        { kind: 'cloud_basis', text: '', basis: 'dry_run' },
+        { kind: 'cloud_basis', text: '', basis: 'namespace' },
       ],
     },
   ],
@@ -363,8 +364,8 @@ export const holdClusters: HoldView = {
   id: 'hold-demo-clusters',
   command: 'kubectl delete pvc --all && aws --profile shop-sso s3 rb s3://demo-assets --force',
   sections: [
-    { title: 'kubectl delete pvc --all', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 'pvc --all', place: null }, summary: '', items: [], more: 0, notes: [{ kind: 'cloud_cluster', text: '', cluster: null, systems: [], production: false, doubt: null, account: false }, { kind: 'cloud_scope', text: '', scope: 'context', value: null }, { kind: 'cloud_unmeasured', text: '', preview: null }] },
-    { title: 'aws --profile shop-sso s3 rb s3://demo-assets --force', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 's3://demo-assets', place: 's3://demo-assets on shop-aws (system Shop, Platform)' }, summary: '', items: [], more: 0, notes: [{ kind: 'cloud_cluster', text: '', cluster: 'shop-aws', systems: ['Shop', 'Platform'], production: false, doubt: null, account: true }, { kind: 'cloud_scope', text: '', scope: 'profile', value: 'shop-sso' }, { kind: 'cloud_unmeasured', text: '', preview: null }] },
+    { title: 'kubectl delete pvc --all', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 'pvc --all', place: null }, summary: '', items: [], more: 0, notes: [{ kind: 'cloud_cluster', text: '', cluster: null, systems: [], production: false, doubt: null, account: false }, { kind: 'cloud_scope', text: '', scope: 'context', value: null }, { kind: 'cloud_unmeasured', text: '', preview: 'kubectl delete … --dry-run=server', reason: 'login' }] },
+    { title: 'aws --profile shop-sso s3 rb s3://demo-assets --force', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 's3://demo-assets', place: 's3://demo-assets on shop-aws (system Shop, Platform)' }, summary: '', items: [], more: 0, notes: [{ kind: 'cloud_cluster', text: '', cluster: 'shop-aws', systems: ['Shop', 'Platform'], production: false, doubt: null, account: true }, { kind: 'cloud_scope', text: '', scope: 'profile', value: 'shop-sso' }, { kind: 'cloud_unmeasured', text: '', preview: null, reason: 'other_tool' }] },
   ],
 }
 

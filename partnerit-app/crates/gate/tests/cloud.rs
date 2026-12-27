@@ -1,9 +1,9 @@
-//! Dangerous commands of cluster and cloud clients in the gate (job-iwj4.2): nothing is run to measure them, also not next
-//! to other risks, and the report says what the command names and where it acts.
+//! Dangerous commands of cluster and cloud clients in the gate (job-iwj4.2): nothing is run to measure those of the cloud tools, also not next
+//! to other risks (`kubectl`: tests/kube.rs), and the report says what the command names and where it acts.
 
 use partnerit_classify::guard::{assess_local, assess_posix, assess_powershell, Assessment, Context};
 use partnerit_gate::exec::BoxFuture;
-use partnerit_gate::{agent_text, measure, measure_all, ClusterDoubt, DesktopState, ExecError, ExecOutput, Executors, HoldItem, Limits, Note, Outcome, PosixCommand, PosixExecutor, PowerShellExecutor};
+use partnerit_gate::{agent_text, measure, measure_all, CloudBasis, CloudSkip, ClusterDoubt, DesktopState, ExecError, ExecOutput, Executors, HoldItem, Limits, Note, Outcome, PosixCommand, PosixExecutor, PowerShellExecutor};
 use std::time::Duration;
 
 /// Fails the test when a measurement would run.
@@ -38,15 +38,18 @@ impl Executors for NothingRuns {
 
 #[tokio::test]
 async fn the_report_names_the_target_and_runs_nothing() {
-    let line = "kubectl --context prod delete namespace shop; helm uninstall cart; kubectl exec web -- rm -rf /data; aws s3 rb s3://a; aws s3 rb s3://b";
-    let risks = assess_local(line);
-    let report = measure_all(&[HoldItem::Local { command: line.into(), risks: risks.clone() }], &NothingRuns, &Limits::default()).await;
+    let line = "helm uninstall cart; kubectl exec web -- rm -rf /data; aws s3 rb s3://a; aws s3 rb s3://b; gsutil rb gs://c";
+    let report = measure_all(&[HoldItem::Local { command: line.into(), risks: assess_local(line) }], &NothingRuns, &Limits::default()).await;
     // More sections than the measurement budget: they use none of it.
     assert_eq!(report.sections.len(), 5);
-    assert_eq!(report, measure::cloud_report(line, &risks));
+    assert!(report.sections[0].notes_en().contains("Not measured: PartnerIT measures only kubectl commands"), "{}", report.sections[0].notes_en());
+
+    // What the agent is told at once, before the measurement.
+    let line = "kubectl --context prod delete namespace shop; helm uninstall cart; kubectl exec web -- rm -rf /data";
+    let report = measure::cloud_report(line, &assess_local(line));
     let s = &report.sections[0];
     assert_eq!(s.title, "kubectl delete");
-    assert_eq!(s.outcome, Outcome::Cloud { label: "kubectl delete".into(), effect: "delete".into(), place: None });
+    assert_eq!(s.outcome, Outcome::Cloud { label: "kubectl delete".into(), effect: "delete".into(), place: None, measured: None });
     assert_eq!(s.summary_en(), "kubectl delete: deletes what it names in the cluster or the cloud account");
     assert_eq!(s.items, ["namespace shop"]);
     assert_eq!(
@@ -54,7 +57,7 @@ async fn the_report_names_the_target_and_runs_nothing() {
         [
             Note::CloudWarning { about: "namespace".into() },
             Note::CloudScope { scope: "context".into(), value: Some("prod".into()) },
-            Note::CloudUnmeasured { preview: Some("kubectl delete … --dry-run=server".into()) },
+            Note::CloudUnmeasured { preview: Some("kubectl delete … --dry-run=server".into()), reason: None },
         ]
     );
     assert!(report.sections[1].notes_en().contains("The command names no context, so the current one applies."), "{}", report.sections[1].notes_en());
@@ -103,6 +106,7 @@ fn a_known_cluster_is_named_and_an_unknown_one_is_never_shown_as_safe() {
 
 #[tokio::test]
 async fn over_ssh_and_in_powershell() {
+    // (`sudo`: another user's login, so nothing runs.)
     let line = "sudo kubectl drain node-1";
     let Assessment::Hold { risks, forced } = assess_posix(line, Context::Interactive, false) else { panic!("not held") };
     let item = HoldItem::RemotePosix { session: "ai-web".into(), origin: "ssh run".into(), command: line.into(), forced, risks };
@@ -135,6 +139,9 @@ fn the_window_has_a_text_for_every_name() {
         assert_eq!(keys("/approvals/note/cloud_named"), named, "{lang}");
         assert_eq!(keys("/approvals/note/cloud_unnamed"), unnamed, "{lang}");
         assert_eq!(keys("/approvals/note/cloud_warning"), warnings, "{lang}");
+        let name = |v: serde_json::Value| v.as_str().unwrap().to_string();
+        assert_eq!(keys("/approvals/note/cloud_skip"), CloudSkip::ALL.map(|s| name(serde_json::to_value(s).unwrap())), "{lang}");
+        assert_eq!(keys("/approvals/note/cloud_basis"), CloudBasis::ALL.map(|s| name(serde_json::to_value(s).unwrap())), "{lang}");
     }
 }
 

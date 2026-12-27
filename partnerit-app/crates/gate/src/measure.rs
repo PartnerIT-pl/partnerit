@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use partnerit_classify::cloud::CloudRisk;
+use partnerit_classify::cloud::{CloudRisk, CloudTool};
 use partnerit_classify::indirect::PLACEHOLDER;
 use partnerit_classify::posix::{push_words, MigrationTool, PosixRisk};
 use partnerit_classify::powershell::PsRisk;
@@ -17,17 +17,18 @@ use partnerit_classify::shell::is_js_space;
 use crate::exec::{ExecError, ExecOutput, PosixCommand, PosixExecutor, PowerShellExecutor, OUTPUT_CAP};
 use crate::format::cut;
 use crate::git::GIT_REFUSED;
+use crate::kube::{measure_kubectl, Place};
 use crate::limits::{Limits, GIT_SHORT_TIMEOUT, GIT_TIMEOUT, POWERSHELL_TIMEOUT, RM_TIMEOUT};
 use crate::powershell::{ps_measure_command, read_ps_measure};
 use crate::remote::{find_dry_run_args, find_script, rm_script};
-use crate::report::{ClusterDoubt, Note, Outcome, Report, Section, Unavailable, UnmeasuredAction};
+use crate::report::{CloudSkip, ClusterDoubt, Note, Outcome, Report, Section, Unavailable, UnmeasuredAction};
 
 /// One held fragment (the original's `item`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldItem {
     /// A command line of the agent's own shell (the local hook): the risks of
-    /// [`partnerit_classify::guard::assess_local_in`], measured by the local executor (cloud, PowerShell and `cmd` commands
-    /// are not measured).
+    /// [`partnerit_classify::guard::assess_local_in`], measured by the local executor (PowerShell and `cmd` commands, and
+    /// those of cloud tools other than `kubectl`, are not measured).
     Local { command: String, risks: Vec<PosixRisk> },
     /// A POSIX command for a remote session: the risks of an
     /// [`partnerit_classify::Assessment::Hold`] from [`partnerit_classify::guard::assess_posix`]. `origin` is what
@@ -90,14 +91,35 @@ impl Budget {
     }
 }
 
-/// A cluster or cloud command is not measured: that would take `kubectl` or `aws` with the person's credentials against
-/// the cluster or the account, which nobody has allowed the gate to do. The section says what the command line itself
-/// names and which context, namespace or profile it acts in, so it uses no budget and no executor.
-fn cloud_body(risk: &CloudRisk) -> Body {
+/// A cluster or cloud command: what the command line itself names and which context, namespace or profile it acts in. This
+/// part uses no budget and no executor. Of these commands only `kubectl` is measured ([`measure_cloud`]), as the owner decided on
+/// 2026-12-27; `reason` says why this one is not.
+fn cloud_body(risk: &CloudRisk, reason: Option<CloudSkip>) -> Body {
     let mut notes: Vec<Note> = risk.warning.iter().map(|w| Note::CloudWarning { about: w.name().into() }).collect();
     notes.extend(risk.scopes.iter().map(|(scope, value)| Note::CloudScope { scope: scope.name().into(), value: value.clone() }));
-    notes.push(Note::CloudUnmeasured { preview: risk.preview.clone() });
-    Body { outcome: Outcome::Cloud { label: risk.label(), effect: risk.effect.name().into(), place: None }, items: risk.objects.clone(), more: 0, notes }
+    notes.push(Note::CloudUnmeasured { preview: risk.preview.clone(), reason });
+    Body { outcome: Outcome::Cloud { label: risk.label(), effect: risk.effect.name().into(), place: None, measured: None }, items: risk.objects.clone(), more: 0, notes }
+}
+
+/// [`cloud_body`] with the answer of the cluster for a `kubectl` command ([`crate::kube`]). Each command that runs for it uses one unit
+/// of the budget.
+async fn measure_cloud(line: &str, risk: &CloudRisk, exec: Option<(&dyn PosixExecutor, Place)>, budget: &mut Budget, limits: &Limits) -> Body {
+    if risk.tool != CloudTool::Kubectl {
+        return cloud_body(risk, Some(CloudSkip::OtherTool));
+    }
+    let Some((exec, place)) = exec else { return cloud_body(risk, Some(CloudSkip::Failed)) };
+    match measure_kubectl(line, risk, exec, place, &mut || budget.take()).await {
+        Err(why) => cloud_body(risk, Some(why)),
+        Ok(found) => {
+            let mut body = cloud_body(risk, None);
+            body.notes.pop();
+            body.notes.extend(found.notes);
+            if let Outcome::Cloud { measured, .. } = &mut body.outcome {
+                *measured = Some(found.count);
+            }
+            Body::listed(body.outcome, found.names, limits.list_max, body.notes)
+        }
+    }
 }
 
 /// A PowerShell or `cmd` command of the agent's own shell. The local executor runs POSIX commands and the measurement script
@@ -107,11 +129,11 @@ fn unmeasured(title: &str) -> Body {
     Body::new(Outcome::Failed { title: title.into() }, vec![Note::NoRule])
 }
 
-/// The sections of the cluster and cloud commands among `risks`: they need no measurement, so the local hook can tell the
+/// The sections of the cluster and cloud commands among `risks`, without a measurement, so the local hook can tell the
 /// agent about them at once, while the rest of the command is still being measured.
 pub fn cloud_report(command: &str, risks: &[PosixRisk]) -> Report {
     let clouds = risks.iter().filter_map(|r| match r {
-        PosixRisk::Cloud(c) => Some(section(r.label(), None, command, cloud_body(c))),
+        PosixRisk::Cloud(c) => Some(section(r.label(), None, command, cloud_body(c, None))),
         _ => None,
     });
     Report { sections: clouds.collect() }
@@ -168,7 +190,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                 for risk in risks {
                     let title = risk.label();
                     let body = if let PosixRisk::Cloud(c) = risk {
-                        cloud_body(c)
+                        measure_cloud(command, c, executors.local().map(|e| (e, Place::Local)), &mut budget, limits).await
                     } else if let PosixRisk::PowerShell(_) | PosixRisk::Unread = risk {
                         unmeasured(&title)
                     } else if !budget.take() {
@@ -197,7 +219,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                 for risk in risks {
                     let title = format!("{origin} · {}", risk.label());
                     let (body, server) = if let PosixRisk::Cloud(c) = risk {
-                        (cloud_body(c), None)
+                        (measure_cloud(command, c, executors.remote_posix(session).map(|e| (e, Place::Session)), &mut budget, limits).await, None)
                     } else if let PosixRisk::Unread = risk {
                         (unmeasured(&title), None)
                     } else if !budget.take() {
@@ -315,7 +337,8 @@ async fn measure(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Body {
         PosixRisk::GitPushDelete { args, .. } => measure_push_delete(risk, args, ctx).await,
         PosixRisk::GitClean { args, .. } => measure_clean(args, ctx).await,
         PosixRisk::GitResetHard { .. } | PosixRisk::GitCheckoutAll { .. } => measure_discard(risk, ctx).await,
-        PosixRisk::Cloud(c) => Ok(Some(cloud_body(c))),
+        // Measured before ([`measure_cloud`]).
+        PosixRisk::Cloud(c) => Ok(Some(cloud_body(c, Some(CloudSkip::Failed)))),
         PosixRisk::FindDelete { args, .. } => measure_find_delete(risk, args, ctx).await,
         PosixRisk::PowerShell(_) | PosixRisk::Unread => Ok(Some(unmeasured(&risk.label()))),
     };
@@ -763,7 +786,8 @@ async fn measure_powershell(
         .map(|p| {
             let title = format!("{origin} · {}", p.risk.label());
             if let PsRisk::Cloud(c) = &p.risk {
-                return section(title, server.clone(), command, cloud_body(c));
+                let why = if c.tool == CloudTool::Kubectl { CloudSkip::RemoteDesktop } else { CloudSkip::OtherTool };
+                return section(title, server.clone(), command, cloud_body(c, Some(why)));
             }
             let notes = match (&p.skip, &p.note) {
                 (Some(skip), _) => vec![Note::PsSkip { skip: skip.clone() }],

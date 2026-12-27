@@ -105,13 +105,13 @@ pub fn cloud_advice(report: &Report) -> String {
         for n in &s.notes {
             match n {
                 Note::CloudScope { .. } | Note::CloudCluster { .. } => out.push_str(&format!(" {}", n.en())),
-                Note::CloudUnmeasured { preview: Some(p) } => out.push_str(&format!(" To see the effect without an approval, run: {p} .")),
+                Note::CloudUnmeasured { preview: Some(p), .. } => out.push_str(&format!(" To see the effect without an approval, run: {p} .")),
                 _ => {}
             }
         }
     }
     if !out.is_empty() {
-        out.push_str(" Reading commands, dry runs and ordinary changes are not held. Name the context, namespace or profile in the command.");
+        out.push_str(" The application itself measures only kubectl commands, for the user, with a dry run on the cluster. Reading commands, dry runs and ordinary changes are not held. Name the context, namespace or profile in the command.");
     }
     out
 }

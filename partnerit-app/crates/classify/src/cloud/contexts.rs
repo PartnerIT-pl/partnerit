@@ -102,7 +102,7 @@ pub fn kube_commands(line: &str, dialect: Dialect) -> Vec<KubeCommand> {
 }
 
 /// Whether the line gives one of the names another meaning.
-fn redefined(line: &str) -> bool {
+pub(super) fn redefined(line: &str) -> bool {
     let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
     let lower = compact.to_ascii_lowercase();
     ["aliask", "aliasoc", "aliashelm", "functionkubectl", "functionhelm", "functionoc", "functionk", "kubectl()", "helm()", "oc()", "set-alias"].iter().any(|p| lower.contains(p))

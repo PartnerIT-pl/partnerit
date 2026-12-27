@@ -124,8 +124,9 @@ pub enum Outcome {
     PsServices { label: String, services: Vec<PsService> },
     PsComputer { label: String, name: String, boot: Option<String>, sessions: u64 },
     // ---- clusters and clouds (job-iwj4.2, the port's own) ----
-    /// A dangerous command of `kubectl`, `helm`, `aws`, … (`effect`: [`partnerit_classify::cloud::CloudEffect::name`]). Not
-    /// measured; the items are the objects the command line names.
+    /// A dangerous command of `kubectl`, `helm`, `aws`, … (`effect`: [`partnerit_classify::cloud::CloudEffect::name`]).
+    /// The items are the objects that the command line names; of a `kubectl` command that was measured (`measured`), those that the
+    /// cluster names.
     Cloud {
         label: String,
         effect: String,
@@ -133,6 +134,9 @@ pub enum Outcome {
         /// ([`crate::measure::name_clusters`]).
         #[serde(skip_serializing_if = "Option::is_none")]
         place: Option<String>,
+        /// What the cluster answered (job-yi5c).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        measured: Option<CloudCount>,
     },
     // ---- general ----
     /// The directory of the command does not exist.
@@ -235,9 +239,15 @@ impl Outcome {
                 let s = if *sessions > 0 { format!(", logged-on sessions: {sessions}") } else { ", no logged-on sessions".into() };
                 format!("{label}: {name}{s}")
             }
-            Outcome::Cloud { label, effect, place: Some(place) } if effect == "delete" => format!("{label}: deletes {place}"),
-            Outcome::Cloud { label, effect, place: Some(place) } => format!("{label}: {}: {place}", cloud_effect_en(effect)),
-            Outcome::Cloud { label, effect, place: None } => format!("{label}: {}", cloud_effect_en(effect)),
+            Outcome::Cloud { label, effect, place, measured } => {
+                let what = match place {
+                    Some(place) if effect == "delete" => format!("deletes {place}"),
+                    Some(place) => format!("{}: {place}", cloud_effect_en(effect)),
+                    None => cloud_effect_en(effect).to_string(),
+                };
+                let measured = measured.map(|m| format!("; {}", m.en())).unwrap_or_default();
+                format!("{label}: {what}{measured}")
+            }
             Outcome::DirectoryNotFound { label, dir } => format!("{label} in {dir}"),
             Outcome::CdDash { label } => label.clone(),
             Outcome::Forced => "run a command the guard lets through only with force".into(),
@@ -344,6 +354,132 @@ impl Unavailable {
     }
 }
 
+/// How much a `kubectl` command affects, as the cluster says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "of", rename_all = "snake_case")]
+pub enum CloudCount {
+    Objects { count: u64 },
+    /// Pods on the nodes that it empties.
+    Pods { count: u64 },
+}
+
+impl CloudCount {
+    pub fn en(self) -> String {
+        match self {
+            CloudCount::Objects { count: n } => count(n, "object", "objects"),
+            CloudCount::Pods { count: n } => count(n, "pod", "pods"),
+        }
+    }
+}
+
+/// Where the names and the count of a measured `kubectl` command come from, and what they leave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudBasis {
+    DryRun,
+    SomeMissing,
+    Pruned,
+    Existing,
+    Pods,
+    Namespace,
+    NamespaceUnread,
+}
+
+impl CloudBasis {
+    pub const ALL: [CloudBasis; 7] =
+        [CloudBasis::DryRun, CloudBasis::SomeMissing, CloudBasis::Pruned, CloudBasis::Existing, CloudBasis::Pods, CloudBasis::Namespace, CloudBasis::NamespaceUnread];
+
+    pub fn en(self) -> &'static str {
+        match self {
+            CloudBasis::DryRun => "From a dry run on the cluster, which changed nothing. What goes along with these objects, such as the pods of a deployment, is not listed.",
+            CloudBasis::SomeMissing => "Some of what the command names is not in the cluster.",
+            CloudBasis::Pruned => "From a dry run on the cluster, which changed nothing: the objects that the manifests no longer name.",
+            CloudBasis::Existing => "The objects of the manifests that are in the cluster now.",
+            CloudBasis::Pods => "The pods on the node now, without those of a DaemonSet.",
+            CloudBasis::Namespace => "With what the namespace holds now: workloads, volume claims, configuration and ingresses. Objects of other kinds go too and are not listed.",
+            CloudBasis::NamespaceUnread => "What the namespace holds could not be read; all of it goes too.",
+        }
+    }
+}
+
+/// Why a cluster or cloud command is not measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudSkip {
+    /// Another tool than kubectl.
+    OtherTool,
+    Elsewhere,
+    ClusterUnknown,
+    EarlierPart,
+    StandardInput,
+    ShellOnly,
+    RemoteManifest,
+    UnknownOption,
+    NoDryRun,
+    DirectoryUnknown,
+    /// In a remote desktop session, whose worker runs PowerShell.
+    RemoteDesktop,
+    CannotStart,
+    Forbidden,
+    Login,
+    DryRunRefused,
+    Unreachable,
+    NoAnswer,
+    SessionBusy,
+    TooMany,
+    Failed,
+}
+
+impl CloudSkip {
+    pub const ALL: [CloudSkip; 20] = [
+        CloudSkip::OtherTool, CloudSkip::Elsewhere, CloudSkip::ClusterUnknown, CloudSkip::EarlierPart, CloudSkip::StandardInput, CloudSkip::ShellOnly, CloudSkip::RemoteManifest,
+        CloudSkip::UnknownOption, CloudSkip::NoDryRun, CloudSkip::DirectoryUnknown, CloudSkip::RemoteDesktop, CloudSkip::CannotStart, CloudSkip::Forbidden, CloudSkip::Login,
+        CloudSkip::DryRunRefused, CloudSkip::Unreachable, CloudSkip::NoAnswer, CloudSkip::SessionBusy, CloudSkip::TooMany, CloudSkip::Failed,
+    ];
+
+    pub fn en(self) -> &'static str {
+        match self {
+            CloudSkip::OtherTool => "PartnerIT measures only kubectl commands; it runs nothing against a cloud account for a hold.",
+            CloudSkip::Elsewhere => "the command runs on another machine, as another user, or with a client that has a cluster of its own.",
+            CloudSkip::ClusterUnknown => "the command line does not tell for certain which cluster it reaches.",
+            CloudSkip::EarlierPart => "an earlier part of the command may change the cluster or the files that this part uses.",
+            CloudSkip::StandardInput => "the command reads what it acts on from another command or from its input.",
+            CloudSkip::ShellOnly => "only the shell that runs the command knows its variables, patterns and aliases.",
+            CloudSkip::RemoteManifest => "its manifests come from a web address or a kustomization, which PartnerIT does not fetch for you.",
+            CloudSkip::UnknownOption => "the command has an option that the measurement does not know.",
+            CloudSkip::NoDryRun => "nothing that only reads shows the effect of this command.",
+            CloudSkip::DirectoryUnknown => "it is not known from which directory the command reads its files.",
+            CloudSkip::RemoteDesktop => "a kubectl command in a remote desktop session is not measured.",
+            CloudSkip::CannotStart => "kubectl could not be started.",
+            CloudSkip::Forbidden => "the cluster does not allow this login to do it, or to read it.",
+            CloudSkip::Login => "the login to the cluster has expired or needs a person to sign in.",
+            CloudSkip::DryRunRefused => "a component of the cluster (an admission webhook) allows no dry run.",
+            CloudSkip::Unreachable => "the cluster could not be reached.",
+            CloudSkip::NoAnswer => "the cluster did not answer in time.",
+            CloudSkip::SessionBusy => "the session could not run the measurement now.",
+            CloudSkip::TooMany => "it would take too many reads.",
+            CloudSkip::Failed => "kubectl refused the dry run or the read.",
+        }
+    }
+}
+
+impl From<partnerit_classify::cloud::KubeSkip> for CloudSkip {
+    fn from(skip: partnerit_classify::cloud::KubeSkip) -> CloudSkip {
+        use partnerit_classify::cloud::KubeSkip;
+        match skip {
+            KubeSkip::Elsewhere => CloudSkip::Elsewhere,
+            KubeSkip::ClusterUnknown => CloudSkip::ClusterUnknown,
+            KubeSkip::EarlierPart => CloudSkip::EarlierPart,
+            KubeSkip::StandardInput => CloudSkip::StandardInput,
+            KubeSkip::ShellOnly => CloudSkip::ShellOnly,
+            KubeSkip::RemoteManifest => CloudSkip::RemoteManifest,
+            KubeSkip::UnknownOption => CloudSkip::UnknownOption,
+            KubeSkip::NoDryRun => CloudSkip::NoDryRun,
+            KubeSkip::DirectoryUnknown => CloudSkip::DirectoryUnknown,
+        }
+    }
+}
+
 /// Why the name of the cluster or the account of a held command may be wrong ([`Note::CloudCluster`]). A code for the window, which
 /// has its own text for it; [`ClusterDoubt::en`] is the sentence for the agent and the audit log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -432,8 +568,11 @@ pub enum Note {
     CloudCluster { cluster: Option<String>, systems: Vec<String>, production: bool, doubt: Option<ClusterDoubt>, account: bool },
     /// What goes along with a deleted object of this kind ([`partnerit_classify::cloud::Warning::name`]).
     CloudWarning { about: String },
-    /// Why a cluster or cloud command is not measured, and the command that shows the effect without changing anything.
-    CloudUnmeasured { preview: Option<String> },
+    /// What a measured `kubectl` command's count rests on.
+    CloudBasis { basis: CloudBasis },
+    /// Why a cluster or cloud command is not measured, and the command that shows the effect without changing anything. Without a
+    /// `reason` it is not measured yet (only in the text for the agent).
+    CloudUnmeasured { preview: Option<String>, reason: Option<CloudSkip> },
 }
 
 impl Note {
@@ -513,8 +652,11 @@ impl Note {
                 "crd" => "Every object of this kind in the whole cluster is deleted with its definition.".into(),
                 _ => "The data on the volume may be deleted with it.".into(),
             },
-            Note::CloudUnmeasured { preview: Some(p) } => format!("Not measured: PartnerIT runs no command against a cluster or an account itself. To look first: {p}"),
-            Note::CloudUnmeasured { preview: None } => "Not measured: PartnerIT runs no command against a cluster or an account itself.".into(),
+            Note::CloudBasis { basis } => basis.en().into(),
+            Note::CloudUnmeasured { preview, reason } => {
+                let why = reason.map_or("Not measured yet.".to_string(), |r| format!("Not measured: {}", r.en()));
+                preview.as_ref().map_or(why.clone(), |p| format!("{why} To look first: {p}"))
+            }
             Note::WebUnmeasured => {
                 "Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.".into()
             }
