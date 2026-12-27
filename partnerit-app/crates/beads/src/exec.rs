@@ -178,10 +178,30 @@ impl Process {
         };
         Ok(RawOutput {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: Captured::new(String::from_utf8_lossy(&stderr).into_owned()),
+            stderr: Captured::new(without_role_warning(&String::from_utf8_lossy(&stderr))),
             code: status.code(),
         })
     }
+}
+
+/// `bd` 1.3.4 reads its role from git alone, so on a computer without git every command warns that `beads.role` is not
+/// configured, whatever [`environment`] says. The role has no meaning for a database that is not in a repository, and the
+/// warning would end every answer an agent reads as JSON: it is left out. Every other text of `bd` stays.
+fn without_role_warning(stderr: &str) -> String {
+    let mut out = String::with_capacity(stderr.len());
+    let mut hints = false;
+    for line in stderr.split_inclusive('\n') {
+        if line.starts_with("warning: beads.role not configured") {
+            hints = true;
+            continue;
+        }
+        // Its two lines of advice, which come right after it.
+        hints &= ["  Fix: git config beads.role ", "  Or:  git config beads.role "].iter().any(|h| line.starts_with(h));
+        if !hints {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 fn drain(r: &mut impl Read) -> Vec<u8> {
@@ -194,6 +214,15 @@ fn drain(r: &mut impl Read) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_warning_about_the_role_is_left_out() {
+        let warning = "warning: beads.role not configured (GH#2950).\n  Fix: git config beads.role maintainer\n  Or:  git config beads.role contributor\n";
+        assert_eq!(without_role_warning(warning), "");
+        assert_eq!(without_role_warning(&warning.replace('\n', "\r\n")), "");
+        let other = "Issue tt-1 not found\n  Fix: git config beads.role maintainer\nHint: try again";
+        assert_eq!(without_role_warning(&format!("{warning}{other}")), other, "the advice counts only after the warning");
+    }
 
     #[test]
     fn bd_gets_no_extended_length_paths() {
