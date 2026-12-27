@@ -34,9 +34,10 @@ agent's tool calls go into an audit log. It also gives the agent RDP and VNC des
 ## Your data stays with you
 
 - **No telemetry.** PartnerIT collects nothing about you, your computer or your systems, and sends nothing home.
-- **No connections of its own.** There is no PartnerIT cloud and no account to create. The application connects only to what
+- **No hidden connections.** There is no PartnerIT cloud and no account to create. The application connects only to what
   you tell it to: the hosts, clusters and cloud accounts you add, and your own PartnerIT server if you run one. It asks
-  GitHub about releases only when you press **Check for updates** or **What's new?**.
+  GitHub about releases only when you press **Check for updates** or **What's new?**. One check starts by itself: the first time it
+  shows how a host of yours can be reached, it asks that host's SSH, RDP and VNC ports, without logging in.
 - **Works in an air-gapped network.** With an agent that uses a model on your own computer or network, nothing has to
   leave it. With a hosted model, the agent sends its conversation to the provider you chose, as it does without PartnerIT.
 - **Passwords never reach the agent.** You type them in the window, and they go straight to `ssh`, the RDP or the VNC client, or the device.
