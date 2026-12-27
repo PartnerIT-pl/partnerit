@@ -54,6 +54,15 @@ async fn connect_run_leases_guard_su_jobs() {
     err_of(m.status(&c2, Some(&name)).await, "held_by_other_conversation");
     assert!(!fx.audit_records("ssh_lease_refused").is_empty());
 
+    // The user gives it to the second conversation from the window (job-0xe), and back: the one that lost it is told so.
+    assert_eq!(m.takeover(&name, &c2, partnerit_lease::Consent::Granted).unwrap(), Some(c1.clone()));
+    assert_eq!(s(&m.run(&c2, Some(&name), "echo taken", None, None).await.unwrap(), "output").trim(), "taken");
+    let f = err_of(m.run(&c1, Some(&name), "touch /tmp/first-was-here", None, None).await, "held_by_other_conversation");
+    assert!(f.message.contains("LOST") && f.message.contains("the user's takeover"), "{}", f.message);
+    assert_eq!(sshd.exec("test -e /tmp/first-was-here && echo yes"), "");
+    assert_eq!(m.takeover(&name, &c1, partnerit_lease::Consent::Granted).unwrap(), Some(c2.clone()));
+    assert_eq!(fx.audit_records("lease_taken_over").len(), 2);
+
     // A twin session to the same target for the second conversation (the key is known now: only the password).
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
     let v = m.connect(&c2, target(), None, true, None).await.unwrap();

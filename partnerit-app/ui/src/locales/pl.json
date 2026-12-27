@@ -158,6 +158,8 @@
     "session_failed_kind": {
       "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie.",
       "no_session": "Ta sesja już nie istnieje.",
+      "unknown_conversation": "Tego agenta nie ma już w tym oknie, więc sesja nie została mu przekazana.",
+      "takeover_refused": "To Twoja sesja, więc agent dostanie ją tylko wtedy, gdy przyjmiesz jego prośbę.",
       "not_paused": "Najpierw przejmij kontrolę nad sesją: sterują nią jeszcze agenci.",
       "unsupported": "Odbieranie sesji tego rodzaju nie jest jeszcze możliwe.",
       "not_delegated": "Sesja nie jest przekazana agentowi, więc nie ma czego odbierać.",

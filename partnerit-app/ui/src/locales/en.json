@@ -158,6 +158,8 @@
     "session_failed_kind": {
       "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again.",
       "no_session": "This session no longer exists.",
+      "unknown_conversation": "This agent is no longer open here, so the session was not given to it.",
+      "takeover_refused": "This session is yours, so an agent gets it only when you accept that agent's request.",
       "not_paused": "Take control of the session first: the agents still have it.",
       "unsupported": "Taking back this kind of session is not possible yet.",
       "not_delegated": "The session is not handed to an agent, so there is nothing to take back.",

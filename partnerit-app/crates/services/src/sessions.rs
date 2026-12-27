@@ -13,7 +13,8 @@
 //! SSH and RDP sessions may have the same `name` (`ai-<host>`): the page keys rows by `kind` and `name` (a VNC session
 //! and its tunnel have the same name and kinds `vnc` and `tunnel`).
 //! - `ssh` (SSH sessions): commands `session_pause`, `session_resume`, `session_disconnect`, `session_view` (a terminal
-//!   tab, `terminals.rs`). `desktop` is absent. The person's own sessions (`user-<host>`, opened with `user_ssh_open`,
+//!   tab, `terminals.rs`) and `session_takeover({name, conversation})`, which gives the session to one of the window's
+//!   agents as `rdp_session_takeover` does (`rdp.rs`; same answer, same errors). `desktop` is absent. The person's own sessions (`user-<host>`, opened with `user_ssh_open`,
 //!   job-w646.3) carry `person` ([`PersonView`]: whose it is, who asked for it, whom it was handed to) and the command
 //!   `session_take_back`; their terminal tab takes the person's input while the person holds the session. `person` is
 //!   null on every other row.
@@ -1081,6 +1082,27 @@ pub fn session_resume(services: &Arc<Services>, name: String) -> Result<(), ApiE
     r.ssh.resume(&name, &services.user_label()).map_err(failed)?;
     emit(services.ui(), rows_of(&r));
     Ok(())
+}
+
+/// The user gives the session to one of the window's agents (`conversation` of the `agents` list), also when another one holds
+/// it: the click is the consent the original's `takeover` asks for. The other conversation's next call is refused with "lost
+/// the session". Returns the short id of the previous holder. A person session is refused (`takeover_refused`): it goes to an
+/// agent only as the answer to that agent's request.
+pub fn session_takeover(services: &Arc<Services>, name: String, conversation: String) -> Result<Option<String>, ApiError> {
+    let r = services.require()?;
+    if !r.ssh.list().iter().any(|i| i.name == name) {
+        return Err(ApiError::with("session_failed", json!({ "kind": "no_session", "detail": format!("There is no SSH session '{name}'.") })));
+    }
+    let who = r
+        .agents
+        .conversation_id(&conversation)
+        .ok_or_else(|| ApiError::with("session_failed", json!({ "kind": "unknown_conversation", "detail": "The conversation is not an agent of this window." })))?;
+    let previous = r
+        .ssh
+        .takeover(&name, &who, partnerit_lease::Consent::Granted)
+        .map_err(|e| ApiError::with("session_failed", json!({ "kind": "takeover_refused", "detail": format!("{e:?}") })))?;
+    emit(services.ui(), rows_of(&r));
+    Ok(previous.map(|p| p.id8().to_string()))
 }
 
 /// The user closes the session, whoever holds it. The page asks for confirmation first.
