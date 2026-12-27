@@ -25,7 +25,27 @@
 //!
 //! The local end is a TCP port on 127.0.0.1, which every local user of the core's computer could connect to while it is
 //! open: `kubectl` offers nothing else (no Unix socket, no credential). A deliberate difference from the SSH tunnel of the
-//! web sessions, whose local end is a private Unix socket on Unix (job-rrg.3); said in the README.
+//! web sessions, whose local end is a private Unix socket on Unix (job-rrg.3).
+//!
+//! # Why the local end stays a TCP port (job-e7hz)
+//!
+//! Looked for on 2026-12-27 in the sources of the four tools: none takes a Unix socket or a listener the core made, for a
+//! forward PartnerIT can start.
+//! - `kubectl port-forward` listens with `net.Listen("tcp4")` on an IP address (`--address`); nothing else.
+//! - `session-manager-plugin` can listen on a Unix socket (`localConnectionType`), but reads that from what the Session
+//!   Manager document sends back, and the AWS port forwarding documents have no such parameter: it needs a document of
+//!   one's own in every account. `AWS-StartSSHSession` carries one connection over standard input and output, but not to a
+//!   host behind the instance, and is another permission.
+//! - `gcloud compute start-iap-tunnel` has `--listen-on-stdin` (one connection), a hidden option without a promise to stay.
+//!   It is a new gcloud with its own login for each connection of a browser that opens six and more for one page.
+//! - `az network bastion tunnel` binds a TCP socket of `localhost`; nothing else.
+//!
+//! What the core could do around them: it cannot ask a foreign listener who connects to it, and a look at the
+//! system's list of connections comes after the fact, so neither is protection. A network namespace without privileges
+//! makes the loopback private on Linux, but needs `pasta` or `slirp4netns` beside it, is forbidden by default on Ubuntu, and
+//! cuts the tool off from a proxy or an API server on the computer's own 127.0.0.1. For a cluster the core could speak the
+//! port-forward protocol itself over `kubectl proxy --unix-socket`; that asks for another right (`get` instead of `create` on
+//! `pods/portforward` in many clusters), so logins that work today would stop. So the limit stays.
 //!
 //! Another account could also listen on the port itself while `kubectl` does not: between a restart's two processes. So
 //! when `kubectl` says it is ready the core looks whose listener it is ([`partnerit_local_owner`]; Linux and Windows,

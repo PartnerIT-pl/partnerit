@@ -35,7 +35,7 @@
 //! is involved, so the quotes need no escaping.
 //!
 //! The local end is a TCP port, which every local user of the core's computer could connect to while it is open: the plugin
-//! offers nothing else, as `kubectl` does not. Said in the README.
+//! offers nothing else, as `kubectl` does not ([`crate::kube_forward`] says what was looked for).
 //! Another account could also listen on it itself while the tool does not yet, or not any more: see [`crate::kube_forward`]
 //! for the check (`port_taken`).
 //!
