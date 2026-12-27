@@ -13,18 +13,38 @@
 //
 // The derivation is slow on purpose: a process that saw the request cannot search for a challenge of its own that gives the
 // same short code while the login is open.
-import { pbkdf2Sync } from 'node:crypto'
+import { pbkdf2 } from 'node:crypto'
+import { promisify } from 'node:util'
 
 const SALT = 'partnerit-login-code-v1'
 const ITERATIONS = 100_000
+const derive = promisify(pbkdf2)
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
-/** The code of the authorization request with the query `query`; null when it names no client, challenge or redirect. */
-export function loginCode(query: string): string | null {
+/** The codes of the latest requests, so that loading the page of one request again and again derives its code once. */
+const KEPT = 200
+const known = new Map<string, Promise<string>>()
+
+/**
+ * The code of the authorization request with the query `query`; null when it names no client, challenge or redirect, or a value
+ * holds a line break (the message separates the values with one). Derived outside the event loop.
+ */
+export async function loginCode(query: string): Promise<string | null> {
   const params = new URLSearchParams(query)
-  const [client, challenge, state, redirect] = ['client_id', 'code_challenge', 'state', 'redirect_uri'].map((name) => params.get(name) ?? '')
-  if (!client || !challenge || !redirect) return null
-  let bits = pbkdf2Sync([client, challenge, state, redirect].join('\n'), SALT, ITERATIONS, 5, 'sha256').readUIntBE(0, 5)
+  const values = ['client_id', 'code_challenge', 'state', 'redirect_uri'].map((name) => params.get(name) ?? '')
+  const [client, challenge, , redirect] = values
+  if (!client || !challenge || !redirect || values.some((value) => value.includes('\n'))) return null
+  const message = values.join('\n')
+  const before = known.get(message)
+  if (before) return before
+  const code = derive(message, SALT, ITERATIONS, 5, 'sha256').then(encode)
+  known.set(message, code)
+  if (known.size > KEPT) known.delete(known.keys().next().value!)
+  return code
+}
+
+function encode(bytes: Buffer): string {
+  let bits = bytes.readUIntBE(0, 5)
   let code = ''
   for (let i = 0; i < 8; i++) {
     code = ALPHABET[bits % 32] + code

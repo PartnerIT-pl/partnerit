@@ -13,5 +13,5 @@ export default defineEventHandler(async (event) => {
   const clientId = new URLSearchParams(signed).get('client_id')
   const [row] = clientId ? await db.select({ name: device.name, registeredAt: device.createdAt, lastLogin: device.firstSeenAt }).from(device).where(eq(device.clientId, clientId)) : []
   if (!row) throw createError({ statusCode: 404, statusMessage: 'not found' })
-  return { name: row.name, registeredAt: row.registeredAt.toISOString(), enrolled: row.lastLogin !== null, code: loginCode(signed) }
+  return { name: row.name, registeredAt: row.registeredAt.toISOString(), enrolled: row.lastLogin !== null, code: await loginCode(signed) }
 })

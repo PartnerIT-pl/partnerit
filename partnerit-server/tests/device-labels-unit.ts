@@ -43,12 +43,17 @@ check(coreOf(record({ core: { instance: 'i2' } }))?.instance === 'i2' && coreOf(
 check(coreOf(record({})) === null && coreOf(record({ context: { core: 'x' } })) === null && coreOf(null) === null && coreOf({}) === null, 'a record without a core gives null')
 check(coreOf(record({ core: { instance: 5, host: 'h'.repeat(400) } }))?.instance === null && coreOf(record({ core: { host: 'h'.repeat(400) } }))?.host?.length === HOST_MAX, 'non-text parts are null and long ones are clipped')
 
-// The login code: the value the window computes too (computed independently for this vector).
-const request = { response_type: 'code', client_id: 'client-1', redirect_uri: 'http://127.0.0.1:49152/callback', state: 'state-1', code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' }
-const codeOf = (changed: Record<string, string> = {}) => loginCode(new URLSearchParams({ ...request, ...changed }).toString())
-check(codeOf() === 'HD6M-EW82', 'the code of a request is the specified one')
-check(codeOf({ sig: 'x', exp: '1' }) === codeOf(), 'what the server adds to the signed query does not change it')
-check([{ client_id: 'client-2' }, { code_challenge: 'other' }, { state: 'state-2' }, { redirect_uri: 'http://127.0.0.1:49153/callback' }].every((changed) => codeOf(changed) !== codeOf()), 'another client, challenge, state or redirect address gives another code')
-check(codeOf({ code_challenge: '' }) === null && loginCode('') === null, 'a request without a challenge has no code')
+// The login code: the value the window computes too (computed independently for this vector). In a function: the file has no top-level await.
+async function loginCodes() {
+  const request = { response_type: 'code', client_id: 'client-1', redirect_uri: 'http://127.0.0.1:49152/callback', state: 'state-1', code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' }
+  const codeOf = (changed: Record<string, string> = {}) => loginCode(new URLSearchParams({ ...request, ...changed }).toString())
+  const code = await codeOf()
+  check(code === 'HD6M-EW82', 'the code of a request is the specified one')
+  check((await codeOf({ sig: 'x', exp: '1' })) === code, 'what the server adds to the signed query does not change it')
+  const others = await Promise.all([{ client_id: 'client-2' }, { code_challenge: 'other' }, { state: 'state-2' }, { redirect_uri: 'http://127.0.0.1:49153/callback' }].map((changed) => codeOf(changed as Record<string, string>)))
+  check(others.every((other) => other !== null && other !== code), 'another client, challenge, state or redirect address gives another code')
+  check((await codeOf({ code_challenge: '' })) === null && (await loginCode('')) === null, 'a request without a challenge has no code')
+  check((await codeOf({ state: 'state-1\nhttp' })) === null, 'a value with a line break has no code, because the values are joined with one')
+}
 
-if (fails) process.exit(1)
+void loginCodes().then(() => process.exit(fails ? 1 : 0))
