@@ -378,7 +378,10 @@ pub(crate) mod tests {
         let bin = dir.join("remote-bin");
         std::fs::create_dir_all(&bin).unwrap();
         let wrapper = bin.join("partnerit-core");
-        std::fs::write(&wrapper, format!("#!/bin/sh\n[ \"$1\" = stdio ] || exit 126\nexec '{}' \"$@\" --state-dir '{}' --data-dir '{}'\n", core.display(), state.display(), data.display())).unwrap();
+        // The search for the core runs the newest one the window can link with, and this machine may have an installed
+        // core: the wrapper says it is newer than any, so a test never reaches the person's own core (job-grsi).
+        let answers = format!("case $1 in --version) echo 'partnerit-core 900.0.0'; exit 0;; --protocol) echo 'partnerit-core protocol {} min {}'; exit 0;; esac", partnerit_link::PROTOCOL, partnerit_link::MIN_PROTOCOL);
+        std::fs::write(&wrapper, format!("#!/bin/sh\n{answers}\n[ \"$1\" = stdio ] || exit 126\nexec '{}' \"$@\" --state-dir '{}' --data-dir '{}'\n", core.display(), state.display(), data.display())).unwrap();
         std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let script = format!(
             "#!/bin/sh\n\

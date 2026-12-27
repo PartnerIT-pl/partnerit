@@ -230,7 +230,7 @@ pub struct WindowsFacts {
     pub consent_admin: Option<u32>,
     /// `PROCESSOR_ARCHITECTURE`.
     pub arch: String,
-    /// The cores at the installation's places, in the order the RDP worker searches them (per-user first).
+    /// The cores at the installation's places, per-user first.
     pub cores: Vec<WindowsCore>,
 }
 
@@ -249,13 +249,29 @@ pub struct WindowsCore {
 }
 
 impl WindowsFacts {
-    /// The core the RDP worker runs (the first found), and its version.
+    /// The core the RDP worker runs of these, chosen as [`windows_find_core`] chooses it on the computer: the newest
+    /// one this window can link with; equal ones, the earlier place.
     pub fn found(&self) -> Option<&WindowsCore> {
-        self.cores.first()
+        self.cores.iter().fold(None, |best, c| match best {
+            Some(b) if c.rank() <= WindowsCore::rank(b) => Some(b),
+            _ => Some(c),
+        })
     }
 }
 
 impl WindowsCore {
+    /// Whether this window can link with it, then the version `--version` printed.
+    fn rank(&self) -> (bool, [u64; 3]) {
+        let compatible = self.protocol.is_some_and(|p| p.compatible(partnerit_link::Protocols::OURS));
+        let mut version = [0; 3];
+        if let Some(v) = self.reports.as_deref().and_then(|r| r.strip_prefix("partnerit-core ")).filter(|v| valid_version(v)) {
+            for (n, part) in version.iter_mut().zip(v.split('.')) {
+                *n = part.parse().unwrap_or(0);
+            }
+        }
+        (compatible, version)
+    }
+
     pub fn version(&self) -> Option<&str> {
         self.recorded.as_deref().or_else(|| self.reports.as_deref().and_then(|r| r.strip_prefix("partnerit-core ")))
     }
@@ -958,16 +974,38 @@ fn windows_check_elevation() -> Vec<String> {
     ]
 }
 
-/// The job that tells what the RDP worker would run (the first core at the installation's places, `found`), the one
-/// this installation put in place (`expected`), and that it answers.
-fn windows_verify(dir: &str) -> Vec<String> {
+/// The lines that leave in `$__pitCore` the core of the installation's places the RDP worker runs, or `$null`: the
+/// newest one this window can link with (job-grsi: an older per-user core hid a newer system one); equal ones, per-user
+/// first; a single one is not asked anything. The same choice as [`WindowsFacts::found`] and, for Linux,
+/// `partnerit_link::process::CORE_SEARCH`.
+pub fn windows_find_core() -> Vec<String> {
+    let (current, oldest) = (partnerit_link::PROTOCOL, partnerit_link::MIN_PROTOCOL);
     vec![
-        format!("$__pitFound = @({WINDOWS_USER_DIR}, {WINDOWS_SYSTEM_DIR}) | ForEach-Object {{ Join-Path $_ 'partnerit-core.exe' }} | Where-Object {{ Test-Path -LiteralPath $_ }} | Select-Object -First 1"),
+        "$__pitCore = $null".into(),
+        format!("$__pitCores = @(@({WINDOWS_USER_DIR}, {WINDOWS_SYSTEM_DIR}) | ForEach-Object {{ Join-Path $_ 'partnerit-core.exe' }} | Where-Object {{ Test-Path -LiteralPath $_ }})"),
+        "if ($__pitCores.Count -eq 1) { $__pitCore = $__pitCores[0] } elseif ($__pitCores.Count -gt 1) {".into(),
+        "  $__pitBest = [long]-1".into(),
+        "  foreach ($__pitC in $__pitCores) {".into(),
+        "    $__pitN = [long]0".into(),
+        "    if ([string](& $__pitC --version 2>&1 | Select-Object -First 1) -match '^partnerit-core (\\d+)\\.(\\d+)\\.(\\d+)$') { $__pitN = [long]$Matches[1] * 1000000 + [long]$Matches[2] * 1000 + [long]$Matches[3] }".into(),
+        format!("    if ([string](& $__pitC --protocol 2>&1 | Select-Object -First 1) -match '^partnerit-core protocol (\\d+) min (\\d+)$' -and [int]$Matches[1] -ge {oldest} -and [int]$Matches[2] -le {current}) {{ $__pitN += [long]1000000000000 }}"),
+        "    if ($__pitN -gt $__pitBest) { $__pitBest = $__pitN; $__pitCore = $__pitC }".into(),
+        "  }".into(),
+        "}".into(),
+    ]
+}
+
+/// The job that tells what the RDP worker would run (`found`, [`windows_find_core`]), the one this installation put in
+/// place (`expected`), and that it answers.
+fn windows_verify(dir: &str) -> Vec<String> {
+    let mut v = windows_find_core();
+    v.extend([
         format!("$__pitExe = Join-Path {dir} 'partnerit-core.exe'"),
-        "'found ' + $__pitFound".into(),
+        "'found ' + $__pitCore".into(),
         "'expected ' + $__pitExe".into(),
         "& $__pitExe --version".into(),
-    ]
+    ]);
+    v
 }
 
 /// The job of the RDP probe: what the account's logon is (administrator, elevated, UAC) and the cores at the
@@ -1410,6 +1448,24 @@ mod tests {
         assert_eq!(plan(Target::Ssh(&admin), "0.2.2", &Inputs::default()).install, Some(Install::User));
     }
 
+    /// job-grsi: of the cores at the two places, the newest the window can link with is the one the facts name; the
+    /// worker's job and the check choose the same way on the computer.
+    #[test]
+    fn the_windows_core_that_runs_is_the_newest_the_window_can_link_with() {
+        let core = |scope: &str, version: &str, protocol: Option<partnerit_link::Protocols>| WindowsCore { scope: scope.into(), path: format!("C:\\{scope}"), recorded: None, reports: Some(format!("partnerit-core {version}")), protocol };
+        let ours = Some(partnerit_link::Protocols::OURS);
+        let newer = Some(partnerit_link::Protocols { current: partnerit_link::PROTOCOL + 1, oldest: partnerit_link::PROTOCOL + 1 });
+        let found = |a: WindowsCore, b: WindowsCore| WindowsFacts { cores: vec![a, b], ..WindowsFacts::default() }.found().unwrap().scope.clone();
+        assert_eq!(found(core("user", "0.3.9", ours), core("system", "0.3.10", ours)), "system");
+        assert_eq!(found(core("user", "0.4.0", ours), core("system", "0.3.10", ours)), "user");
+        assert_eq!(found(core("user", "0.3.1", ours), core("system", "0.3.1", ours)), "user", "equal: per-user first");
+        assert_eq!(found(core("user", "9.0.0", newer), core("system", "0.3.1", ours)), "system");
+        assert_eq!(found(core("user", "9.0.0", None), core("system", "0.3.1", ours)), "system");
+        let find = windows_find_core().join("\n");
+        assert!(find.contains(&format!("[int]$Matches[1] -ge {} -and [int]$Matches[2] -le {}", partnerit_link::MIN_PROTOCOL, partnerit_link::PROTOCOL)), "{find}");
+        assert!(windows_verify(WINDOWS_SYSTEM_DIR).join("\n").starts_with(&find), "the check sees what the worker runs");
+    }
+
     /// The elevated installs: the same root steps as the account's own rights; `su` receives the file as the account by
     /// its size and root checks it again; a second login stops no old core (it is the person's).
     #[test]
@@ -1527,7 +1583,7 @@ mod tests {
         assert!(f.admin && !f.elevated);
         assert_eq!((f.uac, f.consent_admin, f.arch.as_str()), (Some(true), Some(5), "AMD64"));
         assert_eq!(f.cores.len(), 2);
-        assert_eq!((f.found().unwrap().scope.as_str(), f.found().unwrap().version()), ("user", Some("0.2.1")), "the worker runs the per-account core first");
+        assert_eq!((f.found().unwrap().scope.as_str(), f.found().unwrap().version()), ("user", Some("0.2.1")), "the per-account core is the newest here");
         assert_eq!(f.cores[1].version(), Some("0.1.0"));
         assert_eq!((f.cores[0].protocol, f.cores[1].protocol), (Some(partnerit_link::Protocols { current: 1, oldest: 1 }), None), "a core before v0.2.10 does not know --protocol");
         assert!(parse_windows_probe("partnerit-probe: admin=True\n").is_none(), "cut off");

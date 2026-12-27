@@ -595,8 +595,9 @@ enum Job {
 /// The marker of the job's own lines in its output.
 const MARK: &str = "partnerit-link: ";
 
-/// The worker's job: finds `partnerit-core.exe` at the installation's places, per user and then for the whole computer,
-/// then on `PATH` (spike 9.0f, recommendation 4), and runs it. Every line it prints is marked, so the window reads
+/// The worker's job: finds `partnerit-core.exe` at the installation's places, per user and for the whole computer
+/// (`core_install::plan::windows_find_core`: the newest one the window can link with), then on `PATH` (spike 9.0f,
+/// recommendation 4), and runs it. Every line it prints is marked, so the window reads
 /// nothing else of the output. The key is the window's public key, URL-safe base64 (checked); [`Job::Start`] uses none.
 fn job_command(job: Job, key: &str) -> Option<String> {
     let run = match job {
@@ -604,14 +605,12 @@ fn job_command(job: Job, key: &str) -> Option<String> {
         Job::PairFor => format!("& $__pitCore pair --for '{key}'"),
         Job::Start => "& $__pitCore start".to_string(),
     };
-    Some(
-        [
-            "$__pitCore = @((Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT\\partnerit-core.exe'), (Join-Path $env:ProgramFiles 'PartnerIT\\partnerit-core.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1".to_string(),
-            "if (-not $__pitCore) { $__pitCore = Get-Command partnerit-core.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source }".to_string(),
-            format!("if (-not $__pitCore) {{ '{MARK}core_missing' }} else {{ {run} 2>&1 | ForEach-Object {{ '{MARK}' + $_ }} }}"),
-        ]
-        .join("\r\n"),
-    )
+    let mut lines = crate::core_install::plan::windows_find_core();
+    lines.extend([
+        "if (-not $__pitCore) { $__pitCore = Get-Command partnerit-core.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source }".to_string(),
+        format!("if (-not $__pitCore) {{ '{MARK}core_missing' }} else {{ {run} 2>&1 | ForEach-Object {{ '{MARK}' + $_ }} }}"),
+    ]);
+    Some(lines.join("\r\n"))
 }
 
 /// What the job's output says.
@@ -1438,7 +1437,7 @@ pub(crate) mod tests {
     fn the_job_finds_the_core_and_marks_its_lines() {
         let key = "AbC-d_0123456789";
         let pair = job_command(Job::PairFor, key).unwrap();
-        assert!(pair.contains("Programs\\PartnerIT\\partnerit-core.exe") && pair.contains("PartnerIT\\partnerit-core.exe") && pair.contains("Get-Command partnerit-core.exe"));
+        assert!(pair.contains("Programs\\PartnerIT") && pair.contains("$env:ProgramFiles 'PartnerIT'") && pair.contains("'partnerit-core.exe'") && pair.contains("Get-Command partnerit-core.exe"));
         assert!(pair.contains(&format!("pair --for '{key}'")));
         assert!(!pair.contains("exit"), "a job is dot-sourced in the worker: exit would end the worker");
         assert!(job_command(Job::Start, "").unwrap().contains("& $__pitCore start"), "the start uses no key");

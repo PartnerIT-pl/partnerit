@@ -49,15 +49,21 @@ const STDERR_KEEP: usize = 4096;
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// The POSIX `sh` lines that find `partnerit-core` on the jumphost and leave its path in `c` (empty when it is not
-/// found): the login's `PATH` first, then the places an installation puts it when that `PATH` lacks them: the per-user
-/// installation of the core wizard (`~/.local/bin`, which the `PATH` of a non-interactive login usually lacks) and the
-/// system's (`/usr/local/bin` of the release `.tar.gz`, `/usr/bin` of the packages). The link's command and the core
-/// wizard's probe and checks use the same lines, so what the probe finds is what the link runs.
+/// found). The places are the login's `PATH`, then the ones an installation puts it in when that `PATH` lacks them: the
+/// per-user installation of the core wizard (`~/.local/bin`, which the `PATH` of a non-interactive login usually lacks)
+/// and the system's (`/usr/local/bin` of the release `.tar.gz`, `/usr/bin` of the packages). The link's command and the
+/// core wizard's probe and checks use the same lines, so what the probe finds is what the link runs.
+///
+/// With more than one core there, the newest one this window can link with runs, by its full path (job-grsi: an older
+/// core earlier in the order hid the one just installed). "Can link" is the protocol range of `--protocol` against
+/// [`PROTOCOL`](crate::PROTOCOL) and [`MIN_PROTOCOL`](crate::MIN_PROTOCOL), whose values stand in the lines; a core
+/// that says none (before v0.2.10) ranks below every one that can. Equal ones: the earlier place. A single core is
+/// run without being asked anything. Nothing is changed or removed.
 ///
 /// One line with no `'`, `\`, `!` or line end: it goes inside the single quotes of `sh -c '...'`, which every login
 /// shell (sh, bash, zsh, fish, csh) passes to `sh` unchanged. It ends with status 0 whatever it found, so it also runs
 /// under `set -e` (the steps of the core wizard).
-pub const CORE_SEARCH: &str = r#"c=$(command -v partnerit-core 2>/dev/null) || c=; [ -n "$c" ] || for p in "$HOME/.local/bin/partnerit-core" /usr/local/bin/partnerit-core /usr/bin/partnerit-core; do if [ -x "$p" ]; then c=$p; break; fi; done"#;
+pub const CORE_SEARCH: &str = r#"c=; q=; k() { f=$1; v=$("$f" --version </dev/null 2>/dev/null) || v=; v=${v##* }; case $v in *[a-zA-Z_+-]*) v=0.0.0;; [0-9]*.[0-9]*.[0-9]*) ;; *) v=0.0.0;; esac; o=$IFS; IFS=.; set -- $v; IFS=$o; n=$(($1*1000000+$2*1000+$3)); set -- $("$f" --protocol </dev/null 2>/dev/null); if [ "$2" = protocol ] && [ "$3" -ge 1 ] 2>/dev/null && [ "$5" -le 1 ] 2>/dev/null; then n=$((n+1000000000000)); fi; echo "$n"; }; for p in "$(command -v partnerit-core 2>/dev/null)" "$HOME/.local/bin/partnerit-core" /usr/local/bin/partnerit-core /usr/bin/partnerit-core; do if [ -n "$p" ] && [ -x "$p" ]; then if [ -z "$c" ]; then c=$p; elif [ "$p" -ef "$c" ]; then :; else [ -n "$q" ] || q=$(k "$c"); r=$(k "$p"); if [ "$r" -gt "$q" ]; then c=$p; q=$r; fi; fi; fi; done"#;
 
 /// Where [`CORE_SEARCH`] looks besides the login's `PATH`, as the messages name it.
 pub const CORE_PLACES: &str = "~/.local/bin, /usr/local/bin or /usr/bin";
@@ -368,6 +374,61 @@ mod tests {
         (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), o.status.code())
     }
 
+    /// A stand-in core in `dir` that answers `--version` and `--protocol` (none for an empty `protocol`, as a core
+    /// before v0.2.10) and prints `said`, its arguments and its `PATH` for anything else.
+    #[cfg(unix)]
+    fn stub_core(dir: &std::path::Path, said: &str, version: &str, protocol: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("partnerit-core");
+        let protocol = if protocol.is_empty() { "exit 2".into() } else { format!("echo \"partnerit-core protocol {protocol}\"") };
+        std::fs::write(&p, format!("#!/bin/sh\ncase $1 in --version) echo \"partnerit-core {version}\";; --protocol) {protocol};; *) echo \"{said} $* PATH=$PATH\";; esac\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// job-grsi: an older core earlier in the order does not hide a newer one; a core this window cannot link with loses
+    /// to one it can, whatever its version.
+    #[cfg(unix)]
+    #[test]
+    fn the_newest_core_the_window_can_link_with_runs() {
+        let home = tempfile::tempdir().unwrap();
+        let sys = home.path().join("sys");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", sys.join("sh")).unwrap();
+        let early = home.path().join("early");
+        let user = home.path().join(".local/bin");
+        let path = format!("{}:{}", early.display(), sys.display());
+        let cmd = Remote { pair_for: None, x11: false }.command();
+        let runs = || {
+            let (out, err, rc) = login_runs(&cmd, home.path(), &path);
+            assert_eq!(rc, Some(0), "{err}");
+            out.split(' ').next().unwrap().to_string()
+        };
+        let ours = format!("{} min {}", crate::PROTOCOL, crate::MIN_PROTOCOL);
+        let newer_only = format!("{n} min {n}", n = crate::PROTOCOL + 1);
+        for (early_is, user_is, wins) in [
+            (("900.0.9", ours.as_str()), ("900.0.10", ours.as_str()), "user"),
+            (("900.1.0", ours.as_str()), ("900.0.10", ours.as_str()), "early"),
+            (("901.0.0", newer_only.as_str()), ("900.0.0", ours.as_str()), "user"),
+            (("901.0.0", ""), ("900.0.0", ours.as_str()), "user"),
+            (("901.0.0", ""), ("902.0.0", ""), "user"),
+        ] {
+            stub_core(&early, "early", early_is.0, early_is.1);
+            stub_core(&user, "user", user_is.0, user_is.1);
+            // With none the window can link with, a core of the workstation's own would win: not decided here.
+            let linkable = early_is.1 == ours || user_is.1 == ours;
+            if linkable || !["/usr/local/bin/partnerit-core", "/usr/bin/partnerit-core"].iter().any(|p| std::path::Path::new(p).exists()) {
+                assert_eq!(runs(), wins, "{early_is:?} {user_is:?}");
+            }
+        }
+    }
+
+    /// The protocol numbers written into [`CORE_SEARCH`] are this build's.
+    #[test]
+    fn the_search_knows_this_window_s_protocols() {
+        assert!(CORE_SEARCH.contains(&format!("\"$3\" -ge {} ]", crate::MIN_PROTOCOL)) && CORE_SEARCH.contains(&format!("\"$5\" -le {} ]", crate::PROTOCOL)), "{CORE_SEARCH}");
+    }
+
     /// The real remote command in a real shell: the core on the login's `PATH` wins, then `~/.local/bin` (which that
     /// `PATH` lacks); the found core gets `stdio` and the flags as its arguments and the login's `PATH` unchanged; a core
     /// found nowhere ends with 127 and a message that names the places, which the diagnosis reads as
@@ -375,14 +436,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_remote_command_finds_the_core_on_the_path_then_in_the_user_s_bin() {
-        use std::os::unix::fs::PermissionsExt as _;
         let home = tempfile::tempdir().unwrap();
-        let stub = |dir: &std::path::Path, said: &str| {
-            std::fs::create_dir_all(dir).unwrap();
-            let p = dir.join("partnerit-core");
-            std::fs::write(&p, format!("#!/bin/sh\necho \"{said} $* PATH=$PATH\"\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        // A version above any real core's, the same for all: a core of the workstation's own does not outrank the
+        // stubs, and among them the order of the places decides.
+        let stub = |dir: &std::path::Path, said: &str| stub_core(dir, said, "900.0.0", "1 min 1");
         let cmd = Remote { pair_for: None, x11: true }.command();
         // The login's PATH: a directory with `sh` alone (the search needs only the shell's built-ins), so a core the
         // workstation may have on its own PATH does not count.
