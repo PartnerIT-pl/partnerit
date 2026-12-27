@@ -326,7 +326,7 @@ const gonePages = async () => ({
   host: (await get('mgr', '/api/manager/knowledge/registry?limit=200')).text.includes(HD),
 })
 const afterDelete = await gonePages()
-check(afterDelete.listed === false && afterDelete.page === 404 && afterDelete.knowledge === false && afterDelete.download === 404 && afterDelete.lookup === false, 'a deleted system is not listed, its page and download are 404 and the lookup does not find it', JSON.stringify(afterDelete))
+check(afterDelete.listed === false && afterDelete.page === 404 && afterDelete.knowledge === false && afterDelete.download === 410 && afterDelete.lookup === false, 'a deleted system is not listed, its page is 404, its download says that it was deleted (410) and the lookup does not find it', JSON.stringify(afterDelete))
 // A core that still has the system uploads its old items and a note, and another system takes the prefix.
 check(stored(await send(devE, 'registry', [
   reg('system_created', { system_id: SD, name: 'Short lived', prefix: 'sl', area: null, created_by: 'user-c' }, '2026-12-15T12:00:00.000Z'),
