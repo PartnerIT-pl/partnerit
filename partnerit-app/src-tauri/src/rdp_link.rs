@@ -1244,7 +1244,7 @@ pub(crate) mod tests {
     fn user_logoff_during_logon_is_rdp_logon_ended() {
         let e = ended_during_logon(&EndReason::UserLogoff);
         assert_eq!(e.code(), "rdp_logon_ended");
-        assert!(e.to_string().contains("Signing in again usually works"));
+        assert!(e.to_string().contains("sign out the other account first"));
         assert_eq!(connect_error(&ConnectError::ServerEnded(EndReason::UserLogoff)).code(), "rdp_logon_ended");
         // Everything else stays `rdp_failed`, an administrator's logoff included.
         for r in [EndReason::AdminLogoff, EndReason::ServerDisconnect, EndReason::ConnectionLost("x".into())] {

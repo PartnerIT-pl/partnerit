@@ -307,10 +307,10 @@ impl EndReason {
         matches!(self, EndReason::UserLogoff)
     }
 
-    /// The message for [`EndReason::is_logon_ended`]: what happened and that signing in again usually works.
+    /// The message for [`EndReason::is_logon_ended`]: what happened, why it can, and what to do.
     pub fn logon_ended_message() -> &'static str {
-        "Windows ended the new session right after signing in. This happens just after another account's session on \
-         that computer ended. Signing in again usually works."
+        "Windows ended the new session before it was ready to use. This can happen when another account is signed in on \
+         that computer, or when its session has just ended. Try again. If it happens again, sign out the other account first."
     }
 
     /// Whether the session on the server probably still exists, so a reconnect lands in it.
@@ -410,7 +410,7 @@ mod tests {
         assert!(EndReason::UserLogoff.is_logon_ended());
         assert!(!EndReason::AdminLogoff.is_logon_ended());
         assert!(!EndReason::ServerDisconnect.is_logon_ended());
-        assert!(EndReason::logon_ended_message().contains("Signing in again usually works"));
+        assert!(EndReason::logon_ended_message().contains("sign out the other account first"));
     }
 
     #[test]
