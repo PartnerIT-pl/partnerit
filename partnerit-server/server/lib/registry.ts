@@ -24,7 +24,7 @@ import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, 
 import { alias } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
 import { kbAgentFact, kbFact, kbNote, kbSystem, registryAddress, registryAuthority, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
-import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, type RecordKind } from './models/registry'
+import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, deletedSystemsKnownTo, type RecordKind } from './models/registry'
 import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, routesOutsideScope, scopesIn, valueInScope, type Placed } from './clusters'
 import { isRecord } from './models/util'
 import { statedBy } from './stated-by'
@@ -305,6 +305,13 @@ async function lastSeen(db: Db, hostIds: string[]) {
 
 export class BadRequest extends Error {}
 
+/** A system that was deleted on the server, asked for by somebody who could read it (see `deletedSystemsKnownTo`). */
+export class SystemDeleted extends Error {
+  constructor(readonly systemId: string, readonly deletedAt: Date) {
+    super('the system was deleted on the server')
+  }
+}
+
 /** The body of a lookup, checked. */
 export function parseLookup(body: unknown): { fingerprints: Array<{ kind: string; value: string }>; machineName: string | null; cluster: { address: string; authority: string } | null } {
   if (!isRecord(body) || body.v !== 1) throw new BadRequest('the body must be an object with "v": 1')
@@ -457,7 +464,11 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const refresh = query.refresh === '1'
   const [reg] = await db.select().from(registrySystem).where(eq(registrySystem.systemId, systemId))
   const [kb] = reg ? [undefined] : await db.select().from(kbSystem).where(eq(kbSystem.systemId, systemId))
-  if (systemId === UNASSIGNED || (!reg && !kb)) throw new NotFound('system not found')
+  if (systemId === UNASSIGNED || (!reg && !kb)) {
+    const [gone] = systemId === UNASSIGNED ? [] : await deletedSystemsKnownTo(db, who.userId, [systemId])
+    if (gone) throw new SystemDeleted(gone.systemId, gone.deletedAt)
+    throw new NotFound('system not found')
+  }
   const ids = await hostIdsOf(db, systemId)
   const [collisions, hostInfo] = await Promise.all([collisionsOf(db, [systemId]), hostsOf(db, ids)])
   const seen = await lastSeen(db, ids)

@@ -44,7 +44,7 @@ import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import {
   beadsDatabase, beadsIssue, deletionAccepted, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
   registryLaunchWorkspace, registryPlacement, registryProduction, registryReach, registryScope,
-  registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
+  registrySystem, registryDownload, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
 } from '../../db/schema'
 import type { Conn } from './apply'
 import { areasOf, clip, isRecord, payloadOf, when, whenBy, type ModelItem } from './util'
@@ -821,6 +821,47 @@ export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_
     const users = [...new Set(deleters(id, new Set()))]
     const everyone = accepted.has(id) || users.some((u) => mayDelete(u, id))
     if (users.length > 0 || everyone) out.set(id, { everyone, users })
+  }
+  return out
+}
+
+/**
+ * Those of `systemIds` that were deleted for everybody, as far as `userId` may be told: a manager or an administrator, the
+ * user who reported the system first, and whoever downloaded it (the people who could read it). The models hold nothing of
+ * such a system any more, so the first reporter is read from the stored items, which stay with their payloads emptied.
+ * To anybody else a deleted system is like one the server never knew.
+ */
+export async function deletedSystemsKnownTo(conn: Conn, userId: string, systemIds: string[]): Promise<Array<{ systemId: string; deletedAt: Date }>> {
+  if (systemIds.length === 0) return []
+  const t = registrySystemDeleted
+  const rows = await conn.select({ systemId: t.systemId, deletedAt: t.deletedAt }).from(t).where(inArray(t.systemId, systemIds))
+  if (rows.length === 0) return []
+  const scopes = await deletionScopes(conn, 'system_deleted', rows.map((r) => r.systemId))
+  const gone = rows.filter((r) => scopes.get(r.systemId)?.everyone)
+  if (gone.length === 0) return []
+  const [me] = await conn.select({ role: user.role }).from(user).where(eq(user.id, userId))
+  if (String(me?.role ?? '').split(',').some((x) => MANAGER_ROLES.includes(x.trim()))) return gone
+  const d = registryDownload
+  const downloaded = new Set((await conn.selectDistinct({ id: d.systemId }).from(d).where(and(eq(d.userId, userId), inArray(d.systemId, gone.map((r) => r.systemId))))).map((r) => r.id))
+  const out: typeof gone = []
+  for (const r of gone) {
+    if (downloaded.has(r.systemId)) {
+      out.push(r)
+      continue
+    }
+    const [first] = await conn
+      .select({ userId: syncItem.userId })
+      .from(syncItem)
+      .where(and(
+        isNull(syncItem.rejectedRule),
+        or(
+          and(eq(syncItem.stream, 'kb'), eq(syncItem.subject, r.systemId)),
+          and(eq(syncItem.stream, 'registry'), sql`${syncItem.kind} <> 'system_deleted' and ${syncItem.kind} not like 'workspace%'`, or(eq(syncItem.subject, r.systemId), eq(syncItem.object, r.systemId))),
+        ),
+      ))
+      .orderBy(syncItem.id)
+      .limit(1)
+    if (first?.userId === userId) out.push(r)
   }
   return out
 }

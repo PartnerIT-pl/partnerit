@@ -34,7 +34,11 @@ export default defineEventHandler(async (event) => {
     if (outcome.gap) {
       return reply(event, 409, { v: 1, error: 'gap', message: `the stream continues at ${outcome.expected}`, stream: batch.stream, expected: outcome.expected, acked: outcome.acked })
     }
-    return { v: 1, stream: batch.stream, acked: outcome.acked, results: outcome.results, chain_breaks: outcome.chainBreaks }
+    return {
+      v: 1, stream: batch.stream, acked: outcome.acked, results: outcome.results, chain_breaks: outcome.chainBreaks,
+      // Systems the batch is about that were deleted on the server; present only when there is one.
+      ...(outcome.deletedSystems.length > 0 ? { deleted_systems: outcome.deletedSystems.map((d) => ({ system_id: d.systemId, deleted_at: d.deletedAt.toISOString() })) } : {}),
+    }
   } catch (error) {
     // The device was revoked or the user disabled while the body was read: the same answer as at the start of the request, nothing stored.
     if (error instanceof AuthFailure) return refusedAnswer(event, error)

@@ -13,7 +13,7 @@ import { syncFlag, syncItem, syncStream } from '../db/schema'
 import { SYNC_MAX_ITEMS_PER_BATCH, SYNC_MAX_ITEM_BYTES, SYNC_STREAMS, type SyncStream } from './constants'
 import { applyToModels } from './models/rebuild'
 import { canonicalIds, isRecord } from './models/util'
-import { HOSTS_MERGED, HOSTS_MOVED } from './models/registry'
+import { deletedSystemsKnownTo, HOSTS_MERGED, HOSTS_MOVED } from './models/registry'
 import { checkAuditHash, type HashCheck } from './audit-hash'
 import { ensureAllowed } from './resource-auth'
 import { findSecret } from './secret-check'
@@ -190,7 +190,7 @@ export interface ItemResult {
   offered_sha256?: string
 }
 export type StoreOutcome =
-  | { gap: false; acked: number; results: ItemResult[]; chainBreaks: number[] }
+  | { gap: false; acked: number; results: ItemResult[]; chainBreaks: number[]; deletedSystems: Array<{ systemId: string; deletedAt: Date }> }
   | { gap: true; expected: number; acked: number }
 
 export interface Uploader {
@@ -203,6 +203,25 @@ export interface Uploader {
    * tickets voided in the meantime.
    */
   recheck?: { issuedAt: number }
+}
+
+/**
+ * The systems the items of a batch are about: those of `kb` and `registry` items and of Beads databases. Audit and incident
+ * records are kept for a deleted system too, and a system the batch itself deletes is not reported to its sender.
+ */
+function systemsNamed(batch: Batch): string[] {
+  const named = new Set<string>()
+  const deleted = new Set<string>()
+  for (const item of batch.items) {
+    const p = isRecord(item.payload) ? item.payload : {}
+    const kind = typeof p.kind === 'string' ? p.kind : ''
+    let id: unknown = null
+    if (batch.stream === 'beads') id = typeof p.database_id === 'string' && p.database_id.startsWith('system:') ? p.database_id.slice('system:'.length) : null
+    else if (batch.stream === 'kb' || (batch.stream === 'registry' && !kind.startsWith('workspace_'))) id = p.system_id
+    if (typeof id !== 'string') continue
+    ;(kind === 'system_deleted' && batch.stream === 'registry' ? deleted : named).add(id.toLowerCase())
+  }
+  return [...named].filter((id) => !deleted.has(id))
 }
 
 /** The highest stored number of every stream of a device (0 for a stream with nothing yet). */
@@ -299,6 +318,8 @@ export function storeBatch(db: Db, who: Uploader, batch: Batch): Promise<StoreOu
         .onConflictDoUpdate({ target: [syncStream.deviceId, syncStream.stream], set: { lastNumber: last, lastHash, updatedAt: sql`now()` } })
     }
     if (flags.length > 0) await tx.insert(syncFlag).values(flags).onConflictDoNothing()
-    return { gap: false as const, acked: Math.max(acked, ...rows.map((r) => r.number)), results, chainBreaks }
+    // Read after the fold, so that a deletion that arrived with this batch counts.
+    const deletedSystems = await deletedSystemsKnownTo(tx, who.userId, systemsNamed(batch))
+    return { gap: false as const, acked: Math.max(acked, ...rows.map((r) => r.number)), results, chainBreaks, deletedSystems }
   })
 }

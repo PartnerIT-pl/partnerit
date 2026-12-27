@@ -1,4 +1,4 @@
-import { BadRequest, describe, NotFound } from '../../../../lib/registry'
+import { BadRequest, describe, NotFound, SystemDeleted } from '../../../../lib/registry'
 
 // GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500: the description of a system for a device that attaches a
 // host to it. Any user with a registered device (a bearer access token, as the other sync routes). Every first page is
@@ -22,6 +22,8 @@ import { BadRequest, describe, NotFound } from '../../../../lib/registry'
 //   as it holds in this system; the person's own fact (author `user:<label>`, for example a way into a host: key `access.<protocol>[<id>].<field>`) is a row
 //   of its own beside an agent's fact of the same key, so one key can come twice (the person's after the agent's); by host, key, person; by host and key, paged by agent_facts_page (from 1) and agent_facts_limit (1 to 500, default 500) independently of the
 //   facts and the notes), agent_facts_page, agent_facts_limit, agent_facts_total}. A client that ignores notes_page gets the first 500 notes and sees the rest in notes_total. No document text: the application regenerates the document.
+// 410 {error:"system_deleted", message, v:1, system_id, deleted_at} for a system deleted on the server, to a manager, an administrator, its first
+// reporter and whoever downloaded it; to anybody else it is a 404.
 // 404 when the server knows no such system (and for the id of hosts without a system); 400 for a bad id or paging.
 export default defineEventHandler(async (event) => {
   const who = await requireDevice(event)
@@ -30,6 +32,7 @@ export default defineEventHandler(async (event) => {
     return await describe(who.app.db, who.principal, getRouterParam(event, 'system', { decode: true }) ?? '', getQuery(event))
   } catch (error) {
     if (error instanceof BadRequest) return reply(event, 400, { error: 'invalid_request', message: error.message })
+    if (error instanceof SystemDeleted) return reply(event, 410, { v: 1, error: 'system_deleted', message: error.message, system_id: error.systemId, deleted_at: error.deletedAt.toISOString() })
     if (error instanceof NotFound) return reply(event, 404, { error: 'not_found', message: error.message })
     throw error
   }

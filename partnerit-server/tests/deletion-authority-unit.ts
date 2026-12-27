@@ -10,6 +10,8 @@ import { applyItems } from '../server/lib/models/apply'
 import { rebuildModels } from '../server/lib/models/rebuild'
 import type { ModelItem } from '../server/lib/models/util'
 import { indexOf, storeBatch } from '../server/lib/sync'
+import { deletedSystemsKnownTo } from '../server/lib/models/registry'
+import { describe, NotFound, SystemDeleted } from '../server/lib/registry'
 import { beadsDatabase, kbAgentFact, kbFact, kbNote, registryHost, registryHostDeleted, registryPlacement, registrySystem, registrySystemDeleted, syncItem, user } from '../server/db/schema'
 
 let fails = 0
@@ -190,6 +192,53 @@ try {
 } catch (error) {
   if (!(error instanceof Rollback)) throw error
 }
+// ---- whoever could read a deleted system is told that it was deleted; to anybody else it is unknown
+await inRollback(async (tx) => {
+  const reader = 'user-of-dev-da-r'
+  const stranger = 'user-of-dev-da-s'
+  await tx.insert(user).values([
+    { id: userOf(DEVICES.a), name: 'Ann', email: 'da-a@example.invalid' },
+    { id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' },
+    { id: reader, name: 'Reader', email: 'da-r@example.invalid' },
+    { id: stranger, name: 'Stranger', email: 'da-s@example.invalid' },
+  ])
+  const answer = async (userId: string) => {
+    try {
+      await describe(tx as unknown as Db, { userId, deviceId: `of-${userId}` }, SYS, {})
+      return 'described'
+    } catch (error) {
+      if (error instanceof SystemDeleted) return `deleted ${error.systemId}`
+      if (error instanceof NotFound) return 'not found'
+      throw error
+    }
+  }
+  await applyItems(tx, await store(tx, content()))
+  check((await answer(reader)) === 'described', 'the reader downloads the system before it is deleted', await answer(reader))
+  await applyItems(tx, await store(tx, [unassign(DEVICES.a), deleteSystem(DEVICES.a)]))
+  const told = `deleted ${SYS}`
+  check((await answer(reader)) === told, 'who downloaded a system is told that it was deleted', await answer(reader))
+  check((await answer(userOf(DEVICES.a))) === told, 'and so is who reported it first', await answer(userOf(DEVICES.a)))
+  check((await answer(userOf(DEVICES.m))) === told, 'and a manager', await answer(userOf(DEVICES.m)))
+  check((await answer(stranger)) === 'not found', 'to anybody else it is a system the server does not know', await answer(stranger))
+
+  const late = async (userId: string, stream: 'kb' | 'registry' | 'beads', payload: Record<string, unknown>) => {
+    const outcome = await storeBatch(tx as unknown as Db, { userId, deviceId: `late-${stream}-${userId}` }, { stream, items: [{ number: 1, sha256: 'f'.repeat(64), payload }] })
+    return outcome.gap ? 'gap' : JSON.stringify([outcome.results[0]!.status, outcome.deletedSystems.map((d) => d.systemId)])
+  }
+  const said = JSON.stringify(['stored', [SYS]])
+  const note = { kind: 'note_added', at: '2026-12-20T12:00:00Z', system_id: SYS, document_id: `system:${SYS}`, note_id: 'da-after', note: noteOf('da-after', `system:${SYS}`, DEVICES.b) }
+  check((await late(reader, 'kb', note)) === said, 'an upload about a deleted system is stored and says so', await late(userOf(DEVICES.a), 'kb', note))
+  check((await late(reader, 'beads', { database_id: `system:${SYS}`, kind: 'event', seq: 2, op: 'create', issue_id: 'da-after', scope: 'system', prefix: 'shr', record: { issue: { title: 'x' } } })) === said, 'also an upload of its issues')
+  check((await late(stranger, 'kb', { ...note, note_id: 'da-after-s' })) === JSON.stringify(['stored', []]), 'the upload of anybody else says nothing')
+  check((await deletedSystemsKnownTo(tx, stranger, [SYS])).length === 0, 'and uploading gives no right to be told later')
+})
+// A stranger's deletion leaves the system, so nobody is told it is gone.
+await inRollback(async (tx) => {
+  await applyItems(tx, await store(tx, content()))
+  await applyItems(tx, await store(tx, [unassign(DEVICES.b), deleteSystem(DEVICES.b)]))
+  check((await deletedSystemsKnownTo(tx, userOf(DEVICES.a), [SYS])).length === 0, 'a deletion that takes only the sender\'s rows is not reported as a deletion of the system')
+})
+
 // ---- what was merged into a deleted host record goes with it
 const OLD = 'f2000000-0000-4000-8000-0000000000b1'
 const merged = (device: string, kept: string, absorbed: string, seq: number): Draft => ({ device, stream: 'audit', kind: 'kb_host_merged', payload: { ts: '2026-12-20T10:30:00Z', seq, data: { kept, absorbed } } })
