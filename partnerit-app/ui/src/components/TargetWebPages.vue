@@ -39,9 +39,23 @@ const wayText = (e: AccessEntry) => {
 }
 const rowId = (e: AccessEntry) => `target-web-${e.id}`
 
-const heading = ref<HTMLElement | null>(null)
+const section = ref<HTMLElement | null>(null)
+/**
+ * What was pressed may be gone with its row or its mark, and the focus with it: the keyboard goes on from the same row, else
+ * from the next one, else from the one before, else from Add, as in the ways into a host (AccessList.vue). `order`: the rows
+ * before the change. Focus that the person moved meanwhile stays where it is.
+ */
+async function keepKeyboard(order: string[], from: string): Promise<void> {
+  await nextTick()
+  if (document.activeElement && document.activeElement !== document.body) return
+  const at = Math.max(order.indexOf(from), 0)
+  const row = [...order.slice(at), ...order.slice(0, at).reverse()].map((id) => document.getElementById(id)).find(Boolean)
+  const next = row?.querySelector<HTMLElement>('[data-testid=access-connect]') ?? row?.querySelector<HTMLElement>('button') ?? section.value?.querySelector<HTMLElement>('[data-testid=target-web-add]')
+  next?.focus()
+}
 async function act(fn: () => Promise<string | null>, id = ''): Promise<void> {
   if (busy.value) return
+  const order = entries.value.map(rowId)
   busy.value = true
   status.value = null
   try {
@@ -55,9 +69,7 @@ async function act(fn: () => Promise<string | null>, id = ''): Promise<void> {
   } finally {
     busy.value = false
   }
-  // What was pressed may be gone with the row or its mark: the keyboard goes on from the row, else from the section's heading.
-  await nextTick()
-  if (document.activeElement === document.body) (document.querySelector<HTMLElement>(`#${CSS.escape(id)} [data-testid=access-connect]`) ?? heading.value)?.focus()
+  await keepKeyboard(order, id)
 }
 const readRetired = async () => (retired.value = (await accessApi.hostAccess(props.target.record_id, true, core)).entries.filter((e) => e.protocol === 'web' && e.retired))
 async function reread(): Promise<void> {
@@ -93,9 +105,9 @@ const listActions = computed<RowAction[]>(() => [
 </script>
 
 <template>
-  <section class="kb-part access" aria-labelledby="target-web-title" data-testid="target-web" :data-count="current.length">
+  <section ref="section" class="kb-part access" aria-labelledby="target-web-title" data-testid="target-web" :data-count="current.length">
     <div class="kb-part-head">
-      <h4 id="target-web-title" ref="heading" tabindex="-1" class="kb-section-title">{{ t('targets.web.title') }} <span class="muted">{{ current.length }}</span></h4>
+      <h4 id="target-web-title" class="kb-section-title">{{ t('targets.web.title') }} <span class="muted">{{ current.length }}</span></h4>
       <span class="actions">
         <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="target-web-add" @click="openEntryDialog(target.record_id, 'web')"><Icon name="plus" />{{ t('targets.web.add') }}</button>
         <RowMenu :of="t('targets.web.title')" :actions="listActions" testid="access-menu" />

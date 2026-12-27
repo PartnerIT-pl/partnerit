@@ -7776,7 +7776,7 @@ async function keyChecks(mode, extra) {
     await menuItem(row('https-8443'), 'access-retire')
     await waitFor(`!document.querySelector('${row('https-8443')}')`)
     await sleep(200)
-    ok((await call('kb_access_retire'))?.protocol === 'web' && (await evaluate(`document.activeElement.id === 'target-web-title'`)), 'Retire takes the panel off the list and the keyboard goes to the heading of the section', await active())
+    ok((await call('kb_access_retire'))?.protocol === 'web' && (await evaluate(`document.activeElement.matches('[data-testid=access-connect]') && document.querySelector('[data-testid=target-web]').contains(document.activeElement)`)), 'Retire takes the panel off the list and the keyboard goes on to Connect of the next one', await active())
     await menuItem('[data-testid=target-web] .kb-part-head', 'access-retired-toggle')
     await waitFor(`document.querySelector('${row('https-8443')}[data-retired]')`)
     ok(true, 'Show retired brings it back into view')
@@ -7817,6 +7817,16 @@ async function keyChecks(mode, extra) {
     const invalid = await evaluate(`(() => { const f = document.querySelector('[data-testid=web-way-context]'); const e = document.querySelector('[data-testid=web-way-context-error]'); return f.getAttribute('aria-invalid') === 'true' && Boolean(e) && (f.getAttribute('aria-describedby') ?? '').split(' ').includes(e.id) })()`)
     ok(invalid, 'an empty field is marked invalid and its error is tied to it', 'not tied')
     ok((await active()) === 'web-way-context', 'the keyboard is on the first field with an error', await active())
+    // The last one retired: nothing is left to go on to but the button that adds a panel.
+    await menuItem('[data-testid=target-web] .kb-part-head', 'access-retired-toggle')
+    await waitFor(`!document.querySelector('${row('https-8443')}')`)
+    for (let left = 9; left && (await evaluate(`Boolean(document.querySelector('[data-testid=target-web] [data-testid=access-entry]'))`)); left--) {
+      const id = await evaluate(`document.querySelector('[data-testid=target-web] [data-testid=access-entry]').dataset.id`)
+      await menuItem(row(id), 'access-retire')
+      await waitFor(`!document.querySelector('${row(id)}')`)
+      await sleep(200)
+    }
+    ok((await shown('target-web-none')) && (await active()) === 'target-web-add', 'after the last one is retired the keyboard goes to the button that adds a panel', await active())
     ok(!(await call('user_web_open')), 'and nothing was sent', 'it was')
     await set('web-way-context', 'prod-eu')
     await set('web-way-namespace', 'monitoring')
