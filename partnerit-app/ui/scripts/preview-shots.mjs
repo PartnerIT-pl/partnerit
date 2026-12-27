@@ -5485,8 +5485,8 @@ async function keyChecks(mode, extra) {
     }
   })
 
-  // A failed sign-in to Windows in the smallest window at 200 % text (into-view.ts): what happened is read whole where it
-  // appears, without scrolling, in both languages. The check, the link's screen, and the line of a display session.
+  // A failed sign-in to Windows in the smallest window at 200 % text (showWhole in scroll-ends.ts): what happened is
+  // read whole where it appears, clear of the docked heading and buttons, in both languages; one higher than that room starts at its top. The check, the link's screen, and the line of a display session.
   await group(mode, 'the reason of a failed Windows sign-in in a small window', async (ok) => {
     await setup({ width: 800, height: 600, scale: 2 })
     try {
@@ -5508,7 +5508,10 @@ async function keyChecks(mode, extra) {
             const e = document.querySelector('[data-testid=${id}]'), r = e.getBoundingClientRect()
             let [top, bottom] = [0, innerHeight]
             for (let p = e.parentElement; p; p = p.parentElement) if (/(auto|scroll|hidden)/.test(getComputedStyle(p).overflowY)) { const b = p.getBoundingClientRect(); top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom) }
-            return JSON.stringify({ whole: r.height > 0 && r.top >= top - 0.5 && r.bottom <= bottom + 0.5, said: [r.top, r.bottom, top, bottom].map(Math.round).join(' ') })
+            // What is docked over the scrolling part: its heading, and its row of buttons.
+            for (const d of document.querySelectorAll('.modal-head, .actions')) if (getComputedStyle(d).position === 'sticky' && d.closest('.core-setup, .modal-body') === e.closest('.core-setup, .modal-body')) { const b = d.getBoundingClientRect(); if (b.height && d.matches('.actions')) bottom = Math.min(bottom, b.top); else if (b.height) top = Math.max(top, b.bottom) }
+            const fits = r.height <= bottom - top - 4
+            return JSON.stringify({ whole: r.height > 0 && r.top >= top - 0.5 && (fits ? r.bottom <= bottom + 0.5 : r.top <= top + 16), said: [r.top, r.bottom, top, bottom].map(Math.round).join(' ') })
           })()`))
           ok(at.whole, `${lang} ${query}: the reason is whole in view`, at.said)
         }

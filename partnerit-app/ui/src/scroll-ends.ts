@@ -8,7 +8,7 @@
 //     also make the browser scroll to the end whenever a button of the row itself is focused, past the question;
 //   - a dialog that asks for a decision (it has a button of ui/ApproveButton.vue) opens at its top, also when the keyboard
 //     goes to a field further down: what is asked is read first, and typing brings the field into view.
-import type { ObjectDirective } from 'vue'
+import { nextTick, type ObjectDirective } from 'vue'
 
 const BODIES = '.modal-body, .prompt-question, .core-setup'
 const SCROLLERS = `${BODIES}, .modal-scroll`
@@ -175,12 +175,8 @@ function uncover(): void {
 /** The dialogs that are followed now, by what lets go of the control with the keyboard. */
 const followed = new WeakMap<Element, () => void>()
 
-/** Shows a message that is read before the control that got the keyboard is used (why a connection failed, above the form): the
- *  message is in view, and nothing scrolls the control back over it until the person types or moves the keyboard. */
-export function showFirst(message: HTMLElement): void {
-  const root = message.closest('dialog')
-  message.scrollIntoView({ block: 'nearest' })
-  // Not under the docked heading, and one that is higher than the room from its first line.
+/** Not under the docked heading, and a message that is higher than the room from its first line. */
+function fromFirstLine(message: HTMLElement): void {
   const body = message.closest<HTMLElement>(BODIES)
   if (body) {
     const head = body.querySelector(':scope > .modal-head')
@@ -188,7 +184,27 @@ export function showFirst(message: HTMLElement): void {
     const over = top + 0.125 * rem() - message.getBoundingClientRect().top
     if (over > 0) body.scrollTop -= over
   }
+}
+
+/** Shows a message that is read before the control that got the keyboard is used (why a connection failed, above the form): the
+ *  message is in view, and nothing scrolls the control back over it until the person types or moves the keyboard. */
+export function showFirst(message: HTMLElement): void {
+  const root = message.closest('dialog')
+  message.scrollIntoView({ block: 'nearest' })
+  fromFirstLine(message)
   if (root) followed.get(root)?.()
+}
+
+/** A message that appears by itself (why a sign-in failed) comes into view whole, by the shortest way, out from behind the docked
+ *  row of actions where there is one. The keyboard stays where it is. */
+export async function showWhole(find: () => HTMLElement | null): Promise<void> {
+  await nextTick()
+  const message = find()
+  if (!message) return
+  message.scrollIntoView({ block: 'nearest' })
+  const b = behindRow(message)
+  if (b) b.body.scrollTop += b.by
+  fromFirstLine(message)
 }
 
 /** The dialogs that open now: each puts itself back to its top. */

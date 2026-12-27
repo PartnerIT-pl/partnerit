@@ -2622,7 +2622,7 @@
   color: var(--danger);
 }
 
-/* What into-view.ts brings in keeps a little room to the edge it stops at. */
+/* What showWhole (scroll-ends.ts) brings in keeps a little room to the edge it stops at. */
 :is(.display-line, .core-failed > .message, .core-install > .message) {
   scroll-margin-block: var(--space-2);
 }
