@@ -372,6 +372,32 @@ if (!process.env.MERGE_MESH) {
   }, [target, otherTarget])
   await flooded('a manager\'s record with too many merges does not switch off the other deletion of the page', (tx) => flood(tx, DEVICES.m, target, 1, forged), [target, otherTarget])
 
+  // Many merges that have nothing to do with the deleted record take nothing from their sender.
+  await inRollback(async (tx) => {
+    await tx.insert(user).values([{ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' }])
+    await folded(tx, [created(DEVICES.a, target), created(DEVICES.b, truly), merged(DEVICES.b, target, truly, 1)])
+    await own(tx, DEVICES.b, 1, forged)
+    await flood(tx, DEVICES.b, otherTarget, 1, forged)
+    await folded(tx, [deleted(DEVICES.m, target)])
+    check((await recordsLeft(tx, [target, truly])) === 0, `a sender with ${forged} unrelated merges is followed for a deleted record with few`, String(await recordsLeft(tx, [target, truly])))
+  })
+  // More flooded records in one call than are walked alone: the true merges of the others are still followed.
+  await inRollback(async (tx) => {
+    await tx.insert(user).values([{ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' }])
+    const hub = uuid(0xd0000)
+    const many = Array.from({ length: 30 }, (_, i) => uuid(0xe0000 + i))
+    await folded(tx, [...many, otherTarget, otherTruly].map((id) => created(DEVICES.a, id)))
+    await folded(tx, [merged(DEVICES.a, otherTarget, otherTruly, 1)])
+    await own(tx, DEVICES.b, 0xd0000, 1)
+    await own(tx, DEVICES.b, 1, forged)
+    await flood(tx, DEVICES.b, hub, 1, forged)
+    await folded(tx, many.map((id, i) => merged(DEVICES.b, id, hub, i + 1)))
+    const took = await folded(tx, [...many, otherTarget].map((id) => deleted(DEVICES.m, id)))
+    const left = await recordsLeft(tx, [...many, otherTarget, otherTruly])
+    check(took < 30_000 && left === 0, '30 flooded records on one page do not switch off the other deletion', `${Math.round(took)} ms, ${left} left`)
+    console.log(`# 30 flooded records on one page: ${Math.round(took)} ms`)
+  })
+
   // Past the limit no merge of the record is followed: fewer records go, never more, and nobody gets a right from it.
   await inRollback(async (tx) => {
     await tx.insert(user).values({ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' })
