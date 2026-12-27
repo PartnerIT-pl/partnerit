@@ -1341,7 +1341,7 @@ mod tests {
         let c = commands();
         assert_eq!(COMMANDS.len(), 191);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 181);
+        assert_eq!(unique.len(), 191);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
