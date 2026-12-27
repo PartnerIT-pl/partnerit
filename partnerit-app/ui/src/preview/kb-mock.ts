@@ -567,6 +567,8 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     const pick = q.get('report') ? 'attach0' : q.get('hostpick')
     if (pick) {
       const radio = pick.startsWith('attach') ? el(`host-choice-attach-${pick.slice(6)}`) : el(`host-choice-${pick}`)
+      // As a person chooses it: the pressed choice has the keyboard. click() alone would leave it on the first one.
+      radio?.focus()
       radio?.click()
       await nextTick()
       if (pick === 'new') {
