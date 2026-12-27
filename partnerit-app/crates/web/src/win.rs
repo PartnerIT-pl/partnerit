@@ -23,6 +23,7 @@
 
 use crate::error::{Result, WebError};
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -42,7 +43,7 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess, ResumeThread, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, CREATE_UNICODE_ENVIRONMENT,
 };
 
 /// The jobs of the browsers this process started, by the main process's id ([`kill_group`]).
@@ -213,6 +214,10 @@ pub(crate) fn spawn(exe: &Path, args: &[String]) -> Result<Spawned> {
     }
     let mut cmdline: Vec<u16> = line.encode_utf16().chain(std::iter::once(0)).collect();
     let app = wide(exe.as_os_str());
+    // The browser's own temporary directory, inside its profile, so what it leaves there (Edge: folders such as
+    // `Importer_0_4`) goes with the profile and nothing gathers in the person's `%TEMP%` (job-fc7q). Without the
+    // directory the browser inherits this process's environment as before.
+    let env = args.iter().find_map(|a| a.strip_prefix("--user-data-dir=")).map(|profile| Path::new(profile).join("tmp")).filter(|tmp| std::fs::create_dir_all(tmp).is_ok()).map(|tmp| env_with_temp(std::env::vars_os(), tmp.as_os_str()));
     let list = HandleList::new(vec![raw(&browser_read), raw(&browser_write), raw(&stdin), raw(&stdout), raw(&stderr)])?;
     let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
@@ -230,8 +235,8 @@ pub(crate) fn spawn(exe: &Path, args: &[String]) -> Result<Spawned> {
             std::ptr::null(),
             std::ptr::null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
-            std::ptr::null(),
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            env.as_ref().map_or(std::ptr::null(), |e| e.as_ptr().cast()),
             std::ptr::null(),
             &si.StartupInfo,
             &mut pi,
@@ -271,6 +276,20 @@ pub(crate) fn spawn(exe: &Path, args: &[String]) -> Result<Spawned> {
     Ok(Spawned { pid, to_browser: File::from(to_browser), from_browser: File::from(from_browser), exited: exited_rx })
 }
 
+/// The environment block of `CreateProcessW` (UTF-16, `CREATE_UNICODE_ENVIRONMENT`): `inherited` with `TEMP` and `TMP`
+/// replaced by `temp`, sorted by name without regard to case as Windows expects.
+fn env_with_temp(inherited: impl Iterator<Item = (OsString, OsString)>, temp: &OsStr) -> Vec<u16> {
+    let mut vars: Vec<(OsString, OsString)> = inherited.filter(|(k, _)| !k.eq_ignore_ascii_case("TEMP") && !k.eq_ignore_ascii_case("TMP")).collect();
+    vars.extend(["TEMP", "TMP"].map(|k| (OsString::from(k), temp.to_os_string())));
+    vars.sort_by_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (k, v) in &vars {
+        block.extend(k.encode_wide().chain(std::iter::once(u16::from(b'='))).chain(v.encode_wide()).chain(std::iter::once(0)));
+    }
+    block.push(0);
+    block
+}
+
 /// Ends the browser `pid` and all its helpers (its job). A browser that already exited has no job left.
 pub(crate) fn kill_group(pid: u32) {
     if let Some(job) = jobs().as_mut().and_then(|m| m.remove(&pid)) {
@@ -302,4 +321,16 @@ pub(crate) fn start_time(pid: u32) -> Option<String> {
     let ok = unsafe { GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) };
     unsafe { CloseHandle(h) };
     (ok != 0).then(|| ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_browser_s_temporary_directory_replaces_the_person_s() {
+        let inherited = [("tmp", "C:\\T"), ("=C:", "C:\\x"), ("Path", "p"), ("TEMP", "C:\\T")].map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let block = env_with_temp(inherited.into_iter(), OsStr::new("D:\\p\\tmp"));
+        assert_eq!(String::from_utf16(&block).unwrap(), "=C:=C:\\x\0Path=p\0TEMP=D:\\p\\tmp\0TMP=D:\\p\\tmp\0\0");
+    }
 }
