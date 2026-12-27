@@ -1170,6 +1170,20 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         assert!(cores.contains(&format!("core {pid} ")), "still the process the installation started ({pid})");
         // The core runs from the folder that goes; what it kept for the account goes too.
         println!("PIT-UAC {}", ws.run(WIN11_REMOVE_USER_CORE, Duration::from_secs(120)).await.unwrap().1.expose().trim().replace('\n', " | "));
+        // The second prompt is asked from a new logon (job-cd2u): the kept connection's hidden worker is no longer the
+        // foreground program, and Windows then only marks the taskbar instead of showing the prompt, so no answer
+        // reaches it. A worker just started from the Run box is in the foreground, as the run's was.
+        ws.close().await;
+        let mut tries = 0;
+        let ws = loop {
+            tries += 1;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            match links.worker_session("core-install-win11", &RdpTarget { host: host.clone(), port: 3389, account: account.clone() }).await {
+                Ok(ws) => break ws,
+                Err(e) if tries < 3 => println!("PIT-UAC cleanup logon {tries}: {} {e}", e.code()),
+                Err(e) => panic!("cleanup logon: {} {e}", e.code()),
+            }
+        };
         let s = ws.session().clone();
         let remove = "try { $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Remove-Item -LiteralPath (Join-Path $env:ProgramFiles ''PartnerIT'') -Recurse -Force' -ErrorAction Stop; $p.WaitForExit(); 'removed ' + (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'PartnerIT'))) } catch { 'not removed ' + $_.Exception.Message }";
         let answer_again = async {
@@ -1177,8 +1191,15 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
             let (input, _) = view::to_events(&events, s.size()).unwrap();
             // No page shows this session, and Windows can drop input while no picture is asked for (job-28ir).
             s.suppress(false).await.unwrap();
-            tokio::time::sleep(Duration::from_secs(6)).await;
-            s.input_from_user(&input).await.unwrap();
+            // The prompt may come later than one fixed wait, and nothing tells the test when: the answer is sent again
+            // while the job still waits (on a desktop without the prompt it lands on nothing). The job ends the select.
+            for attempt in 1..=4 {
+                tokio::time::sleep(Duration::from_secs(if attempt == 1 { 8 } else { 20 })).await;
+                println!("PIT-UAC cleanup: answering the prompt, attempt {attempt}");
+                if s.input_from_user(&input).await.is_err() {
+                    break;
+                }
+            }
             std::future::pending::<()>().await
         };
         tokio::select! {
