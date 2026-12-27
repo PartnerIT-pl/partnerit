@@ -1010,9 +1010,21 @@ pub fn windows_find_core() -> Vec<String> {
     ]
 }
 
-/// The job that stops the core of the account it runs as, with the program at `path`.
+/// The job that stops the core of the account it runs as, with the program at `path`. Its last line says how it went
+/// (`windows::stop_result`): no program or no running core is success. What the program says on its error stream (also
+/// "No core runs.") is taken as plain text, or Windows PowerShell would show it as an error of its own (job-vc0y).
 fn windows_stop_core(path: &str) -> Vec<String> {
-    vec![format!("$__pitOld = {}", ps_word(path)), "if (Test-Path -LiteralPath $__pitOld) { & $__pitOld stop 2>&1 }".into()]
+    vec![
+        format!("$__pitOld = {}", ps_word(path)),
+        "if (Test-Path -LiteralPath $__pitOld) {".into(),
+        "  try {".into(),
+        "    $global:LASTEXITCODE = $null".into(),
+        "    $__pitSaid = @(& $__pitOld stop 2>&1 | ForEach-Object { \"$_\" })".into(),
+        "    $__pitSaid".into(),
+        "    if ($LASTEXITCODE -eq 0) { 'partnerit-stop: ok' } else { 'partnerit-stop: failed ' + ($__pitSaid -join ' ') + ' (exit code ' + $LASTEXITCODE + ')' }".into(),
+        "  } catch { 'partnerit-stop: failed ' + $_.Exception.Message }".into(),
+        "} else { 'partnerit-stop: ok' }".into(),
+    ]
 }
 
 /// The job that tells what the RDP worker would run (`found`, [`windows_find_core`]), the one this installation put in
@@ -1502,7 +1514,10 @@ mod tests {
         let p = plan(Target::Windows(Some(&facts)), "0.2.2", &inputs);
         assert_eq!(kinds(&p), ["download", "stop_old_core", "check_elevation", "install_file", "verify"]);
         assert_eq!(p.steps[1].commands[0], "$__pitOld = 'C:\\Users\\O''Brien\\user\\partnerit-core.exe'");
-        assert!(p.steps[1].commands[1].contains("& $__pitOld stop"));
+        let script = p.steps[1].commands.join("\n");
+        assert!(script.contains("@(& $__pitOld stop 2>&1 | ForEach-Object { \"$_\" })"), "the error stream as plain text: {script}");
+        assert!(script.contains("if ($LASTEXITCODE -eq 0) { 'partnerit-stop: ok' } else { 'partnerit-stop: failed '"), "{script}");
+        assert!(script.ends_with("} else { 'partnerit-stop: ok' }"), "no program there: nothing to stop: {script}");
         assert!(!kinds(&plan(Target::Windows(Some(&facts)), "0.2.1", &inputs)).contains(&"stop_old_core"));
     }
 

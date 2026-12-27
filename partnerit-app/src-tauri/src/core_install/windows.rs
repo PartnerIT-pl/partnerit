@@ -17,10 +17,18 @@ const JOB_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// The marker of the install job's own result line (`plan::windows_install`).
 const MARK: &str = "partnerit-install: ";
 
+/// The marker of the stop job's own result line (`plan::windows_stop_core`).
+const STOP_MARK: &str = "partnerit-stop: ";
+
 /// What the install job's output says: `Ok(())`, or the reason it gave.
 pub fn install_result(output: &str) -> Result<(), String> {
+    marked_result(output, MARK)
+}
+
+/// What the last line of `output` that starts with `mark` says.
+fn marked_result(output: &str, mark: &str) -> Result<(), String> {
     for l in output.lines().rev() {
-        if let Some(r) = l.trim().strip_prefix(MARK) {
+        if let Some(r) = l.trim().strip_prefix(mark) {
             return if r == "ok" { Ok(()) } else { Err(r.strip_prefix("failed ").unwrap_or(r).to_string()) };
         }
     }
@@ -257,18 +265,27 @@ async fn stop_persons_core(rdp: &Arc<RdpLinks>, owner: &str, person: Option<&Rdp
         return;
     };
     match ws.run(command, JOB_LIMIT).await {
-        Ok((rc, out)) => {
-            for l in out.expose().lines().filter(|l| !l.trim().is_empty()) {
-                sink.output(id, l);
-            }
-            sink.step(id, "done", Some(rc));
-        }
+        Ok((rc, out)) => report_stop(rc, out.expose(), id, sink),
         Err(e) => {
             sink.output(id, &format!("the core of your account was not stopped: {e}"));
             sink.step(id, "failed", None);
         }
     }
     rdp.keep(owner, person, ws, KEPT_AFTER_RUN);
+}
+
+/// Reports what the stop job said: what the program printed, then done, or why the core still runs.
+fn report_stop(rc: i32, output: &str, id: usize, sink: &dyn Sink) {
+    for l in output.lines().filter(|l| !l.trim().is_empty() && !l.trim().starts_with(STOP_MARK)) {
+        sink.output(id, l);
+    }
+    match marked_result(output, STOP_MARK) {
+        Ok(()) => sink.step(id, "done", Some(rc)),
+        Err(why) => {
+            sink.output(id, &format!("the core of your account was not stopped: {why}"));
+            sink.step(id, "failed", Some(rc));
+        }
+    }
 }
 
 /// Starts the installed core in the person's session while the installation's worker is there (job-jyjg): the core
@@ -348,6 +365,40 @@ pub fn uac_refusal(why: &str) -> Option<(&'static str, &'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a step told the page, in order.
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<String>>);
+
+    impl Sink for Told {
+        fn step(&self, _id: usize, state: &str, _rc: Option<i32>) {
+            self.0.lock().unwrap().push(format!("step {state}"));
+        }
+        fn output(&self, _id: usize, line: &str) {
+            self.0.lock().unwrap().push(line.to_string());
+        }
+        fn ask_root(&self, _kind: &'static str) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<partnerit_link::Secret>> + Send>> {
+            unreachable!("a Windows run does not ask for root")
+        }
+    }
+
+    /// job-vc0y: no core to stop is a step done, and a core that still runs fails it with the reason.
+    #[test]
+    fn the_stop_job_s_result_line_decides() {
+        let told = |output: &str| {
+            let sink = Told::default();
+            report_stop(0, output, 2, &sink);
+            sink.0.into_inner().unwrap()
+        };
+        assert_eq!(told("No core runs.\r\npartnerit-stop: ok\r\n"), ["No core runs.", "step done"]);
+        assert_eq!(told("partnerit-stop: ok\r\n"), ["step done"]);
+        let why = "the core (pid 7) did not stop within 10s (exit code 1)";
+        assert_eq!(
+            told(&format!("the core (pid 7) did not stop within 10s\r\npartnerit-stop: failed {why}\r\n")),
+            ["the core (pid 7) did not stop within 10s".to_string(), format!("the core of your account was not stopped: {why}"), "step failed".into()]
+        );
+        assert_eq!(told("").last().unwrap(), "step failed", "a job that said nothing stopped nothing for certain");
+    }
 
     #[test]
     fn the_install_job_s_result_line_decides() {
