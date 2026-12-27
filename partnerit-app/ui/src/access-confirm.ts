@@ -35,6 +35,7 @@ export interface ShownEntry {
   core: string | null
   serialPort: string | null
   line: string | null
+  readyLines: boolean | null
   binding: string | null
 }
 export const shownEntry = (e: AccessEntry, binding?: string | null): ShownEntry => ({
@@ -52,6 +53,7 @@ export const shownEntry = (e: AccessEntry, binding?: string | null): ShownEntry 
   core: e.core ?? null,
   serialPort: e.serial_port ?? null,
   line: e.line ?? null,
+  readyLines: e.ready_lines ?? null,
   binding: binding || null,
 })
 

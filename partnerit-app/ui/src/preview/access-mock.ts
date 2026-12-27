@@ -499,7 +499,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         const old = list.find((e) => e.protocol === args.protocol && e.id === id)
         const next = entry({ ...(old ?? { protocol: String(args.protocol), id, sources: [] }), retired: false, needs_confirmation: false, winner: 'person' })
         for (const f of fields) if (args[f] !== undefined) (next as unknown as Record<string, unknown>)[stored(f)] = args[f]
-        next.sources = [...fields.filter((f) => args[f] !== undefined).map((f) => src(stored(f), 'person', args[f] as string, '2026-12-15', '')), ...(old?.sources ?? [])]
+        next.sources = [...fields.filter((f) => args[f] != null).map((f) => src(stored(f), 'person', args[f] as string, '2026-12-15', '')), ...(old?.sources ?? [])]
         store.set(hostId, [...list.filter((e) => e !== old), next])
         recordChanged(hostId)
         return { value: next }

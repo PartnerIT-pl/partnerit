@@ -6,7 +6,6 @@ import type { AgentEnded, AgentView, ApiError, ApprovalEndedData, HoldOrigin, Ho
 import { connectError } from './connect-errors'
 import type { CloseInfo } from './terminal-session'
 import { decimal } from './datetime'
-import { busyProgram, deniedGroup, otherCore } from './serial-line'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
@@ -50,7 +49,9 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   // out of the core's sentence (serial-line.ts). What the network or the system said stays with those it explains.
   if (e.code === 'user_console_open_failed') {
     const [kind, detail] = [String(data.kind ?? ''), String(data.detail ?? '')]
-    const named = { group: deniedGroup(detail), program: busyProgram(detail), core: otherCore(detail)?.replace(/ \(.*\)$/, '') ?? null }
+    // The core names what it can as fields of their own; a core's label is shown without its instance.
+    const given = (v: unknown) => (typeof v === 'string' && v ? v : null)
+    const named = { group: given(data.group), program: given(data.program), core: given(data.core)?.replace(/ \(.*\)$/, '') ?? null }
     const own = kind === 'serial_port_denied' && !named.group ? 'serial_port_denied_any' : kind === 'serial_port_busy' && named.program ? 'serial_port_busy_by' : kind === 'other_core' && !named.core ? 'other_core_any' : kind
     const text = `errors.${e.code}_kind.${own}`
     return te(text) ? t(text, { ...named, detail }) : t(key, { detail: detail || kind })
@@ -62,9 +63,13 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   return te(key) ? t(key, { detail: '', reason: '', platform: '', limit: '', rule: '', ...named }) : t('errors.unknown', { detail: e.code })
 }
 
+const CONSOLE_ENDS = ['client_disconnected', 'agent_disconnected', 'connection_closed', 'network_lost', 'port_gone', 'login_ended', 'core_stopped', 'ended_all', 'host_refused', 'failed']
+
 /** Why a terminal ended: "exited (code)", "killed", and so on. A device's console runs no program, so it has no exit code. */
 export function closeText(t: T, c: CloseInfo, console = false): string {
   if (console && (c.reason === 'exited' || c.reason === 'killed')) return t('console.ended')
+  // A console's end carries the core's code (crates/console/src/transport.rs `End`); the window's own loss of the link stays.
+  if (console && CONSOLE_ENDS.includes(c.reason)) return t(`console.end.${c.reason}`)
   switch (c.reason) {
     case 'exited':
       return c.signal != null ? t('terminal.closed.signaled', { signal: c.signal }) : t('terminal.closed.exited', { code: c.exit_code ?? 0 })

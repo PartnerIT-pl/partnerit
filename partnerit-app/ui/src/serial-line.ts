@@ -14,7 +14,7 @@ export interface SerialDraft {
   parity: 'none' | 'odd' | 'even'
   stopBits: number
   flow: 'none' | 'rtscts' | 'xonxoff'
-  /** The computer says "ready" on DTR and RTS when the port opens. Not a part of a recorded way in. */
+  /** The computer says "ready" on DTR and RTS when the port opens. A recorded way in may say not to. */
   readyLines: boolean
 }
 
@@ -26,9 +26,9 @@ export const emptySerial = (port = ''): SerialDraft => ({ port, baud: '9600', da
 const PARITY = { N: 'none', O: 'odd', E: 'even' } as const
 const LETTER = { none: 'N', odd: 'O', even: 'E' } as const
 
-/** The recorded settings as fields; the defaults for what cannot be read. */
-export function serialDraft(port: string | null | undefined, line: string | null | undefined): SerialDraft {
-  const d = emptySerial(port ?? '')
+/** The recorded settings as fields; the defaults for what cannot be read. `readyLines` not recorded means on. */
+export function serialDraft(port: string | null | undefined, line: string | null | undefined, readyLines?: boolean | null): SerialDraft {
+  const d = { ...emptySerial(port ?? ''), readyLines: readyLines ?? true }
   const m = /^(\d+) ([5-8])([NOE])([12])(?: (rtscts|xonxoff))?$/.exec(line?.trim() ?? '')
   return m ? { ...d, baud: m[1], dataBits: Number(m[2]), parity: PARITY[m[3] as keyof typeof PARITY], stopBits: Number(m[4]), flow: (m[5] as SerialDraft['flow'] | undefined) ?? 'none' } : d
 }
@@ -64,12 +64,6 @@ export function shortHost<T extends { host: string; target: string; console?: { 
 
 /** The account of a core's label, `account@computer (instance)`. */
 export const accountOf = (label: string | null | undefined): string | null => /^([^@\s]+)@/.exec(label ?? '')?.[1] ?? null
-
-/** What the core says about a port it did not open (`OpenError::advice`), for the parts of the window's own sentence. */
-export const deniedGroup = (detail: string): string | null => /belongs to the group '([^']+)'/.exec(detail)?.[1] ?? null
-export const busyProgram = (detail: string): string | null => / is in use by the program (.+?)\. Two programs/.exec(detail)?.[1] ?? null
-/** A way in that names another core's computer. */
-export const otherCore = (detail: string): string | null => /computer of the core (.+?\([^)]*\)), and this core/.exec(detail)?.[1] ?? null
 
 /** The command that lets an account use the ports of a group; null when a name is not one a shell takes as it is. */
 export function groupCommand(group: string | null, account: string | null): string | null {

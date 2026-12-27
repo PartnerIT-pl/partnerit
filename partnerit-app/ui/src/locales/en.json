@@ -2343,6 +2343,8 @@
       "kb_unknown_system": "This system is no longer in the registry.",
       "kb_unknown_host": "This host is no longer in the registry.",
       "kb_error": "The knowledge base could not be read or written. Try again.",
+      "kb_access_field_needed": "This entry cannot do without this value. Enter another one, or retire the entry.",
+      "kb_access_entry_exists": "This panel is already recorded: {url}. Edit that entry instead.",
       "kb_access_secret": "This looks like a password, a key or a token. A way in holds no secrets: the window asks for the password when it connects.",
       "kb_access_unknown_entry": "This way in is no longer recorded: it was retired or changed in the meantime.",
       "kb_access_unknown_fact": "This value changed in the meantime. Look at the entry again and confirm it once more.",
@@ -4550,8 +4552,6 @@
       "displayHint": "Instead of a port: display 1 is port 5901.",
       "addPanelTitle": "Add a web panel in {host}",
       "editPanelTitle": "Edit a web panel in {host}",
-      "cannotEmpty": "PartnerIT cannot empty a saved field yet. Enter another value, or put {value} back.",
-      "wayKept": "A saved tunnel can be changed, but not removed.",
       "wayRefused": "The core did not accept these values. Check the names and the port of the tunnel."
     },
     "picker": {
@@ -6031,6 +6031,18 @@
     "accountHint": "Only shown and recorded; you type it when the device asks.",
     "notRecorded": "This address is not in the registry. A device on another port than 23 is not recorded: one server often leads to many devices, each on its own port.",
     "ended": "The console has ended: it was disconnected, or the connection to the device was lost.",
+    "end": {
+      "client_disconnected": "The console was disconnected from this window.",
+      "agent_disconnected": "The agent disconnected the console.",
+      "connection_closed": "The device closed the connection.",
+      "network_lost": "The connection to the device was lost.",
+      "port_gone": "The serial adapter is gone: it was unplugged or stopped working.",
+      "login_ended": "The console ended with your login.",
+      "core_stopped": "The console ended when the core stopped.",
+      "ended_all": "The console ended because you ended everything on this core.",
+      "host_refused": "PartnerIT ended the console because you did not allow work on this host.",
+      "failed": "The connection failed."
+    },
     "unmeasured": "The command goes to a device: PartnerIT cannot try it out first or measure what it changes.",
     "origin": {
       "open": "Console {session}",

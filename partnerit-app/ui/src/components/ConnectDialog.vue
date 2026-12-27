@@ -134,13 +134,13 @@ watch(
     if (draft && e && keyOf(e) === props.entry) {
       ;({ account: account.value, port: port.value, domain: domain.value } = draft)
       way.value = draft.web ?? entryDraft(e)
-      serial.value = draft.serial ?? serialDraft(e.serial_port, e.line)
+      serial.value = draft.serial ?? serialDraft(e.serial_port, e.line, e.ready_lines)
       draft = undefined
       return
     }
     way.value = entryDraft(e)
     wayErrors.value = {}
-    serial.value = serialDraft(e?.serial_port, e?.line)
+    serial.value = serialDraft(e?.serial_port, e?.line, e?.ready_lines)
     serialErrors.value = {}
     account.value = e?.account ?? ''
     port.value = e ? String(e.port ?? (e.display !== null ? e.display : '')) : ''
@@ -325,7 +325,7 @@ async function connect(external = false): Promise<void> {
   if (e.protocol === 'serial') {
     const port = e.serial_port ?? ''
     // As recorded, the entry alone says it all; through another core, or with another line, the fields do.
-    const asRecorded = hostId && line.readyLines && lineText(line) === lineText(serialDraft(port, e.line))
+    const asRecorded = hostId && line.readyLines === (e.ready_lines ?? true) && lineText(line) === lineText(serialDraft(port, e.line))
     await run({ ...to, kind: 'console', target: port, open: { interface: 'serial', ...named, ...(hostId ? {} : { serialPort: port }), ...(asRecorded ? {} : { line: lineArgs(line) }), ...(acc ? { account: acc } : {}) } })
     return
   }

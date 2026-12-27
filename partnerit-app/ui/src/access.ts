@@ -95,6 +95,8 @@ export interface AccessEntry {
   core?: string | null
   serial_port?: string | null
   line?: string | null
+  /** Serial: whether the computer says "ready" when the port opens; absent or null means on. */
+  ready_lines?: boolean | null
   reached_from: string[]
   last_used: string | null
   retired: boolean
@@ -182,27 +184,30 @@ export interface ProbedTarget {
   results: Probed['results']
 }
 
-/** The fields of an entry the person writes (`kb_access_set`); absent fields are left as they are. */
+/** The fields of an entry the person writes (`kb_access_set`); absent fields are left as they are and null empties one (the core refuses what an
+ *  entry needs). */
 export interface EntryFields {
-  address?: string
-  port?: number
-  display?: number
+  address?: string | null
+  port?: number | null
+  display?: number | null
   url?: string
-  product?: string
-  label?: string
-  account?: string
-  domain?: string
-  via?: string
+  product?: string | null
+  label?: string | null
+  account?: string | null
+  domain?: string | null
+  via?: string | null
   /** The tunnel of a web entry, at most one of the five; the text is `argsTunnel(args).remote` (web-ways.ts), for `via` the
    *  SSH end. `via` goes with a host, the others with the record they lead into (`hostId` is its `record_id`). */
-  kubernetes?: string
-  awsSsm?: string
-  gcpIap?: string
-  azureBastion?: string
+  kubernetes?: string | null
+  awsSsm?: string | null
+  gcpIap?: string | null
+  azureBastion?: string | null
   /** A serial port, the core whose computer has it (its label from `serial_ports`), and the settings of the line. */
   core?: string
   serialPort?: string
   line?: string
+  /** Serial: sent when the person turned the lines off, or on again. */
+  readyLines?: boolean
 }
 
 const on = (core: string | null) => (core ? { coreId: core } : {})

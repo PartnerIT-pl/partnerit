@@ -29,7 +29,7 @@ same(unconfirmed(entry(read, via)).map((s) => s.field), ['via'], 'the note names
 const plain = { protocol: 'web', id: 'main', address: null, port: null, display: null, url: 'https://pve.example.test:8006/', account: null, domain: null, via: 'tester@jump.example.test:22', kubernetes: null, gcp_iap: 'zone-a/vm:80', label: 'PVE' }
 same(
   shownEntry(plain, ''),
-  { address: null, port: null, display: null, url: plain.url, account: null, domain: null, via: plain.via, kubernetes: null, awsSsm: null, gcpIap: plain.gcp_iap, azureBastion: null, core: null, serialPort: null, line: null, binding: null },
+  { address: null, port: null, display: null, url: plain.url, account: null, domain: null, via: plain.via, kubernetes: null, awsSsm: null, gcpIap: plain.gcp_iap, azureBastion: null, core: null, serialPort: null, line: null, readyLines: null, binding: null },
   'the entry as shown',
 )
 const port = { ...plain, protocol: 'serial', core: 'tester@lab.example.test (core-fake)', serial_port: '/dev/ttyUSB0', line: '9600 8N1' }

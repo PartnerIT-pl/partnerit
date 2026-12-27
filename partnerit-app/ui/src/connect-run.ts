@@ -17,7 +17,7 @@ import { showView } from './panels'
 import { showFirst } from './scroll-ends'
 import { whenUncovered } from './question-turn'
 import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
-import { accountOf, deniedGroup, groupCommand } from './serial-line'
+import { accountOf, groupCommand } from './serial-line'
 import { errorText } from './text'
 import { wayProblem, type RowTunnel } from './web-ways'
 import { openDesktopTab, openPersonTerminal, openPersonView } from './workspace'
@@ -88,10 +88,10 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
 
   /** The command that lets the core's account use a serial port it was refused. */
   async function groupHelp(err: ApiError, on: string | null): Promise<string | null> {
-    const d = (err.data ?? {}) as { kind?: string; detail?: string }
+    const d = (err.data ?? {}) as { kind?: string; group?: string }
     if (d.kind !== 'serial_port_denied') return null
     const label = await api.serialPorts(on).then((p) => p.core, () => null)
-    return groupCommand(deniedGroup(String(d.detail ?? '')), accountOf(label))
+    return groupCommand(d.group ?? null, accountOf(label))
   }
 
   async function run(r: ConnectRequest): Promise<void> {

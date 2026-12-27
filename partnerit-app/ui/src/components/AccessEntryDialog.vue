@@ -8,8 +8,8 @@
 // facts (`kb_access_set`); a retired entry that is edited comes back.
 // A web panel also says how it is reached (WebWayFields.vue): a host's directly or through SSH, one inside a cluster or a cloud
 // account (`hostId` is then its record) through the forward of its kind, which is therefore said, not asked. The core
-// keeps the value of a field that is not sent and has no way to empty one, so a saved value that was cleared is an error at
-// its field instead of a change that silently does not happen; for the same reason a saved tunnel is not a choice any more.
+// keeps the value of a field that is not sent, so a saved value that was cleared is sent as null (a saved tunnel too);
+// what an entry needs cannot be emptied, and the core's refusal is said at its field.
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accessApi, checkCores, connectUi, DEFAULT_PORT, hostPart, isConsole, loadWays, openConnect, PROTOCOLS, type AccessEntry, type EntryFields, type Protocol } from '../access'
@@ -24,7 +24,7 @@ import { kbErrorText } from '../kb-text'
 import { announce } from '../notify'
 import { hostName } from '../registry'
 import { isTarget, loadTargets, providerOf, targetRow } from '../targets'
-import { readEntryWay, recordedWays, wayOfEntry, emptyWay, type WayDraft, type WayField } from '../web-ways'
+import { readEntryWay, recordedWays, wayOfEntry, emptyWay, type EntryTunnelFields, type WayDraft, type WayField } from '../web-ways'
 import WebWayFields from './WebWayFields.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -42,10 +42,7 @@ const own = computed(() => hostPart(host.value?.address))
 const editing = props.edit !== null
 
 const protocol = ref<Protocol>((props.edit?.protocol as Protocol) ?? props.protocol ?? (inside.value ? 'web' : 'ssh'))
-const waysOn = computed(() => {
-  const all = recordedWays(inside.value ? { kind: target.value?.kind ?? host.value?.kind, provider: target.value ? providerOf(target.value) : null } : null)
-  return props.edit?.via ? all.filter((w) => w === 'ssh') : all
-})
+const waysOn = computed(() => recordedWays(inside.value ? { kind: target.value?.kind ?? host.value?.kind, provider: target.value ? providerOf(target.value) : null } : null))
 const way = ref<WayDraft>(props.edit?.protocol === 'web' && wayOfEntry(props.edit).way !== 'direct' ? wayOfEntry(props.edit) : emptyWay(waysOn.value[0]))
 const wayErrors = ref<Partial<Record<WayField, string>>>({})
 const f = ref({
@@ -67,7 +64,7 @@ const recordedRow = recordedCore ? coreOfInstance(recordedCore) : undefined
 const portCore = ref<string | null | undefined>(recordedCore ? portCores.find((c) => c.id === recordedRow?.id)?.id : core)
 /** That core as the record names it (the list of its ports says it). */
 const coreName = ref<string | null>(recordedCore)
-const serial = ref(serialDraft(props.edit?.serial_port, props.edit?.line))
+const serial = ref(serialDraft(props.edit?.serial_port, props.edit?.line, props.edit?.ready_lines))
 function toCore(id: string | null): void {
   portCore.value = id
   coreName.value = null
@@ -76,6 +73,9 @@ function toCore(id: string | null): void {
 const errors = ref<Record<string, string | null>>({})
 const problem = ref<string | null>(null)
 const busy = ref(false)
+
+/** Each tunnel of an entry: as it is stored and as `kb_access_set` takes it. */
+const TUNNELS = [['via', 'via'], ['kubernetes', 'kubernetes'], ['aws_ssm', 'awsSsm'], ['gcp_iap', 'gcpIap'], ['azure_bastion', 'azureBastion']] as const
 
 const int = (v: string, min: number, max: number): number | null => {
   const s = v.trim()
@@ -89,18 +89,27 @@ const int = (v: string, min: number, max: number): number | null => {
  * it, or when an entry that never had a port is edited (it stays as it was).
  */
 function emptyPort(p: Exclude<Protocol, 'web' | 'serial'>, display: number | null): number | undefined {
-  if ((p === 'vnc' && display !== null) || (editing && props.edit?.port == null)) return undefined
+  // An entry that had a display instead of a port gets the protocol's port when the display is cleared.
+  if ((p === 'vnc' && display !== null) || (editing && props.edit?.port == null && !(p === 'vnc' && props.edit?.display != null))) return undefined
   return DEFAULT_PORT[p]
 }
 
-/** The saved values the person cleared, by field: the core cannot empty one. An empty port is the protocol's own. */
-function emptied(p: Protocol, port: number | null): Record<string, string> {
+/** The saved values the person cleared, as the nulls that empty them. An empty port is the protocol's own. */
+function emptied(p: Protocol, port: number | null): EntryFields {
   const e = props.edit
   if (!e) return {}
   const shown = p === 'web' ? ['product', 'label'] : p === 'serial' ? ['account', 'label'] : p === 'vnc' ? ['address', 'display', 'account', 'via', 'label'] : p === 'rdp' ? ['address', 'account', 'domain', 'label'] : ['address', 'account', 'label']
-  const out: Record<string, string> = {}
-  for (const k of shown as (keyof typeof f.value & keyof AccessEntry)[]) if (e[k] != null && e[k] !== '' && !String(f.value[k]).trim()) out[k] = t('connect.entry.cannotEmpty', { value: String(e[k]) })
-  if (p !== 'web' && p !== 'serial' && e.port != null && port === null && emptyPort(p, int(f.value.display, 0, 99)) === undefined) out.port = t('connect.entry.cannotEmpty', { value: String(e.port) })
+  const out: Record<string, null> = {}
+  for (const k of shown as (keyof typeof f.value & keyof AccessEntry)[]) if (e[k] != null && e[k] !== '' && !String(f.value[k]).trim()) out[k] = null
+  if (p !== 'web' && p !== 'serial' && e.port != null && port === null && emptyPort(p, int(f.value.display, 0, 99)) === undefined) out.port = null
+  return out
+}
+
+/** The saved tunnels the form does not keep, as nulls. */
+function droppedWays(tunnel: EntryTunnelFields): EntryFields {
+  const e = props.edit
+  const out: Record<string, null> = {}
+  for (const [stored, sent] of TUNNELS) if (e?.[stored] && !(sent in tunnel)) out[sent] = null
   return out
 }
 
@@ -117,10 +126,8 @@ function validate(all: boolean, only?: string): EntryFields | null {
   if (want('via')) e.via = p === 'vnc' && f.value.via.trim() && !/^[^@\s]+@[^\s:]+(:\d+)?$/.test(f.value.via.trim()) ? t('connect.entry.viaInvalid') : null
   if (all && p === 'web' && !f.value.url.trim()) e.url = t('connect.entry.urlNeeded')
   if (want('address')) e.address = all && p !== 'web' && p !== 'serial' && !editing && !own.value && !f.value.address.trim() ? t('connect.entry.addressNeeded') : null
-  const cleared = emptied(p, port)
   // These have no rule of their own, so what was said of them before is not carried over.
   for (const k of ['product', 'label', 'account', 'domain']) if (want(k)) e[k] = null
-  for (const k of ['address', 'port', 'display', 'product', 'label', 'account', 'domain', 'via']) if (want(k)) e[k] ??= cleared[k] ?? null
   if (all) e.serialPort = p === 'serial' && !serial.value.port ? t('console.serial.portNeeded') : null
   if (all) e.baud = p === 'serial' && !validBaud(serial.value.baud) ? t('console.serial.speedInvalid') : null
   // A field of another protocol, not shown now, holds nothing back.
@@ -133,15 +140,15 @@ function validate(all: boolean, only?: string): EntryFields | null {
   if (Object.values(e).some(Boolean) || (all && tunnel && !tunnel.fields)) return null
   const text = (v: string) => v.trim() || undefined
   const out: EntryFields = { label: text(f.value.label) }
-  if (p === 'web') Object.assign(out, { url: text(f.value.url), product: text(f.value.product), ...tunnel?.fields })
-  else if (p === 'serial') Object.assign(out, { core: coreName.value ?? undefined, serialPort: serial.value.port, line: lineText(serial.value), account: text(f.value.account) })
+  if (p === 'web') Object.assign(out, { url: text(f.value.url), product: text(f.value.product), ...droppedWays(tunnel?.fields ?? {}), ...tunnel?.fields })
+  else if (p === 'serial') Object.assign(out, { core: coreName.value ?? undefined, serialPort: serial.value.port, line: lineText(serial.value), readyLines: serial.value.readyLines && props.edit?.ready_lines !== false ? undefined : serial.value.readyLines, account: text(f.value.account) })
   else {
     Object.assign(out, { address: text(f.value.address), port: port ?? emptyPort(p, display), account: text(f.value.account) })
     if (p === 'vnc') Object.assign(out, { display: display ?? undefined, via: text(f.value.via) })
     if (p === 'rdp') Object.assign(out, { domain: text(f.value.domain) })
   }
   for (const k of Object.keys(out) as (keyof EntryFields)[]) if (out[k] === undefined) delete out[k]
-  return out
+  return { ...out, ...emptied(p, port) }
 }
 
 async function save(): Promise<void> {
@@ -163,6 +170,13 @@ async function save(): Promise<void> {
     leave(`${saved.protocol}:${saved.id}`)
   } catch (e) {
     const err = asApiError(e)
+    // What an entry needs was cleared: the refusal stands at that field, when the form shows it.
+    const needed = err.code === 'kb_access_field_needed' ? String((err.data as { field?: string } | undefined)?.field) : ''
+    if (needed === 'address' || needed === 'port') {
+      errors.value = { ...errors.value, [needed]: kbErrorText(t, te, err) }
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('.access-entry-dialog [aria-invalid=true]')?.focus())
+      return
+    }
     problem.value = err.code === 'kb_invalid' && protocol.value === 'web' && way.value.way !== 'direct' ? t('connect.entry.wayRefused') : kbErrorText(t, te, err)
     // In a long form the refusal stands under the fold, above the docked buttons.
     void nextTick(() => document.querySelector('[data-testid=access-entry-problem]')?.scrollIntoView({ block: 'center' }))
@@ -257,7 +271,6 @@ const blur = (k: string) => validate(false, k)
         </FormField>
       </div>
       <WebWayFields v-if="protocol === 'web'" v-model="way" :url="f.url" :errors="wayErrors" :bound="null" :core="core" :ways="waysOn" recording @edited="(field) => (field === 'way' ? (wayErrors = {}) : (wayErrors = { ...wayErrors, [field]: undefined }))" />
-      <p v-if="protocol === 'web' && edit?.via" class="field-hint" data-testid="access-entry-way-kept">{{ t('connect.entry.wayKept') }}</p>
       <p v-if="protocol === 'vnc' && !f.via.trim()" class="message" data-tone="warning" data-testid="access-entry-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
       <p v-if="protocol === 'telnet'" class="message" data-tone="warning" data-testid="access-entry-telnet-warning"><Icon name="alert" /><span>{{ t('console.unencrypted.connect') }}</span></p>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="access-entry-problem"><Icon name="alert" /><span>{{ problem }}</span></p>

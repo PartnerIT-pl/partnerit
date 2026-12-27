@@ -2343,6 +2343,8 @@
       "kb_unknown_system": "Tego systemu nie ma już w rejestrze.",
       "kb_unknown_host": "Tego hosta nie ma już w rejestrze.",
       "kb_error": "Nie udało się odczytać ani zapisać bazy wiedzy. Spróbuj ponownie.",
+      "kb_access_field_needed": "Ten wpis nie może istnieć bez tej wartości. Wpisz inną albo wycofaj wpis.",
+      "kb_access_entry_exists": "Ten panel jest już zapisany: {url}. Edytuj tamten wpis.",
       "kb_access_secret": "To wygląda na hasło, klucz albo token. Droga dostępu nie przechowuje sekretów: okno zapyta o hasło przy łączeniu.",
       "kb_access_unknown_entry": "Tej drogi dostępu już nie ma w zapisie: w międzyczasie ktoś ją wycofał albo zmienił.",
       "kb_access_unknown_fact": "Ta wartość zmieniła się w międzyczasie. Obejrzyj wpis jeszcze raz i potwierdź go ponownie.",
@@ -4550,8 +4552,6 @@
       "displayHint": "Zamiast portu: ekran 1 to port 5901.",
       "addPanelTitle": "Nowy panel WWW w {host}",
       "editPanelTitle": "Zmiana panelu WWW w {host}",
-      "cannotEmpty": "PartnerIT nie potrafi jeszcze opróżnić zapisanego pola. Wpisz inną wartość albo przywróć {value}.",
-      "wayKept": "Zapisany tunel można zmienić, ale nie usunąć.",
       "wayRefused": "Rdzeń nie przyjął tych wartości. Sprawdź nazwy i port tunelu."
     },
     "picker": {
@@ -6031,6 +6031,18 @@
     "accountHint": "Tylko do pokazania i zapisu; wpiszesz je, gdy urządzenie o nie zapyta.",
     "notRecorded": "Tego adresu nie ma w rejestrze. Urządzenie na innym porcie niż 23 nie zostanie zapisane: za jednym serwerem bywa wiele urządzeń, każde na swoim porcie.",
     "ended": "Konsola się zakończyła: została rozłączona albo połączenie z urządzeniem zostało przerwane.",
+    "end": {
+      "client_disconnected": "Konsolę rozłączono z tego okna.",
+      "agent_disconnected": "Konsolę rozłączył agent.",
+      "connection_closed": "Urządzenie zamknęło połączenie.",
+      "network_lost": "Połączenie z urządzeniem zostało zerwane.",
+      "port_gone": "Adapter szeregowy zniknął: został odłączony albo przestał działać.",
+      "login_ended": "Konsola zakończyła się razem z Twoim logowaniem.",
+      "core_stopped": "Konsola zakończyła się, bo rdzeń został zatrzymany.",
+      "ended_all": "Konsola zakończyła się, bo wszystko na tym rdzeniu zostało zakończone.",
+      "host_refused": "PartnerIT zakończył konsolę, bo nie zezwolono na pracę na tym hoście.",
+      "failed": "Połączenie się nie powiodło."
+    },
     "unmeasured": "Polecenie trafi do urządzenia: PartnerIT nie może go wcześniej wypróbować ani zmierzyć, co zmieni.",
     "origin": {
       "open": "Konsola {session}",

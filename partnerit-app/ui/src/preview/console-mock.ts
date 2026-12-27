@@ -72,10 +72,11 @@ export const holdConsole: HoldView = {
   sections: [{ title: 'reload in 5', server: 'sw-core-01.example.test:23', outcome: { kind: 'unmeasured', action: 'type_into_terminal', labels: ['device-reload'] }, summary: '', items: [], more: 0, notes: [{ kind: 'console_unmeasured', text: 'fake english text of the core' }] }],
 }
 
-const FAIL: Record<string, string> = {
-  serial_port_denied: `The account 'operator' may not open ${FTDI}; it belongs to the group 'uucp'. Add the account to the group with 'sudo usermod -aG uucp operator', then log out and in again.`,
-  serial_port_busy: `${FTDI} is in use by the program minicom. Two programs cannot share a serial port. Close it, then connect again.`,
-  other_core: 'This way in leads to a serial port of the computer of the core deploy@build-01 (core-demo-0002), and this core runs on another one.',
+/** The core's `detail` and the fields it names beside it. */
+const FAIL: Record<string, { detail: string; group?: string; program?: string; core?: string }> = {
+  serial_port_denied: { group: 'uucp', detail: `The account 'operator' may not open ${FTDI}; it belongs to the group 'uucp'. Add the account to the group with 'sudo usermod -aG uucp operator', then log out and in again.` },
+  serial_port_busy: { program: 'minicom', detail: `${FTDI} is in use by the program minicom. Two programs cannot share a serial port. Close it, then connect again.` },
+  other_core: { core: 'deploy@build-01 (core-demo-0002)', detail: 'This way in leads to a serial port of the computer of the core deploy@build-01 (core-demo-0002), and this core runs on another one.' },
 }
 
 /** web01 with access=console. */
@@ -124,7 +125,7 @@ export function consolePreview(q: URLSearchParams, rows: { get: () => SessionRow
       }
       case 'user_console_open': {
         const kind = q.get('consolefail')
-        if (kind) fail('user_console_open_failed', { kind, detail: FAIL[kind] ?? 'fake detail of the core' })
+        if (kind) fail('user_console_open_failed', { kind, ...(FAIL[kind] ?? { detail: 'fake detail of the core' }) })
         const serial = args.interface === 'serial'
         const line = args.line as { baud: number } | undefined
         const name = `user-${serial ? 'ttyUSB0' : 'device'}${opened++ ? `-${opened}` : ''}`
@@ -192,7 +193,7 @@ export function consolePreview(q: URLSearchParams, rows: { get: () => SessionRow
   function end(): void {
     const t = workspace.tabs.find((x) => x.of === 'console')
     if (!t) return
-    t.session.state.close = { reason: 'exited', exit_code: null, signal: null }
+    t.session.state.close = { reason: 'connection_closed', exit_code: null, signal: null }
     t.session.state.status = 'ended'
     rows.set(rows.get().map((s) => (s.kind === 'console' && s.name === (t.view ?? t.person?.name) ? { ...s, state: 'ENDED', phase: 'closed', holder: null, paused: null } : s)))
   }
