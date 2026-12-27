@@ -25,6 +25,20 @@
 //! 4. A different pin: the certificate is asked about as changed (`known` is the old pin); refused, the connection
 //!    fails with `CertificateChanged` and no credentials are asked for.
 //!
+//! `windows_idle_session_and_a_dead_peer` (its own run, `--exact`: one session per account) keeps a session nobody works in for
+//! 45 s and uses it then (job-klg8). `PARTNERIT_RDP_WIN_CUT` is a shell command that cuts the network between the test and the VM
+//! without a word to either; the session must then end as lost. Cut in a container of the test, so that nothing changes at
+//! the VM. Libvirt lets no other Docker network in, so the container is on the VM's own:
+//!
+//! ```sh
+//! docker network create -d macvlan --subnet 192.168.122.0/24 --gateway 192.168.122.1 -o parent=virbr0 partnerit-win-net
+//! docker run --rm --cap-add NET_ADMIN --network partnerit-win-net --ip 192.168.122.250 -v <the test program>:/t:ro \
+//!   -e PARTNERIT_RDP_WIN_HOST=<address> -e PARTNERIT_RDP_WIN_CUT='ip link set eth0 arp off;
+//!     ip neigh replace <address> lladdr 02:00:00:00:00:99 dev eth0 nud permanent; ip link set eth0 address 02:00:00:00:00:98' \
+//!   archlinux /t --ignored --nocapture --exact windows_idle_session_and_a_dead_peer
+//! docker network rm partnerit-win-net
+//! ```
+//!
 //! Every log line of every crate, at DEBUG, is scanned for the password (plain, hex, UTF-16).
 #![cfg(target_os = "linux")]
 
@@ -37,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use partnerit_rdp::{
     ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions,
-    DriveStatus, Event, Fingerprint, Manager, Secret, Session, SessionObserver, Target, TrustAnswer, TrustDecision, TrustFuture,
+    DriveStatus, EndReason, Event, Fingerprint, Manager, Secret, Session, SessionObserver, Target, TrustAnswer, TrustDecision, TrustFuture,
     TrustOutcome, TrustQuestion,
 };
 
@@ -487,6 +501,68 @@ async fn typing_experiment(c: &Ctx, out: &Path) {
         println!("ok   typed {name}");
     }
     s.disconnect().await;
+}
+
+/// The Start menu opens and closes, so the session takes input and paints.
+async fn works(s: &Session) -> bool {
+    use partnerit_rdp::Key;
+    let picture = s.frame().rgba.clone();
+    s.key_press(Key::LeftWin).await.expect("the key is sent");
+    let t = Instant::now();
+    let changed = loop {
+        let now = s.frame().rgba.clone();
+        let different = now.as_chunks::<4>().0.iter().zip(picture.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+        if different > 50_000 {
+            break true;
+        }
+        if t.elapsed() > Duration::from_secs(15) {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    s.key_press(Key::Esc).await.expect("the key is sent");
+    changed
+}
+
+#[test]
+#[ignore = "needs the Windows test VM: PARTNERIT_RDP_WIN_HOST (see the module documentation)"]
+fn windows_idle_session_and_a_dead_peer() {
+    let Some(host) = env("PARTNERIT_RDP_WIN_HOST") else {
+        println!("SKIP: PARTNERIT_RDP_WIN_HOST is not set");
+        return;
+    };
+    let events = Arc::new(Events::default());
+    let c = Ctx {
+        target: Target::new(&host, 3389).expect("target"),
+        user: env("PARTNERIT_RDP_WIN_USER").unwrap_or_else(|| "User".into()),
+        password: password(),
+        share: tempfile::tempdir().unwrap(),
+        trust: TestTrust::new(),
+        events: events.clone(),
+        manager: Manager::new(events),
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    rt.block_on(async {
+        let (_, s, took) = c.until_served(0, Duration::from_secs(240)).await;
+        let s = s.unwrap_or_else(|| panic!("no usable connection within {} s", took.as_secs()));
+        step("nobody works in the session for 45 s");
+        let ended = tokio::time::timeout(Duration::from_secs(45), s.wait_ended()).await;
+        assert!(ended.is_err(), "the idle session ended: {ended:?}");
+        assert!(works(&s).await, "the session takes input after the idle time");
+        println!("ok   45 s without input, and it works on");
+        let Some(cut) = env("PARTNERIT_RDP_WIN_CUT") else {
+            println!("SKIP: the dead peer (PARTNERIT_RDP_WIN_CUT is not set)");
+            s.disconnect().await;
+            return;
+        };
+        step("the peer is gone without a word");
+        let out = std::process::Command::new("sh").args(["-ec", &cut]).output().expect("sh");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let t = Instant::now();
+        let reason = tokio::time::timeout(Duration::from_secs(60), s.wait_ended()).await.expect("a dead peer was not noticed within 60 s");
+        println!("ok   noticed after {} s: {}", t.elapsed().as_secs(), reason.message());
+        assert!(matches!(reason, EndReason::ConnectionLost(_)), "{reason:?}");
+    });
 }
 
 #[test]
