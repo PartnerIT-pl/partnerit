@@ -174,7 +174,8 @@ async fn a_kubectl_hold_uses_only_a_kubeconfig_that_is_known() {
     let work = tempfile::tempdir().unwrap();
     // It does not exist, so nothing is contacted when it is used.
     let file = work.path().join("own.yaml").display().to_string();
-    let command = format!("kubectl --kubeconfig {file} --context x delete ns shop");
+    // Quoted: the shell would take the backslashes of a Windows path away.
+    let command = format!("kubectl --kubeconfig '{file}' --context x delete ns shop");
     for (conv, known, refused) in [("conv-a", false, true), ("conv-b", true, false)] {
         let risks = partnerit_classify::guard::assess_local(&command);
         let own = file.clone();
@@ -191,6 +192,13 @@ async fn a_kubectl_hold_uses_only_a_kubeconfig_that_is_known() {
         let report = format!("{:?}", held.expect("the background measurement did not finish").report);
         assert_eq!(report.contains("OtherKubeconfig"), refused, "{report}");
     }
+}
+
+/// What a local `rm -rf` is told as. Its measurement is a script for `bash`; an ordinary Windows has none in `PATH` (Git for Windows
+/// adds only its `cmd` folder), and the person is then told that nothing was measured.
+fn measured(told: &str) -> &str {
+    let bash = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join("bash.exe").is_file());
+    if cfg!(windows) && !bash { "rm -rf (could not be measured)" } else { told }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -218,7 +226,7 @@ async fn local_hold_is_measured_in_the_background_and_redeemed_once() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let report = report.expect("the background measurement did not finish");
-    assert!(report.summary.starts_with("delete 6 files"), "{}", report.summary);
+    assert!(report.summary.starts_with(measured("delete 6 files")), "{}", report.summary);
     assert!(fx.kinds().iter().any(|k| k == "approval_measured"));
     assert!(work.path().join("build").exists(), "the measurement is read-only");
 
@@ -270,7 +278,7 @@ async fn measured_on_the_real_command_shown_redacted() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let done = done.expect("measured");
-    assert!(done.summary.starts_with("delete 4 files"), "measured on the real path: {}", done.summary);
+    assert!(done.summary.starts_with(measured("delete 4 files")), "measured on the real path: {}", done.summary);
     assert_eq!(done.command, "rm -rf [hidden]");
     assert!(done.report.sections.iter().all(|x| x.command == "rm -rf [hidden]"), "{:?}", done.report);
     let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
