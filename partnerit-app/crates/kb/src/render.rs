@@ -346,8 +346,9 @@ fn render_agent_facts(ctx: &Ctx, catalog: Sight<'_>, state: &HostState, facts: &
 |---|---|---|---|
 ");
     for f in facts {
-        let mut value = cell(&f.value.display());
-        if let Some(c) = state.current.get(&f.key) {
+        let cleared = crate::access::is_access_key(&f.key) && crate::access::is_cleared(&f.value);
+        let mut value = if cleared { "(removed by the person)".to_string() } else { cell(&f.value.display()) };
+        if let Some(c) = state.current.get(&f.key).filter(|_| !cleared) {
             if !f.conflicts_with(c) {
                 let _ = write!(value, " (agrees with the collected value, {})", ctx.src(c));
             } else {

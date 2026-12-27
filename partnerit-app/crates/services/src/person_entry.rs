@@ -34,6 +34,8 @@ pub struct Shown {
     pub core: Option<String>,
     pub serial_port: Option<String>,
     pub line: Option<String>,
+    /// Serial: the recorded "ready" lines; absent means on.
+    pub ready_lines: Option<bool>,
     /// The context, profile, project or subscription of this core that the dialog showed for the entry's forward. It is
     /// not part of the entry (it is the record's link on this core), so the opening checks it when it chooses the link.
     pub binding: Option<String>,
@@ -58,6 +60,7 @@ impl Shown {
             ("core", text(&self.core, &e.core)),
             ("serial_port", text(&self.serial_port, &e.serial_port)),
             ("line", text(&self.line, &e.line)),
+            ("ready_lines", self.ready_lines.unwrap_or(true) != e.ready_lines.unwrap_or(true)),
         ]
         .into_iter()
         .find_map(|(field, other)| other.then_some(field))

@@ -20,7 +20,7 @@ import { findSecret } from '../secret-check'
 
 export const ACCESS_PREFIX = 'access.'
 export const ACCESS_PROTOCOLS = ['ssh', 'rdp', 'vnc', 'web', 'telnet', 'serial'] as const
-export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion', 'core', 'serial_port', 'line', 'reached_from', 'last_used', 'retired'] as const
+export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion', 'core', 'serial_port', 'line', 'ready_lines', 'reached_from', 'last_used', 'retired'] as const
 export const MAX_ACCESS_ID = 32
 
 /** The protocols whose entries are bindings: the context (or profile) with which one core reaches a cluster (or a cloud account). */
@@ -49,6 +49,19 @@ export type AccessWriter = 'agent' | 'person' | 'connection' | 'configuration'
 
 /** A value of a fact, as the application writes it: text, an integer, a boolean or a list of text. */
 export type FactValue = string | number | boolean | string[]
+
+/** What the person cannot empty (besides the address of a machine's entry): `clearable` of access.rs. */
+export const NEVER_CLEARED = ['url', 'core', 'serial_port', 'reached_from', 'last_used', 'retired']
+
+/** Whether the person may empty `field` of an entry of `protocol`: of a binding only their own label. */
+export function clearable(protocol: string, field: string): boolean {
+  if (isBindingProtocol(protocol)) return field === 'label'
+  if (field === 'address') return protocol === 'web' || protocol === 'serial'
+  return !NEVER_CLEARED.includes(field)
+}
+
+/** A value that says the person emptied the field: an empty text, which no other writer may record. */
+export const isCleared = (value: unknown): boolean => value === ''
 
 export const isAccessKey = (key: string): boolean => key.startsWith(ACCESS_PREFIX)
 
@@ -229,7 +242,9 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
   const v: FactValue | null = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : Array.isArray(value) && value.every((i) => typeof i === 'string') ? (value as string[]) : null
   if (v === null || findSecret(v)) return null
   const { protocol, field } = parsed
-  if (isBindingProtocol(protocol)) return checkBindingFact(field, v, writer)
+  // What the field allows the writer comes first; an emptied field is the person's alone.
+  const emptied = writer === 'person' && isCleared(v) && clearable(protocol, field)
+  if (isBindingProtocol(protocol)) return emptied ? '' : checkBindingFact(field, v, writer)
   if (field === 'retired' && writer !== 'person') return null
   if ((field === 'reached_from' || field === 'last_used') && writer !== 'connection') return null
   if (field === 'port' && protocol === 'web') return null
@@ -239,8 +254,9 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
   if (field === 'via' && protocol !== 'vnc' && protocol !== 'web') return null
   if (Object.hasOwn(FORWARDS, field) && protocol !== 'web') return null
   if (field === 'domain' && protocol !== 'rdp') return null
-  if (['core', 'serial_port', 'line'].includes(field) && protocol !== 'serial') return null
+  if (['core', 'serial_port', 'line', 'ready_lines'].includes(field) && protocol !== 'serial') return null
   if ((field === 'address' || field === 'port') && protocol === 'serial') return null
+  if (emptied) return ''
   if (field === 'reached_from') return Array.isArray(v) && v.every((i) => i.length > 0 && !/[\u0000-\u001f\u007f-\u009f]/.test(i)) ? v : null
   const text = scalarText(v)
   if (text === null) return null
@@ -282,6 +298,7 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
     case 'line':
       return serialLine(text) ? text : null
     case 'retired':
+    case 'ready_lines':
       return typeof v === 'boolean' ? v : text === 'true' ? true : text === 'false' ? false : null
     case 'last_used':
       return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null
@@ -416,6 +433,8 @@ export interface AccessEntry {
   core: string | null
   serial_port: string | null
   line: string | null
+  /** A serial entry: whether the port signals "ready" when it opens; null means on. */
+  ready_lines: boolean | null
   reached_from: string[]
   last_used: string | null
   retired: boolean
@@ -484,22 +503,29 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     cands.sort((a, b) => a.rank - b.rank || b.at.getTime() - a.at.getTime())
     const winners = new Map<string, Candidate>()
     for (const c of cands) if (!winners.has(c.field)) winners.set(c.field, c)
-    const text = (f: string) => (winners.has(f) ? display(winners.get(f)!.value) : null)
+    // A field the person emptied has a winner that says "no value".
+    const valueOf = (f: string) => {
+      const w = winners.get(f)
+      return w && !isCleared(w.value) ? w : undefined
+    }
+    const text = (f: string) => (valueOf(f) ? display(valueOf(f)!.value) : null)
     const int = (f: string) => {
-      const n = Number(winners.get(f)?.value)
-      return winners.has(f) && Number.isFinite(n) ? n : null
+      const n = Number(valueOf(f)?.value)
+      return valueOf(f) && Number.isFinite(n) ? n : null
     }
     const retired = winners.get('retired')?.value === true
     if (retired && !includeRetired) continue
     const differs: AccessEntry['differs'] = []
     for (const c of cands) {
       const w = winners.get(c.field)!
-      if (w !== c && display(w.value) !== display(c.value) && c.field !== 'reached_from' && c.field !== 'last_used') differs.push({ field: c.field, value: c.value, kind: c.kind, date: iso(c.at), basis: c.basis })
+      // An emptied field is no disagreement.
+      if (w !== c && display(w.value) !== display(c.value) && !isCleared(w.value) && !isCleared(c.value) && c.field !== 'reached_from' && c.field !== 'last_used') differs.push({ field: c.field, value: c.value, kind: c.kind, date: iso(c.at), basis: c.basis })
     }
     const goneSince = cands.reduce<Date | null>((m, c) => (c.goneAt && (!m || c.goneAt > m) ? c.goneAt : m), null)
     const liveConfiguration = cands.some((c) => c.kind === 'configuration' && !c.goneAt)
     const identifying = identifyingFields(protocol)
-    const winnerField = identifying.find((f) => winners.has(f))
+    const winnerField = identifying.find((f) => valueOf(f))
+    const ready = valueOf('ready_lines')?.value
     const reached = winners.get('reached_from')?.value
     const sources: AccessSource[] = cands.map((c) => ({
       field: c.field, kind: c.kind, value: c.value, date: iso(c.at), basis: c.basis, confidence: c.confidence, fact_id: c.factId, author: c.author, gone_at: c.goneAt ? iso(c.goneAt) : null,
@@ -510,10 +536,10 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     out.push({
       protocol, id,
       address: text('address'), port: int('port'), display: int('display'), url: text('url'), product: text('product'), label: text('label'), account: text('account'),
-      domain: text('domain'), via: text('via'), kubernetes: text('kubernetes'), aws_ssm: text('aws_ssm'), gcp_iap: text('gcp_iap'), azure_bastion: text('azure_bastion'), core: protocol === 'serial' ? text('core') : null, serial_port: text('serial_port'), line: text('line'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
+      domain: text('domain'), via: text('via'), kubernetes: text('kubernetes'), aws_ssm: text('aws_ssm'), gcp_iap: text('gcp_iap'), azure_bastion: text('azure_bastion'), core: protocol === 'serial' ? text('core') : null, serial_port: text('serial_port'), line: text('line'), ready_lines: typeof ready === 'boolean' ? ready : null, reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
       sources, winner: winnerField ? winners.get(winnerField)!.kind : null, conflict: differs.length > 0, differs,
       outdated: goneSince && !liveConfiguration ? { reason: 'gone', since: iso(goneSince) } : null,
-      needs_confirmation: [...identifying, ...ROUTE_FIELDS].some((f) => !UNCONFIRMABLE_FIELDS.includes(f) && winners.has(f) && !settled(winners.get(f)!)),
+      needs_confirmation: [...identifying, ...ROUTE_FIELDS].some((f) => !UNCONFIRMABLE_FIELDS.includes(f) && valueOf(f) !== undefined && !settled(valueOf(f)!)),
       updated: iso(new Date(Math.max(...cands.map((c) => c.at.getTime())))),
       binding: isBindingProtocol(protocol)
         ? { core: text('core'), config: text('config'), context: text('context'), server: text('server'), profile: text('profile'), region: text('region'), identity: text('identity'), login: text('login'), rights: text('rights'), client_version: text('client_version'), state: text('state'), verified_at: text('verified_at') }

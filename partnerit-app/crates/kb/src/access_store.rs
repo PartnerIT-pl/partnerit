@@ -133,6 +133,9 @@ impl Kb {
         if let Some(l) = &input.line {
             try_field("line", Value::Text(l.clone()));
         }
+        if let Some(r) = input.ready_lines {
+            try_field("ready_lines", Value::Bool(r));
+        }
         let get = |f: &str| checked.iter().find(|(n, _)| *n == f).map(|(_, v)| v.clone());
         let (address, port, display, url) = (get("address").map(|v| v.display()), get("port").and_then(int), get("display").and_then(int), get("url").map(|v| v.display()));
         let command = clean_command(&input.command);
@@ -157,6 +160,9 @@ impl Kb {
         };
         let hs = inner.hosts.get(&host).cloned().unwrap_or_default();
         let mut wanted: Vec<(String, Value)> = checked.into_iter().map(|(f, v)| (AccessKey::key(protocol, &id, f), v)).collect();
+        // "On" is what an entry without the field means, so it is written only where "off" is recorded.
+        let ready = AccessKey::key(protocol, &id, "ready_lines");
+        wanted.retain(|(k, v)| *k != ready || *v != Value::Bool(true) || hs.current.contains_key(&ready));
         wanted.push((AccessKey::key(protocol, &id, "last_used"), Value::Text(at[..10].to_string())));
         let reached_key = AccessKey::key(protocol, &id, "reached_from");
         let mut cores: Vec<String> = match hs.current.get(&reached_key).map(|f| &f.value) {

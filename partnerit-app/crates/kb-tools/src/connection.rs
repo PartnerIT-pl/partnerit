@@ -68,6 +68,7 @@ impl KnowledgeLayer {
             azure_bastion: c.azure_bastion.clone(),
             serial_port: c.serial_port.clone(),
             line: c.line.clone(),
+            ready_lines: c.ready_lines,
             core,
             command: format!("connected to {target}{from}"),
         };

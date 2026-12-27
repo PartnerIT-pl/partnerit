@@ -38,7 +38,7 @@ fn connection(protocol: &str, address: &str, port: i64, account: &str) -> Connec
         domain: None,
         via: None,
         kubernetes: None,
-        aws_ssm: None, gcp_iap: None, azure_bastion: None, serial_port: None, line: None,
+        aws_ssm: None, gcp_iap: None, azure_bastion: None, serial_port: None, line: None, ready_lines: None,
         core: "alice@jump-example (core-aaaa)".into(),
         command: format!("connected to {address}:{port} from jump-example"),
     }
@@ -688,4 +688,24 @@ fn a_serial_console_is_kept_with_its_core_and_a_telnet_one_with_its_address() {
     ] {
         assert!(!refused(key, value).is_empty(), "{key} {value}");
     }
+}
+
+/// A field the person emptied (job-gkri) is a fact with an empty text: it travels from the person's other core as their fact, an agent's is refused, and an
+/// entry it arrives in shows no value.
+#[test]
+fn an_emptied_field_is_carried_to_another_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-27T10:00:00Z"));
+    let via = "access.web[https-443].via";
+    let account = "access.web[https-443].account";
+    let set = ImportSet {
+        from: "server".into(),
+        facts: vec![read_elsewhere(1, URL, Value::text(OWN_URL), "2026-12-27T08:00:00Z"), read_elsewhere(2, via, Value::text("ops@jump.example.test:22"), "2026-12-27T08:00:00Z")],
+        notes: vec![],
+        agent_facts: vec![ImportedAgentFact { own: true, ..from_elsewhere(1, via, Value::text(""), "user:alice.example", "2026-12-27T09:00:00Z") }, from_elsewhere(2, account, Value::text(""), "claude:conv-example", "2026-12-27T09:00:00Z")],
+    };
+    let r = kb.import(HOST_A, SYSTEM, &set).unwrap();
+    assert_eq!((r.agent_facts_added, r.agent_facts_rejected.len(), r.facts_added), (1, 1, 2), "an agent empties nothing: {r:?}");
+    let e = &entries(&kb)[0];
+    assert_eq!((e.via.as_deref(), e.url.as_deref(), e.account.as_deref(), e.conflict), (None, Some(OWN_URL), None, false), "{e:?}");
 }

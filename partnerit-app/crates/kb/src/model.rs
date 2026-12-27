@@ -537,6 +537,7 @@ impl AgentFact {
     /// display; this is the one rule behind the conflict mark of the document, the digest, the outcome of recording
     /// a fact and the structured facts of the page.
     pub fn conflicts_with(&self, collected: &Fact) -> bool {
-        collected.value.display() != self.value.display()
+        // An emptied field of a way in is the person's "no value", not another value.
+        !(crate::access::is_access_key(&self.key) && crate::access::is_cleared(&self.value)) && collected.value.display() != self.value.display()
     }
 }

@@ -39,6 +39,8 @@ same('the longest id', number('MAX_ACCESS_ID'), server.MAX_ACCESS_ID)
 same('what a connection goes through', strings(/let route = \[([^\]]*)\]/.exec(rust)?.[1]), server.ROUTE_FIELDS)
 same('what nobody confirms', strings(/fn confirmable\(field: &str\) -> bool \{\s*!matches!\(field, ([^)]*)\)/.exec(rust)?.[1]), server.UNCONFIRMABLE_FIELDS)
 
+same('what the person cannot empty', strings(/match field \{\s*([^=]*)=> false,\s*"address"/.exec(rust)?.[1]), server.NEVER_CLEARED)
+
 // `match protocol.as_str() { "web" => [..], .., _ => [..] }`
 const arms = /let identifying = match protocol\.as_str\(\) \{([\s\S]*?)\};/.exec(rust)?.[1] ?? ''
 const parsed = [...arms.matchAll(/(?:"(\w+)"|_) => \[([^\]]*)\]/g)]

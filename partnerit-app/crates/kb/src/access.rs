@@ -53,7 +53,27 @@ pub const ACCESS_PREFIX: &str = "access.";
 pub const ACCESS_PROTOCOLS: [&str; 6] = ["ssh", "rdp", "vnc", "web", "telnet", "serial"];
 
 /// The fields of an entry, in the order the view lists them.
-pub const ACCESS_FIELDS: [&str; 19] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion", "core", "serial_port", "line", "reached_from", "last_used", "retired"];
+pub const ACCESS_FIELDS: [&str; 20] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion", "core", "serial_port", "line", "ready_lines", "reached_from", "last_used", "retired"];
+
+/// Whether a value says that the person emptied the field: an empty text, which no other writer may record. The fact stays
+/// the person's, so it wins over what a configuration or a connection says, and the entry shows no value (history stays).
+pub fn is_cleared(value: &Value) -> bool {
+    matches!(value, Value::Text(t) if t.is_empty())
+}
+
+/// Whether the person may empty `field` of an entry of `protocol`. Not what the entry needs to lead anywhere (the address,
+/// a web entry's URL, a serial port and the core whose computer has it), not what only a connection records, not `retired`;
+/// of a binding only the person's own `label`.
+pub fn clearable(protocol: &str, field: &str) -> bool {
+    if is_binding_protocol(protocol) {
+        return field == "label";
+    }
+    match field {
+        "url" | "core" | "serial_port" | "reached_from" | "last_used" | "retired" => false,
+        "address" => matches!(protocol, "web" | "serial"),
+        _ => true,
+    }
+}
 
 /// The protocols whose entries are bindings (see the module).
 pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
@@ -257,7 +277,7 @@ pub fn parse_access_key(key: &str) -> Result<Option<AccessKey>> {
             return Err(bad("the field must be, for k8s, one of core, config, context, server, identity, rights, client_version, state, verified_at, label, last_used, retired; for cloud, one of core, config, profile, region, identity, login, state, verified_at, label, last_used, retired"));
         }
     } else if !ACCESS_FIELDS.contains(&field) {
-        return Err(bad("the field must be one of address, port, display, url, product, label, account, domain, via, core, serial_port, line, reached_from, last_used, retired"));
+        return Err(bad("the field must be one of address, port, display, url, product, label, account, domain, via, core, serial_port, line, ready_lines, reached_from, last_used, retired"));
     }
     Ok(Some(AccessKey { protocol: protocol.to_string(), id: id.to_string(), field: field.to_string() }))
 }
@@ -452,9 +472,12 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
         ("via", _) if protocol != "vnc" && protocol != "web" => return denied("only a vnc or web entry has this field"),
         ("kubernetes" | "aws_ssm" | "gcp_iap" | "azure_bastion", _) if protocol != "web" => return denied("only a web entry has this field"),
         ("domain", _) if protocol != "rdp" => return denied("only an rdp entry has a domain"),
-        ("core" | "serial_port" | "line", _) if protocol != "serial" => return denied("only a serial entry has this field"),
+        ("core" | "serial_port" | "line" | "ready_lines", _) if protocol != "serial" => return denied("only a serial entry has this field"),
         ("address" | "port", _) if protocol == "serial" => return denied("a serial entry has a serial_port of a core's computer, not an address and a port"),
         _ => {}
+    }
+    if writer == Writer::Person && is_cleared(value) && clearable(protocol, field) {
+        return Ok(Some(value.clone()));
     }
     let v = match field.as_str() {
         "address" => {
@@ -546,7 +569,7 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
             }
             Value::Text(t)
         }
-        "retired" => match value {
+        "retired" | "ready_lines" => match value {
             Value::Bool(b) => Value::Bool(*b),
             Value::Text(t) if t.trim() == "true" => Value::Bool(true),
             Value::Text(t) if t.trim() == "false" => Value::Bool(false),
@@ -787,6 +810,9 @@ pub struct AccessEntry {
     /// A serial entry: the settings of the line, `9600 8N1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// A serial entry: whether the port signals "ready" (DTR and RTS) when it opens. Absent means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_lines: Option<bool>,
     /// The cores that connected through this entry: `<account>@<computer> (<instance>)`.
     pub reached_from: Vec<String>,
     /// The day of the newest successful login through this entry (`YYYY-MM-DD`).
@@ -818,7 +844,7 @@ impl AccessEntry {
     /// itself: not an agent's, not another core's.
     pub fn settled(&self, fields: &[&str]) -> bool {
         // The value that is shown stands first among the sources of its field.
-        fields.iter().all(|f| self.sources.iter().find(|s| s.field == *f).is_some_and(|s| s.kind == SourceKind::Person || s.confidence == Some(Confidence::Read)))
+        fields.iter().all(|f| self.sources.iter().find(|s| s.field == *f).is_some_and(|s| !is_cleared(&s.value) && (s.kind == SourceKind::Person || s.confidence == Some(Confidence::Read))))
     }
 }
 
@@ -923,8 +949,10 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         for c in &cands {
             winners.entry(c.field.as_str()).or_insert(c);
         }
-        let text = |f: &str| winners.get(f).map(|c| c.value.display());
-        let int = |f: &str| winners.get(f).and_then(|c| match &c.value {
+        // A field the person emptied has a winner that says "no value".
+        let value_of = |f: &str| winners.get(f).filter(|c| !is_cleared(&c.value));
+        let text = |f: &str| value_of(f).map(|c| c.value.display());
+        let int = |f: &str| value_of(f).and_then(|c| match &c.value {
             Value::Int(n) => Some(*n),
             other => other.display().parse().ok(),
         });
@@ -937,7 +965,8 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         let mut differs = Vec::new();
         for c in &cands {
             let w = winners[c.field.as_str()];
-            if !std::ptr::eq(w, c) && w.value.display() != c.value.display() && !matches!(c.field.as_str(), "reached_from" | "last_used") {
+            // An emptied field is no disagreement: the person asked for no value.
+            if !std::ptr::eq(w, c) && w.value.display() != c.value.display() && !is_cleared(&w.value) && !is_cleared(&c.value) && !matches!(c.field.as_str(), "reached_from" | "last_used") {
                 differs.push(AccessDiffers { field: c.field.clone(), value: c.value.clone(), kind: c.kind, date: c.date.clone(), basis: c.basis.clone() });
             }
         }
@@ -954,8 +983,8 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         // What the connection goes through decides who sees it, so it is confirmed like the address (`server` of a binding is
         // written by the core's check alone).
         let route = ["via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"];
-        let winner = identifying.iter().find_map(|f| winners.get(f)).map(|c| c.kind);
-        let needs_confirmation = identifying.iter().chain(&route).filter(|f| confirmable(f)).filter_map(|f| winners.get(f)).any(|c| !c.settled());
+        let winner = identifying.iter().find_map(|f| value_of(f)).map(|c| c.kind);
+        let needs_confirmation = identifying.iter().chain(&route).filter(|f| confirmable(f)).filter_map(|f| value_of(f)).any(|c| !c.settled());
         let updated = cands.iter().map(|c| c.date.clone()).max().unwrap_or_default();
         let reached_from = match winners.get("reached_from").map(|c| &c.value) {
             Some(Value::List(l)) => l.clone(),
@@ -1024,6 +1053,10 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             core: text("core").filter(|_| protocol == "serial"),
             serial_port: text("serial_port"),
             line: text("line"),
+            ready_lines: value_of("ready_lines").and_then(|c| match &c.value {
+                Value::Bool(b) => Some(*b),
+                _ => None,
+            }),
             reached_from,
             last_used: text("last_used"),
             retired,

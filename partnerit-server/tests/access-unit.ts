@@ -65,6 +65,20 @@ ok('access.rdp[3389].domain', 'CORP', 'person', 'CORP', 'an RDP entry has a doma
 refused('access.ssh[22].domain', 'CORP', 'person', 'only an RDP entry has a domain')
 ok('access.ssh[22].address', '[::1]', 'person', '::1', 'an IPv6 address loses its brackets')
 refused('access.ssh[22].address', 'host name', 'person', 'an address with a space is refused')
+// A field the person emptied (`kb_access_set` with null): an empty text, which only the person may write.
+ok('access.ssh[22].account', '', 'person', '', 'the person empties a field')
+ok('access.web[x].via', '', 'person', '', 'the person makes a panel direct')
+ok('access.ssh[22].port', '', 'person', '', 'the person empties a port')
+refused('access.ssh[22].account', '', 'agent', 'an agent empties nothing')
+refused('access.ssh[22].account', '', 'connection', 'a connection empties nothing')
+refused('access.ssh[22].address', '', 'person', 'the address is needed')
+refused('access.web[x].url', '', 'person', 'the url is needed')
+refused('access.ssh[22].domain', '', 'person', 'a field the protocol has not is not emptied either')
+ok('access.serial[x].ready_lines', 'false', 'person', false, 'a serial entry keeps the ready lines off')
+refused('access.ssh[22].ready_lines', false, 'person', 'only a serial entry has ready lines')
+const said = (key: string, value: unknown, kind: 'person' | 'connection', factId: string) => ({ key, value, kind, at: new Date('2026-12-14T09:00:00Z'), basis: 'fake', confidence: kind === 'connection' ? 'read' : null, factId, author: null, goneAt: null })
+const emptied = groupAccess([said('access.ssh[22].port', 22, 'connection', 'c1'), said('access.ssh[22].port', '', 'person', 'p1'), said('access.ssh[22].account', 'root', 'connection', 'c2'), said('access.ssh[22].account', '', 'person', 'p2'), said('access.ssh[22].address', 'web01', 'connection', 'c3')])[0]!
+check(emptied.account === null && emptied.port === null && !emptied.conflict && !emptied.needs_confirmation && emptied.winner === 'connection', 'an emptied field wins as no value, without a conflict', JSON.stringify(emptied))
 // An entry whose route alone rests on an agent waits for the person, as in the application.
 const input = (key: string, value: unknown, kind: 'person' | 'agent', factId: string) => ({ key, value, kind, at: new Date('2026-12-14T09:00:00Z'), basis: 'fake', confidence: null, factId, author: null, goneAt: null })
 const routed = groupAccess([input('access.ssh[22].port', 22, 'person', 'p1'), input('access.ssh[22].via', 'jump@gw.example:22', 'agent', 'a1')])[0]

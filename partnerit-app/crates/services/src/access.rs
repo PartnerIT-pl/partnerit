@@ -25,8 +25,18 @@
 //!   Entries are ordered by protocol (ssh, rdp, vnc, web, telnet, serial, others), current before outdated, then by id. Retired
 //!   entries only with `includeRetired`. A `value` is an integer, a string, a boolean or a list of strings.
 //! - `kb_access_set {hostId, protocol, id?, address?, port?, display?, url?, product?, label?, account?, domain?, via?,
-//!   kubernetes?, awsSsm?, gcpIap?, azureBastion?, core?, serial_port?, line?, basis?}` → the `Entry`. Writes the person's facts of the given fields (a field that already has the person's
-//!   value writes nothing); without `id` the id is chosen (the port; the display's port for VNC; scheme, port and path
+//!   kubernetes?, awsSsm?, gcpIap?, azureBastion?, core?, serial_port?, line?, readyLines?, basis?}` → the `Entry`. Writes the person's facts of the given fields (a field that already has the person's
+//!   value writes nothing). A field that is absent stays as it is; a field that is `null` is emptied: the person's fact "no
+//!   value" (an empty text) is written where the entry shows a value, wins over what was read or connected, and the history
+//!   stays. A given empty text is `kb_invalid`. What the entry needs cannot be emptied, `kb_access_field_needed`
+//!   (`data.field`): `url` of a web entry, `address` of the others (but web and serial), `serial_port` and `core` of serial,
+//!   the port and display of a VNC entry together, the tunnel of a cluster's or cloud account's web entry. `via: null` makes a
+//!   host's web panel direct. A new web entry (no `id`) that would take the place of a recorded one is refused,
+//!   `kb_access_entry_exists` (`data.protocol`, `data.entry`, `data.url`, `data.label`): the person edits that entry. Two
+//!   different URLs that would get one id are two entries. A retired web entry that is added again comes back as the form
+//!   says: what the form left empty (product, label, tunnel) is emptied.
+//!   `readyLines` (serial, boolean): whether the port signals "ready" on DTR and RTS; absent means on.
+//!   Without without `id` the id is chosen (the port; the display's port for VNC; scheme, port and path
 //!   for web; prefixed by the address when it is not one of the host's own) and a new entry needs `port` (or `display`
 //!   for VNC, `url` for web, `serial_port` for serial, whose `core` is this one when none is given). Every field is checked before the first is written. Setting a field of a retired
 //!   entry brings it back. `basis` defaults to "entered in the Systems view".
@@ -55,7 +65,7 @@ use std::sync::Arc;
 
 use partnerit_audit::{Context, Event};
 use partnerit_feed::partnerit_kb::{
-    check_person_fact, default_access_id, valid_access_id, AccessEntry, AccessKey, Error as KbError, Kb, PersonFactInput, Target, Value, access_fields, key_fits_kind,
+    access_clearable, check_person_fact, default_access_id, is_cleared_access, valid_access_id, AccessEntry, AccessKey, Error as KbError, Kb, PersonFactInput, Target, Value, access_fields, key_fits_kind,
 };
 use partnerit_feed::partnerit_systems::{Fingerprint, Host, Registry};
 use partnerit_kb_tools::sources::host_part;
@@ -82,8 +92,9 @@ pub struct HostAccess {
     pub fingerprints: Vec<Fingerprint>,
 }
 
-/// The fields of `kb_access_set`; every one is optional, and what is absent is left as it is.
+/// The fields of `kb_access_set`; every one is optional, what is absent is left as it is and what is `null` is emptied.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Fields {
     #[serde(default)]
     pub address: Option<String>,
@@ -120,6 +131,49 @@ pub struct Fields {
     /// Serial: the settings of the line (`9600 8N1`).
     #[serde(default)]
     pub line: Option<String>,
+    /// Serial: the "ready" lines.
+    #[serde(default, rename = "readyLines", alias = "ready_lines")]
+    pub ready_lines: Option<bool>,
+    /// The fields that are `null` in the request, by their names in the knowledge base.
+    #[serde(skip)]
+    pub cleared: Vec<&'static str>,
+}
+
+/// The names a request may write a field with, and the field's name in the knowledge base.
+const WIRE_NAMES: [(&str, &str); 23] = [
+    ("address", "address"),
+    ("port", "port"),
+    ("display", "display"),
+    ("url", "url"),
+    ("product", "product"),
+    ("label", "label"),
+    ("account", "account"),
+    ("domain", "domain"),
+    ("via", "via"),
+    ("kubernetes", "kubernetes"),
+    ("awsSsm", "aws_ssm"),
+    ("aws_ssm", "aws_ssm"),
+    ("gcpIap", "gcp_iap"),
+    ("gcp_iap", "gcp_iap"),
+    ("azureBastion", "azure_bastion"),
+    ("azure_bastion", "azure_bastion"),
+    ("core", "core"),
+    ("serial_port", "serial_port"),
+    ("serialPort", "serial_port"),
+    ("line", "line"),
+    ("readyLines", "ready_lines"),
+    ("ready_lines", "ready_lines"),
+    ("basis", ""),
+];
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+        let map = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+        let cleared = WIRE_NAMES.iter().filter(|(wire, field)| !field.is_empty() && map.get(*wire).is_some_and(serde_json::Value::is_null)).map(|(_, field)| *field).collect();
+        let mut fields = Fields::deserialize(serde_json::Value::Object(map)).map_err(serde::de::Error::custom)?;
+        fields.cleared = cleared;
+        Ok(fields)
+    }
 }
 
 impl Fields {
@@ -143,6 +197,7 @@ impl Fields {
         out.extend(text("core", &self.core));
         out.extend(text("serial_port", &self.serial_port));
         out.extend(text("line", &self.line));
+        out.extend(self.ready_lines.map(|r| ("ready_lines", Value::Bool(r))));
         out
     }
 }
@@ -227,23 +282,37 @@ fn own_tunnel(host: &Host) -> Result<Option<&'static str>, &'static str> {
     }
 }
 
-/// Whether a web entry with the given fields belongs to this record (see the module). The opening takes the binding of the
-/// record the entry is on, so a tunnel on another record could never be opened.
-fn web_fits(host: &Host, given: &[(&'static str, Value)], before: Option<&AccessEntry>) -> Result<(), String> {
-    let own = own_tunnel(host)?;
+/// The refusal of emptying a field the entry needs to lead anywhere.
+fn field_needed(field: &str) -> ApiError {
+    ApiError::with("kb_access_field_needed", json!({ "field": field, "detail": format!("The field {field} cannot be emptied: the entry needs it. Nothing was changed.") }))
+}
+
+/// Whether the entry shows a value for `field` (one the person emptied shows none).
+fn shows(entry: Option<&AccessEntry>, field: &str) -> bool {
+    entry.and_then(|e| e.sources.iter().find(|s| s.field == field)).is_some_and(|s| !is_cleared_access(&s.value))
+}
+
+/// Whether a web entry belongs to this record as it will be after the write (see the module). The opening takes the binding
+/// of the record the entry is on, so a tunnel on another record could never be opened.
+fn web_fits(host: &Host, given: &[(&'static str, Value)], cleared: &[&'static str], before: Option<&AccessEntry>) -> Result<(), ApiError> {
+    let invalid = |why: String| detail("kb_invalid", why);
+    let own = own_tunnel(host).map_err(|why| invalid(why.into()))?;
     let tunnels = ["via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"];
     if let Some((other, _)) = given.iter().find(|(f, _)| tunnels.contains(f) && *f != own.unwrap_or("via")) {
-        return Err(match *other {
+        return Err(invalid(match *other {
             "via" => "an SSH tunnel belongs to the entry of a host, not of a cluster or a cloud account".into(),
             "kubernetes" => "a port-forward belongs to the record of its cluster".into(),
             other => format!("`{other}` belongs to the record of its cloud account"),
-        });
+        }));
     }
-    let has = |f: &str| given.iter().any(|(g, _)| *g == f);
-    match own {
-        Some(own) if !has(own) && !before.is_some_and(|e| [&e.kubernetes, &e.aws_ssm, &e.gcp_iap, &e.azure_bastion].iter().any(|v| v.is_some())) => Err(format!("a web page of a cluster or a cloud account is reached through a tunnel: give `{own}`")),
-        _ => Ok(()),
+    let Some(own) = own else { return Ok(()) };
+    if cleared.contains(&own) {
+        return Err(field_needed(own));
     }
+    if !given.iter().any(|(g, _)| *g == own) && !shows(before, own) {
+        return Err(invalid(format!("a web page of a cluster or a cloud account is reached through a tunnel: give `{own}`")));
+    }
+    Ok(())
 }
 
 /// Writes the person's facts of an entry (see the module).
@@ -256,8 +325,20 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
         key_fits_kind(&AccessKey::key(&protocol, "x", "label"), host.kind).map_err(|why| detail("kb_invalid", why))?;
     }
     let given = fields.given();
+    if let Some((name, _)) = given.iter().find(|(_, v)| matches!(v, Value::Text(t) if t.trim().is_empty())) {
+        return Err(detail("kb_invalid", format!("{name} is empty: send null to empty a field")));
+    }
+    if let Some(name) = fields.cleared.iter().find(|f| !access_clearable(&protocol, f)) {
+        return Err(field_needed(name));
+    }
     let own: Vec<String> = host.addresses.iter().filter_map(|a| host_part(&a.address)).collect();
-    let id = match id.map(str::trim).filter(|i| !i.is_empty()) {
+    let url = fields.url.as_deref().map(partnerit_feed::partnerit_kb::reduce_access_url).transpose().map_err(map_kb)?;
+    let adding = id.map(str::trim).is_none_or(str::is_empty);
+    let new_id = |own: &[String]| {
+        default_access_id(&protocol, fields.address.as_deref(), fields.port, fields.display, url.as_deref(), own)
+            .ok_or_else(|| detail("kb_invalid", if protocol == "web" { "a new web entry needs a url" } else { "a new entry needs a port (or a display for vnc)" }))
+    };
+    let mut id = match id.map(str::trim).filter(|i| !i.is_empty()) {
         Some(id) => id.to_string(),
         None if protocol == "serial" => {
             let (Some(core), Some(port)) = (&fields.core, &fields.serial_port) else {
@@ -265,13 +346,28 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
             };
             partnerit_feed::partnerit_kb::serial_id(core.trim(), port.trim())
         }
-        None => {
-            let url = fields.url.as_deref().map(partnerit_feed::partnerit_kb::reduce_access_url).transpose().map_err(map_kb)?;
-            default_access_id(&protocol, fields.address.as_deref(), fields.port, fields.display, url.as_deref(), &own)
-                .ok_or_else(|| detail("kb_invalid", if protocol == "web" { "a new web entry needs a url" } else { "a new entry needs a port (or a display for vnc)" }))?
-        }
+        None => new_id(&own)?,
     };
     check_protocol_id(&protocol, &id)?;
+    let mut before = find(kb, &host, &protocol, &id);
+    // Adding a web panel says what the panel is; it must not keep the tunnel and the fields of one recorded before.
+    let mut revived = false;
+    if adding && protocol == "web" && url.is_some() {
+        // Another URL of one of the host's own addresses can have the same short id: it is another panel.
+        if before.as_ref().is_some_and(|e| e.url != url) {
+            id = new_id(&[])?;
+            before = find(kb, &host, &protocol, &id);
+        }
+        if let Some(e) = &before {
+            if !e.retired {
+                return Err(ApiError::with(
+                    "kb_access_entry_exists",
+                    json!({ "protocol": e.protocol, "entry": e.id, "url": e.url, "label": e.label, "detail": "This web page is recorded for the host already. Nothing was changed: edit that entry." }),
+                ));
+            }
+            revived = true;
+        }
+    }
     // Every field is checked before the first is written, so a bad one leaves the entry as it was.
     let mut checked = Vec::new();
     for (name, value) in given {
@@ -279,9 +375,24 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
         let stored = check_person_fact(&key, &value).map_err(map_kb)?;
         checked.push((key, name, stored));
     }
-    let before = find(kb, &host, &protocol, &id);
+    let given: Vec<(&'static str, Value)> = checked.iter().map(|(_, name, v)| (*name, v.clone())).collect();
+    let mut cleared = fields.cleared.clone();
+    if revived {
+        let own = own_tunnel(&host).ok().flatten();
+        let left_empty = ["product", "label", "via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"].into_iter().filter(|f| Some(*f) != own && !given.iter().any(|(g, _)| g == f));
+        cleared.extend(left_empty.filter(|f| shows(before.as_ref(), f)));
+    }
+    for name in &cleared {
+        check_person_fact(&AccessKey::key(&protocol, &id, name), &Value::Text(String::new())).map_err(map_kb)?;
+    }
+    if protocol == "vnc" && (cleared.contains(&"port") || cleared.contains(&"display")) {
+        let left = |f: &str| given.iter().any(|(g, _)| *g == f) || (!cleared.contains(&f) && shows(before.as_ref(), f));
+        if !left("port") && !left("display") {
+            return Err(field_needed(if cleared.contains(&"port") { "port" } else { "display" }));
+        }
+    }
     if protocol == "web" {
-        web_fits(&host, &checked.iter().map(|(_, name, v)| (*name, v.clone())).collect::<Vec<_>>(), before.as_ref()).map_err(|why| detail("kb_invalid", why))?;
+        web_fits(&host, &given, &cleared, before.as_ref())?;
         if before.is_none() && fields.url.is_none() {
             return Err(detail("kb_invalid", "a new web entry needs a url"));
         }
@@ -296,7 +407,15 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
         write_person(kb, &host, label, key, value.clone(), basis)?;
         written.push((name.to_string(), value));
     }
-    if before.as_ref().is_some_and(|e| e.retired) && !written.is_empty() {
+    for name in cleared {
+        if !shows(before.as_ref(), name) {
+            continue;
+        }
+        let value = Value::Text(String::new());
+        write_person(kb, &host, label, AccessKey::key(&protocol, &id, name), value.clone(), basis)?;
+        written.push((name.to_string(), value));
+    }
+    if before.as_ref().is_some_and(|e| e.retired) && (revived || !written.is_empty()) {
         write_person(kb, &host, label, AccessKey::key(&protocol, &id, "retired"), Value::Bool(false), basis)?;
     }
     refresh_documents(registry, kb, &host);
@@ -361,6 +480,8 @@ fn fields_json(fields: &[(String, Value)]) -> serde_json::Value {
     let mut m = serde_json::Map::new();
     for (name, value) in fields {
         debug_assert!(["ssh", "k8s", "cloud"].iter().any(|p| access_fields(p).contains(&name.as_str())));
+        // An emptied field is recorded as `null`, as the request had it.
+        let value = Some(value).filter(|v| !is_cleared_access(v));
         m.insert(name.clone(), serde_json::to_value(value).unwrap_or(serde_json::Value::Null));
     }
     serde_json::Value::Object(m)
@@ -557,6 +678,7 @@ mod tests {
             azure_bastion: None,
             serial_port: None,
             line: None,
+            ready_lines: None,
             core: "alice@jump-example (core-aaaa)".into(),
             command: "connected to web01.example.test from jump-example".into(),
         }
@@ -670,5 +792,85 @@ mod tests {
         assert!(host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries.iter().all(|e| e.id != "2222"));
         set(&f.registry, &f.kb, BY, &host.id, "ssh", Some("2222"), &Fields { label: Some("management VLAN".into()), ..Fields::default() }, None).unwrap();
         assert!(host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries.iter().any(|e| e.id == "2222" && !e.retired));
+    }
+
+    /// The request as the dispatcher reads it: the fields beside the other arguments.
+    fn request(v: serde_json::Value) -> Fields {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            #[allow(dead_code)]
+            host_id: String,
+            #[serde(flatten)]
+            fields: Fields,
+        }
+        let mut whole = json!({"hostId": "h"});
+        whole.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        serde_json::from_value::<Args>(whole).unwrap().fields
+    }
+
+    #[test]
+    fn a_null_empties_a_field_and_an_absent_one_stays() {
+        let (f, host) = fixture();
+        let fields = request(json!({"account": null, "awsSsm": null, "label": "a", "port": 22}));
+        assert_eq!((fields.cleared.as_slice(), fields.label.as_deref(), fields.account, fields.port), (["account", "aws_ssm"].as_slice(), Some("a"), None, Some(22)));
+        let set_ssh = |id: Option<&str>, v| set(&f.registry, &f.kb, BY, &host.id, "ssh", id, &request(v), None);
+        // A connection recorded the account and the person adds a label.
+        f.kb.record_connection(&host.id, &connection(22), None).unwrap();
+        set_ssh(Some("22"), json!({"label": "gate"})).unwrap();
+        // Absent: nothing changes. Null: the person's "no value" wins over what the connection said, and stays.
+        assert!(set_ssh(Some("22"), json!({})).unwrap().fields.is_empty());
+        let w = set_ssh(Some("22"), json!({"account": null, "label": null})).unwrap();
+        assert_eq!(w.fields.len(), 2, "{w:?}");
+        assert_eq!((w.entry.account.as_deref(), w.entry.label.as_deref(), w.entry.conflict, w.entry.needs_confirmation), (None, None, false, false), "{:?}", w.entry);
+        assert_eq!(fields_json(&w.fields), json!({"account": null, "label": null}));
+        assert!(set_ssh(Some("22"), json!({"account": null})).unwrap().fields.is_empty(), "emptied once");
+        f.kb.record_connection(&host.id, &connection(22), None).unwrap();
+        assert_eq!(host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries[0].account, None);
+        assert_eq!(set_ssh(Some("22"), json!({"account": "ops"})).unwrap().entry.account.as_deref(), Some("ops"));
+        // What the entry needs, and an empty text, are refused; nothing is written.
+        for (v, field) in [(json!({"address": null, "label": "x"}), "address"), (json!({"serial_port": null}), "serial_port")] {
+            let e = set_ssh(Some("22"), v).unwrap_err();
+            assert_eq!((e.code, e.data["field"].as_str()), ("kb_access_field_needed", Some(field)));
+        }
+        assert_eq!(set_ssh(Some("22"), json!({"account": ""})).unwrap_err().code, "kb_invalid");
+        assert_eq!(host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries[0].label, None);
+        // A VNC entry needs a port or a display.
+        let vnc = |v| set(&f.registry, &f.kb, BY, &host.id, "vnc", Some("5901"), &request(v), None);
+        vnc(json!({"port": 5901})).unwrap();
+        assert_eq!(vnc(json!({"port": null})).unwrap_err().data["field"], "port");
+        let e = vnc(json!({"port": null, "display": 1})).unwrap().entry;
+        assert_eq!((e.port, e.display), (None, Some(1)));
+        // A serial line's "ready" lines.
+        let port = "/dev/ttyUSB0";
+        let w = set(&f.registry, &f.kb, BY, &host.id, "serial", None, &request(json!({"core": "a@b (core-fake)", "serialPort": port, "readyLines": false})), None).unwrap();
+        assert_eq!((w.entry.ready_lines, w.entry.serial_port.as_deref()), (Some(false), Some(port)));
+        let w = set(&f.registry, &f.kb, BY, &host.id, "serial", Some(&w.entry.id), &request(json!({"readyLines": true})), None).unwrap();
+        assert_eq!(w.entry.ready_lines, Some(true));
+    }
+
+    #[test]
+    fn a_web_panel_that_is_added_again_is_refused_and_a_tunnel_can_be_taken_away() {
+        let (f, host) = fixture();
+        let web = |id: Option<&str>, v| set(&f.registry, &f.kb, BY, &host.id, "web", id, &request(v), None);
+        let url = "https://web01.example.test:4443/admin";
+        let w = web(None, json!({"url": url, "via": "ops@jump.example.test:22", "label": "old"})).unwrap();
+        let e = web(None, json!({"url": url, "product": "Proxmox VE"})).unwrap_err();
+        assert_eq!((e.code, e.data["entry"].as_str(), e.data["label"].as_str()), ("kb_access_entry_exists", Some(w.entry.id.as_str()), Some("old")));
+        // Editing it makes it direct.
+        let edited = web(Some(&w.entry.id), json!({"via": null})).unwrap().entry;
+        assert_eq!((edited.via.as_deref(), edited.label.as_deref(), edited.product.as_deref()), (None, Some("old"), None), "{edited:?}");
+        web(Some(&w.entry.id), json!({"via": "ops@jump.example.test:22"})).unwrap();
+        // A retired one that is added again is what the form says, not what it was.
+        retire(&f.registry, &f.kb, BY, &host.id, "web", &w.entry.id).unwrap();
+        let back = web(None, json!({"url": url})).unwrap();
+        assert_eq!((back.entry.id.as_str(), back.entry.retired, back.entry.via.as_deref(), back.entry.label.as_deref()), (w.entry.id.as_str(), false, None, None), "{:?}", back.entry);
+        // The tunnel of a cluster's panel is needed.
+        let seen = partnerit_feed::partnerit_systems::ClusterEvidence::new("https://k8s.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e2"), None).unwrap();
+        let cluster = f.registry.create_cluster(&seen, "shop", None).unwrap();
+        let panel = |id: Option<&str>, v| set(&f.registry, &f.kb, BY, &cluster.id, "web", id, &request(v), None);
+        let w = panel(None, json!({"url": "http://grafana.example.test/", "kubernetes": "shop/service/grafana:3000"})).unwrap();
+        let e = panel(Some(&w.entry.id), json!({"kubernetes": null})).unwrap_err();
+        assert_eq!((e.code, e.data["field"].as_str()), ("kb_access_field_needed", Some("kubernetes")));
     }
 }

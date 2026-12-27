@@ -74,6 +74,8 @@ pub struct Connection {
     /// The serial port of the core's computer, by its stable name, and the settings of the line (`9600 8N1`).
     pub serial_port: Option<String>,
     pub line: Option<String>,
+    /// Serial: whether the port signalled "ready" (DTR and RTS).
+    pub ready_lines: Option<bool>,
 }
 
 /// A failure of a source's command channel: the kind word (`no_worker`, `paused`, `held_by_other_conversation`,

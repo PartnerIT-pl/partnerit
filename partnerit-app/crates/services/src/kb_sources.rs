@@ -233,7 +233,7 @@ impl SessionSource for ConsoleSource {
         let s = self.0.upgrade()?.session(session)?;
         Some(match &s.to {
             Destination::Telnet { host, port } => Connection { address: Some(host.clone()), port: Some(*port), account: i.account, ..Connection::default() },
-            Destination::Serial { port, line } => Connection { serial_port: Some(port.clone()), line: Some(line.to_string()), account: i.account, ..Connection::default() },
+            Destination::Serial { port, line } => Connection { serial_port: Some(port.clone()), line: Some(line.to_string()), ready_lines: Some(line.ready_lines), account: i.account, ..Connection::default() },
         })
     }
 

@@ -155,6 +155,10 @@ pub struct ConnectionInput {
     pub serial_port: Option<String>,
     #[serde(default)]
     pub line: Option<String>,
+    /// Serial: whether the port signalled "ready" (DTR and RTS). Absent means on, so `true` is written only over a
+    /// recorded `false`.
+    #[serde(default)]
+    pub ready_lines: Option<bool>,
     /// The core that connected: `<account>@<computer> (<instance>)`.
     pub core: String,
     /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.
