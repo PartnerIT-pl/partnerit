@@ -7,7 +7,14 @@ const wrong = []
 const expect = (what, got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`)
 }
-const settled = () => new Promise((r) => setTimeout(r, 5))
+/** Every call has ended and none followed it. Counted, not timed: a timer of Windows can be 15 ms late. */
+let running = 0
+const settled = async () => {
+  for (let quiet = 0; quiet < 3; ) {
+    await new Promise((r) => setTimeout(r, 1))
+    quiet = running ? 0 : quiet + 1
+  }
+}
 
 /** A queue whose calls are refused as `refuse(n)` says of the nth one. */
 function queue(refuse) {
@@ -15,7 +22,9 @@ function queue(refuse) {
   const q = inputQueue({
     send: async (batch) => {
       seen.calls.push(batch.join(''))
+      running++
       await new Promise((r) => setTimeout(r, 1))
+      running--
       const e = refuse(seen.calls.length)
       if (e) throw e
     },
