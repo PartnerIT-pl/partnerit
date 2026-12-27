@@ -448,7 +448,23 @@ fn make_profile(profile: &Path, preferences: &str) -> Result<()> {
     make_private_dir(&profile.join("Default"))?;
     std::fs::write(profile.join(OWNER_FILE), owner_stamp(std::process::id()).unwrap_or_default()).map_err(io)?;
     std::fs::write(profile.join("Default/Preferences"), preferences).map_err(io)?;
+    if cfg!(windows) {
+        std::fs::write(profile.join("Local State"), local_state(std::time::SystemTime::now())).map_err(io)?;
+    }
     Ok(())
+}
+
+/// The browser's own state in a new profile on Windows: the answer to whether the account's Windows password is blank
+/// (job-flal). A Chromium browser that does not find it there asks Windows by signing in with a blank password
+/// (`LogonUser`), which fails for every account with a password: measured with Edge 159, one event 4625 (type 2, Advapi,
+/// wrong password) half a second after each start with a new profile, and ten of them within ten minutes locked the
+/// account. It asks again only when the password was changed after the time kept here, so "now" is enough for a
+/// session. The answer matters only to the password manager, which is off in these profiles.
+fn local_state(now: std::time::SystemTime) -> String {
+    /// Chromium counts microseconds from 1601-01-01.
+    const TO_1970_S: u64 = 11_644_473_600;
+    let us = now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() + u128::from(TO_1970_S) * 1_000_000;
+    json!({"password_manager": {"os_password_blank": false, "os_password_last_changed": us.to_string()}}).to_string()
 }
 
 /// Removes a profile directory, retrying while the browser's helpers still write into it (spike 8.0 saw "directory
@@ -718,6 +734,16 @@ use crate::win::spawn;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_profile_answers_the_question_about_a_blank_password() {
+        let v: serde_json::Value = serde_json::from_str(&local_state(std::time::UNIX_EPOCH + Duration::from_secs(1))).unwrap();
+        // A 64-bit number is a text in the browser's files.
+        assert_eq!(v, serde_json::json!({"password_manager": {"os_password_blank": false, "os_password_last_changed": "11644473601000000"}}));
+        let d = tempfile::tempdir().unwrap();
+        make_profile(&d.path().join("p"), PREFERENCES).unwrap();
+        assert_eq!(d.path().join("p/Local State").exists(), cfg!(windows));
+    }
 
     #[test]
     fn no_debugging_port_switch() {
