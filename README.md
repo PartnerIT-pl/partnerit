@@ -9,7 +9,7 @@
 
 PartnerIT is a desktop application for IT administrators and DevOps engineers. It runs the coding agent you already use
 (Claude Code, GitHub Copilot CLI, Codex CLI, OpenCode, Pi, Grok Build or Antigravity CLI) and gives it guarded access to
-your systems over SSH, RDP, VNC, web panels, Kubernetes and the cloud.
+your systems over SSH, RDP, VNC, web panels, device consoles (Telnet or a serial port), Kubernetes and the cloud.
 
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/PartnerIT-pl/partnerit)](https://github.com/PartnerIT-pl/partnerit/releases/latest)
@@ -39,7 +39,7 @@ agent's tool calls go into an audit log. It also gives the agent RDP and VNC des
   GitHub about releases only when you press **Check for updates** or **What's new?**.
 - **Works in an air-gapped network.** With an agent that uses a model on your own computer or network, nothing has to
   leave it. With a hosted model, the agent sends its conversation to the provider you chose, as it does without PartnerIT.
-- **Passwords never reach the agent.** You type them in the window, and they go straight to `ssh`, the RDP or the VNC client.
+- **Passwords never reach the agent.** You type them in the window, and they go straight to `ssh`, the RDP or the VNC client, or the device.
   They are not stored. SSH keys work too: PartnerIT runs your system's `ssh`, which uses your keys, your `~/.ssh/config` and an
   `ssh-agent` running in your session. If a key has a passphrase, you type it in the window as well.
 - **Secrets are hidden from the model.** Keys, tokens and passwords that PartnerIT recognises in the output of its sessions, and of
@@ -118,7 +118,8 @@ More: [installation and updates](https://github.com/PartnerIT-pl/partnerit/wiki/
 touch, for example "Files to delete: 1284, about 312.0 MB". Approve lets it run once; no answer within 10 minutes refuses it.
 
 **Shows every session and lets you take over.** The agent works in terminals and desktops you can watch. Take control
-with Ctrl+Shift+D, do your part, and give it back.
+with Ctrl+Shift+D, do your part, and give it back. The consoles of network devices and boards, over Telnet or a serial port of the
+core's computer, work the same way.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-sessions-dark.png">
@@ -147,7 +148,8 @@ The [feature list](https://github.com/PartnerIT-pl/partnerit/wiki/Features) says
 The guards protect against the mistakes of a cooperating agent, against a command typed into the wrong prompt and
 against passwords passing through the model. **They are not a security boundary against a hostile agent**: the agent runs
 under your account and has a shell of its own. The rules recognise a command by its text, so a script file or an alias can hide
-one from them, and a secret inside a picture is not found.
+one from them, and a secret inside a picture is not found. On a device's console only commands known to be dangerous are held, and
+their effect is not measured.
 
 [All limits, for each agent and each kind of session](https://github.com/PartnerIT-pl/partnerit/wiki/Protection-limits)
 
