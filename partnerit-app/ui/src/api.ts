@@ -1854,12 +1854,12 @@ export const api = {
   sessionsList: (core?: string | null) => invoke<SessionRow[]>('sessions_list', on(core)),
   sessionPause: (name: string, core?: string | null) => invoke<void>('session_pause', { name, ...on(core) }),
   sessionResume: (name: string, core?: string | null) => invoke<void>('session_resume', { name, ...on(core) }),
-  sessionDisconnect: (name: string, core?: string | null) => invoke<void>('session_disconnect', { name, ...on(core) }),
-  sessionView: (name: string, core?: string | null) => invoke<SessionViewOpened>('session_view', { name, ...on(core) }),
   /** Gives an SSH session to one of the window's agents (`conversation` of its row in `agentsList`), also when another agent
    *  holds it; the answer is the short id of the previous holder. As `rdpSessionTakeover`. Refused for the person's own
    *  sessions (`session_failed`, kind `takeover_refused`). */
   sessionTakeover: (name: string, conversation: string, core?: string | null) => invoke<string | null>('session_takeover', { name, conversation, ...on(core) }),
+  sessionDisconnect: (name: string, core?: string | null) => invoke<void>('session_disconnect', { name, ...on(core) }),
+  sessionView: (name: string, core?: string | null) => invoke<SessionViewOpened>('session_view', { name, ...on(core) }),
   rdpPromptsPending: (core?: string | null) => invoke<RdpPromptsView>('rdp_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
   rdpPromptAnswer: (id: number, choice: RdpChoice, value?: string, core?: string) => invoke<void>('rdp_prompt_answer', { id, choice, value, ...on(core) }),

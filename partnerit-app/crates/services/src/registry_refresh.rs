@@ -103,6 +103,10 @@ pub struct Pass {
     /// The workspaces of the organisation that the server gave changed something here: the page is told
     /// ([`crate::workspaces::EVENT`]).
     pub workspaces_changed: bool,
+    /// Systems the server says were deleted there: `(system, deleted_at)`.
+    pub deleted: Vec<(String, String)>,
+    /// Systems that were marked so and that the server has again.
+    pub back: Vec<String>,
 }
 
 const OFFLINE: &str = "the server cannot be asked now";
@@ -111,8 +115,10 @@ const OFFLINE: &str = "the server cannot be asked now";
 /// `cancel` is checked between systems; `logged` holds the messages already logged.
 #[allow(clippy::too_many_arguments)]
 pub fn pass(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, kb: &Kb, by: &str, spacing: Duration, cancel: &AtomicBool, logged: &mut BTreeSet<String>) -> Pass {
-    let systems: BTreeSet<String> = registry.hosts().into_iter().flat_map(|h| h.systems).map(|s| s.to_ascii_lowercase()).collect();
-    let mut result = Pass { ok: true, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false };
+    let mut systems: BTreeSet<String> = registry.hosts().into_iter().flat_map(|h| h.systems).map(|s| s.to_ascii_lowercase()).collect();
+    // A copy of a system that was deleted on the server is asked about without a host too: the server may have it again.
+    systems.extend(registry.deleted_on_server());
+    let mut result = Pass { ok: true, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false, deleted: Vec::new(), back: Vec::new() };
     let mut note = |result: &mut Pass, m: String| {
         if logged.insert(m.clone()) {
             result.messages.push(m);
@@ -140,9 +146,13 @@ pub fn pass(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Regist
             Ok(r) => {
                 result.systems += 1;
                 result.added += r.added;
+                if r.back {
+                    result.back.push(system.clone());
+                }
             }
             // A system of this registry that the server does not hold (made here, not yet synchronised, or dropped).
             Err(AttachError::UnknownSystem(_)) => {}
+            Err(AttachError::DeletedOnServer { system, deleted_at }) => result.deleted.push((system, deleted_at)),
             Err(AttachError::NotKnownNow(reason)) => {
                 result.ok = false;
                 note(&mut result, format!("{OFFLINE}: {reason}"));
@@ -215,7 +225,7 @@ impl Drop for CancelOnDrop {
 
 /// Starts the refresh for the login of `services`; `None` where it does not apply (the standalone work mode, no server
 /// address, no client). The caller aborts the task when the services end.
-pub fn start(services: &Services, registry: Arc<Registry>, kb: Arc<Kb>, device: &str) -> Option<tokio::task::JoinHandle<()>> {
+pub fn start(services: &Services, deletions: crate::server_deleted::ServerDeletions, kb: Arc<Kb>, device: &str) -> Option<tokio::task::JoinHandle<()>> {
     if services.is_standalone() {
         return None;
     }
@@ -231,18 +241,22 @@ pub fn start(services: &Services, registry: Arc<Registry>, kb: Arc<Kb>, device: 
     let by = services.user_label();
     let device = device.to_string();
     let ui = services.ui().clone();
+    let registry = deletions.registry.clone();
     Some(rt::spawn(async move {
         let cancel = Arc::new(AtomicBool::new(false));
         let _guard = CancelOnDrop(cancel.clone());
         let logged = Arc::new(Mutex::new(BTreeSet::new()));
         run(Schedule::DEFAULT, &device, || {
-            let (client, tokens, registry, kb, by, cancel, logged, ui) = (client.clone(), tokens.clone(), registry.clone(), kb.clone(), by.clone(), cancel.clone(), logged.clone(), ui.clone());
+            let (client, tokens, registry, kb, by, cancel, logged, ui, deletions) = (client.clone(), tokens.clone(), registry.clone(), kb.clone(), by.clone(), cancel.clone(), logged.clone(), ui.clone(), deletions.clone());
             async move {
                 let blocking = rt::spawn_blocking(move || {
                     let mut seen = logged.lock().unwrap_or_else(|p| p.into_inner());
-                    pass(&client, &*tokens, &registry, &kb, &by, Schedule::DEFAULT.spacing, &cancel, &mut seen)
+                    let result = pass(&client, &*tokens, &registry, &kb, &by, Schedule::DEFAULT.spacing, &cancel, &mut seen);
+                    deletions.deleted(&result.deleted);
+                    result.back.iter().for_each(|s| deletions.back(s));
+                    result
                 });
-                let result = blocking.await.unwrap_or(Pass { ok: true, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false });
+                let result = blocking.await.unwrap_or(Pass { ok: true, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false, deleted: Vec::new(), back: Vec::new() });
                 if result.workspaces_changed {
                     crate::ui::emit(&*ui, crate::workspaces::EVENT, ());
                 }
@@ -322,7 +336,7 @@ mod tests {
                 let n = c.fetch_add(1, Ordering::SeqCst);
                 t.lock().unwrap().push(start.elapsed());
                 // Two failures, then success.
-                Pass { ok: n >= 2, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false }
+                Pass { ok: n >= 2, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false, deleted: Vec::new(), back: Vec::new() }
             }
         }));
         tokio::time::sleep(Duration::from_millis(400)).await;

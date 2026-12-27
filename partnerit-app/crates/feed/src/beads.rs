@@ -19,7 +19,11 @@
 //! pointer and the rule (never the text). When the last check still finds a secret, the body (`record` or the issue) is
 //! left out and `withheld` says why. An item above the size limit loses its body the same way.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use partnerit_beads::{Beads, Database, JournalBreak, JournalEvent, JournalPrune, JournalRead, Position, Target};
 use partnerit_sync::{Queue, Stream};
@@ -156,7 +160,8 @@ fn prune_acked(queue: &Queue, dbs: &[Database], pruned_through: &mut u64, rep: &
     Ok(())
 }
 
-pub(crate) fn pump(queue: &Queue, beads: &Beads, cur: &mut BeadsCursor, limit: usize, pruned_through: &mut u64, rep: &mut SourceReport) {
+/// `gone`: the systems that were deleted on the server; their databases are not read for the server and keep their position.
+pub(crate) fn pump(queue: &Queue, beads: &Beads, gone: &HashSet<String>, cur: &mut BeadsCursor, limit: usize, pruned_through: &mut u64, rep: &mut SourceReport) {
     let dbs = discover(beads, cur, rep);
     if let Err(e) = prune_acked(queue, &dbs, pruned_through, rep) {
         rep.error = Some(e);
@@ -165,6 +170,9 @@ pub(crate) fn pump(queue: &Queue, beads: &Beads, cur: &mut BeadsCursor, limit: u
     }
     for db in dbs {
         let who = identity(&db);
+        if matches!(db.target(), Target::System(id) if gone.contains(id)) {
+            continue;
+        }
         if let Err(e) = pump_database(queue, &db, &who, cur, limit, rep) {
             rep.error = Some(e);
             rep.more = false;

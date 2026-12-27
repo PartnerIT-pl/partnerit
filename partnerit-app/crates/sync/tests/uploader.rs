@@ -9,7 +9,7 @@ use std::{
 };
 
 use partnerit_sync::{
-    backoff_delay, Answer, Config, Event, Halt, ItemAnswer, Queue, QueuedItem, RunEnd, ServerState, State, Stream, TokenSource, Transport,
+    backoff_delay, Answer, Config, DeletedSystem, Event, Halt, ItemAnswer, Queue, QueuedItem, RunEnd, ServerState, State, Stream, TokenSource, Transport,
     TransportError, Uploader,
 };
 use serde_json::json;
@@ -27,6 +27,7 @@ struct Server {
     batches: Vec<(Stream, usize)>,
     tokens_seen: Vec<String>,
     chain_breaks: Vec<u64>,
+    deleted_systems: Vec<DeletedSystem>,
     reject_rule_for: Option<u64>,
     /// Refuse batches of more than this many items with 413.
     max_items: Option<usize>,
@@ -84,7 +85,7 @@ impl Transport for Fake {
             return Err(TransportError::Network("connection reset".into()));
         }
         let acked = srv.stored[&stream].len() as u64;
-        Ok(Answer { acked, results, chain_breaks: std::mem::take(&mut srv.chain_breaks) })
+        Ok(Answer { acked, results, chain_breaks: std::mem::take(&mut srv.chain_breaks), deleted_systems: std::mem::take(&mut srv.deleted_systems) })
     }
 
     fn state(&self, token: &str) -> Result<ServerState, TransportError> {
@@ -288,6 +289,7 @@ fn conflicts_rejected_items_and_chain_breaks_are_reported_and_the_run_goes_on() 
         s.stored.insert(Stream::Incidents, vec![(1, "x".into())]);
         s.reject_rule_for = Some(3);
         s.chain_breaks = vec![3];
+        s.deleted_systems = vec![DeletedSystem { system_id: "sys-1".into(), deleted_at: "2026-12-27T10:00:00.000Z".into() }];
     });
     // The queue believes nothing is acked; the state at the start says 1 -> position moves to 1, then 2 and 3 are sent.
     let up = rig.uploader(fast());
@@ -295,6 +297,7 @@ fn conflicts_rejected_items_and_chain_breaks_are_reported_and_the_run_goes_on() 
     let events = rig.events();
     assert!(events.iter().any(|e| matches!(e, Event::ItemRejected { number: 3, rule, .. } if rule == "token_field")));
     assert!(events.contains(&Event::ChainBreak { numbers: vec![3] }));
+    assert!(events.contains(&Event::SystemsDeleted { systems: vec![("sys-1".into(), "2026-12-27T10:00:00.000Z".into())] }));
     assert_eq!(rig.queue.counts_of(Stream::Incidents).unwrap().acked, 3);
     assert_eq!(rig.queue.outcome(Stream::Incidents, 3).unwrap().as_deref(), Some("rejected:token_field"));
 }

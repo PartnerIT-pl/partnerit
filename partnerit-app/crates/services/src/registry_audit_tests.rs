@@ -70,6 +70,32 @@ fn naming_assigning_and_renaming_are_each_one_record_of_the_person() {
     assert_eq!(call("registry_system_create", json!({"hostId": cluster, "name": "New", "prefix": "new1", "areas": []})).unwrap_err(), "registry_scope_required");
     let all = records();
     assert_eq!((all.len(), &all[5]["kind"], &all[5]["data"]["name"], registry.systems().len()), (6, &json!("target_unplaced"), &json!("prod-eu"), 1), "{all:#?}");
+
+    // Deleted on the server: marked once, on record, the lists say so; the person keeps the copy or removes it.
+    let of_server = || -> Vec<(String, String)> {
+        let text = std::fs::read_to_string(r.audit().path()).unwrap();
+        text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|v| v["system"] == json!(shop)).filter_map(|v| Some((v["kind"].as_str()?.to_string(), v["data"]["name"].as_str().unwrap_or("").to_string()))).filter(|(k, _)| k.contains("on_server") || k.contains("kept_local") || k == "system_deleted").collect()
+    };
+    let at = "2026-12-27T10:00:00.000Z";
+    let deletions = services.server_deletions(registry.clone(), r.audit().clone());
+    assert_eq!(call("registry_system_keep_local", json!({"system": shop})).unwrap_err(), "system_not_deleted_on_server");
+    deletions.deleted(&[(shop.clone(), at.into())]);
+    deletions.deleted(&[(shop.clone(), at.into())]);
+    let marked = |list: Value| list[0]["deleted_on_server"].clone();
+    assert_eq!(marked(call("registry_systems_list", json!({})).unwrap()), json!({"deleted_at": at, "kept": false}));
+    assert_eq!(call("registry_system_keep_local", json!({"system": shop})).unwrap()["deleted_on_server"]["kept"], json!(true));
+    call("registry_system_keep_local", json!({"system": shop})).unwrap();
+    registry.back_on_server(&shop).unwrap();
+    deletions.back(&shop);
+    assert_eq!(marked(call("registry_systems_list", json!({})).unwrap()), Value::Null);
+    deletions.deleted(&[(shop.clone(), at.into())]);
+    call("registry_system_delete", json!({"system": shop, "confirmName": "Web shop"})).unwrap();
+    assert!(registry.system(&shop).is_none());
+    let kinds: Vec<(String, String)> = ["system_deleted_on_server", "system_kept_local", "system_back_on_server", "system_deleted_on_server", "system_deleted"].iter().map(|k| (k.to_string(), "Web shop".to_string())).collect();
+    assert_eq!(of_server(), kinds);
+
+    // The takeover of an SSH session is in the same table; the takeover itself is tested in the SSH crate.
+    assert_eq!(call("session_takeover", json!({"name": "ai-none", "conversation": "fake"})).unwrap_err(), "session_failed");
     drop(r);
     services.stop_blocking(crate::services::Ending::CoreStopped);
 }

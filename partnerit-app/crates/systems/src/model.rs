@@ -354,6 +354,21 @@ pub struct System {
     /// When `workspace` was last set, also when it was set to none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_at: Option<String>,
+    /// The server says the system was deleted there, and this core still holds its copy ([`crate::Registry::mark_deleted_on_server`]).
+    /// Not in the change list and without a format version of its own: a build that does not know the field drops it at its next
+    /// write, and the next contact with the server sets it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_on_server: Option<DeletedOnServer>,
+}
+
+/// The mark of a local copy whose system was deleted on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedOnServer {
+    /// When it was deleted there, as the server says; when it says nothing readable, when this core learned of it.
+    pub deleted_at: String,
+    /// The person decided to keep the copy as a local one ([`crate::Registry::keep_local`]). `false`: not decided yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// What a connect learned about the machine at the other end.
@@ -588,6 +603,33 @@ impl ChangeKind {
             | ChangeKind::ProductionMarkSet { host, .. } => Some(host),
             ChangeKind::SystemCreated { .. } | ChangeKind::SystemRenamed { .. } | ChangeKind::SystemAreaSet { .. } | ChangeKind::SystemPrefixSet { .. } | ChangeKind::SystemDeleted { .. } => None,
             ChangeKind::WorkspaceCreated { .. } | ChangeKind::WorkspaceRenamed { .. } | ChangeKind::WorkspaceMoved { .. } | ChangeKind::WorkspaceDeleted { .. } | ChangeKind::SystemWorkspaceSet { .. } => None,
+        }
+    }
+
+    /// The system the change is about; `None` for a change of a host or a workspace alone.
+    pub fn system(&self) -> Option<&str> {
+        match self {
+            ChangeKind::SystemCreated { system, .. }
+            | ChangeKind::SystemRenamed { system, .. }
+            | ChangeKind::SystemAreaSet { system, .. }
+            | ChangeKind::SystemPrefixSet { system, .. }
+            | ChangeKind::SystemDeleted { system, .. }
+            | ChangeKind::SystemWorkspaceSet { system, .. }
+            | ChangeKind::HostAssigned { system, .. }
+            | ChangeKind::HostUnassigned { system, .. }
+            | ChangeKind::PlacementScopeSet { system, .. } => Some(system),
+            ChangeKind::ProductionMarkSet { system, .. } => system.as_deref(),
+            ChangeKind::HostCreated { .. }
+            | ChangeKind::HostAddressAdded { .. }
+            | ChangeKind::HostFingerprintsAdded { .. }
+            | ChangeKind::HostNameSet { .. }
+            | ChangeKind::HostAddressRemoved { .. }
+            | ChangeKind::HostGivenNameSet { .. }
+            | ChangeKind::HostDeleted { .. }
+            | ChangeKind::HostReached { .. }
+            | ChangeKind::ClusterAuthorityAdded { .. }
+            | ChangeKind::HostWorkspaceSet { .. } => None,
+            ChangeKind::WorkspaceCreated { .. } | ChangeKind::WorkspaceRenamed { .. } | ChangeKind::WorkspaceMoved { .. } | ChangeKind::WorkspaceDeleted { .. } => None,
         }
     }
 

@@ -395,6 +395,9 @@ struct ErrorBody {
     error: String,
     #[serde(default)]
     message: String,
+    /// Of `system_deleted`.
+    #[serde(default)]
+    deleted_at: String,
 }
 
 fn answer(resp: reqwest::blocking::Response) -> Result<String, TransportError> {
@@ -409,6 +412,7 @@ fn answer(resp: reqwest::blocking::Response) -> Result<String, TransportError> {
         401 => TransportError::Unauthorized { code: if body.error.is_empty() { "invalid_token".into() } else { body.error } },
         429 => TransportError::RateLimited { retry_after },
         500..=599 => TransportError::Server { status },
+        410 if body.error == "system_deleted" => TransportError::SystemDeleted { deleted_at: body.deleted_at },
         _ => TransportError::Refused { status, code: body.error, message: body.message },
     })
 }
@@ -449,7 +453,8 @@ impl RegistryClient {
     }
 
     /// `GET /api/sync/registry/systems/<id>?page=..&limit=..&notes_page=..&notes_limit=..&agent_facts_page=..&agent_facts_limit=..[&refresh=1]`,
-    /// each list at its largest page size. `Refused { status: 404, .. }` when the server knows no such system.
+    /// each list at its largest page size. `Refused { status: 404, .. }` when the server knows no such system (or does not tell
+    /// this user), [`TransportError::SystemDeleted`] when it was deleted there.
     pub fn system(&self, token: &str, system_id: &str, pages: DescriptionPages) -> Result<SystemDescription, TransportError> {
         // The identifier is checked by the caller (a UUID); it is still encoded so nothing else reaches the path.
         let id: String = system_id.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').collect();

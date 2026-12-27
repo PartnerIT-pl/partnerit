@@ -118,8 +118,13 @@
 //!   then removes what it holds of the system (registry, knowledge, issues) and refuses later items about it.
 //!   `removed.knowledge` is true when the knowledge base or the settings held anything of the system, `removed.issues`
 //!   when an issue database existed. The audit log gets `system_deleted` (`system_id`, `data.name`, `data.hosts`; no
-//!   content). Other cores that still hold the system keep their copy: it is not deleted from a distance. Errors:
+//!   content). Other cores that still hold the system keep their copy: it is not deleted from a distance, they mark it
+//!   ([`crate::server_deleted`]) and their person removes it with this command or keeps it with the next one. Errors:
 //!   `system_not_found`, `system_name_mismatch`, `system_busy`, `registry_unavailable`, `registry_error` (`data.detail`).
+//! - `registry_system_keep_local {system}` -> `SystemHead`: keeps the copy of a system that was deleted on the server
+//!   (`SystemHead.deleted_on_server`) as a local one; a repeat changes nothing. The audit log gets `system_kept_local`. Errors:
+//!   `system_not_found`, `system_not_deleted_on_server` (it has no mark, or the server has it again), `registry_unavailable`,
+//!   `registry_error`. Windows read their lists again after `kb_changed` with `settings`, as after every change of the registry.
 //!
 //! What a person adds, edits and deletes by hand is in [`crate::registry_person`].
 //!
@@ -268,9 +273,14 @@ pub async fn registry_attach_host(services: &Arc<Services>, host_id: String, sys
         if attached.is_ok() && matches!(partnerit_feed::refresh_workspaces(&client, &tokens, &systems), Ok(true)) {
             crate::workspaces::changed(&services);
         }
+        // A copy this core has already (a further host is attached to it) gets the mark at once.
+        if let Err(AttachError::DeletedOnServer { system, deleted_at }) = &attached {
+            services.server_deletions(systems.clone(), running.audit().clone()).deleted(&[(system.clone(), deleted_at.clone())]);
+        }
         attached.map_err(|e| match e {
             AttachError::NotKnownNow(r) => detail("registry_offline", r),
             AttachError::UnknownSystem(_) => ApiError::new("registry_unknown_system"),
+            AttachError::DeletedOnServer { deleted_at, .. } => ApiError::with("registry_system_deleted_on_server", json!({ "deleted_at": shown(&deleted_at) })),
             AttachError::UnknownHost(_) => ApiError::new("registry_unknown_host"),
             AttachError::Invalid(r) => detail("registry_invalid", r),
             AttachError::Registry(e @ partnerit_feed::partnerit_systems::Error::WrongKind { .. }) => detail("registry_invalid", e),
@@ -440,6 +450,17 @@ pub struct SystemHead {
     /// The workspace of the system as it is read now (a deleted one is replaced by the first live one above it); `None` is
     /// "No workspace".
     pub workspace: Option<String>,
+    /// The system was deleted on the server and this is the copy of this core: `{deleted_at, kept}`; `kept`: the person decided
+    /// to keep it as a local one, without `kept` the decision is open. Absent for every other system.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_on_server: Option<ServerMark>,
+}
+
+/// See [`SystemHead::deleted_on_server`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerMark {
+    pub deleted_at: String,
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -475,6 +496,7 @@ pub fn head_of(s: &System, places: &Places) -> SystemHead {
         added_by_agent: s.added_by_agent.as_ref().map(added_row),
         adopted: places.adopted(&s.id),
         workspace: places.system(&s.id),
+        deleted_on_server: s.deleted_on_server.as_ref().map(|d| ServerMark { deleted_at: d.deleted_at.clone(), kept: d.kept }),
     }
 }
 
@@ -821,6 +843,30 @@ pub async fn registry_system_rename(services: &Arc<Services>, system: String, na
     rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
         noted(&services, kb.as_deref(), |note| system_rename(&registry, kb.as_deref(), &system, &name, note))
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
+/// Keeps the copy of a system that was deleted on the server as a local one (see the module documentation).
+pub fn system_keep_local(registry: &Registry, system: &str, note: Note<'_>) -> Result<SystemHead, ApiError> {
+    let before = registry.system(system).ok_or_else(|| ApiError::new("system_not_found"))?;
+    if before.deleted_on_server.is_none() {
+        return Err(ApiError::new("system_not_deleted_on_server"));
+    }
+    if registry.keep_local(&before.id).map_err(registry_error)? {
+        note(crate::server_deleted::KEPT, Some(&before.id), None, json!({ "name": shown(&before.name) }));
+    }
+    let system = registry.system(&before.id).ok_or_else(|| ApiError::new("system_not_found"))?;
+    Ok(head_of(&system, &Places::of(registry)))
+}
+
+/// [`system_keep_local`] for the window.
+pub async fn registry_system_keep_local(services: &Arc<Services>, system: String) -> Result<SystemHead, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let (registry, kb) = local(&services)?;
+        noted(&services, kb.as_deref(), |note| system_keep_local(&registry, &system, note))
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?

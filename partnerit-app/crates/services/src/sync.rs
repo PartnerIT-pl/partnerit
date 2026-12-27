@@ -20,6 +20,7 @@
 //! source remembers the last one it gave only to tell a renewed token apart.
 
 use crate::error::ApiError;
+use crate::server_deleted::ServerDeletions;
 use crate::services::Services;
 use partnerit_beads::Beads;
 use partnerit_feed::partnerit_kb::Kb;
@@ -172,6 +173,7 @@ pub struct SyncRun {
     tokens: Arc<TicketFileTokens>,
     uploader: Mutex<Arc<Uploader>>,
     shared: Arc<Mutex<Shared>>,
+    deletions: Option<ServerDeletions>,
     feed_stop: Stop,
     feed_thread: Slot,
     upload_thread: Slot,
@@ -194,6 +196,8 @@ pub struct SyncParts<'a> {
     /// `kb` and `registry` sources.
     pub kb: Option<Arc<Kb>>,
     pub registry: Option<Arc<Registry>>,
+    /// Told about systems that were deleted on the server; `None` without a registry.
+    pub deletions: Option<ServerDeletions>,
     /// The device's queue, opened by the caller (it waits for the previous login's handle to be released).
     pub queue: Arc<Queue>,
 }
@@ -203,9 +207,12 @@ fn uploader_config() -> UploadConfig {
     UploadConfig { backoff_max: Duration::from_secs(10), ..UploadConfig::default() }
 }
 
-fn new_uploader(queue: &Arc<Queue>, transport: &Arc<HttpTransport>, tokens: &Arc<TicketFileTokens>, shared: &Arc<Mutex<Shared>>) -> Arc<Uploader> {
-    let shared = shared.clone();
-    Arc::new(Uploader::new(queue.clone(), transport.clone(), tokens.clone(), uploader_config(), move |event| note_event(&shared, event)))
+fn new_uploader(queue: &Arc<Queue>, transport: &Arc<HttpTransport>, tokens: &Arc<TicketFileTokens>, shared: &Arc<Mutex<Shared>>, deletions: &Option<ServerDeletions>) -> Arc<Uploader> {
+    let (shared, deletions) = (shared.clone(), deletions.clone());
+    Arc::new(Uploader::new(queue.clone(), transport.clone(), tokens.clone(), uploader_config(), move |event| match (event, &deletions) {
+        (Event::SystemsDeleted { systems }, Some(d)) => d.deleted(&systems),
+        (event, _) => note_event(&shared, event),
+    }))
 }
 
 fn note_event(shared: &Mutex<Shared>, event: Event) {
@@ -230,7 +237,7 @@ fn note_event(shared: &Mutex<Shared>, event: Event) {
         Event::BatchRefused { stream, status, code, .. } => {
             s.notices.insert("refused", format!("{stream}: the server refused a batch ({status} {code})"));
         }
-        Event::Offline { .. } | Event::Online | Event::Halted(_) => {}
+        Event::Offline { .. } | Event::Online | Event::Halted(_) | Event::SystemsDeleted { .. } => {}
     }
 }
 
@@ -283,7 +290,7 @@ impl SyncRun {
         let tokens = Arc::new(TicketFileTokens::new(parts.data_dir));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let sink = Arc::new(QueueSink::new(queue.clone(), parts.inner_sink));
-        let uploader = new_uploader(&queue, &transport, &tokens, &shared);
+        let uploader = new_uploader(&queue, &transport, &tokens, &shared, &parts.deletions);
         let run = Arc::new(SyncRun {
             queue,
             feeder,
@@ -292,6 +299,7 @@ impl SyncRun {
             tokens,
             uploader: Mutex::new(uploader),
             shared,
+            deletions: parts.deletions,
             feed_stop: Stop::new(),
             feed_thread: Mutex::new(None),
             upload_thread: Mutex::new(None),
@@ -406,7 +414,7 @@ impl SyncRun {
         if waiting {
             self.uploader().control().stop();
             join_bounded(&self.upload_thread, "uploader");
-            *lock(&self.uploader) = new_uploader(&self.queue, &self.transport, &self.tokens, &self.shared);
+            *lock(&self.uploader) = new_uploader(&self.queue, &self.transport, &self.tokens, &self.shared, &self.deletions);
             *lock(&self.upload_thread) = Some(self.spawn_uploader());
         }
     }

@@ -1381,7 +1381,7 @@ impl Services {
             })
         };
         let registry_refresh = match (&sync, &systems, &kb) {
-            (Ok(_), Some(systems), Some(kb)) => crate::registry_refresh::start(self, systems.clone(), kb.clone(), &device),
+            (Ok(_), Some(systems), Some(kb)) => crate::registry_refresh::start(self, self.server_deletions(systems.clone(), audit.clone()), kb.clone(), &device),
             _ => None,
         };
         let running = Arc::new(Running {
@@ -1425,6 +1425,10 @@ impl Services {
         Ok(running)
     }
 
+    pub(crate) fn server_deletions(&self, registry: Arc<Registry>, audit: Arc<Writer>) -> crate::server_deleted::ServerDeletions {
+        crate::server_deleted::ServerDeletions { registry, audit, ui: self.ui().clone(), by: self.user_label() }
+    }
+
     /// Opens the queue and the feeder and starts the two threads of the synchronisation (see `sync.rs`).
     async fn start_sync(
         &self,
@@ -1446,6 +1450,7 @@ impl Services {
             audit_path: audit.path().to_path_buf(),
             beads: stores.beads,
             kb: stores.kb,
+            deletions: stores.registry.as_ref().map(|r| self.server_deletions(r.clone(), audit.clone())),
             registry: stores.registry,
             inner_sink: store,
             queue,

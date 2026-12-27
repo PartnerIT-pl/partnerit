@@ -205,7 +205,8 @@ impl Feeder {
             Source::Audit => audit::pump(&self.queue, self.sources.audit.as_ref()?, &mut cursors.audit, self.config.audit_batch, &mut rep),
             Source::Beads => {
                 let mut pruned = self.beads_pruned.lock().unwrap_or_else(|p| p.into_inner());
-                beads::pump(&self.queue, self.sources.beads.as_ref()?, &mut cursors.beads, self.config.beads_batch, &mut pruned, &mut rep)
+                let gone = self.sources.registry.as_ref().map(|r| r.deleted_on_server()).unwrap_or_default();
+                beads::pump(&self.queue, self.sources.beads.as_ref()?, &gone, &mut cursors.beads, self.config.beads_batch, &mut pruned, &mut rep)
             }
             Source::Kb => kb::pump(&self.queue, self.sources.kb.as_ref()?, self.sources.registry.as_ref(), &mut cursors.kb, self.config.kb_batch, self.config.hold_other_kinds, &mut rep),
             Source::Registry => registry::pump(&self.queue, self.sources.registry.as_ref()?, &mut cursors.registry, self.config.registry_batch, self.config.hold_other_kinds, &mut rep),

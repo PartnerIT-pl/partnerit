@@ -150,7 +150,7 @@ impl KnowledgeLayer {
     /// The list of what exists for the one who asks, for an unknown-target error. A name outside the workspace gets the same
     /// words as a name that does not exist.
     fn known_targets(&self, who: &partnerit_identity::ConversationId, view: &View) -> String {
-        let systems: Vec<String> = view.systems().iter().map(|s| format!("{} ({}, id {})", s.prefix, clean(&s.name), s.id)).collect();
+        let systems: Vec<String> = view.systems().iter().map(|s| format!("{} ({}, id {}{})", s.prefix, clean(&s.name), s.id, if s.deleted_on_server.is_some() { ", deleted on the server" } else { "" })).collect();
         let (hosts, others): (Vec<Host>, Vec<Host>) = view.hosts().into_iter().partition(Host::is_host);
         let hosts: Vec<String> = hosts.iter().take(30).map(|h| format!("{} [{}]", host_label(h), h.id)).collect();
         // Clusters and cloud accounts are named with `host` too, so they are listed, but never as hosts.

@@ -41,5 +41,5 @@ pub use registry::{
     SystemDescription, SystemHeader, WireDeletedWorkspace, WireFingerprint, WireSystemWorkspace, WireWorkspace, WorkspacesAnswer, AGENT_FACTS_MAX_PAGE, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE,
 };
 pub use token::TokenSource;
-pub use transport::{Answer, HttpTransport, ItemAnswer, ServerState, Transport, TransportError};
+pub use transport::{Answer, DeletedSystem, HttpTransport, ItemAnswer, ServerState, Transport, TransportError};
 pub use uploader::{backoff_delay, Config, Control, Event, Halt, RunEnd, State, Status, StreamStatus, Uploader};

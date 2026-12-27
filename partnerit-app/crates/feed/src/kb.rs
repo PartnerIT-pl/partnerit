@@ -39,12 +39,19 @@ pub(crate) fn pump(queue: &Queue, kb: &Arc<Kb>, registry: Option<&Arc<Registry>>
     changes.retain(|c| cur.waits(c.seq));
     // Read after the changes: a record is in the registry before anything is written about it here.
     let others = registry.filter(|_| hold).map(|r| r.other_kinds()).unwrap_or_default();
-    rep.more = changes.len() > limit;
-    for change in changes.into_iter().take(limit) {
-        if change.event.host().is_some_and(|h| others.contains_key(h)) {
+    // As in the registry source: what is about a system that was deleted on the server waits.
+    let gone = registry.map(|r| r.deleted_on_server()).unwrap_or_default();
+    let mut taken = 0;
+    for change in changes {
+        if change.event.host().is_some_and(|h| others.contains_key(h)) || gone.contains(&change.system_id) {
             cur.hold(change.seq);
             continue;
         }
+        if taken == limit {
+            rep.more = true;
+            break;
+        }
+        taken += 1;
         let id = format!("seq {}", change.seq);
         let mut payload = match serde_json::to_value(&change) {
             Ok(v) => v,

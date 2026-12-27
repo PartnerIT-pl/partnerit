@@ -172,3 +172,42 @@ fn a_record_joined_into_another_is_still_known_as_a_cluster() {
     pump(&core.feeder(dir.path(), Config { hold_other_kinds: true, ..Config::default() }));
     assert_eq!(core.mentions(&other.id), 0);
 }
+
+#[test]
+fn what_is_about_a_system_deleted_on_the_server_waits_until_the_server_has_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path());
+    let shop = core.registry.create_system("Copy", "copy", &[], "user-a").unwrap().id;
+    let config = Config { kb_batch: 2, registry_batch: 2, ..Config::default() };
+    let feeder = core.feeder(dir.path(), config);
+    pump(&feeder);
+    core.assert_all_sent_once();
+    core.registry.mark_deleted_on_server(&[(shop.clone(), "2026-12-27T10:00:00.000Z".into())]).unwrap();
+    let before = core.mentions(&shop);
+    // More changes of it than a batch holds, and one of the host itself after them.
+    for n in 0..5 {
+        core.registry.rename_system(&shop, &format!("Shop {n}")).unwrap();
+    }
+    core.registry.assign(&core.web, &shop).unwrap();
+    core.kb.add_note(&Target::system(&shop).unwrap(), None, &NoteInput { kind: NoteKind::Observation, text: "Of the copy.".into(), basis: "looked".into(), author: "user:1".into(), refs: vec![] }).unwrap();
+    core.registry.set_machine_name(&core.web, "web01-new").unwrap();
+    pump(&feeder);
+    assert_eq!((core.mentions(&shop), core.mentions("web01-new")), (before, 1), "the copy waits, the host does not");
+    // Also after a restart, and for a copy the person kept.
+    core.registry.keep_local(&shop).unwrap();
+    drop(feeder);
+    let feeder = core.feeder(dir.path(), config);
+    assert_eq!(feeder.pump_all().enqueued(), 0);
+    // The server has it again: everything goes, once.
+    core.registry.back_on_server(&shop).unwrap();
+    pump(&feeder);
+    core.assert_all_sent_once();
+    // The person removes a copy: the deletion goes with what waited, and nothing blocks the stream.
+    core.registry.mark_deleted_on_server(&[(shop.clone(), "2026-12-27T10:00:00.000Z".into())]).unwrap();
+    core.registry.rename_system(&shop, "Shop again").unwrap();
+    pump(&feeder);
+    core.registry.delete_system(&shop, "user-a").unwrap();
+    pump(&feeder);
+    core.assert_all_sent_once();
+    assert_eq!(items(&core.queue, Stream::Registry).last().unwrap()["kind"], "system_deleted");
+}

@@ -100,7 +100,7 @@ pub use cluster::{
 };
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_areas, validate_machine_name, ListRule, AREAS, MAX_AREAS, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
+    format_address, validate_area, validate_areas, validate_machine_name, ListRule, AREAS, MAX_AREAS, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedOnServer, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
     Host, HostAddition, Identification, IssueHome, Lookup, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
 };
 pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, HostsMoved, MoveTarget, PersonHostAddition, SystemEdit};
@@ -412,7 +412,7 @@ fn create_system_with(st: &mut State, now: &str, id: String, name: String, prefi
     if prefix_holder(st, prefix, workspace, None).is_some() {
         return Err(Error::DuplicatePrefix(prefix.to_string()));
     }
-    let s = System { id, name, prefix: prefix.to_string(), areas, created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
+    let s = System { id, name, prefix: prefix.to_string(), areas, created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None, deleted_on_server: None };
     push_change(
         st,
         now,
@@ -1171,7 +1171,7 @@ impl Registry {
             if prefix_holder(st, prefix, None, None).is_some() {
                 return Err(Error::DuplicatePrefix(prefix.to_string()));
             }
-            let s = System { id: id.clone(), name, prefix: prefix.to_string(), areas: areas.clone(), created_at: now.to_string(), created_by: by, added_by_agent: None, workspace: None, workspace_at: None };
+            let s = System { id: id.clone(), name, prefix: prefix.to_string(), areas: areas.clone(), created_at: now.to_string(), created_by: by, added_by_agent: None, workspace: None, workspace_at: None, deleted_on_server: None };
             push_change(
                 st,
                 now,
@@ -1225,6 +1225,48 @@ impl Registry {
             st.deleted_systems.push(DeletedSystem { id: system.to_string(), deleted_at: now.to_string(), deleted_by: by });
             Ok(Deletion { system: gone, unassigned_hosts })
         })
+    }
+
+    /// The server answered that these systems were deleted there (`(system, deleted_at)`). The local copies stay as they are
+    /// and get the mark [`System::deleted_on_server`]; while a system has it, the synchronisation keeps back what is about it.
+    /// Returns the systems that got the mark now: one this core does not hold, or that has the mark already, is not among them.
+    pub fn mark_deleted_on_server(&self, deleted: &[(String, String)]) -> Result<Vec<System>> {
+        self.mutate(|st, now| {
+            let mut marked = Vec::new();
+            for (id, at) in deleted {
+                let Some(s) = st.systems.iter_mut().find(|s| s.id.eq_ignore_ascii_case(id) && s.deleted_on_server.is_none()) else { continue };
+                let deleted_at = if parse_time(at).is_some() { at.clone() } else { now.to_string() };
+                s.deleted_on_server = Some(DeletedOnServer { deleted_at, kept: false });
+                marked.push(s.clone());
+            }
+            Ok(marked)
+        })
+    }
+
+    /// The server has the system (again): takes the mark off, also from a copy the person kept. Returns the system when it had
+    /// the mark.
+    pub fn back_on_server(&self, system: &str) -> Result<Option<System>> {
+        self.mutate(|st, _| Ok(st.systems.iter_mut().find(|s| s.id.eq_ignore_ascii_case(system)).and_then(|s| s.deleted_on_server.take().map(|_| s.clone()))))
+    }
+
+    /// The person keeps the copy of a system that was deleted on the server as a local one. `Ok(false)`: the system has no
+    /// mark, or was kept before; nothing changed.
+    pub fn keep_local(&self, system: &str) -> Result<bool> {
+        self.mutate(|st, _| {
+            let i = system_index(st, system)?;
+            Ok(match &mut st.systems[i].deleted_on_server {
+                Some(m) if !m.kept => {
+                    m.kept = true;
+                    true
+                }
+                _ => false,
+            })
+        })
+    }
+
+    /// The local copies of systems that were deleted on the server, kept ones too: nothing about them is uploaded.
+    pub fn deleted_on_server(&self) -> std::collections::HashSet<String> {
+        self.read(|st| st.systems.iter().filter(|s| s.deleted_on_server.is_some()).map(|s| s.id.clone()).collect())
     }
 
     /// The system that uses `prefix` in `workspace` (`None`: in no workspace), if any: the prefix of a system is unique

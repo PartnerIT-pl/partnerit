@@ -53,6 +53,7 @@ pub mod registry_refresh;
 pub mod registry_targets;
 pub mod rt;
 pub mod services;
+pub mod server_deleted;
 pub mod sessions;
 pub mod ssh_person;
 pub mod sync;

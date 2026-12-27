@@ -166,6 +166,7 @@ pub const COMMANDS: &[&str] = &[
     "registry_system_workspace_set",
     "registry_host_workspace_set",
     "registry_system_delete",
+    "registry_system_keep_local",
     "registry_system_add",
     "registry_system_edit_info",
     "registry_system_update",
@@ -453,11 +454,11 @@ impl Commands {
             "sessions_list" => ok(sessions::sessions_list(s)),
             "session_pause" => done(sessions::session_pause(s, args::<Name>(raw)?.name)),
             "session_resume" => done(sessions::session_resume(s, args::<Name>(raw)?.name)),
-            "session_disconnect" => done(sessions::session_disconnect(s, m, args::<Name>(raw)?.name).await),
             "session_takeover" => {
                 let a: Takeover = args(raw)?;
                 done(sessions::session_takeover(s, a.name, a.conversation))
             }
+            "session_disconnect" => done(sessions::session_disconnect(s, m, args::<Name>(raw)?.name).await),
             "session_view" => done(sessions::session_view(s, m, args::<Name>(raw)?.name)),
             "session_take_back" => {
                 #[derive(Deserialize)]
@@ -914,6 +915,14 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(registry::registry_system_delete(s, a.system, a.confirm_name).await)
             }
+            "registry_system_keep_local" => {
+                #[derive(Deserialize)]
+                struct A {
+                    system: String,
+                }
+                let a: A = args(raw)?;
+                done(registry::registry_system_keep_local(s, a.system).await)
+            }
             "registry_system_add" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -1344,9 +1353,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 192);
+        assert_eq!(COMMANDS.len(), 193);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 192);
+        assert_eq!(unique.len(), 193);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

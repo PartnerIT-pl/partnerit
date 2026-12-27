@@ -151,12 +151,21 @@ pub(crate) fn pump(queue: &Queue, registry: &Arc<Registry>, cur: &mut RegistryCu
     let mut changes = registry.changes_since(after);
     changes.retain(|c| cur.waits(c.seq));
     let others = if hold { registry.other_kinds() } else { HashMap::new() };
-    rep.more = changes.len() > limit;
-    for change in changes.into_iter().take(limit) {
-        if change.kind.host().is_some_and(|h| others.contains_key(h)) {
+    // Nothing about a copy whose system was deleted on the server is offered to it. The changes wait: they go when the server
+    // has the system again, and after the person removed the copy, together with the deletion.
+    let gone = registry.deleted_on_server();
+    let mut taken = 0;
+    for change in changes {
+        if change.kind.host().is_some_and(|h| others.contains_key(h)) || change.kind.system().is_some_and(|s| gone.contains(s)) {
             cur.hold(change.seq);
             continue;
         }
+        // Only what is sent counts: the waiting changes are read again at each pump and would fill every batch.
+        if taken == limit {
+            rep.more = true;
+            break;
+        }
+        taken += 1;
         let id = format!("seq {}", change.seq);
         let mut payload = registry_item(&change);
         let redacted = redact(&mut payload);

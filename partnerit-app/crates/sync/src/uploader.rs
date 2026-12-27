@@ -87,6 +87,8 @@ pub enum Event {
     ItemRejected { stream: Stream, number: u64, rule: String },
     /// Audit records that did not continue the hash chain; the server stored and flagged them.
     ChainBreak { numbers: Vec<u64> },
+    /// Systems the sent items are about that were deleted on the server: `(system, deleted_at)`. The items themselves were taken.
+    SystemsDeleted { systems: Vec<(String, String)> },
     /// The server's copy is behind and the items needed to repair it are gone, or the server holds numbers the queue
     /// never issued. The stream is blocked until the caller deals with it.
     Unrepairable { stream: Stream, server_acked: u64, oldest_available: Option<u64> },
@@ -349,6 +351,8 @@ impl Uploader {
                 TransportError::Network(m) => self.offline(ctx, stream, m),
                 TransportError::Server { status } => self.offline(ctx, stream, format!("server error {status}")),
                 TransportError::Malformed(m) => self.offline(ctx, stream, m),
+                // Only the registry requests are answered so; a batch is taken and names the systems (`Event::SystemsDeleted`).
+                e @ TransportError::SystemDeleted { .. } => self.offline(ctx, stream, e.to_string()),
                 TransportError::RateLimited { retry_after } => {
                     self.note_error(stream, "the server asked to slow down");
                     Step::Wait(Duration::from_secs(retry_after.unwrap_or(5).max(1)).min(self.config.rate_limit_wait_max))
@@ -468,6 +472,9 @@ impl Uploader {
         }
         if !answer.chain_breaks.is_empty() {
             self.emit(Event::ChainBreak { numbers: answer.chain_breaks });
+        }
+        if !answer.deleted_systems.is_empty() {
+            self.emit(Event::SystemsDeleted { systems: answer.deleted_systems.into_iter().map(|d| (d.system_id, d.deleted_at)).collect() });
         }
         let mut mem = self.mem();
         mem.last_success[stream.index()] = Some(SystemTime::now());

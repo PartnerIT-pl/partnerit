@@ -452,6 +452,21 @@ fn refresh_brings_new_reach_and_agent_facts_marks_the_download_and_changes_nothi
     let c500 = RegistryClient::new(&base500, Duration::from_secs(5)).unwrap();
     assert!(matches!(refresh_system(&c500, &Token, &r, &kb, SYS, "user-b"), Err(AttachError::NotKnownNow(_))));
     assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq));
+
+    // Deleted on the server: the time comes with the refusal, the copy is untouched, and an attach says the same.
+    let at = "2026-12-27T10:00:00.000Z";
+    let (base410, _) = stand_in(Box::new(move |_, _| (410, json!({"v": 1, "error": "system_deleted", "message": "deleted", "system_id": SYS, "deleted_at": at}))));
+    let c410 = RegistryClient::new(&base410, Duration::from_secs(5)).unwrap();
+    for refused in [refresh_system(&c410, &Token, &r, &kb, SYS, "user-b").map(|_| ()), attach_host(&c410, &Token, &r, &kb, &host.id, SYS, "user-b").map(|_| ())] {
+        assert!(matches!(&refused, Err(AttachError::DeletedOnServer { system, deleted_at }) if system == SYS && deleted_at == at), "{refused:?}");
+    }
+    r.mark_deleted_on_server(&[(SYS.into(), at.into())]).unwrap();
+    assert!(refresh_system(&c404, &Token, &r, &kb, SYS, "user-b").is_err() && r.system(SYS).unwrap().deleted_on_server.is_some(), "404 does not take the mark off");
+    // The server has it again: the mark goes, also from a copy without a host.
+    r.unassign(&host.id, SYS).unwrap();
+    let back = refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap();
+    assert!(back.back && back.hosts == 0 && r.system(SYS).unwrap().deleted_on_server.is_none(), "{back:?}");
+    assert!(!refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap().back);
 }
 
 #[test]

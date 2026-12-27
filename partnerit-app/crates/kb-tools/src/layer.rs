@@ -624,8 +624,22 @@ impl KnowledgeLayer {
     }
 
     /// `{id, name, prefix}` of a system, the name checked for secrets.
+    ///
+    /// The copy of a system that was deleted on the server says so: what it holds may no longer be true, and nothing an agent
+    /// adds to it reaches the server.
     pub(crate) fn system_json(s: &System) -> Value {
-        json!({"id": s.id, "name": clean(&s.name), "prefix": s.prefix})
+        let mut v = json!({"id": s.id, "name": clean(&s.name), "prefix": s.prefix});
+        if let Some(d) = &s.deleted_on_server {
+            v["deleted_on_server"] = json!({
+                "at": d.deleted_at,
+                "note": if d.kept {
+                    "This system was deleted on the server. The person keeps this copy as a local one: it is not synchronised."
+                } else {
+                    "This system was deleted on the server. This computer still has its copy, which is not synchronised; the person decides in the PartnerIT window whether to remove it. Do not treat it as current without checking."
+                },
+            });
+        }
+        v
     }
 
     /// The newest complete run on a host and its age.

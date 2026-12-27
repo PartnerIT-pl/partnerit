@@ -93,6 +93,10 @@ pub enum AttachError {
     NotKnownNow(String),
     #[error("the server knows no system {0}")]
     UnknownSystem(String),
+    /// The system was deleted on the server (410). A local copy is not touched: the caller marks it
+    /// ([`Registry::mark_deleted_on_server`]) and the person decides.
+    #[error("the system {system} was deleted on the server")]
+    DeletedOnServer { system: String, deleted_at: String },
     /// What the server sent failed a check; nothing was changed. The reason never repeats the offending text.
     #[error("the server's description was not accepted: {0}")]
     Invalid(String),
@@ -145,14 +149,29 @@ fn clean_name(s: Option<&str>) -> Option<String> {
 }
 
 /// Calls the server with the current token, and once more with a renewed one when it is refused as invalid.
-fn with_token<T>(tokens: &dyn TokenSource, call: impl Fn(&str) -> Result<T, TransportError>) -> Result<T, String> {
-    let token = tokens.access_token(false)?;
+fn with_token<T>(tokens: &dyn TokenSource, call: impl Fn(&str) -> Result<T, TransportError>) -> Result<T, Unanswered> {
+    let token = tokens.access_token(false).map_err(Unanswered::NoToken)?;
     match call(&token) {
         Err(TransportError::Unauthorized { code }) if code == "invalid_token" => {
-            let token = tokens.access_token(true)?;
-            call(&token).map_err(|e| e.to_string())
+            let token = tokens.access_token(true).map_err(Unanswered::NoToken)?;
+            call(&token).map_err(Unanswered::Server)
         }
-        r => r.map_err(|e| e.to_string()),
+        r => r.map_err(Unanswered::Server),
+    }
+}
+
+/// Why [`with_token`] has no answer.
+enum Unanswered {
+    NoToken(String),
+    Server(TransportError),
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unanswered::NoToken(reason) => f.write_str(reason),
+            Unanswered::Server(e) => e.fmt(f),
+        }
     }
 }
 
@@ -187,7 +206,7 @@ pub fn lookup_host(client: &RegistryClient, tokens: &dyn TokenSource, registry: 
     };
     let answer = match with_token(tokens, |t| client.lookup(t, &request)) {
         Ok(a) => a,
-        Err(reason) => return Lookup::NotKnownNow { reason },
+        Err(e) => return Lookup::NotKnownNow { reason: e.to_string() },
     };
     // The placements now, not those of the snapshot the caller holds.
     let placed: Vec<String> = registry.host(&host.id).map_or_else(|| host.systems.clone(), |h| h.systems);
@@ -253,8 +272,9 @@ fn download(client: &RegistryClient, tokens: &dyn TokenSource, system_id: &str, 
         };
         let d = match with_token(tokens, |t| client.system(t, system_id, pages)) {
             Ok(d) => d,
-            Err(reason) if reason.contains("(404 ") => return Err(AttachError::UnknownSystem(system_id.to_string())),
-            Err(reason) => return Err(AttachError::NotKnownNow(reason)),
+            Err(Unanswered::Server(TransportError::Refused { status: 404, .. })) => return Err(AttachError::UnknownSystem(system_id.to_string())),
+            Err(Unanswered::Server(TransportError::SystemDeleted { deleted_at })) => return Err(AttachError::DeletedOnServer { system: system_id.to_string(), deleted_at }),
+            Err(e) => return Err(AttachError::NotKnownNow(e.to_string())),
         };
         let got = d.facts.items.len();
         let total = d.facts.total;
@@ -371,6 +391,8 @@ pub struct RefreshReport {
     pub hosts: usize,
     /// Facts, notes and agents' facts that were new to this core, or a newer version of a note, all hosts together.
     pub added: usize,
+    /// The local copy was marked as deleted on the server and is not any more: the server has the system again.
+    pub back: bool,
 }
 
 /// Brings the local hosts placed in `system_id` up to date with the server: one download of the system's description,
@@ -379,20 +401,23 @@ pub struct RefreshReport {
 /// uploaded again (the import is not in the change list) and a repeat that finds nothing new changes nothing. The
 /// download is marked as a refresh, so the server's list of downloads, which shows who took a system's knowledge,
 /// does not grow with every pass. A system the local registry does not hold, or one without a local host, is not
-/// downloaded: [`AttachError::UnknownSystem`] is for a system the server dropped.
+/// downloaded: [`AttachError::UnknownSystem`] is for a system the server dropped. A copy marked as deleted on the server is
+/// asked about even without a host, and loses the mark when the server has the system again.
 pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, kb: &Kb, system_id: &str, by: &str) -> Result<RefreshReport, AttachError> {
     let system_id = system_id.trim().to_ascii_lowercase();
     if !is_uuid(&system_id) {
         return Err(AttachError::Invalid("the system identifier is not a UUID".into()));
     }
     let placed = |hosts: Vec<Host>| -> Vec<Host> { hosts.into_iter().filter(|h| h.is_host() && h.systems.iter().any(|s| s.eq_ignore_ascii_case(&system_id))).collect() };
-    if placed(registry.hosts()).is_empty() {
-        return Ok(RefreshReport { hosts: 0, added: 0 });
+    let marked = registry.system(&system_id).is_some_and(|s| s.deleted_on_server.is_some());
+    if placed(registry.hosts()).is_empty() && !marked {
+        return Ok(RefreshReport { hosts: 0, added: 0, back: false });
     }
     let description = download(client, tokens, &system_id, true)?;
+    let back = marked && registry.back_on_server(&system_id)?.is_some();
     // The hosts after the download: one placed meanwhile is brought up to date too, one removed is not.
     let hosts = placed(registry.hosts());
-    let mut report = RefreshReport { hosts: 0, added: 0 };
+    let mut report = RefreshReport { hosts: 0, added: 0, back };
     for host in &hosts {
         let Some(attached) = refresh_described(registry, kb, &host.id, &system_id, by, &description)? else { continue };
         report.hosts += 1;

@@ -22,6 +22,17 @@ pub struct Answer {
     /// Numbers of audit records that did not continue the hash chain (stored and flagged on the server).
     #[serde(default)]
     pub chain_breaks: Vec<u64>,
+    /// The systems the batch's items are about that were deleted on the server. Absent from an older server, and for a system
+    /// the server does not tell this user about.
+    #[serde(default)]
+    pub deleted_systems: Vec<DeletedSystem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DeletedSystem {
+    pub system_id: String,
+    #[serde(default)]
+    pub deleted_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -51,6 +62,8 @@ pub enum TransportError {
     Gap { expected: u64, acked: u64 },
     /// 5xx.
     Server { status: u16 },
+    /// 410 `system_deleted`: the system was deleted on the server, and this user may know it.
+    SystemDeleted { deleted_at: String },
     /// Any other refusal (400 and the like): the request itself is wrong.
     Refused { status: u16, code: String, message: String },
     /// An answer this client cannot read.
@@ -66,6 +79,7 @@ impl std::fmt::Display for TransportError {
             TransportError::TooLarge { code, .. } => write!(f, "too large (413 {code})"),
             TransportError::Gap { expected, .. } => write!(f, "the server expects number {expected}"),
             TransportError::Server { status } => write!(f, "server error {status}"),
+            TransportError::SystemDeleted { deleted_at } => write!(f, "refused (410 system_deleted): deleted at {deleted_at}"),
             TransportError::Refused { status, code, message } => write!(f, "refused ({status} {code}): {message}"),
             TransportError::Malformed(e) => write!(f, "unreadable answer: {e}"),
         }

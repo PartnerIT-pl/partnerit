@@ -260,7 +260,7 @@ function workspaceKinds() {
 function registryNoteKinds() {
   const source = (file) => readFileSync(join(appRoot, file), 'utf8')
   const names = [...new Set([...source('crates/services/src/registry.rs').split('#[cfg(test)]')[0].matchAll(/\bnote\((?:\w+::)*([A-Z_]+),/g)].map((m) => m[1]))]
-  const constants = source('crates/services/src/registry_person.rs') + source('crates/kb-tools/src/person.rs')
+  const constants = source('crates/services/src/registry_person.rs') + source('crates/services/src/server_deleted.rs') + source('crates/kb-tools/src/person.rs')
   const found = names.map((n) => constants.match(new RegExp(`pub const ${n}: &str = "([a-z_]+)"`))?.[1]).filter(Boolean)
   if (found.length < 4 || found.length !== names.length) throw new Error(`registry.rs: ${found.length} of ${names.length} record kind(s) resolved, at least 4 expected`)
   return found

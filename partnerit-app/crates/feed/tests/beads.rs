@@ -406,3 +406,20 @@ fn an_acknowledged_position_that_does_not_fit_the_journal_deletes_nothing_and_a_
     assert_eq!(kinds(&queue)[2..], ["snapshot", "snapshot_end"]);
     assert_eq!(journal_seqs(&fresh, None), [1, 2, 3], "nothing was deleted");
 }
+
+#[test]
+fn the_issues_of_a_system_deleted_on_the_server_are_not_read_for_it_and_go_when_it_is_back() {
+    let Some(fx) = Fixture::new() else { return };
+    let registry = Arc::new(partnerit_systems::Registry::open(&fx.root.path().join("systems")).unwrap());
+    registry.adopt_system(SYSTEM_A, "Example", "fa", &[], "user-a").unwrap();
+    fx.db(Target::system(SYSTEM_A).unwrap(), "fa").create(&issue("of the deleted one")).unwrap();
+    fx.db(Target::system(SYSTEM_B).unwrap(), "fb").create(&issue("of another")).unwrap();
+    registry.mark_deleted_on_server(&[(SYSTEM_A.into(), "2026-12-27T10:00:00.000Z".into())]).unwrap();
+    let queue = queue_of(&fx);
+    let feeder = Feeder::open(fx.root.path().join("feed"), queue.clone(), Sources { beads: Some(fx.beads.clone()), registry: Some(registry.clone()), ..Sources::default() }).unwrap();
+    let r = feeder.pump_beads().unwrap();
+    assert_eq!((r.enqueued, r.warnings.len()), (1, 0), "{r:?}");
+    registry.back_on_server(SYSTEM_A).unwrap();
+    assert_eq!(feeder.pump_beads().unwrap().enqueued, 1);
+    assert_eq!(items(&queue, Stream::Beads).iter().map(|p| p["prefix"].as_str().unwrap()).collect::<Vec<_>>(), ["fb", "fa"]);
+}

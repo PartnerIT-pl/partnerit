@@ -124,6 +124,10 @@ export interface SystemHead {
   adopted?: boolean
   /** The workspace the system is in, or null. Absent from a core without workspaces. */
   workspace?: string | null
+  /** The system was deleted on the server and this is the core's own copy, which is not synchronised. `kept: false`: the
+   *  person has not decided yet (`systemDelete` removes the copy, `systemKeepLocal` keeps it); `kept: true`: kept as a local
+   *  one. Absent for every other system, and again when the server has the system back. Changes arrive with `kb_changed`. */
+  deleted_on_server?: { deleted_at: string; kept: boolean }
 }
 
 export interface SystemRow extends SystemHead {
@@ -540,6 +544,9 @@ export const kbApi = {
    *  (`system_name_mismatch`), a system it does not know (`system_not_found`), and the delete while an issue command of
    *  the core runs on the system's issue database (`system_busy`; nothing was deleted). */
   systemDelete: (system: string, confirmName: string) => invoke<SystemDeleted>('registry_system_delete', { system, confirmName }),
+  /** Keeps the copy of a system that was deleted on the server as a local one. Errors: `system_not_found`,
+   *  `system_not_deleted_on_server` (no such mark, or the server has the system again). */
+  systemKeepLocal: (system: string) => invoke<SystemHead>('registry_system_keep_local', { system }),
   /** `areas`: the system groups (`[]`: none). Errors: `registry_invalid` (`data.field`: `area identifier` for one wrong
    *  group, `areas` for more than 16), `registry_prefix_taken`, `registry_prefix_reserved`. */
   systemAdd: (name: string, prefix: string, areas: string[], another = false) => invoke<SystemAdded>('registry_system_add', { name, prefix, areas, another }),
