@@ -109,6 +109,8 @@ export function parseBatch(body: unknown): Batch {
   return batch
 }
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
 interface Indexed {
   kind: string | null
   subject: string | null
@@ -131,6 +133,10 @@ export function indexOf(stream: SyncStream, item: BatchItem): Indexed {
       const kind = text(p.kind)
       const data = isRecord(p.data) ? p.data : null
       const [from, to] = kind === HOSTS_MERGED ? [data?.absorbed, data?.kept] : kind === HOSTS_MOVED ? [data?.from, data?.to] : []
+      // The fold follows merges from record to record, so one that joins anything but two records is refused.
+      if (kind === HOSTS_MERGED) for (const [name, id] of [['absorbed', from], ['kept', to]] as const) {
+        if (id !== undefined && id !== null && !(typeof id === 'string' && UUID.test(id))) throw bad('invalid_item', `item ${item.number}: "${name}" of ${HOSTS_MERGED} is not the identifier of a host record`, { number: item.number })
+      }
       const subject = text(from)?.toLowerCase()
       const object = text(to)?.toLowerCase()
       return subject && object ? { kind, subject, object } : { kind, subject: null, object: text(p.seq) }

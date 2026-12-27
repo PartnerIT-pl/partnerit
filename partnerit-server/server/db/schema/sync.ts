@@ -48,6 +48,11 @@ export const syncItem = pgTable(
     index('sync_item_beads_issue_idx')
       .on(table.deviceId, table.subject, sql`(${table.payload}->>'issue_id')`)
       .where(sql`${table.stream} = 'beads'`),
+    // The merges of host records, in both directions (server/lib/models/registry.ts `mergesOf`): what a record absorbed and what absorbed it.
+    // Each names its own column in the condition, which only a lookup by that column meets: without it the planner may take the index of the
+    // other direction (they look the same to it before the table is analysed) and read it whole at every step.
+    index('sync_item_merged_into_idx').on(table.object).where(sql`${table.stream} = 'audit' and ${table.kind} = 'kb_host_merged' and ${table.object} is not null`),
+    index('sync_item_merged_from_idx').on(table.subject).where(sql`${table.stream} = 'audit' and ${table.kind} = 'kb_host_merged' and ${table.subject} is not null`),
   ],
 )
 

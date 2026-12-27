@@ -1,0 +1,2 @@
+CREATE INDEX "sync_item_merged_into_idx" ON "sync_item" USING btree ("object") WHERE "sync_item"."stream" = 'audit' and "sync_item"."kind" = 'kb_host_merged' and "sync_item"."object" is not null;--> statement-breakpoint
+CREATE INDEX "sync_item_merged_from_idx" ON "sync_item" USING btree ("subject") WHERE "sync_item"."stream" = 'audit' and "sync_item"."kind" = 'kb_host_merged' and "sync_item"."subject" is not null;

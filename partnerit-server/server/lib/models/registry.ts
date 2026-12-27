@@ -758,25 +758,53 @@ interface Merge {
   userId: string
 }
 
-/** The stored merges that lead from `ids`, through any number of merges: down to what they absorbed, or up to what absorbed them. */
+/**
+ * The most merges (and records they lead to) one deletion follows. The records come from the uploads, so anybody can store any number of
+ * them in any shape. Past the limit none is followed: only the records that were named themselves are deleted, and nobody gets a
+ * right to delete from a merge, so the limit can leave records behind but never takes more.
+ */
+export const MAX_MERGES_FOLLOWED = 10_000
+
+/**
+ * The stored merges that lead from `ids`, through any number of merges: down to what they absorbed, or up to what absorbed them.
+ * Two statements, whatever the shape: the database walks the merges and visits each record once (`union` drops what it has).
+ */
 async function mergesOf(conn: Conn, ids: string[], towards: 'absorbed' | 'kept'): Promise<Merge[]> {
-  const out: Merge[] = []
-  const seen = new Set(ids)
-  let next = [...seen]
-  while (next.length > 0) {
-    // The index of the items: `subject` is the absorbed record, `object` the kept one (`indexOf` in server/lib/sync.ts).
-    const rows = await conn
-      .selectDistinct({ kept: syncItem.object, absorbed: syncItem.subject, userId: syncItem.userId })
-      .from(syncItem)
-      .where(and(eq(syncItem.stream, 'audit'), eq(syncItem.kind, HOSTS_MERGED), isNull(syncItem.rejectedRule), inArray(towards === 'absorbed' ? syncItem.object : syncItem.subject, next)))
-    next = []
-    for (const r of rows) {
-      if (r.kept === null || r.absorbed === null || r.kept === r.absorbed) continue
-      out.push({ kept: r.kept, absorbed: r.absorbed, userId: r.userId })
-      const found = r[towards]!
-      if (!seen.has(found)) next.push(found)
-      seen.add(found)
-    }
+  if (ids.length === 0) return []
+  // The index of the items: `subject` is the absorbed record, `object` the kept one (`indexOf` in server/lib/sync.ts).
+  const [from, to] = towards === 'absorbed' ? [syncItem.object, syncItem.subject] : [syncItem.subject, syncItem.object]
+  const isMerge = and(eq(syncItem.stream, 'audit'), eq(syncItem.kind, HOSTS_MERGED), isNull(syncItem.rejectedRule))
+  const texts = (list: string[]) => sql`${sql.param(list)}::text[]`
+  const tooMany = () => {
+    console.warn(`read models: more than ${MAX_MERGES_FOLLOWED} merges of host records lead from ${ids.length} deleted record(s); none is followed`)
+    return []
+  }
+  // `offset 0` keeps the lookup of one record's merges as it is written, so each uses an index instead of a join over all of them.
+  const walked = (await conn.execute(sql`
+    with recursive reached(id) as (
+      select unnest(${texts(ids)})
+      union
+      select step.id from reached cross join lateral (
+        select ${to} as id from ${syncItem} where ${isMerge} and ${from} = reached.id offset 0
+      ) step where step.id is not null
+    ) select id from reached limit ${ids.length + MAX_MERGES_FOLLOWED + 1}`)) as unknown as { rows: Array<{ id: string }> }
+  if (walked.rows.length > ids.length + MAX_MERGES_FOLLOWED) return tooMany()
+  const rows = await conn
+    .selectDistinct({ kept: syncItem.object, absorbed: syncItem.subject, userId: syncItem.userId })
+    .from(syncItem)
+    .where(and(isMerge, sql`${from} = any(${texts(walked.rows.map((r) => r.id))})`))
+    .limit(MAX_MERGES_FOLLOWED + 1)
+  if (rows.length > MAX_MERGES_FOLLOWED) return tooMany()
+  return rows.filter((r): r is Merge => r.kept !== null && r.absorbed !== null && r.kept !== r.absorbed)
+}
+
+/** The merges by the record that was kept, in an order that does not depend on the database. */
+function byKept(merges: Merge[]): Map<string, Merge[]> {
+  const out = new Map<string, Merge[]>()
+  for (const m of [...merges].sort((a, b) => (a.absorbed < b.absorbed ? -1 : a.absorbed > b.absorbed ? 1 : a.userId < b.userId ? -1 : 1))) {
+    const known = out.get(m.kept)
+    if (known) known.push(m)
+    else out.set(m.kept, [m])
   }
   return out
 }
@@ -813,12 +841,24 @@ export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_
   const mayDelete = (userId: string, id: string) => managers.has(userId) || creatorOf.get(id) === userId
   // A merge counts for a deletion only when its sender may delete the absorbed record for everybody, or is the one who deletes:
   // otherwise anybody could say that another's record was merged into one of their own and have a manager's deletion take it.
-  const deleters = (id: string, path: Set<string>): string[] => [
-    ...sent.filter((r) => r.id === id).map((r) => r.userId),
-    ...merges.filter((m) => m.absorbed === id && !path.has(m.kept)).flatMap((m) => deleters(m.kept, new Set([...path, id])).filter((d) => d === m.userId || mayDelete(m.userId, id))),
-  ]
+  // So a deleter of the kept record passes on to the absorbed one or not, whatever way led to them: each pair of a record and a
+  // deleter is worked out once, however many ways the merges make between two records.
+  const deleters = new Map<string, Set<string>>()
+  const open: Array<{ id: string; userId: string }> = []
+  const add = (id: string, userId: string) => {
+    let known = deleters.get(id)
+    if (!known) deleters.set(id, (known = new Set()))
+    if (known.has(userId)) return
+    known.add(userId)
+    open.push({ id, userId })
+  }
+  for (const r of sent) add(r.id!, r.userId)
+  const absorbedBy = byKept(merges)
+  for (let next = open.pop(); next; next = open.pop()) {
+    for (const m of absorbedBy.get(next.id) ?? []) if (next.userId === m.userId || mayDelete(m.userId, m.absorbed)) add(m.absorbed, next.userId)
+  }
   for (const id of ids) {
-    const users = [...new Set(deleters(id, new Set()))]
+    const users = [...(deleters.get(id) ?? [])].sort()
     const everyone = accepted.has(id) || users.some((u) => mayDelete(u, id))
     if (users.length > 0 || everyone) out.set(id, { everyone, users })
   }
@@ -957,12 +997,12 @@ async function purgeSystemsOf(conn: Conn, systemIds: string[], userIds: string[]
  * (an unassigned placement and none are the same to the readers). Idempotent, and the same at intake and in a rebuild, because
  * it is done again after every fold that names the record.
  */
-async function restorePlacements(conn: Conn, of: { systemId: string } | { hostId: string }, userIds: string[]): Promise<void> {
+async function restorePlacements(conn: Conn, of: { systemId: string } | { hostIds: string[] }, userIds: string[]): Promise<void> {
   const p = registryPlacement
-  const inScope = 'systemId' in of ? eq(p.systemId, of.systemId) : eq(p.hostId, of.hostId)
+  const inScope = 'systemId' in of ? eq(p.systemId, of.systemId) : inArray(p.hostId, of.hostIds)
   const column = 'systemId' in of ? sql`${syncItem.payload}->>'system_id'` : sql`${syncItem.payload}->>'host_id'`
-  const recordId = 'systemId' in of ? of.systemId : of.hostId
-  const setAside = and(eq(syncItem.stream, 'registry'), eq(syncItem.kind, 'host_unassigned'), inArray(syncItem.userId, userIds), sql`${column} = ${recordId}`) as SQL
+  const recordIds = 'systemId' in of ? [of.systemId] : of.hostIds
+  const setAside = and(eq(syncItem.stream, 'registry'), eq(syncItem.kind, 'host_unassigned'), inArray(syncItem.userId, userIds), sql`${column} = any(${sql.param(recordIds)}::text[])`) as SQL
   const ids = conn.select({ id: syncItem.id }).from(syncItem).where(setAside)
   const affected = await conn.select().from(p).where(and(inScope, or(inArray(p.item, ids), inArray(p.endedItem, ids))))
   if (affected.length === 0) return
@@ -1024,10 +1064,22 @@ export async function purgeHosts(conn: Conn, deleted: string[], items: number[] 
   const merges = await mergesOf(conn, deleted, 'absorbed')
   const hostIds = [...new Set([...deleted, ...merges.map((m) => m.absorbed)])]
   const scopes = await deletionScopes(conn, 'host_deleted', hostIds)
-  for (const merge of merges) {
-    if (!scopes.has(merge.absorbed)) continue
-    const [kept] = await conn.select().from(registryHostDeleted).where(eq(registryHostDeleted.hostId, merge.kept))
-    if (kept) await conn.insert(registryHostDeleted).values({ ...kept, hostId: merge.absorbed, purgedEveryone: false }).onConflictDoNothing()
+  if (merges.length > 0) {
+    const tombstones = new Map((await conn.select().from(registryHostDeleted).where(inArray(registryHostDeleted.hostId, hostIds))).map((r) => [r.hostId, r]))
+    const absorbedBy = byKept(merges)
+    const copies: Array<typeof registryHostDeleted.$inferInsert> = []
+    // Breadth first from the records that have a tombstone; the list grows while it is walked, by each record once.
+    const queue = hostIds.filter((id) => tombstones.has(id)).sort()
+    for (const id of queue) {
+      for (const m of absorbedBy.get(id) ?? []) {
+        if (tombstones.has(m.absorbed) || !scopes.has(m.absorbed)) continue
+        const copy = { ...tombstones.get(id)!, hostId: m.absorbed, purgedEveryone: false }
+        tombstones.set(m.absorbed, copy)
+        copies.push(copy)
+        queue.push(m.absorbed)
+      }
+    }
+    for (let i = 0; i < copies.length; i += 400) await conn.insert(registryHostDeleted).values(copies.slice(i, i + 400)).onConflictDoNothing()
   }
   const everyone = hostIds.filter((id) => scopes.get(id)?.everyone)
   await keepAccepted(conn, 'host', everyone)
@@ -1043,12 +1095,19 @@ export async function purgeHosts(conn: Conn, deleted: string[], items: number[] 
   await purgeHostsOfAll(conn, first, null)
   if (first.length > 0) await conn.update(registryHostDeleted).set({ purgedEveryone: true }).where(inArray(registryHostDeleted.hostId, first))
   if (items !== null) await purgeHostsOfAll(conn, everyone.filter((id) => done.has(id)), items)
+  // The records with the same deleters together: a deletion that is not for everybody can reach as many records as one that is.
+  const partly = new Map<string, { users: string[]; ids: string[] }>()
   for (const id of hostIds) {
     const scope = scopes.get(id)
-    if (scope && !scope.everyone) {
-      await purgeHostsOf(conn, [id], scope.users)
-      await restorePlacements(conn, { hostId: id }, scope.users)
-    }
+    if (!scope || scope.everyone) continue
+    const key = scope.users.join('\u0000')
+    const known = partly.get(key)
+    if (known) known.ids.push(id)
+    else partly.set(key, { users: scope.users, ids: [id] })
+  }
+  for (const { users, ids } of partly.values()) {
+    await purgeHostsOf(conn, ids, users)
+    await restorePlacements(conn, { hostIds: ids }, users)
   }
 }
 

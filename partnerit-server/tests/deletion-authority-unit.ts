@@ -4,13 +4,13 @@
 // other item, so a window's queue does not stall on it. The result does not depend on the order of arrival, the cut of the
 // batches or a rebuild. Every run happens in a transaction that is rolled back. Run as `npx tsx tests/deletion-authority-unit.ts`
 // (DATABASE_URL set); one PASS/FAIL line per assertion.
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { createDb, type Db } from '../server/lib/db'
 import { applyItems } from '../server/lib/models/apply'
 import { rebuildModels } from '../server/lib/models/rebuild'
 import type { ModelItem } from '../server/lib/models/util'
 import { indexOf, storeBatch } from '../server/lib/sync'
-import { deletedSystemsKnownTo } from '../server/lib/models/registry'
+import { deletedSystemsKnownTo, MAX_MERGES_FOLLOWED } from '../server/lib/models/registry'
 import { describe, NotFound, SystemDeleted } from '../server/lib/registry'
 import { beadsDatabase, kbAgentFact, kbFact, kbNote, registryHost, registryHostDeleted, registryPlacement, registrySystem, registrySystemDeleted, syncItem, user } from '../server/db/schema'
 
@@ -273,6 +273,78 @@ check(await merge([made, deletion]) === whole, 'a record that was not merged sta
 check(await merge([[...content(), ...old(DEVICES.b)], [merged(DEVICES.b, HOST, OLD, 1)], [unassign(DEVICES.m), deleteHost(DEVICES.m)]]) === gone, 'a merge sent by the creator of the absorbed record counts for a manager\'s deletion')
 check(await merge([made, [merged(DEVICES.b, HOST, OLD, 1)], [unassign(DEVICES.m), deleteHost(DEVICES.m)]]) === whole, 'a merge that someone without a right to the absorbed record reports takes nothing when another deletes the kept one')
 check(await merge([made, [merged(DEVICES.b, HOST, OLD, 1)], [deleteHost(DEVICES.b)]]) === JSON.stringify({ record: 1, facts: 'a' }), 'and their own deletion takes only what they uploaded')
+
+// ---- merges that name each other, and long chains of them: the work grows with their number, never with the number of ways through them
+const N = Number(process.env.MERGE_MESH ?? 14)
+const uuid = (n: number) => `f2100000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`
+/** Stores and folds `list` as the intake does, in batches of 500; the milliseconds the last fold took. */
+async function folded(tx: any, list: Draft[]): Promise<number> {
+  let took = 0
+  for (let i = 0; i < list.length; i += 500) {
+    const items = await store(tx, list.slice(i, i + 500))
+    const from = performance.now()
+    await applyItems(tx, items)
+    took = performance.now() - from
+  }
+  return took
+}
+const deleted = (device: string, id: string): Draft => reg(device, 'host_deleted', '2026-12-20T11:00:01Z', { host_id: id, deleted_by: 'x' })
+const created = (device: string, id: string): Draft => reg(device, 'host_created', '2026-12-20T10:00:00Z', { host_id: id, machine_name: 'web01' })
+const recordsLeft = async (tx: any, ids: string[]) => (await tx.select().from(registryHost).where(inArray(registryHost.hostId, ids))).length
+const mesh = Array.from({ length: N }, (_, i) => uuid(i))
+const pairs = mesh.flatMap((kept) => mesh.filter((absorbed) => absorbed !== kept).map((absorbed) => ({ kept, absorbed })))
+for (const [name, owner, left] of [['of the sender', DEVICES.b, 0], ['of somebody else', DEVICES.a, N - 1]] as const) {
+  await inRollback(async (tx) => {
+    await folded(tx, [...mesh.slice(1).map((id) => created(owner, id)), created(DEVICES.b, mesh[0]!), deleted(DEVICES.b, mesh[0]!)])
+    const took = await folded(tx, pairs.map((p, i) => merged(DEVICES.b, p.kept, p.absorbed, i + 1)))
+    check(took < 1000, `every merge among ${N} records ${name} is folded within a second`, `${Math.round(took)} ms`)
+    check((await recordsLeft(tx, mesh)) === left, `and the deletion of one of them takes ${left === 0 ? 'the others too' : 'only its own record'}`, String(await recordsLeft(tx, mesh)))
+  })
+}
+
+if (!process.env.MERGE_MESH) {
+  const CHAIN = 5000
+  const chain = Array.from({ length: CHAIN + 1 }, (_, i) => uuid(i))
+  const links = chain.slice(1).map((kept, i) => merged(DEVICES.b, kept, chain[i]!, i + 1))
+  const ends = [chain[0]!, chain[CHAIN / 2]!, chain[CHAIN]!]
+  await inRollback(async (tx) => {
+    await folded(tx, [...ends.map((id) => created(DEVICES.b, id)), kb(DEVICES.b, 'fact_added', '2026-12-20T10:03:10Z', { system_id: NIL, fact_id: 'da-chain', host_id: chain[0], fact: factOf('da-chain', chain[0]!, DEVICES.b) }), ...links])
+    const took = await folded(tx, [deleted(DEVICES.b, chain[CHAIN]!)])
+    const tombstones = (await tx.select({ id: registryHostDeleted.hostId }).from(registryHostDeleted)).length
+    check(took < 5000 && (await recordsLeft(tx, ends)) === 0 && tombstones === CHAIN + 1 && (await tx.select().from(kbFact).where(eq(kbFact.factId, 'da-chain'))).length === 0,
+      `the deletion at the end of a chain of ${CHAIN} merges takes every record of it, without a query for each`, `${Math.round(took)} ms, ${tombstones} tombstones, ${await recordsLeft(tx, ends)} records`)
+    const again = await folded(tx, [kb(DEVICES.a, 'fact_added', '2026-12-20T12:00:00Z', { system_id: NIL, fact_id: 'da-chain-late', host_id: chain[0], fact: factOf('da-chain-late', chain[0]!, DEVICES.a) })])
+    check(again < 5000 && (await tx.select().from(kbFact).where(eq(kbFact.factId, 'da-chain-late'))).length === 0, 'and what arrives about its first record later goes too', `${Math.round(again)} ms`)
+  })
+  await inRollback(async (tx) => {
+    await folded(tx, [...ends.map((id) => created(DEVICES.a, id)), ...links])
+    const took = await folded(tx, [deleted(DEVICES.b, chain[CHAIN]!)])
+    check(took < 5000 && (await recordsLeft(tx, ends)) === 3, 'a chain over records of somebody else takes none of them, and no longer', `${Math.round(took)} ms, ${await recordsLeft(tx, ends)} records`)
+  })
+  // Past the limit no merge is followed: fewer records go, never more, and nobody gets a right from it.
+  await inRollback(async (tx) => {
+    await tx.insert(user).values({ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' })
+    const many = Array.from({ length: MAX_MERGES_FOLLOWED + 1 }, (_, i) => uuid(i + 1))
+    await store(tx, [created(DEVICES.b, uuid(0)), created(DEVICES.b, many[0]!)]).then((items) => applyItems(tx, items))
+    // Stored without folding, which is about the reading of them only.
+    await tx.execute(sql`insert into sync_item (device_id, user_id, stream, number, sha256, kind, subject, object, payload)
+      select ${DEVICES.b}, ${userOf(DEVICES.b)}, 'audit', 1000000 + n, ${'e'.repeat(64)}, 'kb_host_merged', ${uuid(0).slice(0, 24)}::text || lpad(to_hex(n), 12, '0'), ${uuid(0)}::text, '{}'::jsonb from generate_series(1, ${many.length}::int) as n`)
+    const took = await folded(tx, [deleted(DEVICES.m, uuid(0))])
+    check(took < 5000 && (await recordsLeft(tx, [uuid(0)])) === 0 && (await recordsLeft(tx, [many[0]!])) === 1, 'past the limit of merges the deletion takes the named record alone', `${Math.round(took)} ms`)
+    await tx.execute(sql`delete from sync_item where stream = 'audit' and number = ${1000000 + many.length}`)
+    await folded(tx, [deleted(DEVICES.m, uuid(0))])
+    check((await recordsLeft(tx, [many[0]!])) === 0, 'at the limit they are followed')
+  })
+}
+for (const [name, data] of [['a text', { kept: HOST, absorbed: 'web01' }], ['a number', { kept: 7, absorbed: OLD }]] as const) {
+  let refused = ''
+  try {
+    indexOf('audit', { number: 1, sha256: 'e'.repeat(64), payload: { kind: 'kb_host_merged', seq: 1, data } })
+  } catch (error) {
+    refused = String((error as { code?: unknown }).code)
+  }
+  check(refused === 'invalid_item', `the intake refuses a merge whose identifier is ${name}`, refused)
+}
 
 await pool.end()
 process.exit(fails ? 1 : 0)
