@@ -134,7 +134,8 @@ pub const OUTPUT_CAP: usize = 1024 * 1024;
 /// directory). Each command runs without a shell around it, with `stdin` from `/dev/null`, pagers
 /// set to `cat`, `LC_ALL=C` and the variables of [`crate::git`], in its own process group that is killed when the command
 /// ends or its time limit passes, and with each output stream capped at [`OUTPUT_CAP`]. `git` starts no program that the
-/// repository names ([`crate::git`]).
+/// repository names ([`crate::git`]). A program is looked for only in the absolute entries of `PATH` ([`absolute_path`]), which
+/// are all that the child gets of it.
 #[derive(Debug, Clone)]
 pub struct LocalExecutor {
     base: PathBuf,
@@ -177,7 +178,9 @@ impl LocalExecutor {
         let Some((program, args)) = argv.split_first() else {
             return Err(ExecError::Failed("empty command".into()));
         };
-        let mut cmd = tokio::process::Command::new(program);
+        let path = absolute_path(self.env.iter().rev().find(|(k, _)| is_path(k)).map(|(_, v)| v.clone()).or_else(|| std::env::var_os("PATH")).as_deref());
+        let file = find_program(program, &path).ok_or_else(|| ExecError::Failed(format!("{program}: not found in an absolute directory of PATH")))?;
+        let mut cmd = tokio::process::Command::new(file);
         cmd.args(args)
             .current_dir(dir)
             .stdin(Stdio::null())
@@ -191,6 +194,7 @@ impl LocalExecutor {
             .env("LC_ALL", "C")
             .envs(kubectl_env(program).iter().copied())
             .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .env("PATH", std::env::join_paths(&path).map_err(|e| ExecError::Failed(format!("PATH: {e}")))?)
             .kill_on_drop(true);
         if is_kubectl(program) {
             // A plugin that signs in gets no page to open, and no variable of the application.
@@ -239,6 +243,41 @@ impl LocalExecutor {
             timed_out_after_secs: timed_out.then_some(timeout.as_secs()),
         })
     }
+}
+
+/// The name of `PATH`; Windows compares the names of variables without case (`Path`).
+fn is_path(key: &std::ffi::OsStr) -> bool {
+    if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key == "PATH" }
+}
+
+/// The absolute directories of a `PATH`. A relative or an empty entry (`.`, `./node_modules/.bin`, `::`) means the directory of the
+/// measured command: there the measurement would start a program of the project before the person has decided. Without any, those
+/// that a Unix system looks in when there is no `PATH`; an empty `PATH` would mean the current directory again.
+fn absolute_path(path: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(p).filter(|d| d.is_absolute()).collect()).unwrap_or_default();
+    if dirs.is_empty() && cfg!(unix) { ["/usr/bin", "/bin"].map(PathBuf::from).to_vec() } else { dirs }
+}
+
+/// The file of `program`; one that is given with its path is taken as it is. Looked up here and not left to the system: Windows would
+/// also look beside the application and in the `PATH` of the application itself.
+fn find_program(program: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    if program.contains('/') || cfg!(windows) && program.contains(['\\', ':']) {
+        return Some(program.into());
+    }
+    // As the standard library does: a name without an extension is an `.exe`.
+    let name = if cfg!(windows) && Path::new(program).extension().is_none() { format!("{program}.exe") } else { program.to_string() };
+    dirs.iter().map(|d| d.join(&name)).find(|f| is_program(f))
+}
+
+#[cfg(unix)]
+fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_program(file: &Path) -> bool {
+    file.is_file()
 }
 
 /// Whether a program is a client of the cluster ([`crate::kube`]).
@@ -328,9 +367,65 @@ async fn read_capped<S: AsyncRead + Unpin>(stream: Option<S>, cap: usize) -> Str
     String::from_utf8_lossy(&kept).into_owned()
 }
 
+/// The search for a program, on every system.
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_is_found_only_in_an_absolute_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, name) = (tmp.path().join("bin"), if cfg!(windows) { "kubectl.exe" } else { "kubectl" });
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join(name), "").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths([Path::new(""), Path::new("."), Path::new("node_modules/.bin"), &bin]).unwrap();
+        let dirs = absolute_path(Some(&path));
+        assert_eq!(dirs, std::slice::from_ref(&bin));
+        assert_eq!(find_program("kubectl", &dirs), Some(bin.join(name)));
+        assert_eq!(find_program("oc", &dirs), None);
+        assert_eq!(find_program("./tool/kubectl", &dirs), Some("./tool/kubectl".into()), "a program with its path is no search");
+        for none in [None, Some(""), Some(".")] {
+            assert!(absolute_path(none.map(std::ffi::OsStr::new)).iter().all(|d| d.is_absolute()), "{none:?}");
+        }
+        #[cfg(windows)]
+        assert!(absolute_path(Some(r"\tools;C:tools;tools".as_ref())).is_empty() && is_path("Path".as_ref()));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// With such a `PATH` the project's own `kubectl` or `git` would run before the person has decided (review of 2026-12-27, E4).
+    #[tokio::test]
+    async fn no_program_of_the_project_through_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, work) = (tmp.path().join("bin"), tmp.path().join("work"));
+        let script = |dir: &Path, name: &str, text: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(dir.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        for name in ["kubectl", "oc", "git", "bash"] {
+            script(&work, name, "touch ran-project; echo project");
+            script(&work.join("tools"), name, "touch ran-project; echo project");
+        }
+        script(&bin, "kubectl", "echo \"own $PATH\"");
+        let (system, own) = (std::env::var("PATH").unwrap(), bin.display());
+        for path in [format!(".:{own}:{system}"), format!(":{own}:{system}"), format!("tools:./tools:{own}::{system}:")] {
+            let ex = LocalExecutor::new(&work).env("PATH", path);
+            let out = ex.run(&cmd(&["kubectl", "get"], Some("."), 5000)).await.unwrap();
+            let line = out.stdout.trim().strip_prefix("own ").expect("the person's own kubectl");
+            assert!(line.split(':').all(|d| d.starts_with('/')), "the child's PATH: {line}");
+            assert!(ex.run(&cmd(&["git", "--version"], None, 5000)).await.unwrap().stdout.starts_with("git version"));
+        }
+        // No other one is installed: nothing runs.
+        let ex = LocalExecutor::new(&work).env("PATH", ".");
+        assert!(matches!(ex.run(&cmd(&["kubectl", "get"], None, 5000)).await, Err(ExecError::Failed(_))));
+        assert!(!work.join("ran-project").exists());
+    }
 
     fn cmd(argv: &[&str], dir: Option<&str>, ms: u64) -> PosixCommand {
         PosixCommand { argv: argv.iter().map(|s| s.to_string()).collect(), dir: dir.map(String::from), timeout: Duration::from_millis(ms) }
