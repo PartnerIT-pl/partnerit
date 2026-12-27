@@ -27,11 +27,67 @@ your systems over SSH, RDP, VNC, web panels, device consoles (Telnet or a serial
 **[▶ Watch the demo](https://youtu.be/fbE28KIEt5o)** (5 minutes): an agent works on a Linux server, a Windows desktop
 and a Kubernetes cluster, in sessions you can see.
 
-## Why not just let the agent use SSH?
+## What it does
 
-A coding agent can run `ssh` itself, and if you watch every command, that may be enough. PartnerIT is for the times when
-you do not watch: destructive commands it recognises wait for your approval, secrets it recognises are hidden from the model, and the
-agent's tool calls go into an audit log. It also gives the agent RDP and VNC desktops and web panels, which SSH alone does not.
+A coding agent is good at finding out why a service is down or what changed on a server. On its own it has a command line and
+starts every conversation knowing nothing about your systems. PartnerIT gives the same agent the connections an administrator
+uses every day, a memory of your environment, and someone to ask before it breaks something: you.
+
+| | The agent on its own | The agent in PartnerIT |
+|---|---|---|
+| **Where it can work** | what its command line reaches, usually SSH | Linux servers, Windows desktops, VNC screens, switches and boards on a console, web panels, clusters |
+| **What it knows at the start** | what you tell it again | what you and other agents already found out about the system, and its open issues |
+| **A destructive command** | runs, or asks you with the command's text alone | waits for you, where possible with what it would delete or change |
+| **Passwords** | easily end up in the conversation | you type them in the window; the agent never sees them |
+| **While it works** | you read its output | you watch the same terminal or desktop, and can take it over |
+| **Afterwards** | a transcript | an audit log of its tool calls and your decisions; a record changed later shows |
+
+### One agent, every kind of connection
+
+Tell the agent what you need; it opens the right session in a tab that you see.
+
+| Connection | For example |
+|---|---|
+| **SSH** | find out why a service does not start, run an update in the background, compare the configuration of two servers |
+| **RDP** | check the event log or a service on Windows Server, with PowerShell and with the mouse and keyboard on the desktop |
+| **VNC** | work in a program that exists only on a graphical desktop |
+| **Telnet and serial console** | read the configuration of a switch or a router over the network, or watch a board start over a cable plugged into the computer |
+| **Web panels** | go through the administration page of a device or a service, also one behind an SSH, Kubernetes or cloud tunnel |
+| **Kubernetes, AWS, Azure, Google Cloud** | find out what runs where, and in which repository it is defined |
+
+You can open the same sessions yourself, without an agent. When an agent is working, press Ctrl+Shift+D to take control, do your
+part, and give it back.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
+  <img alt="The window with the Windows desktop of an RDP session in a tab, which Claude Code controls, with the button Take control, and the Sessions panel listing the sessions, each with its host, its account and who has control" src="branding/screenshot-rdp-light.png" width="720">
+</picture>
+
+### A shared knowledge base, so work is not done twice
+
+What an agent learns does not disappear with the conversation. PartnerIT keeps a description of each system: its hosts, services,
+versions, dependencies, ways in, notes and open issues, each fact with its source and date.
+
+- **No repeated work.** The next agent reads what is known before it connects, whichever of the supported agents it is.
+- **Consistent work.** All agents start from the same facts and from the reasons written down for earlier decisions, so they are
+  less likely to solve the same problem in a second way or to add something you already have.
+- **You stay in charge of it.** You see where each fact came from, correct it, and confirm a way in that an agent suggested before
+  it is used. Secrets that PartnerIT recognises are refused.
+- **For a team too.** With your own [PartnerIT server](https://github.com/PartnerIT-pl/partnerit/wiki/Server), what one person's
+  agents learned is there for the others, and a manager sees the systems, the issues, the incidents and the audit.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
+  <img alt="The Systems view: the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts; Shop is shown with its hosts, each with its address and Connect, its clusters and cloud accounts, and the first of its open issues" src="branding/screenshot-systems-light.png" width="720">
+</picture>
+
+### You decide what is risky
+
+`rm -r`, `git reset --hard`, `kubectl delete`, `aws ec2 terminate-instances` or erasing a switch's configuration waits for your
+answer. Where PartnerIT can measure the effect, you see it first, for example "Files to delete: 1284, about 312.0 MB". Approve lets
+the command run once; without an answer it is refused after 10 minutes.
+
+[All features, and what works on which system](https://github.com/PartnerIT-pl/partnerit/wiki/Features)
 
 ## Your data stays with you
 
@@ -112,38 +168,6 @@ More: [installation and updates](https://github.com/PartnerIT-pl/partnerit/wiki/
 [checking a download by hand](https://github.com/PartnerIT-pl/partnerit/wiki/Installation#checking-a-download-by-hand),
 [a core on a jumphost](https://github.com/PartnerIT-pl/partnerit/wiki/Cores-on-other-computers),
 [the team server](https://github.com/PartnerIT-pl/partnerit/wiki/Server).
-
-## What it does
-
-**Holds the risky commands and measures them first.** `rm -r`, `git reset --hard`, a migration, `kubectl delete` or
-`aws ec2 terminate-instances` waits for you, on a server and in the agent's own shell. Before you decide you see what it would
-touch, for example "Files to delete: 1284, about 312.0 MB". Approve lets it run once; no answer within 10 minutes refuses it.
-
-**Shows every session and lets you take over.** The agent works in terminals and desktops you can watch. Take control
-with Ctrl+Shift+D, do your part, and give it back. The consoles of network devices and boards, over Telnet or a serial port of the
-core's computer, work the same way.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-sessions-dark.png">
-  <img alt="The window with a shell tab and the Sessions panel: Claude Code is in control of web-01.example.test, whose shell is busy, with a background job and its last command; you have control of db-01.example.test and the agents are paused, with the button Give back control" src="branding/screenshot-sessions-light.png" width="720">
-</picture>
-
-**Records what happened.** Tool calls, held commands and your decisions go into a local audit log whose records are linked by
-hashes, so a changed record shows as a break.
-
-**Remembers your systems.** Read-only collectors and the agents build a knowledge base of your hosts, clusters and cloud
-accounts, with an issue tracker for each system, so the next conversation starts where the last one ended.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
-  <img alt="The Systems view: the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts; Shop is shown with its hosts, each with its address and Connect, its clusters and cloud accounts, and the first of its open issues" src="branding/screenshot-systems-light.png" width="720">
-</picture>
-
-**Works for one person or a team.** Standalone needs no server. With your own [PartnerIT server](https://github.com/PartnerIT-pl/partnerit/wiki/Server)
-the team signs in with a password and a one-time code, and a manager reads the audit, the incidents, the issues and the
-knowledge base.
-
-The [feature list](https://github.com/PartnerIT-pl/partnerit/wiki/Features) says what works on which system.
 
 ## Protection limits
 
