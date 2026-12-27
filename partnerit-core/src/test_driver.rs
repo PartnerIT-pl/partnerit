@@ -6,7 +6,9 @@
 //!   host, as if an agent of the fixed test conversation [`CONVERSATION`] made it (or of [`SECOND_CONVERSATION`] with
 //!   `second: true`; the sessions case of the window self-test needs two conversations): the same checks, the same
 //!   audit records; no agent is started. It answers `{text, is_error}`. With `after_ms` and `label` the call is made
-//!   later in the background and `{collect: label}` reads its result (a call while no window is linked).
+//!   later in the background and `{collect: label}` reads its result (a call while no window is linked). With `workspace`
+//!   the call is made by an agent of that workspace: a conversation of its own ([`workspace_conversation`]) whose launch is
+//!   registered with the first call, without a program.
 //! - `ui.call {command: "test_ssh_state"}` reports what is left of the SSH layer: whether the services run, their SSH
 //!   sessions, the `ssh` processes the core started (found by the password socket in their environment; on Windows, the
 //!   core's `ssh.exe` descendants) and whether the socket file exists.
@@ -55,6 +57,11 @@ pub const CONVERSATION: &str = "conv-core-test";
 /// The second conversation (a different short identifier, so the sessions panel tells them apart).
 pub const SECOND_CONVERSATION: &str = "second-core-test";
 
+/// The conversation of the test tool calls made in a workspace. Each workspace has its own, because a launch keeps its workspace.
+pub fn workspace_conversation(workspace: &str) -> String {
+    format!("ws-core-test-{workspace}")
+}
+
 /// Whether `c` is one of the test conversations (the sessions panel shows them as the self-test's own).
 pub fn is_test_conversation(c: &ConversationId) -> bool {
     c.as_str() == CONVERSATION || c.as_str() == SECOND_CONVERSATION
@@ -82,6 +89,8 @@ pub async fn call(commands: &Commands, raw: &RawValue) -> Result<Box<RawValue>, 
         label: Option<String>,
         #[serde(default)]
         collect: Option<String>,
+        #[serde(default)]
+        workspace: Option<String>,
     }
     let a: A = serde_json::from_str(raw.get()).map_err(|e| ApiError::with("invalid_arguments", json!({ "detail": e.to_string() })))?;
     let lock = || DEFERRED.lock().unwrap_or_else(|p| p.into_inner());
@@ -90,8 +99,16 @@ pub async fn call(commands: &Commands, raw: &RawValue) -> Result<Box<RawValue>, 
         return Ok(serde_json::value::to_raw_value(&kept).expect("serialises"));
     }
     let running = commands.services.running().ok_or_else(|| ApiError::new("services_stopped"))?;
-    let id = if a.second { SECOND_CONVERSATION } else { CONVERSATION };
-    let conversation = ConversationId::native(id).map_err(|_| ApiError::new("unknown"))?;
+    let id = match &a.workspace {
+        Some(w) => workspace_conversation(w),
+        None if a.second => SECOND_CONVERSATION.into(),
+        None => CONVERSATION.into(),
+    };
+    let conversation = ConversationId::native(&id).map_err(|_| ApiError::new("unknown"))?;
+    if a.workspace.is_some() {
+        // A later call finds the launch registered already, with the same workspace.
+        let _ = running.host.launches().register_in(&conversation, CliKind::Claude, a.workspace.clone());
+    }
     if let (Some(after), Some(label)) = (a.after_ms, a.label.clone()) {
         let (tool, args) = (a.tool, a.args);
         tokio::spawn(async move {
@@ -265,7 +282,7 @@ pub fn isolate_ssh(home: PathBuf) -> Arc<dyn Fn(&mut SshSettings) + Send + Sync>
     })
 }
 
-/// The login's timers of a test run, in seconds (`tick=1,renew=3,retry=2,leeway=0,grace=4,timeout=0`); a name left out
+/// The login's timers of a test run, in seconds (`tick=1,renew=3,retry=2,leeway=0,grace=4,timeout=0,refresh=2`); a name left out
 /// keeps the product's value. The self-test shortens them so a revocation is seen within seconds (`renew`), the offline
 /// time can run out (`grace`) and a login can come too late (`timeout`). The port of the window's former tuning
 /// (`selftest_login.rs` before job-4lj.7), now that the login is the core's; unlike it, an unknown name or a bad number is
@@ -280,6 +297,9 @@ pub struct LoginTuning {
     pub grace: Option<i64>,
     /// The time limit of one login (zero: every completion comes too late).
     pub timeout: Option<u64>,
+    /// How often the organisation's workspaces and systems are read from the server (more than zero), also the wait before the
+    /// first time: ten minutes in the product (`partnerit_services::registry_refresh`), too long for a test with two windows.
+    pub refresh: Option<u64>,
 }
 
 impl LoginTuning {
@@ -297,13 +317,14 @@ impl LoginTuning {
                 "leeway" => t.leeway = Some(signed),
                 "grace" => t.grace = Some(signed),
                 "timeout" => t.timeout = Some(n),
+                "refresh" if n > 0 => t.refresh = Some(n),
                 _ => return Err(bad()),
             }
         }
         Ok(t)
     }
 
-    /// Sets the timers of the login's configuration (all but `tick`, which is the core's loop).
+    /// Sets the timers of the login's configuration (all but `tick`, which is the core's loop, and `refresh`, the services').
     pub fn apply(&self, config: &mut partnerit_auth::AuthConfig) {
         if let Some(v) = self.renew {
             config.renew_interval_secs = v;
@@ -326,6 +347,9 @@ impl LoginTuning {
     pub fn adjust(self, settings: &mut crate::login::LoginSettings) {
         if let Some(s) = self.tick {
             settings.tick = Duration::from_secs(s);
+        }
+        if let Some(s) = self.refresh {
+            partnerit_services::registry_refresh::set_test_interval(Duration::from_secs(s));
         }
         settings.adjust = Some(Arc::new(move |c: &mut partnerit_auth::AuthConfig| self.apply(c)));
     }
@@ -419,6 +443,8 @@ mod tests {
         assert!(login_tuning_flag(args(&["--test-login-tuning", "renew=soon"])).is_err());
         assert!(login_tuning_flag(args(&["--test-login-tuning", "renwe=3"])).is_err());
         assert!(login_tuning_flag(args(&["--test-login-tuning", "tick=0"])).is_err());
+        assert!(login_tuning_flag(args(&["--test-login-tuning", "refresh=0"])).is_err());
+        assert_eq!(LoginTuning::parse("tick=1,refresh=3").unwrap().refresh, Some(3));
     }
 
     #[test]

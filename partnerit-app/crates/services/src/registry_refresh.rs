@@ -89,6 +89,24 @@ impl Schedule {
     }
 }
 
+/// The wait before the first pass and between two passes of a test core (`serve --test-login-tuning refresh=<seconds>`).
+#[cfg(feature = "test-driver")]
+static TEST_INTERVAL: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+
+#[cfg(feature = "test-driver")]
+pub fn set_test_interval(interval: Duration) {
+    let _ = TEST_INTERVAL.set(interval);
+}
+
+/// The schedule of this core: [`Schedule::DEFAULT`], unless a test core was given its own interval.
+fn schedule() -> Schedule {
+    #[cfg(feature = "test-driver")]
+    if let Some(interval) = TEST_INTERVAL.get() {
+        return Schedule { first: *interval, jitter: Duration::ZERO, interval: *interval, max: *interval, spacing: Duration::ZERO };
+    }
+    Schedule::DEFAULT
+}
+
 /// What a pass found out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pass {
@@ -242,16 +260,17 @@ pub fn start(services: &Services, deletions: crate::server_deleted::ServerDeleti
     let device = device.to_string();
     let ui = services.ui().clone();
     let registry = deletions.registry.clone();
+    let schedule = schedule();
     Some(rt::spawn(async move {
         let cancel = Arc::new(AtomicBool::new(false));
         let _guard = CancelOnDrop(cancel.clone());
         let logged = Arc::new(Mutex::new(BTreeSet::new()));
-        run(Schedule::DEFAULT, &device, || {
+        run(schedule, &device, || {
             let (client, tokens, registry, kb, by, cancel, logged, ui, deletions) = (client.clone(), tokens.clone(), registry.clone(), kb.clone(), by.clone(), cancel.clone(), logged.clone(), ui.clone(), deletions.clone());
             async move {
                 let blocking = rt::spawn_blocking(move || {
                     let mut seen = logged.lock().unwrap_or_else(|p| p.into_inner());
-                    let result = pass(&client, &*tokens, &registry, &kb, &by, Schedule::DEFAULT.spacing, &cancel, &mut seen);
+                    let result = pass(&client, &*tokens, &registry, &kb, &by, schedule.spacing, &cancel, &mut seen);
                     deletions.deleted(&result.deleted);
                     result.back.iter().for_each(|s| deletions.back(s));
                     result

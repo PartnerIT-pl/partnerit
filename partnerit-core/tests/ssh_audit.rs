@@ -8,6 +8,8 @@
 //! the gate would hold are refused at once with `no_operator_window`, a hold still pending when the window detaches is
 //! cancelled, and the next window lists the refused steps (`core_refused_steps`). "End all" (`core_end_all`) ends the
 //! core's sessions while its services stay.
+//!
+//! An agent that works in a workspace connects to a host of another one only after the person at the window allowed it.
 
 mod program;
 
@@ -378,6 +380,82 @@ fn a_held_command_names_its_agent_and_is_cancelled_when_the_agent_ends() {
     });
     let decisions = records(&core.data, "approval_decision");
     assert_eq!((&decisions[0]["data"]["via"], &decisions[0]["data"]["decided_by"]), (&json!("agent_ended"), &json!("application")), "{decisions:?}");
+    core.stop();
+    drop(sshd);
+}
+
+/// The same exchange as `win11_an_agent_in_a_workspace_asks_before_it_connects_outside` (partnerit-app/src-tauri/src/rdp_link.rs)
+/// with a core on Linux.
+#[test]
+fn an_agent_in_a_workspace_connects_outside_only_after_the_window_allowed_it() {
+    let Some(sshd) = Sshd::start() else { return };
+    let home = tempfile::Builder::new().prefix("pc-home-").tempdir_in("/tmp").unwrap();
+    let hooks = TestHooks { adjust_ssh: Some(isolate(home.path())), ..Default::default() };
+    let core = Core::start(hooks);
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (_, window, mut questions) = link(&socket, &key).await.unwrap();
+        let window = Arc::new(window);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        {
+            let (window, asked) = (window.clone(), asked.clone());
+            rt::spawn(async move {
+                while let Some(q) = questions.recv().await {
+                    let QuestionEvent::Asked(q) = q else { continue };
+                    asked.lock().unwrap().push(q.kind.clone());
+                    let _ = match q.kind.as_str() {
+                        "host_key" => window.answer(&q.id, "yes", None),
+                        "ssh_password" => window.answer(&q.id, "text", Some(&Secret::new(USER_PASSWORD))),
+                        "ssh_notice" => window.answer(&q.id, "dismiss", None),
+                        // The question about the workspace is answered below.
+                        _ => Ok(()),
+                    };
+                }
+            });
+        }
+        let mut place = Vec::new();
+        for name in ["Client A", "Client B"] {
+            place.push(call(&window, "workspace_create", json!({ "name": name })).await["id"].as_str().unwrap().to_string());
+        }
+        let added = call(&window, "registry_host_add", json!({ "address": "127.0.0.1", "port": sshd.port })).await;
+        let host = added["host"]["host_id"].as_str().unwrap_or_else(|| panic!("{added}")).to_string();
+        call(&window, "registry_host_workspace_set", json!({ "host": host, "workspace": place[1] })).await;
+
+        // One agent for each answer: after a refusal the same agent is not asked about for a minute.
+        let connect = |workspace: String| {
+            let window = window.clone();
+            let args = json!({ "tool": "tmux_ssh_connect", "args": { "target": "tester@127.0.0.1", "port": sshd.port }, "workspace": workspace });
+            rt::spawn(async move { call(&window, "test_tool_call", args).await })
+        };
+        let question = || async {
+            for _ in 0..200 {
+                let list = call(&window, "sessions_prompts_pending", json!({})).await;
+                if let Some(q) = list.as_array().or_else(|| list["questions"].as_array()).and_then(|l| l.iter().find(|q| q["kind"] == "workspace_connect")) {
+                    return q.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("no question came");
+        };
+        let by_ssh = || asked.lock().unwrap().iter().any(|k| k == "host_key" || k == "ssh_password");
+        for (choice, workspace) in [("refuse", place[0].clone()), ("allow", call(&window, "workspace_create", json!({ "name": "Client C" })).await["id"].as_str().unwrap().to_string())] {
+            asked.lock().unwrap().clear();
+            let pending = connect(workspace);
+            let q = question().await;
+            assert_eq!((q["stage"].as_str(), q["protocol"].as_str()), (Some("address"), Some("ssh")), "{q}");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!pending.is_finished());
+            assert!(!by_ssh(), "ssh asked before the answer: {:?}", asked.lock().unwrap());
+            call(&window, "sessions_prompt_answer", json!({ "id": q["id"], "choice": choice })).await;
+            let r = pending.await.unwrap();
+            assert_eq!(r["is_error"], choice == "refuse", "{r}");
+            assert_eq!(r["text"].as_str().unwrap().contains("outside_workspace"), choice == "refuse", "{r}");
+            assert_eq!(by_ssh(), choice == "allow", "{:?}", asked.lock().unwrap());
+        }
+        window.close();
+    });
     core.stop();
     drop(sshd);
 }
