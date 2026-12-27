@@ -1049,3 +1049,14 @@ async fn a_check_without_a_connection_says_that_github_was_not_reached() {
     let s = u.status(false);
     assert_eq!((s.check, s.problem, s.latest, s.window.freshness), ("failed", Some("not_reached"), None, Freshness::Unknown));
 }
+
+/// A core's installation is kept also when no settings were ever saved, so the settings' folder does not exist yet.
+#[test]
+fn a_core_s_installation_is_saved_where_no_settings_were_saved_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("new").join("config");
+    let info = json!({ "version": "0.3.1", "install": { "kind": "binary" } });
+    Updates::asking(None, Arc::new(|_, _| {}), &config).remember("core-1", &info);
+    let kept = Updates::asking(None, Arc::new(|_, _| {}), &config);
+    assert_eq!(lock(&kept.cores)["core-1"].version, "0.3.1");
+}

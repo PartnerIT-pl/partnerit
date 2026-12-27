@@ -1244,7 +1244,9 @@ impl Updates {
         cores.insert(core.to_string(), Reported { version: version.to_string(), install: install.clone() });
         let text = serde_json::to_vec_pretty(&*cores).unwrap_or_default();
         let tmp = self.file.with_extension("json.tmp");
-        if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.file)) {
+        // The folder is not there yet when no settings were ever saved (the mode came from `PARTNERIT_WORK_MODE`).
+        let folder = self.file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        if let Err(e) = folder.and_then(|()| std::fs::write(&tmp, text)).and_then(|()| std::fs::rename(&tmp, &self.file)) {
             window_log!("the cores' installations were not saved: {e}");
         }
     }
