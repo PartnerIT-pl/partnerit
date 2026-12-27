@@ -16,7 +16,7 @@
 //! - `gcloud cloud-shell ssh`, `scp` and `get-mount-command`: Cloud Shell is not a machine of the user with a known address. The client
 //!   starts it and sets up its key (`~/.ssh/google_compute_engine` by default), and `tmux_ssh_connect` has no way to do that.
 //!
-//! A TPU VM has an address like any Compute Engine instance (`--internal-ip` chooses the internal one), so its `ssh` and `scp` are refused.
+//! A TPU VM has an address like any Compute Engine instance (`--internal-ip` chooses the internal one), so its `ssh` and `scp` are refused, also through `queued-resources`.
 
 use super::{basename, full_options, tool_and_args, CloudTool, Parsed, AWS_VALUES, KUBECTL_SHORTS, KUBECTL_VALUES};
 
@@ -24,8 +24,16 @@ use super::{basename, full_options, tool_and_args, CloudTool, Parsed, AWS_VALUES
 pub const PROXY: &str = "kubectl proxy";
 
 /// The labels of the logins.
-pub const LOGINS: [&str; 6] =
-    ["gcloud compute ssh", "gcloud compute scp", "az ssh vm", "aws ec2-instance-connect ssh", "gcloud compute tpus tpu-vm ssh", "gcloud compute tpus tpu-vm scp"];
+pub const LOGINS: [&str; 8] = [
+    "gcloud compute ssh",
+    "gcloud compute scp",
+    "az ssh vm",
+    "aws ec2-instance-connect ssh",
+    "gcloud compute tpus tpu-vm ssh",
+    "gcloud compute tpus tpu-vm scp",
+    "gcloud compute tpus queued-resources ssh",
+    "gcloud compute tpus queued-resources scp",
+];
 
 /// A matcher for [`crate::detect_in`]: the label ([`LOGINS`], [`PROXY`]) of what `words` (one simple command from its command word on)
 /// does. Help, and a `gcloud` command that only prints what it would run, do nothing.
@@ -57,8 +65,14 @@ pub fn login_launch(words: &[&str]) -> Option<String> {
             if p.help() || p.on("dry-run") || given(&p, "tunnel-through-iap", 2) {
                 return None;
             }
-            let commands: [(&[&str], usize); 4] =
-                [(&["compute", "ssh"], 0), (&["compute", "scp"], 1), (&["compute", "tpus", "tpu-vm", "ssh"], 4), (&["compute", "tpus", "tpu-vm", "scp"], 5)];
+            let commands: [(&[&str], usize); 6] = [
+                (&["compute", "ssh"], 0),
+                (&["compute", "scp"], 1),
+                (&["compute", "tpus", "tpu-vm", "ssh"], 4),
+                (&["compute", "tpus", "tpu-vm", "scp"], 5),
+                (&["compute", "tpus", "queued-resources", "ssh"], 6),
+                (&["compute", "tpus", "queued-resources", "scp"], 7),
+            ];
             LOGINS[commands.iter().find(|(c, _)| runs(&verbs, c))?.1]
         }
         CloudTool::Az => {
@@ -99,6 +113,8 @@ mod tests {
             ("gcloud alpha compute tpus tpu-vm ssh op@my-tpu --internal-ip --command 'uptime'", LOGINS[4]),
             ("gcloud --project shop compute tpus tpu-vm ssh my-tpu --worker=all", LOGINS[4]),
             ("gcloud compute tpus tpu-vm scp ./x my-tpu:/tmp/x --zone z", LOGINS[5]),
+            ("gcloud alpha compute tpus queued-resources ssh my-qr --zone z", LOGINS[6]),
+            ("gcloud alpha compute tpus queued-resources scp ./x my-qr:/tmp/x --zone z", LOGINS[7]),
             ("az ssh vm -g rg -n vm-1", LOGINS[2]),
             ("az --subscription s ssh vm --ip 10.0.0.4", LOGINS[2]),
             ("aws ec2-instance-connect ssh --instance-id i-0", LOGINS[3]),
@@ -143,6 +159,7 @@ mod tests {
             "gcloud compute tpus tpu-vm ssh my-tpu --dry-run",
             "gcloud compute tpus tpu-vm describe ssh",
             "gcloud compute tpus tpu-vm list",
+            "gcloud compute tpus queued-resources describe ssh",
             "gcloud compute tpus tpu-vm start scp",
             "gcloud cloud-shell ssh --help",
             "gcloud workstations ssh --help",
