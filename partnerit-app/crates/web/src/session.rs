@@ -288,6 +288,8 @@ pub(crate) struct State {
     downloads: HashMap<String, String>,
     /// The bytes received of each download the person has not decided on ([`WebSession::download_answered`]).
     undecided: HashMap<String, u64>,
+    /// The downloads [`WebSession::cancel_download`] stopped and whose end the browser has not reported yet.
+    cancelled: HashSet<String>,
     /// Fields seen as secret in a document generation stay secret in it (a page may switch a field to `type=text`
     /// to show the password).
     pub secret_sticky: HashSet<NodeKey>,
@@ -1032,9 +1034,16 @@ impl WebSession {
         Ok(())
     }
 
-    /// Stops a download.
+    /// Stops a download. One that the browser finishes before the order reaches it is removed, and reported as not completed.
     pub async fn cancel_download(&self, id: &str) -> Result<()> {
-        self.download_answered(id);
+        {
+            let mut st = self.inner.st();
+            st.undecided.remove(id);
+            // Not for one that ended already: nothing would take the mark off.
+            if st.downloads.contains_key(id) {
+                st.cancelled.insert(id.to_owned());
+            }
+        }
         self.inner.conn.call("Browser.cancelDownload", json!({"guid": id}), None).await?;
         Ok(())
     }
@@ -1385,14 +1394,16 @@ fn handle(ws: &WebSession, ev: Event) {
             }
             let suggested = inner.st().downloads.remove(&guid).unwrap_or_default();
             let in_window = inner.browser.in_window_host();
-            // One that ended before it could be cancelled is removed like a cancelled one.
-            let completed = state == "completed" && !above;
-            if above || !completed {
+            // One that ended before it could be cancelled is removed like a cancelled one. The order to cancel may be on its
+            // way (job-eikl): the count of `above` is gone by then, and the mark says it.
+            let refused = inner.st().cancelled.remove(&guid) || above;
+            let completed = state == "completed" && !refused;
+            if !completed {
                 inner.st().undecided.remove(&guid);
             }
-            if above && in_window {
+            if refused && in_window {
                 ws.window_request(json!({"remove_download": guid}));
-            } else if above {
+            } else if refused {
                 let _ = std::fs::remove_file(inner.download_dir.join(&guid));
             }
             let path = (completed && !in_window).then(|| finish_download(&inner.download_dir, &guid, &suggested)).flatten();
