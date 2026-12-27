@@ -79,8 +79,11 @@ pub(crate) struct Tab {
     pub view: Option<View>,
     /// The person's control of the tab, from its begin until its edits are marked (`typed.rs`).
     pub control: Option<crate::typed::Control>,
-    /// A navigation this library asked for (its URL and when), for the `api` cause.
-    pub api_nav: Option<(String, Instant)>,
+    /// A navigation this library asked for (its URL and when), for the `api` cause, or the cause of the lost load it repeats
+    /// ([`repeat_lost_load`]): who asked for the page does not change with the repeat.
+    pub api_nav: Option<(String, Instant, Option<String>)>,
+    /// The cause of the tab's last top-level load, not of a redirect in it: as [`NavigationRequest::cause`].
+    cause: Option<String>,
     /// The loader of the document the tab's root frame committed last (`Page.frameNavigated`): a navigation of this
     /// library waits for the commit of its own loader before it looks for the load (job-ling, job-lho6).
     pub loader: String,
@@ -777,7 +780,7 @@ impl WebSession {
 
     fn mark_api_nav(&self, tab: &str, url: &str) {
         if let Some(t) = self.inner.st().tabs.get_mut(tab) {
-            t.api_nav = Some((url.to_owned(), Instant::now()));
+            t.api_nav = Some((url.to_owned(), Instant::now(), Some("api".to_owned())));
         }
     }
 
@@ -1483,7 +1486,7 @@ async fn repeat_lost_load(ws: WebSession, tab: String, s: String, loader: String
         let mut st = ws.inner.st();
         match st.tabs.get_mut(&tab) {
             Some(t) if t.loader == loader && t.dialog.is_none() => {
-                t.api_nav = Some((url.clone(), Instant::now()));
+                t.api_nav = Some((url.clone(), Instant::now(), t.cause.clone()));
                 t.repeated = Some((url.clone(), t.repeats_of(&url) + 1));
                 if let Some(r) = &mut t.repeat {
                     r.sent = true;
@@ -1608,6 +1611,7 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         view: None,
                         control,
                         api_nav: None,
+                        cause: None,
                         loader: String::new(),
                         documents: Default::default(),
                         refused: None,
@@ -1776,9 +1780,9 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
             cause = Some("redirect".to_owned());
         } else if top_level {
             if let Some(t) = st.tabs.get_mut(&tab) {
-                if let Some((u, at)) = t.api_nav.take() {
+                if let Some((u, at, why)) = t.api_nav.take() {
                     if at.elapsed() < Duration::from_secs(60) && u.trim_end_matches('/') == url.trim_end_matches('/') {
-                        cause = Some("api".to_owned());
+                        cause = why;
                     }
                 }
             }
@@ -1788,6 +1792,11 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
                 if u.trim_end_matches('/') == short.trim_end_matches('/') {
                     cause = Some(reason);
                 }
+            }
+        }
+        if top_level && !redirect {
+            if let Some(t) = st.tabs.get_mut(&tab) {
+                t.cause = cause.clone();
             }
         }
         let decision = st.origins.get(&origin).copied();

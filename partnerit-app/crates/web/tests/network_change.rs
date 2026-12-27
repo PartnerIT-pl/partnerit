@@ -145,6 +145,8 @@ struct Fx {
     ws: WebSession,
     tab: String,
     certificates: mpsc::UnboundedReceiver<CertificateQuestion>,
+    /// The path and the cause of every load of the page.
+    causes: Arc<Mutex<Vec<(String, Option<String>)>>>,
     image: &'static str,
     _alone: tokio::sync::MutexGuard<'static, ()>,
     _dirs: [tempfile::TempDir; 2],
@@ -162,8 +164,13 @@ async fn fx() -> Option<Fx> {
     let tab = ws.first_tab().expect("a first tab");
     let (tx, certificates) = mpsc::unbounded_channel();
     let answering = ws.clone();
+    let causes = Arc::new(Mutex::new(Vec::new()));
+    let said = causes.clone();
     tokio::spawn(async move {
         while let Some(e) = rx.recv().await {
+            if let SessionEvent::Navigation(n) = &e {
+                said.lock().unwrap().push((n.url[n.origin.len()..].to_owned(), n.cause.clone()));
+            }
             match e {
                 SessionEvent::Navigation(n) if n.question => answering.answer_navigation(n.id, true).unwrap(),
                 SessionEvent::Certificate(q) => drop(tx.send(q)),
@@ -171,7 +178,7 @@ async fn fx() -> Option<Fx> {
             }
         }
     });
-    Some(Fx { server, origin, fingerprint, ws, tab, certificates, image, _alone: alone, _dirs: dirs })
+    Some(Fx { server, origin, fingerprint, ws, tab, certificates, causes, image, _alone: alone, _dirs: dirs })
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -228,6 +235,11 @@ impl Fx {
         running
     }
 
+    /// The causes of the loads of `path`, each load that was repeated once more.
+    fn causes(&self, path: &str) -> Vec<Option<String>> {
+        self.causes.lock().unwrap().iter().filter(|(p, _)| p == path).map(|(_, c)| c.clone()).collect()
+    }
+
     fn url(&self) -> String {
         self.ws.tabs().into_iter().find(|t| t.tab == self.tab).unwrap().url
     }
@@ -245,6 +257,8 @@ async fn a_load_lost_to_a_network_change_is_repeated() {
     let n = nav.await.unwrap().unwrap();
     assert_eq!((n.title.as_str(), n.loaded, n.error), ("Panel", true, None));
     assert_eq!(fx.server.count("GET /called"), 1);
+    let causes = fx.causes("/called");
+    assert!(causes.len() >= 2 && causes.iter().all(|c| c.as_deref() == Some("api")), "{causes:?}");
     drop(c);
 
     // Asked for by the page: a link. What reads the page waits for the repeated load.
@@ -263,6 +277,9 @@ async fn a_load_lost_to_a_network_change_is_repeated() {
     assert!(fx.ws.wait_for_load(&fx.tab, WAIT).await.unwrap());
     let s = fx.ws.snapshot(&fx.tab).await.unwrap();
     assert!(s.url.ends_with("/linked") && s.text.contains("Virtual machines"), "{} {}", s.url, s.text);
+    // The repeat is still the page's: the record of it does not name the agent.
+    let causes = fx.causes("/linked");
+    assert!(causes.len() >= 2 && causes.iter().all(|c| c.as_deref() == Some("anchorClick")), "{causes:?}");
     drop(c);
 
     // The page a form's answer leads to: asked for again without the form.
