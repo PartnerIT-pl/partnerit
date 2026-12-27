@@ -1483,11 +1483,20 @@ async fn win11_a_second_login_stops_the_person_s_old_core() {
     lock(&said).clear();
     let outcome = new.run(plan["id"].as_str().unwrap(), true).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
     println!("PIT-P4GC outcome {outcome}");
-    assert!(outcome["state"] == "installed" || outcome["code"] == "windows_elevation_needs_consent", "{outcome}");
-    assert!(!lock(&said).iter().any(|l| l.contains("was not stopped")), "the person's connection served the stop");
 
-    let ws = links.worker_session("core-install-win11", &person).await.unwrap_or_else(|e| panic!("clean-up logon: {} {e}", e.code()));
-    let left = ws.run(&format!("'running ' + [bool](Get-Process -Id {pid} -ErrorAction SilentlyContinue)"), Duration::from_secs(60)).await.unwrap().1.expose().trim().to_string();
+    // The clean-up comes before the checks, so a failed one leaves nothing on the VM. A logon right after another
+    // account's session does not always start the worker (seen on the VM): retried.
+    let mut tries = 0;
+    let ws = loop {
+        tries += 1;
+        match links.worker_session("core-install-win11", &person).await {
+            Ok(ws) => break ws,
+            Err(e) if tries < 3 => println!("PIT-P4GC clean-up logon {tries}: {} {e}", e.code()),
+            Err(e) => panic!("clean-up logon: {} {e}", e.code()),
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    };
+    let left = ws.run(&format!("'running ' + [bool](Get-Process -Id {pid} -ErrorAction SilentlyContinue)"), Duration::from_secs(60)).await.map(|r| r.1.expose().trim().to_string()).map_err(|e| e.to_string());
     let r = ws.run(WIN11_REMOVE_USER_CORE, Duration::from_secs(120)).await;
     println!("PIT-P4GC clean-up: {}", r.map(|r| r.1.expose().trim().replace('\n', " | ")).unwrap_or_else(|e| e.to_string()));
     ws.close().await;
@@ -1495,7 +1504,9 @@ async fn win11_a_second_login_stops_the_person_s_old_core() {
         println!("PIT-P4GC installed for all users: remove C:\\Program Files\\PartnerIT on the VM");
     }
     let _ = std::fs::remove_dir_all(dir);
-    assert_eq!(left, "running False", "the person's old core (process {pid}) was stopped");
+    assert!(outcome["state"] == "installed" || outcome["code"] == "windows_elevation_needs_consent", "{outcome}");
+    assert!(!lock(&said).iter().any(|l| l.contains("was not stopped")), "the person's connection served the stop");
+    assert_eq!(left.as_deref(), Ok("running False"), "the person's old core (process {pid}) was stopped");
 }
 
 /// The win11 VM, job-a7bf: logons that alternate between `pitstd` and `User`, each right after the other account's
