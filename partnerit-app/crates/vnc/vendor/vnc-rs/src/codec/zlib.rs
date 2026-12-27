@@ -49,12 +49,6 @@ impl<'a> ZlibReader<'a> {
             ))
         }
     }
-
-    pub fn read_u8(&mut self) -> std::io::Result<u8> {
-        let mut buf = [0; 1];
-        self.read_exact(&mut buf)?;
-        Ok(buf[0])
-    }
 }
 
 /// PartnerIT: the compressed bytes that are read, and the inflated ones that are made, in one step.
