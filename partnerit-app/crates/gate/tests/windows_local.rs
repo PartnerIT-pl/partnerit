@@ -46,3 +46,44 @@ async fn a_windows_command_is_not_measured_and_the_report_says_so() {
     assert_eq!(report.sections.len(), 6);
     assert!(local.0.load(Ordering::SeqCst) > 0, "git clean is still measured");
 }
+
+/// The gate finds `git` and `kubectl` through the `PATH` of an ordinary installation on Windows (`Git\\cmd`, the folder of
+/// `kubectl.exe`), and `git clean` is measured with the real git. What is not installed is said as SKIP.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_programs_of_an_ordinary_installation_are_found_through_path() {
+    use partnerit_gate::LocalExecutor;
+    use std::time::Duration;
+    struct Local(LocalExecutor);
+    impl Executors for Local {
+        fn local(&self) -> Option<&dyn PosixExecutor> {
+            Some(&self.0)
+        }
+        fn remote_posix(&self, _: &str) -> Option<&dyn PosixExecutor> {
+            None
+        }
+        fn remote_powershell(&self, _: &str) -> Option<&dyn PowerShellExecutor> {
+            None
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let local = Local(LocalExecutor::new(tmp.path()));
+    let installed = |exe: &str| std::env::split_paths(&std::env::var_os("PATH").unwrap()).any(|d| d.join(exe).is_file());
+    for (exe, argv, says) in [("git.exe", &["git", "--version"][..], "git version"), ("kubectl.exe", &["kubectl", "version", "--client"][..], "Client Version")] {
+        if !installed(exe) {
+            println!("SKIP: {exe} is not in PATH");
+            continue;
+        }
+        let cmd = PosixCommand { argv: argv.iter().map(|a| a.to_string()).collect(), dir: None, timeout: Duration::from_secs(30) };
+        let out = local.0.run(&cmd).await.unwrap();
+        assert!(out.exit_code == 0 && out.stdout.contains(says), "{exe}: {out:?}");
+    }
+    if installed("git.exe") {
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(tmp.path()).status().unwrap().success());
+        std::fs::write(tmp.path().join("u.txt"), "x").unwrap();
+        let risks = assess_local_in("git clean -fd", Dialect::Windows);
+        let report = measure_all(&[HoldItem::Local { command: "git clean -fd".into(), risks }], &local, &Limits::default()).await;
+        assert_eq!((report.sections.len(), &report.sections[0].outcome), (1, &Outcome::CleanPaths { paths: 1 }), "{:?}", report.sections);
+        assert!(tmp.path().join("u.txt").exists(), "the measurement deleted nothing");
+    }
+}
