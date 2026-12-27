@@ -19,7 +19,7 @@
 //!   ([`crate::secret_hooks`]) and run whatever filters are set.
 
 use crate::launch::CliKind;
-use partnerit_classify::cloud::{tunnel_launch, TUNNELS};
+use partnerit_classify::cloud::{login_launch, tunnel_launch, LOGINS, PROXY, TUNNELS};
 use partnerit_classify::{browser_launch, detect_in, program_named, Detection, Dialect};
 use serde_json::Value;
 
@@ -378,13 +378,14 @@ pub trait PreToolPolicy: Send + Sync {
 
 /// The first policy: shell commands that run one of [`GUARDED_PROGRAMS`], or start a web browser or browser automation
 /// (work package 8.5: a browser, Playwright, a WebDriver, a debugging port, a DevTools endpoint, a web address opened
-/// in the user's browser), or open a tunnel with the client of a cluster or a cloud ([`tunnel_launch`]), are denied.
+/// in the user's browser), or open a tunnel with the client of a cluster or a cloud ([`tunnel_launch`]), or log in to a machine with a cloud's
+/// client or open a cluster's interface on a local port ([`login_launch`]), are denied.
 #[derive(Debug, Clone, Default)]
 pub struct ShellProgramPolicy;
 
-/// Whether a command line runs a guarded program, starts a browser or opens a tunnel: the matcher of [`ShellProgramPolicy`].
+/// Whether a command line runs a guarded program, starts a browser, opens a tunnel or logs in to a machine: the matcher of [`ShellProgramPolicy`].
 pub fn guarded_command(words: &[&str]) -> Option<String> {
-    program_named(words, GUARDED_PROGRAMS).or_else(|| browser_launch(words)).or_else(|| display_access(words)).or_else(|| tunnel_launch(words))
+    program_named(words, GUARDED_PROGRAMS).or_else(|| browser_launch(words)).or_else(|| display_access(words)).or_else(|| tunnel_launch(words)).or_else(|| login_launch(words))
 }
 
 /// Programs that drive or capture an X display or read its cookie: the agent's shell has the `DISPLAY` and
@@ -547,7 +548,7 @@ pub fn interactive_program(words: &[&str]) -> Option<String> {
 }
 
 /// The message the agent sees when a command is denied (English). `programs` are the labels of the detection: names
-/// from [`GUARDED_PROGRAMS`], what [`browser_launch`] or [`tunnel_launch`] found, an [`interactive_program`] label, or a name of [`SECOND_SESSION_PROGRAMS`] and
+/// from [`GUARDED_PROGRAMS`], what [`browser_launch`], [`tunnel_launch`] or [`login_launch`] found, an [`interactive_program`] label, or a name of [`SECOND_SESSION_PROGRAMS`] and
 /// [`SECOND_SESSION_VARIABLES`].
 pub fn denial_message(programs: &[String]) -> String {
     let (interactive, programs): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| p.starts_with(INTERACTIVE_LABEL));
@@ -555,6 +556,8 @@ pub fn denial_message(programs: &[String]) -> String {
     let (session, rest): (Vec<&String>, Vec<&String>) =
         rest.into_iter().partition(|p| SECOND_SESSION_PROGRAMS.contains(&p.as_str()) || SECOND_SESSION_VARIABLES.contains(&p.as_str()));
     let (tunnels, rest): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| TUNNELS.iter().any(|(label, _)| label == p));
+    let (logins, rest): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| LOGINS.contains(&p.as_str()));
+    let (proxy, rest): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| p.as_str() == PROXY);
     let (display, browser): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| DISPLAY_PROGRAMS.contains(&p.as_str()) || p.as_str() == DISPLAY_PATH_LABEL);
     let list = |v: &[&String]| v.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
     let mut text = String::from("Denied by the PartnerIT application:");
@@ -591,6 +594,28 @@ pub fn denial_message(programs: &[String]) -> String {
             list(&tunnels),
             arguments.join(" and ")
         ));
+    }
+    if !logins.is_empty() {
+        text.push_str(&format!(
+            " this command logs in to a machine with {}. The agent's own shell must not do that, just as it must not run `ssh` or \
+             `scp`. Use the MCP tool tmux_ssh_connect (server `partnerit`) with the machine's address and the account: the user \
+             sees the session and answers its login. The tools copy no files: ask the user for that.",
+            list(&logins)
+        ));
+        if logins.iter().any(|l| l.as_str() != LOGINS[2]) {
+            text.push_str(
+                " Only a machine without an address you can reach needs the provider's relay (`gcloud compute ssh \
+                 --tunnel-through-iap`, `aws ec2-instance-connect ssh --connection-type eice`): the application has no tool \
+                 for it, so tell the user before you use one.",
+            );
+        }
+    }
+    if !proxy.is_empty() {
+        text.push_str(
+            " `kubectl proxy` opens the cluster's interface on a local port, with the user's rights and without a login. Ask the \
+             cluster directly (`kubectl get --raw <path>`). For a web panel in the cluster use the MCP tool tmux_web_open (server \
+             `partnerit`) with its argument `kubernetes`.",
+        );
     }
     if !browser.is_empty() {
         text.push_str(&format!(
@@ -985,6 +1010,31 @@ mod tests {
             }
         }
         for cmd in ["kubectl get pods", "aws ssm start-session --target i-0", "echo kubectl port-forward x 1", "az network bastion list"] {
+            assert_eq!(decide(CliKind::Claude, claude_bash(cmd)).decision, Decision::Allow, "{cmd}");
+        }
+    }
+
+    /// job-nx1l: a login on a machine with a cloud's client and `kubectl proxy` are refused with the tool that replaces them; the forms
+    /// of the commands are tested in `partnerit-classify` (`cloud/logins.rs`).
+    #[test]
+    fn cloud_logins_and_the_cluster_proxy_are_denied_with_their_replacement() {
+        for (cmd, label, tool, relay) in [
+            ("gcloud beta compute ssh vm-1 --zone z", "gcloud compute ssh", "tmux_ssh_connect", true),
+            ("gcloud compute scp x vm-1:/tmp", "gcloud compute scp", "tmux_ssh_connect", true),
+            ("az ssh vm --ip 10.0.0.4", "az ssh vm", "tmux_ssh_connect", false),
+            ("aws ec2-instance-connect ssh --instance-id i-0", "aws ec2-instance-connect ssh", "tmux_ssh_connect", true),
+            ("kubectl proxy --port=8001 &", "kubectl proxy", "tmux_web_open", false),
+        ] {
+            for (cli, p) in [(CliKind::Claude, claude_bash(cmd)), (CliKind::Copilot, copilot_bash(cmd)), (CliKind::Codex, claude_bash(cmd)), (CliKind::Antigravity, agy_command(cmd))] {
+                let d = decide(cli, p);
+                assert_eq!(d.basis, Basis::Runs(vec![label.to_string()]), "{cmd}");
+                let Decision::Deny { reason } = &d.decision else { panic!("{cmd}: {d:?}") };
+                assert!(reason.contains(tool) && reason.contains(label), "{reason}");
+                assert_eq!(reason.contains("--tunnel-through-iap"), relay, "{reason}");
+                assert!(!reason.contains("web browser") && !reason.contains("partnerit-core"), "{reason}");
+            }
+        }
+        for cmd in ["gcloud compute ssh vm-1 --tunnel-through-iap", "az network bastion ssh --name b", "aws ssm start-session --target i-0", "kubectl exec -it web-0 -- sh", "gcloud compute instances list"] {
             assert_eq!(decide(CliKind::Claude, claude_bash(cmd)).decision, Decision::Allow, "{cmd}");
         }
     }

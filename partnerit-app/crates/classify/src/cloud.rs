@@ -32,6 +32,7 @@
 mod contexts;
 mod dry_run;
 mod reveal;
+mod logins;
 mod tunnels;
 
 use std::borrow::Cow;
@@ -50,6 +51,7 @@ use crate::shell::{split_assignment, Segment, Word};
 
 pub use contexts::{kube_commands, Choice, KubeCommand};
 pub use dry_run::{kube_plan, KubePlan, KubeReading, KubeSkip};
+pub use logins::{login_launch, LOGINS, PROXY};
 pub use tunnels::{tunnel_launch, TUNNELS};
 pub(crate) use reveal::{field_matches, reveals, Found, Form, Reveal};
 
