@@ -643,14 +643,22 @@ mod tests {
         let s = layer.mgr.session(&name).unwrap();
         let opened = layer.open_view(s.clone(), ch);
         assert_eq!(opened.control, "agent");
-        tokio::time::sleep(Duration::from_millis(2000)).await;
         let raw_of = |m: &Frame| if let Frame::Raw(b) = m { Some(b.clone()) } else { None };
+        // How fast pictures come depends on what else the computer does, so every wait below is for the state, and its
+        // limit only ends a test that hangs. After the first picture there is time for more than the window lets through.
+        const PICTURES: Duration = Duration::from_secs(60);
+        let until = Instant::now() + PICTURES;
+        while !msgs.lock().unwrap().iter().any(|m| matches!(m, Frame::Raw(_))) {
+            assert!(Instant::now() < until, "no picture came");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(2000)).await;
         // The window counts updates: an update is the messages up to the one flagged last.
         let ends = |ms: &[Vec<u8>]| ms.iter().filter(|m| m[1] & FLAG_LAST != 0).count();
         let before = ends(&msgs.lock().unwrap().iter().filter_map(raw_of).collect::<Vec<_>>());
         assert!((1..=WINDOW).contains(&before), "the window bounds the unacknowledged updates: {before}");
         let (mut acked, mut updates) = (0usize, 0usize);
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + PICTURES;
         while updates < 12 {
             assert!(Instant::now() < until, "pictures did not keep coming after acknowledgements ({updates})");
             let new: Vec<Vec<u8>> = msgs.lock().unwrap().iter().filter_map(raw_of).skip(acked).collect();
@@ -682,7 +690,7 @@ mod tests {
         // A view of the page at another size: the panel was resized.
         crate::web_view::resize(&layer, &name, 900, 500).await.unwrap();
         assert_eq!(crate::web_view::resize(&layer, "ai-web-nothing", 900, 500).await.unwrap_err().data["kind"], "no_session");
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + PICTURES;
         let resized = loop {
             assert!(Instant::now() < until, "no picture of the new size");
             let all: Vec<Vec<u8>> = msgs.lock().unwrap().iter().filter_map(raw_of).collect();
@@ -708,7 +716,7 @@ mod tests {
         let opened2 = layer.open_view(s.clone(), ch2);
         layer.views.close(opened.view);
         let mut acked2 = 0usize;
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + PICTURES;
         while acked2 < 6 {
             assert!(Instant::now() < until, "the second view got no pictures ({acked2})");
             let n = ends(&msgs2.lock().unwrap().iter().filter_map(raw_of).collect::<Vec<_>>()) - acked2;
@@ -1027,18 +1035,35 @@ mod tests {
         assert_eq!(list.len(), 3);
         let third = list[2].tab.clone();
         assert_eq!(active.as_deref(), Some(third.as_str()));
-        assert!(list[2].url.starts_with(&format!("{home}/events")) && !list[2].title.is_empty(), "{:?}", list[2]);
+        // The address and the title come with the browser's events, after the call has returned: wait, bounded, for both.
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let tab = tabs(&layer).1.remove(2);
+            if tab.url.starts_with(&format!("{home}/events")) && !tab.title.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < until, "the new tab did not get its address and title: {tab:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         layer.mgr.user_tab_select(&name, &first).await.expect("select");
         assert_eq!(tabs(&layer).0.as_deref(), Some(first.as_str()));
         assert_eq!(layer.mgr.session(&name).unwrap().current_tab(), first, "the agents' tab follows the user's choice");
         assert_eq!(user_failed(layer.mgr.user_tab_select(&name, "no-such-tab").await.unwrap_err()).data["kind"], "no_such_tab");
         layer.mgr.user_tab_select(&name, &third).await.unwrap();
         layer.mgr.user_tab_close(&name, &third).await.expect("close the active tab");
+        // The browser reports the closed tab after it has answered.
+        let left = async |n: usize| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while tabs(&layer).1.len() != n {
+                assert!(Instant::now() < until, "not {n} tabs: {:?}", tabs(&layer).1);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        left(2).await;
         let (active, list) = tabs(&layer);
-        assert_eq!(list.len(), 2);
         assert!(active.is_some() && list.iter().any(|t| Some(&t.tab) == active.as_ref()), "the active tab is one that is left: {active:?}");
         layer.mgr.user_tab_close(&name, &second).await.expect("close");
-        assert_eq!(tabs(&layer).1.len(), 1);
+        left(1).await;
         assert_eq!(user_failed(layer.mgr.user_tab_close(&name, &first).await.unwrap_err()).data["kind"], "last_tab", "the only tab stays");
 
         // 7. The rows of the sessions panel carry the same tabs.
