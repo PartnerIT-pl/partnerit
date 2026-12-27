@@ -406,17 +406,22 @@ pub(crate) enum Command {
     Disconnect(EndReason),
 }
 
-/// Liveness probe settings: after `idle` without any PDU from the server, ask for a small repaint; no answer within
-/// `answer` ends the session as not answering (spike, pitfall 4: an idle server sends nothing).
+/// The idle probe: after `idle` without a PDU from the server, and again every `idle`, the session asks for a small
+/// repaint. It puts bytes on an idle connection, and TCP finds out whether they arrive: a peer that acknowledges nothing
+/// ends the connection (`connect.rs`, [`crate::ConnectOptions::tcp_user_timeout`] and keepalive).
+///
+/// Silence alone ends nothing (job-klg8). xrdp does not answer a repaint of what did not change, so a session left
+/// without input used to end after 30 s on a server that was well, and no other request is safe to use as a question: a
+/// full repaint sends the whole desktop, a Shutdown Request can end the session. The price is that a server whose
+/// system still acknowledges while its RDP service hangs is noticed only when a step that needs its answer fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Liveness {
     pub idle: Duration,
-    pub answer: Duration,
 }
 
 impl Default for Liveness {
     fn default() -> Liveness {
-        Liveness { idle: Duration::from_secs(20), answer: Duration::from_secs(10) }
+        Liveness { idle: Duration::from_secs(20) }
     }
 }
 
@@ -553,7 +558,7 @@ impl Session {
             suppress_output: parts.suppress_output,
             shutdown_sent: false,
             last_rx: Instant::now(),
-            probe_sent: None,
+            probed_at: Instant::now(),
             liveness: parts.liveness,
             started: Instant::now(),
             coverage: Coverage::new(parts.desktop.0, parts.desktop.1),
@@ -1030,7 +1035,7 @@ struct Runner {
     /// The client sent its shutdown request: the server's plain "user requested" is the answer.
     shutdown_sent: bool,
     last_rx: Instant,
-    probe_sent: Option<Instant>,
+    probed_at: Instant,
     liveness: Option<Liveness>,
     started: Instant,
     coverage: Coverage,
@@ -1053,8 +1058,7 @@ struct PendingResize {
     waiting: Vec<oneshot::Sender<Result<(), SessionError>>>,
 }
 
-/// How long the server may take to answer in the middle of a reactivation, and to take one message. The probe of
-/// [`Liveness`] cannot run meanwhile: these steps are the session's own task.
+/// How long the server may take to answer in the middle of a reactivation, and to take one message.
 const REACTIVATE_WAIT: Duration = Duration::from_secs(30);
 const WRITE_WAIT: Duration = Duration::from_secs(60);
 
@@ -1134,7 +1138,6 @@ impl Runner {
 
     async fn on_pdu(&mut self, action: Action, payload: &[u8]) -> Result<(), EndReason> {
         self.last_rx = Instant::now();
-        self.probe_sent = None;
         self.limits.frame(action, payload).map_err(EndReason::Protocol)?;
         let received_at = self.framed.last_read_at();
         let outputs = {
@@ -1499,21 +1502,16 @@ impl Runner {
             self.shared.display_control.store(true, Ordering::SeqCst);
         }
         if let Some(l) = self.liveness {
-            match self.probe_sent {
-                Some(at) if at.elapsed() >= l.answer => return Err(EndReason::NotAnswering(l.answer)),
-                Some(_) => {}
-                None if self.last_rx.elapsed() >= l.idle => {
-                    self.probe().await?;
-                    self.probe_sent = Some(Instant::now());
-                }
-                None => {}
+            if self.last_rx.max(self.probed_at).elapsed() >= l.idle {
+                self.probed_at = Instant::now();
+                self.probe().await?;
             }
         }
         Ok(())
     }
 
-    /// A small Refresh Rect (the top-left 16x16 pixels) a live server answers with a bitmap update; falls back to the
-    /// full redraw (Suppress Output) when the server does not take Refresh Rect.
+    /// A small Refresh Rect (the top-left 16x16 pixels), which Windows answers with a bitmap update and xrdp does not;
+    /// falls back to the full redraw (Suppress Output) when the server does not take Refresh Rect.
     async fn probe(&mut self) -> Result<(), EndReason> {
         if !self.refresh_rect {
             return self.redraw().await;

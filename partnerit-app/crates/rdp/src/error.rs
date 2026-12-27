@@ -267,7 +267,7 @@ pub enum EndReason {
     ServerReason(String),
     /// The connection broke (reset, end of stream, network loss).
     ConnectionLost(String),
-    /// The server did not answer a liveness probe.
+    /// The server did not finish a step that needs its answer in time.
     NotAnswering(Duration),
     Protocol(String),
 }
@@ -288,7 +288,7 @@ impl EndReason {
             EndReason::ServerReboot => "the server is restarting".into(),
             EndReason::ServerReason(r) => format!("ended by the server: {r}"),
             EndReason::ConnectionLost(r) => format!("connection lost: {r}"),
-            EndReason::NotAnswering(d) => format!("the server stopped answering (no reply to a probe within {} s)", d.as_secs()),
+            EndReason::NotAnswering(d) => format!("the server stopped answering (no reply within {} s)", d.as_secs()),
             EndReason::Protocol(r) => format!("protocol error: {r}"),
         }
     }

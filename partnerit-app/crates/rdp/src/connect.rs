@@ -87,7 +87,8 @@ pub struct ConnectOptions {
     /// "user logged on" message on the drive channel) before reporting a failed authentication. xrdp sends neither
     /// while it shows its own login screen after a wrong password.
     pub logon_timeout: Duration,
-    /// `TCP_USER_TIMEOUT` (Linux only): unacknowledged data for this long ends the connection.
+    /// `TCP_USER_TIMEOUT` (Linux only): unacknowledged data for this long ends the connection. Elsewhere the system's
+    /// own limit of retransmissions ends it (Windows: about 20 s; macOS: some minutes).
     pub tcp_user_timeout: Option<Duration>,
     /// The idle-connection probe; `None` turns it off.
     pub liveness: Option<Liveness>,
@@ -224,6 +225,12 @@ async fn staged<T>(stage: Stage, limit: Duration, f: impl std::future::Future<Ou
     tokio::time::timeout(limit, f).await.map_err(|_| ConnectError::TimedOut { stage, after: limit })
 }
 
+/// A connection on which nothing was heard is asked by TCP itself, and ends when no question is acknowledged: this and
+/// the idle probe ([`Liveness`]) are how a dead peer is noticed while nobody works in the session.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+const KEEPALIVE_RETRIES: u32 = 3;
+
 async fn tcp_connect(target: &Target, options: &ConnectOptions) -> Result<TcpStream, ConnectError> {
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((target.host.as_str(), target.port))
         .await
@@ -235,7 +242,7 @@ async fn tcp_connect(target: &Target, options: &ConnectOptions) -> Result<TcpStr
             Ok(tcp) => {
                 tcp.set_nodelay(true).map_err(|e| ConnectError::Protocol(format!("TCP_NODELAY: {e}")))?;
                 let sock = socket2::SockRef::from(&tcp);
-                let _ = sock.set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(Duration::from_secs(30)));
+                let _ = sock.set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE).with_interval(KEEPALIVE_INTERVAL).with_retries(KEEPALIVE_RETRIES));
                 #[cfg(target_os = "linux")]
                 if let Some(t) = options.tcp_user_timeout {
                     let _ = sock.set_tcp_user_timeout(Some(t));

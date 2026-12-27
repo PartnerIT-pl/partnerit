@@ -186,13 +186,8 @@ export async function rdpCase(k: RdpKit): Promise<void> {
 
   // job-7328: a desktop tab hidden while the agent changes the desktop shows the desktop as it is when shown again.
   await hiddenTabSteps(k, 'RDP', 'rdp', () => name, desktop, () => (inRow('session-desktop') as HTMLButtonElement).click(), 'tmux_rdp_type', false)
-  // 10 s, not 30 s as for VNC and the web, after a key of the agent: the xrdp test container's session ends 30 s after
-  // the server last sent something, with the tab shown or not (job-klg8: the liveness probe gets no answer).
-  await step('the agent types a space, so the xrdp session does not end while its tab is hidden (job-klg8)', async () => {
-    const r = await k.call('tmux_rdp_type', { text: ' ', session: name })
-    if (r.is_error) throw new Error(`tmux_rdp_type failed: ${r.text.slice(0, 300)}`)
-  })
-  await hiddenStillStep(k, 'RDP', 'rdp', desktop, 'long', 10000)
+  // Longer than an idle xrdp session used to live (job-klg8: xrdp does not answer the liveness probe).
+  await hiddenStillStep(k, 'RDP', 'rdp', desktop, 'long', 45000)
 
   // The terminal filled with cells of random colours while the tab is hidden: pictures of hundreds of KB held, as a
   // photo or a wallpaper gives (job-7328; the plain terminal's pictures are a few KB and never reach the pacing).

@@ -109,7 +109,7 @@ struct Container {
 impl Drop for Container {
     fn drop(&mut self) {
         // Created by this test, removed by it.
-        let _ = docker_sync(&["rm", "-f", &self.name]);
+        let _ = docker_sync(&["rm", "-fv", &self.name]);
     }
 }
 
@@ -122,7 +122,7 @@ impl Container {
             return Err(format!("docker build: {}", String::from_utf8_lossy(&out.stderr)));
         }
         let name = format!("partnerit-rdp-test-{}", std::process::id());
-        let _ = docker_sync(&["rm", "-f", &name]);
+        let _ = docker_sync(&["rm", "-fv", &name]);
         let out = docker_sync(&[
             "run", "-d", "--name", &name, "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "-p", "127.0.0.1::3389", IMAGE,
         ])
@@ -140,6 +140,12 @@ impl Container {
             .ok_or_else(|| format!("no 127.0.0.1 port in {text:?}"))?;
         c.port = port;
         Ok(c)
+    }
+
+    /// The container's address on docker's own network of this computer.
+    fn address(&self) -> String {
+        let out = docker_sync(&["inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", &self.name]).expect("docker inspect");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     async fn exec(&self, user: bool, script: &str) -> (i32, String) {
@@ -660,6 +666,31 @@ async fn run(c: &Container, base: Baseline) {
     assert_eq!(err, ConnectError::AuthenticationFailed { evidence: AuthEvidence::NoLogonWithin(Duration::from_secs(20)) });
     println!("ok   refused after {} ms: {err}", t.elapsed().as_millis());
     assert_nothing_left("after the wrong password", base).await;
+
+    // 5. Nobody works in the session for longer than the idle probe and the time that used to be given for its answer
+    // (20 + 10 s): the server is well, so the session stays (job-klg8). The connection goes to the container's own
+    // address, past docker's proxy on 127.0.0.1, which would acknowledge for a peer that is gone.
+    step("an idle session stays");
+    let direct = Target::new(&c.address(), 3389).unwrap();
+    let creds = TestCreds::new(PASSWORD);
+    *trust.answer.lock().unwrap() = TrustAnswer::Accept;
+    let s = connect(&direct, &options(None), &creds, &trust).await.expect("connection for the idle session");
+    s.wait_ready(Duration::from_secs(60)).await.expect("usable");
+    let ended = tokio::time::timeout(Duration::from_secs(45), s.wait_ended()).await;
+    assert!(ended.is_err(), "the idle session ended: {ended:?}");
+    typing(c, &s).await;
+    println!("ok   45 s without input, and it works on");
+
+    // 6. The peer dies without a word (its network goes): noticed while nobody works in the session.
+    step("a dead peer is noticed");
+    let out = docker_sync(&["network", "disconnect", "bridge", &c.name]).expect("docker");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let t = Instant::now();
+    let reason = tokio::time::timeout(Duration::from_secs(60), s.wait_ended()).await.expect("a dead peer was not noticed within 60 s");
+    assert!(matches!(reason, EndReason::ConnectionLost(_)), "{reason:?}");
+    println!("ok   noticed after {} s: {}", t.elapsed().as_secs(), reason.message());
+    drop(s);
+    assert_nothing_left("after the dead peer", base).await;
 }
 
 #[test]
