@@ -7,7 +7,7 @@
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { app } from './state'
-import { hostInScope, systemInScope } from './workspace-scope'
+import { hostInScope, systemInScope, WORKSPACES_EVENT } from './workspace-scope'
 
 /** The view's own filter of workspaces (workspace-scope.ts). */
 const systemShown = systemInScope('kb')
@@ -450,6 +450,12 @@ export async function saveSettings(): Promise<boolean> {
 export async function initKb(): Promise<void> {
   await listenShown(KB_CHANGED_EVENT, () => {
     if (kb.open) void reloadKb()
+  })
+  // The rows carry their workspaces. A system moved in another window comes with the tree alone: the knowledge base is as it was.
+  let moved: number | undefined
+  await listenShown(WORKSPACES_EVENT, () => {
+    clearTimeout(moved)
+    moved = window.setTimeout(() => kb.open && void reloadKb(), 100)
   })
   // The view shows the active core's systems and knowledge base: another active core empties it, and an open view
   // reads that core's at once.

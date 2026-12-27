@@ -9,7 +9,7 @@ import { asApiError, listenShown, type ApiError } from './api'
 import { ISSUES_EVENT, ISSUES_LIMIT, issuesApi, type Counts, type DatabaseCounts, type DbInfo, type FailedDatabase, type IssueDetail, type IssueQuery, type IssueRow, type TargetRef } from './issues-api'
 import { kb, readRegistryLists } from './kb'
 import { app } from './state'
-import { choose, chosen as chosenIn, systemInScope } from './workspace-scope'
+import { choose, chosen as chosenIn, systemInScope, WORKSPACES_EVENT } from './workspace-scope'
 
 /** The view's own filter of workspaces (workspace-scope.ts). */
 const chosen = chosenIn.issues
@@ -348,6 +348,10 @@ export async function initIssues(): Promise<void> {
     if (issues.open) soon(500)
     clearTimeout(outsideTimer)
     outsideTimer = window.setTimeout(() => issuesChanged.value++, 500)
+  })
+  // The core answers the filter by workspace, and a system may have been moved in another window.
+  await listenShown(WORKSPACES_EVENT, () => {
+    if (issues.open) soon(500)
   })
   watch(
     () => issues.open,
