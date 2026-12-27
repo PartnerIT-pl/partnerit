@@ -173,8 +173,10 @@ pub(crate) const SWITCHES: &[&str] = &[
     "--metrics-recording-only",
     // Features that fetch from Google: autofill's server, translation, the cast route discovery, optimisation hints,
     // the network time query (`clients2.google.com/time`, seen idle) and the AI-mode eligibility check
-    // (`www.google.com/async/folae`, seen idle every few seconds).
-    "--disable-features=AutofillServerCommunication,Translate,MediaRouter,OptimizationHints,NetworkTimeServiceQuerying,AimEnabled",
+    // (`www.google.com/async/folae`, seen idle every few seconds). The last two are Edge's: its shopping assistant asked
+    // `www.bing.com` for its settings and its list of shops soon after each start (Edge 159, on Linux and on Windows), and the person
+    // would have been asked about that host; the preference `edge_shopping_assistant_enabled` did not stop it.
+    "--disable-features=AutofillServerCommunication,Translate,MediaRouter,OptimizationHints,NetworkTimeServiceQuerying,AimEnabled,msEdgeShoppingUI,msEdgeShoppingCohorts",
     // Chromium 159 and later: no list of the browser's Google accounts is fetched (`accounts.google.com/ListAccounts`,
     // seen idle every few seconds) while the profile holds no Google cookie. Chromium 156 does not know the feature
     // and still asks; the relay rule's background list is the net for it.
