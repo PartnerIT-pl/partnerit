@@ -637,6 +637,8 @@
         "unknown_option": "Not measured: the command has an option that PartnerIT does not know.",
         "no_dry_run": "Not measured: the effect of this command cannot be seen without running it.",
         "directory_unknown": "Not measured: it is not known from which directory the command reads its files.",
+        "other_program": "Not measured: the command names the file of its kubectl. PartnerIT starts only the kubectl installed here.",
+        "other_kubeconfig": "Not measured: the command names its own kubeconfig, which can start other programs. PartnerIT measures only with files it knows on this computer.",
         "remote_desktop": "Not measured: PartnerIT does not measure kubectl commands in a remote desktop session.",
         "cannot_start": "Not measured: kubectl could not be started.",
         "forbidden": "Not measured: the cluster does not allow this account to run the command, or to read what it acts on.",

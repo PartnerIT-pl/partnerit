@@ -417,6 +417,10 @@ pub enum CloudSkip {
     UnknownOption,
     NoDryRun,
     DirectoryUnknown,
+    /// The command names the file of its program.
+    OtherProgram,
+    /// The command names a kubeconfig that the person has not added, or any on a server.
+    OtherKubeconfig,
     /// In a remote desktop session, whose worker runs PowerShell.
     RemoteDesktop,
     CannotStart,
@@ -431,10 +435,10 @@ pub enum CloudSkip {
 }
 
 impl CloudSkip {
-    pub const ALL: [CloudSkip; 20] = [
+    pub const ALL: [CloudSkip; 22] = [
         CloudSkip::OtherTool, CloudSkip::Elsewhere, CloudSkip::ClusterUnknown, CloudSkip::EarlierPart, CloudSkip::StandardInput, CloudSkip::ShellOnly, CloudSkip::RemoteManifest,
-        CloudSkip::UnknownOption, CloudSkip::NoDryRun, CloudSkip::DirectoryUnknown, CloudSkip::RemoteDesktop, CloudSkip::CannotStart, CloudSkip::Forbidden, CloudSkip::Login,
-        CloudSkip::DryRunRefused, CloudSkip::Unreachable, CloudSkip::NoAnswer, CloudSkip::SessionBusy, CloudSkip::TooMany, CloudSkip::Failed,
+        CloudSkip::UnknownOption, CloudSkip::NoDryRun, CloudSkip::DirectoryUnknown, CloudSkip::OtherProgram, CloudSkip::OtherKubeconfig, CloudSkip::RemoteDesktop, CloudSkip::CannotStart,
+        CloudSkip::Forbidden, CloudSkip::Login, CloudSkip::DryRunRefused, CloudSkip::Unreachable, CloudSkip::NoAnswer, CloudSkip::SessionBusy, CloudSkip::TooMany, CloudSkip::Failed,
     ];
 
     pub fn en(self) -> &'static str {
@@ -449,6 +453,8 @@ impl CloudSkip {
             CloudSkip::UnknownOption => "the command has an option that the measurement does not know.",
             CloudSkip::NoDryRun => "nothing that only reads shows the effect of this command.",
             CloudSkip::DirectoryUnknown => "it is not known from which directory the command reads its files.",
+            CloudSkip::OtherProgram => "the command names the file of its kubectl; the measurement starts only the installed one.",
+            CloudSkip::OtherKubeconfig => "the command names its own kubeconfig, which can start other programs; the measurement uses only the files that PartnerIT knows on this machine.",
             CloudSkip::RemoteDesktop => "a kubectl command in a remote desktop session is not measured.",
             CloudSkip::CannotStart => "kubectl could not be started.",
             CloudSkip::Forbidden => "the cluster does not allow this login to do it, or to read it.",
@@ -476,6 +482,7 @@ impl From<partnerit_classify::cloud::KubeSkip> for CloudSkip {
             KubeSkip::UnknownOption => CloudSkip::UnknownOption,
             KubeSkip::NoDryRun => CloudSkip::NoDryRun,
             KubeSkip::DirectoryUnknown => CloudSkip::DirectoryUnknown,
+            KubeSkip::OtherProgram => CloudSkip::OtherProgram,
         }
     }
 }

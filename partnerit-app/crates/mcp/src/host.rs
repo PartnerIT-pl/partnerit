@@ -1074,7 +1074,10 @@ impl Host {
         data: &mut Map<String, Value>,
     ) -> Option<Decision> {
         use crate::approvals::{local_gate_on, LocalGate};
-        let clusters = || self.clusters.get().map(|c| c.clusters(command, dialect, cwd)).unwrap_or_default();
+        let clusters = || {
+            let Some(c) = self.clusters.get().cloned() else { return partnerit_approvals::KnownClusters::default() };
+            partnerit_approvals::KnownClusters { names: c.clusters(command, dialect, cwd), kubeconfig: Arc::new(move |f| c.knows_kubeconfig(f)) }
+        };
         match local_gate_on(approvals, conversation.as_str(), command, dialect, cwd, incident, clusters) {
             LocalGate::Pass => None,
             LocalGate::Approved { approval } => {

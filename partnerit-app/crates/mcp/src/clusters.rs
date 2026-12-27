@@ -37,6 +37,12 @@ pub trait ClusterKnowledge: Send + Sync {
     /// person, who sees everything.
     fn clusters(&self, line: &str, dialect: Dialect, cwd: Option<&str>) -> Vec<(CloudRisk, ClusterName)>;
 
+    /// Whether the person knows this configuration file (absolute or `~/…`): the measurement of a held command uses no other one that
+    /// the command names, because `kubectl` starts the credential plugin of its file.
+    fn knows_kubeconfig(&self, _file: &str) -> bool {
+        false
+    }
+
     /// A text about a held command (the refusal in the hook, the result of `approval_wait`) as the agent may read it. It is
     /// made from the question to the person, so it can name systems outside the launch's workspace.
     fn for_agent(&self, text: String, _scope: &LaunchScope) -> String {

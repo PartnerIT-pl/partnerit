@@ -793,6 +793,10 @@ impl ClusterKnowledge for ClusterGuide {
         self.0.correct_command_in(line, dialect, cwd, &self.0.view_of(scope))
     }
 
+    fn knows_kubeconfig(&self, file: &str) -> bool {
+        self.0.known_config(file)
+    }
+
     fn for_agent(&self, text: String, scope: &LaunchScope) -> String {
         self.0.hide_outside(text, &self.0.view_of(scope))
     }

@@ -4,7 +4,9 @@
 //! has a time limit, and `KUBERC=off` keeps the person's kubectl preferences from adding options.
 //!
 //! What it runs is not free of side effects outside the objects: kubectl writes its discovery cache, and a credential plugin of the
-//! kubeconfig runs and may renew its token, as for every other kubectl command of the person.
+//! kubeconfig runs and may renew its token, as for every other kubectl command of the person. So that the plugin is the person's own, a
+//! kubeconfig that the command names is used only when the person knows it ([`crate::Executors::knows_kubeconfig`]), and on a server,
+//! where nobody can tell, never.
 //!
 //! The standard error of kubectl is never shown: a credential plugin may print an address or a code to sign in with there. It only
 //! chooses one of the reasons of [`CloudSkip`].
@@ -49,10 +51,14 @@ struct Reader<'a> {
 }
 
 /// Measures the command of `line` that `risk` stands for.
-pub(crate) async fn measure_kubectl(line: &str, risk: &CloudRisk, exec: &dyn PosixExecutor, place: Place, allowed: &mut (dyn FnMut() -> bool + Send)) -> Result<Measured, CloudSkip> {
+pub(crate) async fn measure_kubectl(line: &str, risk: &CloudRisk, exec: &dyn PosixExecutor, place: Place, known: &(dyn Fn(&str) -> bool + Sync), allowed: &mut (dyn FnMut() -> bool + Send)) -> Result<Measured, CloudSkip> {
     // The shell of this machine reads a line of the agent's own shell; the one of an SSH session is a POSIX shell.
     let dialect = if cfg!(windows) && matches!(place, Place::Local) { Dialect::Windows } else { Dialect::Posix };
     let plan = kube_plan(line, dialect, risk)?;
+    let local = matches!(place, Place::Local);
+    if !plan.kubeconfigs().all(|f| local && known(f)) || local && plan.kubeconfigs().next().is_none() && wanders(std::env::var_os("KUBECONFIG").as_deref()) {
+        return Err(CloudSkip::OtherKubeconfig);
+    }
     let reading = plan.reading.clone();
     let namespaces = plan.namespaces.clone();
     let mut r = Reader { exec, place, plan, allowed };
@@ -184,6 +190,11 @@ impl Reader<'_> {
     }
 }
 
+/// Whether a `KUBECONFIG` of the core has a relative entry: it means another file in every directory, also one of the project.
+fn wanders(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| std::env::split_paths(v).any(|p| !p.as_os_str().is_empty() && !p.is_absolute()))
+}
+
 /// `pod/web-0`, `deployment.apps/web`, `shop/web-0`: nothing else of the output is shown.
 fn is_name(line: &str) -> bool {
     line.len() <= 400 && line.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()) && line.chars().all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c))
@@ -241,6 +252,15 @@ mod tests {
         assert_eq!(of(127, ""), CloudSkip::CannotStart);
         assert!(only_missing("Error from server (NotFound): pods \"a\" not found\nError from server (NotFound): pods \"b\" not found"));
         assert!(!only_missing("Error from server (NotFound): x\nError from server (Forbidden): y") && !only_missing(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_file_of_the_core_is_another_one_in_the_project() {
+        for (value, expected) in [("/home/x/.kube/a:/home/x/.kube/b", false), ("", false), (":/home/x/a", false), ("k.yaml", true), ("/home/x/a:./k.yaml", true)] {
+            assert_eq!(wanders(Some(value.as_ref())), expected, "{value}");
+        }
+        assert!(!wanders(None));
     }
 
     #[test]

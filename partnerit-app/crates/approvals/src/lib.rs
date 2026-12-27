@@ -625,12 +625,13 @@ impl Approvals {
     /// a few seconds and cannot wait for a measurement, so the refusal's summary names the risks the classifier found
     /// and says the command was not measured.
     pub fn hold_local(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>) -> Result<Status, HoldError> {
-        self.hold_local_on(spec, command, risks, cwd, Vec::new())
+        self.hold_local_on(spec, command, risks, cwd, KnownClusters::default())
     }
 
     /// [`Approvals::hold_local`], with the clusters that the knowledge base knows for the cluster commands among `risks`
-    /// ([`partnerit_gate::measure::name_clusters`]). They are named in the report and decide nothing.
-    pub fn hold_local_on(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>, clusters: Vec<(CloudRisk, ClusterName)>) -> Result<Status, HoldError> {
+    /// ([`partnerit_gate::measure::name_clusters`]). They are named in the report and decide nothing. A kubeconfig that the command
+    /// names is used for the measurement only when `clusters` knows it.
+    pub fn hold_local_on(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>, clusters: KnownClusters) -> Result<Status, HoldError> {
         if !self.cfg.operator.attached() {
             let summary = format!("risks: {} (not measured: refused before any measurement, because nobody can decide)", spec.risks.join(", "));
             return Err(self.refuse_without_window(spec, summary));
@@ -645,10 +646,10 @@ impl Approvals {
                 let svc = self.clone();
                 let id2 = id.clone();
                 rt.spawn(async move {
-                    let exec = LocalOnly(LocalExecutor::new(dir));
+                    let exec = LocalOnly(LocalExecutor::new(dir), clusters.kubeconfig);
                     let mut report = partnerit_gate::measure_all(std::slice::from_ref(&item), &exec, &svc.cfg.limits).await;
                     if let HoldItem::Local { risks, .. } = &item {
-                        name_clusters(&mut report, risks, &clusters);
+                        name_clusters(&mut report, risks, &clusters.names);
                     }
                     svc.gate.set_report(&id2, shown(report, &display));
                     let _ = svc.flush();
@@ -828,8 +829,23 @@ fn redeem_reason(e: &RedeemError) -> &'static str {
     }
 }
 
-/// The executors of a local measurement: only the local one.
-struct LocalOnly(LocalExecutor);
+/// What the knowledge base tells about the cluster commands of one line.
+#[derive(Clone)]
+pub struct KnownClusters {
+    pub names: Vec<(CloudRisk, ClusterName)>,
+    /// Whether the person knows a kubeconfig that the line names ([`Executors::knows_kubeconfig`]).
+    pub kubeconfig: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+/// Nothing is known.
+impl Default for KnownClusters {
+    fn default() -> Self {
+        KnownClusters { names: Vec::new(), kubeconfig: Arc::new(|_| false) }
+    }
+}
+
+/// The executors of a local measurement: only the local one, and which kubeconfig the person knows.
+struct LocalOnly(LocalExecutor, Arc<dyn Fn(&str) -> bool + Send + Sync>);
 
 impl Executors for LocalOnly {
     fn local(&self) -> Option<&dyn PosixExecutor> {
@@ -840,6 +856,9 @@ impl Executors for LocalOnly {
     }
     fn remote_powershell(&self, _: &str) -> Option<&dyn PowerShellExecutor> {
         None
+    }
+    fn knows_kubeconfig(&self, file: &str) -> bool {
+        (self.1)(file)
     }
 }
 

@@ -21,12 +21,11 @@
 //! the incident of the command has the value.
 
 use crate::registry::{CallContext, Reach, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
-use partnerit_approvals::{Approvals, HoldError, HoldSpec, State, Status};
-use partnerit_classify::cloud::CloudRisk;
+use partnerit_approvals::{Approvals, HoldError, HoldSpec, KnownClusters, State, Status};
 use partnerit_classify::posix::PosixRisk;
 use partnerit_classify::Dialect;
 use partnerit_gate::agent_text;
-use partnerit_gate::measure::{name_clusters, ClusterName};
+use partnerit_gate::measure::name_clusters;
 use partnerit_secrets::{redact_command, CommandShell};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -133,7 +132,7 @@ fn local_exact(command: &str, cwd: Option<&str>) -> String {
 /// The local gate for a shell command of the agent (`cwd`: the directory it runs in, when that is known,
 /// [`crate::hooks::ToolUse::runs_in`]; `dialect` from [`crate::hooks::line_dialect`]).
 pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str, dialect: Dialect, cwd: Option<&str>) -> LocalGate {
-    local_gate_on(approvals, conversation, command, dialect, cwd, None, Vec::new)
+    local_gate_on(approvals, conversation, command, dialect, cwd, None, KnownClusters::default)
 }
 
 /// [`local_gate`], with what is known of the clusters that held commands act on. `clusters` is asked only for a command that
@@ -145,7 +144,7 @@ pub fn local_gate_on(
     dialect: Dialect,
     cwd: Option<&str>,
     incident: Option<String>,
-    clusters: impl FnOnce() -> Vec<(CloudRisk, ClusterName)>,
+    clusters: impl FnOnce() -> KnownClusters,
 ) -> LocalGate {
     let risks = partnerit_classify::guard::assess_local_in(command, dialect);
     if risks.is_empty() {
@@ -158,9 +157,9 @@ pub fn local_gate_on(
     let kinds: Vec<String> = risks.iter().map(|r| r.kind().to_string()).collect();
     // The hold's own report is still being measured; what is known of a cluster or cloud command is known now.
     let clouds: Vec<PosixRisk> = risks.iter().filter(|r| matches!(r, PosixRisk::Cloud(_))).cloned().collect();
-    let clusters = if clouds.is_empty() { Vec::new() } else { clusters() };
+    let clusters = if clouds.is_empty() { KnownClusters::default() } else { clusters() };
     let mut known = partnerit_gate::measure::cloud_report(command, &clouds);
-    name_clusters(&mut known, &clouds, &clusters);
+    name_clusters(&mut known, &clouds, &clusters.names);
     let advice = agent_text::cloud_advice(&known);
     let held = |st: &Status, again: bool| LocalGate::Held {
         again,
@@ -259,7 +258,7 @@ mod tests {
             ("sshpass -p fake-not-secret-5 ssh u@h.example.test; rm -rf build", Dialect::Posix),
             (r"git reset --hard; net use \\fs01\x fake-not-secret-5 /user:fake", Dialect::Windows),
         ] {
-            let gate = |incident: Option<&str>| local_gate_on(&approvals, "conv-a", command, dialect, None, incident.map(str::to_string), Vec::new);
+            let gate = |incident: Option<&str>| local_gate_on(&approvals, "conv-a", command, dialect, None, incident.map(str::to_string), KnownClusters::default);
             let LocalGate::Held { approval, message, again: false, .. } = gate(Some("inc-1")) else { panic!("{command}") };
             assert!(matches!(gate(Some("inc-2")), LocalGate::Held { approval: a, again: true, .. } if a == approval), "the waiting hold");
             let st = panel.pending().into_iter().find(|s| s.id.as_str() == approval).unwrap();

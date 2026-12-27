@@ -305,11 +305,17 @@ async fn an_agent_uses_only_the_files_the_person_added() {
     assert!(w.commands().iter().all(|l| !l.contains("repo.yaml")), "the file was not given to kubectl");
     assert!(w.systems.hosts().is_empty(), "nothing was recorded");
 
+    // The measurement of a held command asks the same (`partnerit_gate::Executors::knows_kubeconfig`).
+    let guide = partnerit_kb_tools::ClusterGuide(w.layer.clone());
+    let knows = |f: &str| partnerit_mcp::ClusterKnowledge::knows_kubeconfig(&guide, f);
+    assert!(knows("~/.kube/config") && !knows("~/repo.yaml") && !knows("repo.yaml") && !knows("~/.kube/../repo.yaml"));
+
     // A file the core searches is the person's, however it is written.
     assert!(w.layer.link_context(Asker::Agent(&c), &ask("prod", "~/.kube/config")).await.unwrap().created);
     // The person links a context of the other file; from then on the agent may name it too.
     w.layer.link_context(Asker::Person, &LinkRequest { context: "lab", config: Some("~/repo.yaml"), ..Default::default() }).await.unwrap();
     assert!(!w.layer.link_context(Asker::Agent(&c), &ask("lab", "~/repo.yaml")).await.unwrap().created);
+    assert!(knows("~/repo.yaml"));
 }
 
 /// An entry an agent wrote with `kb_fact` says what the agent thinks. It is no link: it names no file that is read, and no

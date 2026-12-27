@@ -637,6 +637,8 @@
         "unknown_option": "Bez pomiaru: polecenie ma opcję, której PartnerIT nie zna.",
         "no_dry_run": "Bez pomiaru: skutku tego polecenia nie da się sprawdzić bez jego wykonania.",
         "directory_unknown": "Bez pomiaru: nie wiadomo, z którego katalogu polecenie czyta pliki.",
+        "other_program": "Bez pomiaru: polecenie wskazuje własny plik kubectl. PartnerIT uruchamia tylko kubectl zainstalowany w systemie.",
+        "other_kubeconfig": "Bez pomiaru: polecenie wskazuje własny kubeconfig, a taki plik może uruchamiać inne programy. PartnerIT mierzy tylko z plikami, które zna na tym komputerze.",
         "remote_desktop": "Bez pomiaru: PartnerIT nie mierzy poleceń kubectl w sesji pulpitu zdalnego.",
         "cannot_start": "Bez pomiaru: nie udało się uruchomić kubectl.",
         "forbidden": "Bez pomiaru: klaster nie pozwala temu kontu wykonać polecenia albo odczytać tego, czego ono dotyczy.",

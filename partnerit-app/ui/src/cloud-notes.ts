@@ -13,6 +13,8 @@ export const CLOUD_SKIPS: ReadonlySet<string> = new Set([
   'unknown_option',
   'no_dry_run',
   'directory_unknown',
+  'other_program',
+  'other_kubeconfig',
   'remote_desktop',
   'cannot_start',
   'forbidden',

@@ -50,6 +50,11 @@ pub trait Executors {
     fn local(&self) -> Option<&dyn PosixExecutor>;
     fn remote_posix(&self, session: &str) -> Option<&dyn PosixExecutor>;
     fn remote_powershell(&self, session: &str) -> Option<&dyn PowerShellExecutor>;
+    /// Whether the person knows this configuration file of `kubectl` on this machine. `kubectl` starts the credential plugin that a
+    /// file names, so a held command with another file is not measured.
+    fn knows_kubeconfig(&self, _file: &str) -> bool {
+        false
+    }
 }
 
 /// The body of a section before its title, server and command are attached.
@@ -103,12 +108,12 @@ fn cloud_body(risk: &CloudRisk, reason: Option<CloudSkip>) -> Body {
 
 /// [`cloud_body`] with the answer of the cluster for a `kubectl` command ([`crate::kube`]). Each command that runs for it uses one unit
 /// of the budget.
-async fn measure_cloud(line: &str, risk: &CloudRisk, exec: Option<(&dyn PosixExecutor, Place)>, budget: &mut Budget, limits: &Limits) -> Body {
+async fn measure_cloud(line: &str, risk: &CloudRisk, exec: Option<(&dyn PosixExecutor, Place)>, known: &(dyn Fn(&str) -> bool + Sync), budget: &mut Budget, limits: &Limits) -> Body {
     if risk.tool != CloudTool::Kubectl {
         return cloud_body(risk, Some(CloudSkip::OtherTool));
     }
     let Some((exec, place)) = exec else { return cloud_body(risk, Some(CloudSkip::Failed)) };
-    match measure_kubectl(line, risk, exec, place, &mut || budget.take()).await {
+    match measure_kubectl(line, risk, exec, place, known, &mut || budget.take()).await {
         Err(why) => cloud_body(risk, Some(why)),
         Ok(found) => {
             let mut body = cloud_body(risk, None);
@@ -181,7 +186,7 @@ fn too_many(title: &str) -> Body {
 /// `measureAll(hold)`: one section per risk (per item for a forced command without risks), the
 /// first `measure_max` of them measured. A local or remote POSIX risk uses one unit of the budget,
 /// a PowerShell item one unit for its whole script, an unmeasured item none.
-pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &E, limits: &Limits) -> Report {
+pub async fn measure_all<E: Executors + Sync + ?Sized>(items: &[HoldItem], executors: &E, limits: &Limits) -> Report {
     let mut sections = Vec::new();
     let mut budget = Budget(limits.measure_max);
     for item in items {
@@ -190,7 +195,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                 for risk in risks {
                     let title = risk.label();
                     let body = if let PosixRisk::Cloud(c) = risk {
-                        measure_cloud(command, c, executors.local().map(|e| (e, Place::Local)), &mut budget, limits).await
+                        measure_cloud(command, c, executors.local().map(|e| (e, Place::Local)), &|f| executors.knows_kubeconfig(f), &mut budget, limits).await
                     } else if let PosixRisk::PowerShell(_) | PosixRisk::Unread = risk {
                         unmeasured(&title)
                     } else if !budget.take() {
@@ -219,7 +224,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                 for risk in risks {
                     let title = format!("{origin} · {}", risk.label());
                     let (body, server) = if let PosixRisk::Cloud(c) = risk {
-                        (measure_cloud(command, c, executors.remote_posix(session).map(|e| (e, Place::Session)), &mut budget, limits).await, None)
+                        (measure_cloud(command, c, executors.remote_posix(session).map(|e| (e, Place::Session)), &|_| false, &mut budget, limits).await, None)
                     } else if let PosixRisk::Unread = risk {
                         (unmeasured(&title), None)
                     } else if !budget.take() {

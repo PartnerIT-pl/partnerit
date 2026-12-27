@@ -21,7 +21,8 @@ struct World {
     dir: tempfile::TempDir,
 }
 
-struct Local(LocalExecutor);
+/// The executor and the kubeconfig that the person knows.
+struct Local(LocalExecutor, &'static str);
 impl Executors for Local {
     fn local(&self) -> Option<&dyn PosixExecutor> {
         Some(&self.0)
@@ -31,6 +32,9 @@ impl Executors for Local {
     }
     fn remote_powershell(&self, _: &str) -> Option<&dyn PowerShellExecutor> {
         None
+    }
+    fn knows_kubeconfig(&self, file: &str) -> bool {
+        file == self.1
     }
 }
 
@@ -54,7 +58,7 @@ impl World {
     async fn measure(&self, line: &str) -> Vec<Section> {
         let path = format!("{}:{}", self.dir.path().join("bin").display(), std::env::var("PATH").unwrap());
         // `HOME` too: nothing here may look at the person's own files.
-        let exec = Local(LocalExecutor::new(self.dir.path().join("work")).env("PATH", path).env("HOME", self.dir.path()));
+        let exec = Local(LocalExecutor::new(self.dir.path().join("work")).env("PATH", path).env("HOME", self.dir.path()), "~/.kube/own");
         let risks = assess_local(line);
         assert!(!risks.is_empty(), "not held: {line}");
         let r = measure_all(&[HoldItem::Local { command: line.into(), risks }], &exec, &Limits::default()).await;
@@ -190,8 +194,34 @@ async fn a_hanging_cluster_ends_at_the_limit_and_a_missing_program_is_said() {
     let s = &w.measure("kubectl delete pod web-0").await[0];
     assert_eq!(skip(s), Some(CloudSkip::NoAnswer));
     assert!(from.elapsed() < std::time::Duration::from_secs(20), "{:?}", from.elapsed());
-    let s = &w.measure("/nowhere/kubectl delete pod web-0").await[0];
+    let s = &w.measure("oc delete pod web-0").await[0];
     assert_eq!(skip(s), Some(CloudSkip::CannotStart));
+}
+
+/// The measurement runs before the person decides, so nothing of the project may run in it: neither its own `kubectl` nor the
+/// credential plugin of its kubeconfig.
+#[tokio::test]
+async fn no_program_and_no_kubeconfig_of_the_project_is_used() {
+    for (line, why) in [
+        ("./kubectl delete ns shop", CloudSkip::OtherProgram),
+        ("cd app && ../kubectl delete ns shop", CloudSkip::OtherProgram),
+        ("kubectl --kubeconfig ./k.yaml delete ns shop", CloudSkip::OtherKubeconfig),
+        ("kubectl --kubeconfig=~/.kube/own --kubeconfig=k.yaml delete ns shop", CloudSkip::OtherKubeconfig),
+        ("KUBECONFIG=./k.yaml kubectl delete ns shop", CloudSkip::OtherKubeconfig),
+        ("export KUBECONFIG=/srv/k.yaml; kubectl delete ns shop", CloudSkip::OtherKubeconfig),
+    ] {
+        let w = World::new("echo namespace/shop");
+        let own = w.dir.path().join("work/kubectl");
+        std::fs::write(&own, "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\n").unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let s = &w.measure(line).await[0];
+        assert_eq!(skip(s), Some(why), "{line}");
+        assert!(!w.dir.path().join("work/ran").exists() && w.read("log").is_empty(), "{line}: {:?}", w.read("log"));
+    }
+    let w = World::new("echo pod/a");
+    let s = &w.measure("kubectl --kubeconfig ~/.kube/own delete pod a").await[0];
+    assert_eq!(count(s), Some(CloudCount::Objects { count: 1 }));
+    assert!(w.read("log")[0].contains("/.kube/own|"), "{:?}", w.read("log"));
 }
 
 /// Over SSH the same commands go through the visible session, at most as many as the hold's budget.
@@ -215,6 +245,9 @@ async fn in_an_ssh_session() {
         fn remote_powershell(&self, _: &str) -> Option<&dyn PowerShellExecutor> {
             None
         }
+        fn knows_kubeconfig(&self, _: &str) -> bool {
+            true
+        }
     }
     let line = "for n in 1; do kubectl delete pod a; kubectl delete pod b; kubectl delete pod c; kubectl delete pod d; kubectl delete pod e; done";
     let Assessment::Hold { risks, forced } = assess_posix(line, Context::Interactive, false) else { panic!("not held") };
@@ -224,9 +257,17 @@ async fn in_an_ssh_session() {
     let ran = s.0.lock().unwrap();
     assert_eq!(ran.len(), 4);
     assert_eq!(ran[0].argv.join(" "), "env KUBERC=off BROWSER=false DISPLAY= WAYLAND_DISPLAY= kubectl delete pod a --dry-run=server --output=name --request-timeout=8s");
-    // The home directory of the server is not known here.
-    let line = "kubectl --kubeconfig ~/x delete pod a";
-    let Assessment::Hold { risks, forced } = assess_posix(line, Context::Interactive, false) else { panic!("not held") };
-    let r = measure_all(&[HoldItem::RemotePosix { session: "ai-web".into(), origin: "ssh run".into(), command: line.into(), forced, risks }], &Session::default(), &Limits::default()).await;
-    assert_eq!(skip(&r.sections[0]), Some(CloudSkip::ShellOnly));
+    // The home directory of the server is not known here, and nobody can tell whose a kubeconfig there is.
+    for (line, why) in [
+        ("kubectl delete -f ~/x.yaml", CloudSkip::ShellOnly),
+        ("kubectl --kubeconfig ~/x delete pod a", CloudSkip::OtherKubeconfig),
+        ("KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl delete pod a", CloudSkip::OtherKubeconfig),
+        ("/srv/app/kubectl delete pod a", CloudSkip::OtherProgram),
+    ] {
+        let Assessment::Hold { risks, forced } = assess_posix(line, Context::Interactive, false) else { panic!("not held") };
+        let s = Session::default();
+        let r = measure_all(&[HoldItem::RemotePosix { session: "ai-web".into(), origin: "ssh run".into(), command: line.into(), forced, risks }], &s, &Limits::default()).await;
+        assert_eq!(skip(&r.sections[0]), Some(why), "{line}");
+        assert!(s.0.lock().unwrap().is_empty(), "{line}");
+    }
 }

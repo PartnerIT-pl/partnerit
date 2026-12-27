@@ -166,6 +166,33 @@ async fn wait_returns_on_the_decision() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+/// The question whether the person knows a kubeconfig reaches the measurement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kubectl_hold_uses_only_a_kubeconfig_that_is_known() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let work = tempfile::tempdir().unwrap();
+    // It does not exist, so nothing is contacted when it is used.
+    let file = work.path().join("own.yaml").display().to_string();
+    let command = format!("kubectl --kubeconfig {file} --context x delete ns shop");
+    for (conv, known, refused) in [("conv-a", false, true), ("conv-b", true, false)] {
+        let risks = partnerit_classify::guard::assess_local(&command);
+        let own = file.clone();
+        let clusters = partnerit_approvals::KnownClusters { kubeconfig: Arc::new(move |f| known && f == own), ..Default::default() };
+        let st = svc.hold_local_on(&spec(&command, conv, None), &command, risks, Some(work.path().to_path_buf()), clusters).unwrap();
+        let mut held = None;
+        for _ in 0..400 {
+            held = panel.pending().into_iter().find(|x| x.id == st.id && !x.measuring);
+            if held.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let report = format!("{:?}", held.expect("the background measurement did not finish").report);
+        assert_eq!(report.contains("OtherKubeconfig"), refused, "{report}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_hold_is_measured_in_the_background_and_redeemed_once() {
     let fx = Fx::new();

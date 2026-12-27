@@ -34,6 +34,8 @@ pub enum KubeSkip {
     NoDryRun,
     /// The directory that its files are read from is not known.
     DirectoryUnknown,
+    /// It names the file of its program (`./kubectl`), which may be anybody's, also the project's own.
+    OtherProgram,
 }
 
 /// What to read.
@@ -52,7 +54,7 @@ pub enum KubeReading {
 /// The plan of one measurement. The arguments of each command are `reading` and `reach`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KubePlan {
-    /// The command word as written.
+    /// The command word as written: a name without a path.
     pub program: String,
     /// The directory that the line changes to before the command, when a relative path needs it.
     pub dir: Option<String>,
@@ -101,6 +103,13 @@ pub fn kube_plan(line: &str, dialect: Dialect, risk: &CloudRisk) -> Result<KubeP
     if !matches!(client.as_str(), "kubectl" | "oc") {
         return Err(KubeSkip::ShellOnly);
     }
+    // The measurement runs before the person decides, so it starts only the program that PATH finds.
+    // The reading of a Windows line keeps only the file's name, so there the line itself is asked.
+    let lower = line.to_ascii_lowercase();
+    let with_path = || lower.match_indices(client.as_str()).any(|(at, _)| lower[..at].ends_with(['/', '\\']));
+    if command.program.contains(['/', '\\']) || (dialect == Dialect::Windows && with_path()) {
+        return Err(KubeSkip::OtherProgram);
+    }
     let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
     let values: Vec<&str> = KUBECTL_VALUES.iter().chain(&MORE_VALUES).copied().collect();
     let p = Parsed::new(&args, &values, &KUBECTL_SHORTS);
@@ -110,9 +119,8 @@ pub fn kube_plan(line: &str, dialect: Dialect, risk: &CloudRisk) -> Result<KubeP
 
     // Which directory relative paths start from.
     let files = p.options.iter().filter(|(n, _)| matches!(n.as_str(), "filename" | "patch-file")).filter_map(|(_, v)| *v).flat_map(|v| v.split(','));
-    let own = std::iter::once(command.program.as_str()).filter(|p| p.contains(['/', '\\']));
     let absolute = |f: &str| f.starts_with(['/', '\\', '~']) || f.as_bytes().get(1) == Some(&b':');
-    let relative = files.clone().chain(command.kubeconfig.as_deref()).chain(own).any(|f| !absolute(f));
+    let relative = files.clone().chain(command.kubeconfig.as_deref()).any(|f| !absolute(f));
     if files.filter(|f| f.len() > 2).any(|f| line.matches(f).count() > 1) {
         return Err(KubeSkip::EarlierPart);
     }
@@ -123,6 +131,14 @@ pub fn kube_plan(line: &str, dialect: Dialect, risk: &CloudRisk) -> Result<KubeP
         Directory::Unknown => return Err(KubeSkip::DirectoryUnknown),
     };
     Ok(KubePlan { program: command.program.clone(), dir, reach, reading, namespaces })
+}
+
+impl KubePlan {
+    /// The configuration files that the line itself names. kubectl starts the credential plugin that such a file names, so whoever
+    /// runs the plan asks first whether the person knows them.
+    pub fn kubeconfigs(&self) -> impl Iterator<Item = &str> {
+        self.reach.iter().filter_map(|a| a.strip_prefix("--kubeconfig="))
+    }
 }
 
 enum Directory {
@@ -442,6 +458,10 @@ mod tests {
             ("kubectl delete -f 'k8s/*.yaml'", ShellOnly),
             ("kubectl --context \"$CTX\" delete ns shop", ShellOnly),
             ("k delete ns shop", ShellOnly),
+            ("./kubectl delete ns shop", OtherProgram),
+            ("cd app && bin/kubectl delete -f app.yaml", OtherProgram),
+            ("/srv/app/bin/oc delete ns shop", OtherProgram),
+            ("env ./kubectl delete ns shop", OtherProgram),
             ("kubectl delete -f https://example.test/app.yaml", RemoteManifest),
             ("kubectl delete -k overlays/prod", RemoteManifest),
             ("kubectl delete pod x --dry-run=none", UnknownOption),
@@ -477,6 +497,9 @@ mod tests {
         for line in ["kubectl delete ns shop", "kubectl.exe delete ns shop", "kubectl get ns; kubectl delete ns shop"] {
             let p = plan_in(line, Dialect::Windows).unwrap_or_else(|e| panic!("{line}: {e:?}"));
             assert_eq!(p.reading, KubeReading::DryRun(["delete", "ns", "shop", "--dry-run=server", "--output=name"].map(String::from).to_vec()), "{line}");
+        }
+        for line in [r".\kubectl.exe delete ns shop", r"& 'C:\srv\app\kubectl.exe' delete ns shop"] {
+            assert_eq!(plan_in(line, Dialect::Windows), Err(KubeSkip::OtherProgram), "{line}");
         }
         assert_eq!(plan_in("$env:AWS_PROFILE = 'prod'; kubectl delete ns shop", Dialect::Windows), Err(KubeSkip::ClusterUnknown));
     }
