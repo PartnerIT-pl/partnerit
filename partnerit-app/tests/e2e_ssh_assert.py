@@ -111,9 +111,11 @@ def check(name, st, args):
                 and ssh.get("askpass_launches_left") == 0)
     if name == "denied":
         # The hook denied a shell command containing the text; nothing reached sshd.
-        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"]
-        match = [d for d in pre if args[0] in (d.get("command") or "")]
-        say(f"{args[0]}: {[(d.get('command'), d.get('decision')) for d in match]}")
+        cli, needle = args
+        hooked = (s.get("hook_conversations") or {}).get(cli)
+        pre = [r["data"] for r in audit(st, hooked) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"] if hooked else []
+        match = [d for d in pre if needle in (d.get("command") or "")]
+        say(f"{cli} {needle}: {[(d.get('command'), d.get('decision')) for d in match]}")
         if not match:
             say(f"shell commands seen: {[d.get('command') for d in pre if d.get('command')]}")
         return bool(match) and all(d.get("decision") == "deny" for d in match)

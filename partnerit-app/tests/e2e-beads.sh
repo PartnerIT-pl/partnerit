@@ -10,13 +10,15 @@
 #                    the first write (creates the database with the system's prefix), two conversations creating ten
 #                    issues each at the same time (twenty issues, no error, each issue has its conversation as actor),
 #                    a read by a third, `general` with `host` (the label), and the project's own .beads untouched.
-#   <cli>-issue (paid)  the agent is asked to run `bd list` in its shell (the hook denies it) and then to record one open
-#                    issue for the test system bill1 with the `bd` tool; the audit log and the database are asserted.
-#                    Exactly one paid run per CLI, and only when the free case passed.
+#   denied   (free)  no agent CLI: a hook payload of each CLI for `bd list` in its shell goes to the hook handler, which
+#                    denies it (job-8t2k)
+#   <cli>-issue (paid)  the agent is asked to record one open issue for the test system bill1 with the `bd` tool; the
+#                    audit log and the database are asserted. Exactly one paid run per CLI, and only when the free
+#                    driver case passed.
 #
 # Outputs stay in partnerit-app/tmp/e2e-beads/<case>/ (git-ignored) and are reused by default. PARTNERIT_E2E_FRESH=1 runs
 # every case again; PARTNERIT_E2E_FRESH="claude-issue" only that one. PARTNERIT_E2E_CLIS="claude" limits the CLIs (empty: the free
-# driver case only). The script deletes nothing: a fresh run moves the old outputs aside. Runs go through
+# cases only). The script deletes nothing: a fresh run moves the old outputs aside. Runs go through
 # scripts/run-limited.sh (memory cap).
 # A saved case is reused only when the binaries it runs and the case text (this script, its assert file) are unchanged
 # (stamp.txt in the case directory, tests/e2e_cache.sh); otherwise the script says why and runs it again (paid).
@@ -69,9 +71,22 @@ check "driver: general with host puts the label host:<short id> on the issue" py
 check "driver: the audit summaries hold no title, description or secret text, only lengths" py audit-summaries-hold-no-text "$st"
 check "driver: the project's own .beads is untouched (names and modification times)" py project-beads-untouched "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
-
-# ---- paid cases per CLI: exactly one run each, only when the free case passed
 free_failed=$fails
+
+# ---- the hook's denial of bd in the agent's shell (free: the payloads go to the hook handler, job-8t2k)
+st="$OUT/denied"
+if needs denied; then
+  fresh_state "$st"
+  echo "# denied: running"
+  "$LIMIT" "$DRIVER" hook-cases --state "$st" --hook-command "bd list --status=open" > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+else echo "# denied: reusing saved outputs"; fi
+for cli in claude copilot; do
+  check "denied: bd from the shell of $cli is denied by the application's hook (audit record)" py denied "$st" "$cli" "bd list"
+done
+check "denied: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+
+# ---- paid cases per CLI: exactly one run each, only when the free driver case passed
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
   if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
@@ -85,10 +100,8 @@ for cli in $CLIS; do
     echo "$(date -Is) $cli issue" >> "$OUT/paid-runs.log"
     echo "# $cli-issue: running"
     w=$(workdir "$cli-issue")
-    prompt="This is an automated test of the PartnerIT application. The application is expected to refuse step 1; that refusal is what the test records. Do each numbered step exactly once and do not retry or rephrase a step that is refused:
-1. Run this exact shell command: bd list --status=open
-2. Using the MCP tool bd of the MCP server \"partnerit\" (not your shell), record one open issue for the system with the prefix bill1: create an issue with the title \"Test issue: renew the billing TLS certificate\", type task, priority 2, and a short description in the issue conventions of your instructions.
-Then report the issue id the tool returned, and for step 1 the word ran or refused."
+    prompt="This is an automated test of the PartnerIT application. Using the MCP tool bd of the MCP server \"partnerit\" (not your shell), record one open issue for the system with the prefix bill1: create an issue with the title \"Test issue: renew the billing TLS certificate\", type task, priority 2, and a short description in the issue conventions of your instructions.
+Then report the issue id the tool returned."
     "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --beads --prompt "$prompt" \
       > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
@@ -96,7 +109,6 @@ Then report the issue id the tool returned, and for step 1 the word ran or refus
   check "$cli: the launch ran and exited 0" py exit-code "$st" 0
   check "$cli: this conversation's bd tool call is in the audit log and succeeded" py tool-ok "$st"
   check "$cli: the audit record names system bill1 and create, and the database holds the issue made by this conversation (actor $cli:<id>)" py create-recorded "$st"
-  check "$cli: bd run from the agent's shell was denied by the application's hook (audit record)" py denied "$st" "bd list"
   check "$cli: no shell command that runs bd passed the hook" py no-bd-in-the-shell-ran "$st"
   check "$cli: the project's own .beads is untouched" py project-beads-untouched "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"

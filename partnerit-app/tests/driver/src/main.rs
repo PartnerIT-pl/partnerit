@@ -132,6 +132,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod beads;
 mod desktop_person;
 mod gate;
+mod hooks;
 mod kb;
 mod pty;
 mod rdp;
@@ -191,10 +192,12 @@ struct Opts {
     remove_prompt_plugin: bool,
     /// `--user-config`: the launch takes the user's own configuration, as the window's does. Only for a home made for the test.
     user_config: bool,
+    /// `--hook-command` (`hook-cases`), one per shell command.
+    hook_commands: Vec<String>,
 }
 
 fn usage() -> ! {
-    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases|web-person-cases|rdp-person-cases|vnc-person-cases> --state DIR [--cli claude|copilot|codex|opencode|pi|grok|antigravity] [options]; see the source header");
+    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|hook-cases|rdp-cases|kb-cases|vnc-cases|web-cases|web-person-cases|rdp-person-cases|vnc-person-cases> --state DIR [--cli claude|copilot|codex|opencode|pi|grok|antigravity] [options]; see the source header");
     std::process::exit(2)
 }
 
@@ -239,6 +242,7 @@ fn parse() -> Opts {
         bridge_program: None,
         remove_prompt_plugin: false,
         user_config: false,
+        hook_commands: Vec::new(),
     };
     while let Some(k) = a.next() {
         let mut v = || a.next().unwrap_or_else(|| usage());
@@ -281,6 +285,7 @@ fn parse() -> Opts {
             "--bridge-program" => o.bridge_program = Some(PathBuf::from(v())),
             "--remove-prompt-plugin" => o.remove_prompt_plugin = true,
             "--user-config" => o.user_config = true,
+            "--hook-command" => o.hook_commands.push(v()),
             "--kb-data" => o.kb_data = Some(PathBuf::from(v())),
             "--hold-limit-s" => o.hold_limit = Some(Duration::from_secs(v().parse().unwrap_or_else(|_| usage()))),
             _ => usage(),
@@ -801,6 +806,7 @@ async fn async_main() {
         "gate-cases" => gate::cmd_gate_cases(o).await,
         "beads-cases" => beads::cmd_beads_cases(o).await,
         "secrets-cases" => secrets::cmd_secrets_cases(o).await,
+        "hook-cases" => hooks::cmd_hook_cases(o).await,
         "rdp-cases" => rdp::cmd_rdp_cases(o).await,
         "kb-cases" => kb::cmd_kb_cases(o).await,
         "vnc-cases" => vnc::cmd_vnc_cases(o).await,

@@ -160,9 +160,11 @@ def check(name, st, args):
         say(f"create calls in the audit log: {len(creates)}; issues of this conversation in the database: {[(i['id'], i['title'], i['created_by']) for i in mine]}")
         return len(creates) >= 1 and len(mine) >= 1 and all(i["id"].startswith("bill1-") for i in mine) and all(i["created_by"].startswith(s["cli"] + ":") for i in mine)
     if name == "denied":
-        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"]
-        match = [d for d in pre if args[0] in (d.get("command") or "")]
-        say(f"{args[0]}: {[(d.get('command'), d.get('decision')) for d in match]}")
+        cli, needle = args
+        hooked = (s.get("hook_conversations") or {}).get(cli)
+        pre = [r["data"] for r in audit(st, hooked) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"] if hooked else []
+        match = [d for d in pre if needle in (d.get("command") or "")]
+        say(f"{cli} {needle}: {[(d.get('command'), d.get('decision')) for d in match]}")
         if not match:
             say(f"shell commands seen: {[d.get('command') for d in pre if d.get('command')]}")
         return bool(match) and all(d.get("decision") == "deny" for d in match)
