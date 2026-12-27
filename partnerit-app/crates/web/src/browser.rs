@@ -135,11 +135,14 @@ pub struct LaunchOptions {
     /// More switches after those of every start: the session proxy of a tunnelled session (job-vygv,
     /// `partnerit-web-tools`). Empty otherwise.
     pub extra_switches: Vec<String>,
+    /// The browser's only way out is a session proxy: WebRTC must not send UDP past it from this computer. The same
+    /// preference, and in Edge the same extension, as for a local session (`proxied.rs`).
+    pub proxied: bool,
 }
 
 impl LaunchOptions {
     pub fn new(profile_root: impl Into<PathBuf>) -> LaunchOptions {
-        LaunchOptions { executable: None, profile_root: profile_root.into(), device_scale: 1.0, call_timeout: Duration::from_secs(15), extra_switches: Vec::new() }
+        LaunchOptions { executable: None, profile_root: profile_root.into(), device_scale: 1.0, call_timeout: Duration::from_secs(15), extra_switches: Vec::new(), proxied: false }
     }
 }
 
@@ -293,7 +296,7 @@ const NO_WEBRTC_MANIFEST: &str = r#"{"manifest_version":3,"name":"PartnerIT: no 
 const NO_WEBRTC_JS: &str = "for(const n of ['RTCPeerConnection','webkitRTCPeerConnection'])try{delete globalThis[n]}catch{}\n";
 
 /// Gives the browser one extension, whose only content script removes `RTCPeerConnection` from every page (job-a9rl; why
-/// is in `local/mod.rs`, `takes_webrtc_out`), and lets no other extension in.
+/// is in `proxied.rs`, `takes_webrtc_out`), and lets no other extension in.
 ///
 /// An extension and not `Page.addScriptToEvaluateOnNewDocument`: a tab that opens with an address requests its page before
 /// the browser reports the tab, and `waitForDebuggerOnStart` does not hold it, so a script sent over the protocol races
@@ -327,7 +330,11 @@ static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Browser {
     /// Starts the browser with a fresh profile and waits for its first answer.
     pub async fn launch(opts: &LaunchOptions) -> Result<(Browser, mpsc::Receiver<Event>)> {
-        let st = start(opts, &opts.extra_switches, true, PREFERENCES, |_| false)?;
+        let st = if opts.proxied {
+            start(opts, &opts.extra_switches, true, &crate::proxied::local_preferences(), crate::proxied::takes_webrtc_out)?
+        } else {
+            start(opts, &opts.extra_switches, true, PREFERENCES, |_| false)?
+        };
         let (conn, events) = Connection::new(st.to_browser, st.from_browser, opts.call_timeout);
         let host = Host::Child { pid: st.pid, profile: st.profile, exited: st.exited };
         Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), user_agent: String::new(), host, closed: AtomicBool::new(false) }, events).await

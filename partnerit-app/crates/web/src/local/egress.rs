@@ -15,7 +15,7 @@
 //!    switch's policy gathers none; a browser that may use UDP directly gathers the workstation's host candidate), for
 //!    itself and for an empty frame it makes. The check's tab opens with its address, as a link opened in a new tab
 //!    does: the case in which Edge does not apply the policy in time, where the window takes WebRTC out of the pages
-//!    (`takes_webrtc_out` in `mod.rs`, job-a9rl) and the check shows whether that worked;
+//!    (`takes_webrtc_out` in `proxied.rs`, job-a9rl) and the check shows whether that worked;
 //! 3. a second tab opens `http://127.0.0.1:<port>/<token>/loopback`, where `<port>` is a listener of the window: the
 //!    proxy answers it when the browser sends loopback through the proxy, the listener sees it when the browser
 //!    connects directly.

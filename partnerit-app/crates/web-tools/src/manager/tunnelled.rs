@@ -720,11 +720,8 @@ impl WebManager {
         let port = proxy.port();
         let _ = t.credential.set(credential);
         *t.proxy.lock().unwrap_or_else(|p| p.into_inner()) = Some(proxy);
-        Ok(vec![
-            format!("--proxy-server=http://127.0.0.1:{port}"),
-            // Loopback through the proxy too: `https://localhost:8006/` behind a tunnel is the SSH host's, not the core's.
-            "--proxy-bypass-list=<-loopback>".into(),
-        ])
+        // Loopback goes through the proxy too: `https://localhost:8006/` behind a tunnel is the SSH host's, not the core's.
+        Ok(partnerit_web::proxied::local_switches(port))
     }
 
     /// Answers the browser's challenge from the session's own proxy with its credential. False when this is not that

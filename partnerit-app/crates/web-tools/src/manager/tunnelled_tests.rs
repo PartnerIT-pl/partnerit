@@ -425,22 +425,34 @@ async fn the_end_of_the_login_stops_an_open_on_its_way() {
     assert!(*g.opening.stop.borrow());
 }
 
-/// A server that counts its connections and answers each with a page.
-async fn counting() -> (u16, Arc<AtomicUsize>) {
+/// The page gathers WebRTC candidates without a server and reports how many are UDP ones, which would go past the proxy.
+const GATHER: &str = "<p>panel</p><script>(async()=>{let udp=0;if(window.RTCPeerConnection){const pc=new RTCPeerConnection({iceServers:[]});pc.createDataChannel('c');\
+    pc.onicecandidate=e=>{if(e.candidate&&/ udp /i.test(e.candidate.candidate))udp++};await pc.setLocalDescription(await pc.createOffer());\
+    await new Promise(r=>{const t=setTimeout(r,3000);pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);r()}}})}\
+    fetch('/report?udp='+udp)})()</script>";
+
+/// A server that counts its connections, answers each with [`GATHER`] and keeps the report of the page.
+async fn counting() -> (u16, Arc<AtomicUsize>, Arc<Mutex<Option<String>>>) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (port, n) = (l.local_addr().unwrap().port(), Arc::new(AtomicUsize::new(0)));
-    let seen = n.clone();
+    let report = Arc::new(Mutex::new(None));
+    let (seen, told) = (n.clone(), report.clone());
     tokio::spawn(async move {
         while let Ok((mut s, _)) = l.accept().await {
             seen.fetch_add(1, Ordering::SeqCst);
+            let told = told.clone();
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let _ = s.read(&mut [0u8; 4096]).await;
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\nConnection: close\r\n\r\n<p>panel</p").await;
+                let mut b = [0u8; 4096];
+                let got = s.read(&mut b).await.unwrap_or(0);
+                if let Some(r) = String::from_utf8_lossy(&b[..got]).strip_prefix("GET /report?") {
+                    *told.lock().unwrap() = r.split_whitespace().next().map(str::to_string);
+                }
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{GATHER}", GATHER.len()).as_bytes()).await;
             });
         }
     });
-    (port, n)
+    (port, n, report)
 }
 
 /// The proxy of a tunnelled session's browser is no way to this computer's services; one the person opens is reached.
@@ -451,7 +463,7 @@ async fn a_tunnelled_page_does_not_reach_this_computers_services() {
     let who = ConversationId::external("conversation-tunnel-web").unwrap();
     m.open_through(&who, "http://localhost/", "read the panel", Some("ai-panel"), None, Some(WebThrough::Ssh(via()))).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
     let s = m.by_name("ai-panel").unwrap();
-    let (port, n) = counting().await;
+    let (port, n, report) = counting().await;
     let port_of_proxy = |s: &Session| s.tunnel.as_ref().unwrap().credential.get().is_some();
     assert!(port_of_proxy(&s));
     let slot: SessionSlot = s.tunnel.as_ref().unwrap().session.clone();
@@ -466,6 +478,8 @@ async fn a_tunnelled_page_does_not_reach_this_computers_services() {
     s.web.decide_origin(&format!("http://127.0.0.1:{port}"), true);
     m.navigate(&who, Some("ai-panel"), &format!("http://127.0.0.1:{port}/")).await.unwrap_or_else(|f| panic!("navigate: {} {}", f.kind, f.message));
     assert!(n.load(Ordering::SeqCst) > 0);
+    until("the page's WebRTC report", || report.lock().unwrap().is_some()).await;
+    assert_eq!(report.lock().unwrap().as_deref(), Some("udp=0"), "no UDP past the proxy from the core's computer");
     // An answer with public and other addresses, or a public one in between, does not lead back to this computer.
     let at = |a: &[&str]| a.iter().map(|a| std::net::SocketAddr::new(a.parse().unwrap(), port)).collect::<Vec<_>>();
     s.web.decide_origin(&format!("http://rebind.example.test:{port}"), true);
