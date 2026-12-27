@@ -270,6 +270,7 @@
       "blocked_secret": "Adres zawiera coś, co wygląda na hasło lub token, więc nie zostanie otwarty. Zapisz drogę dostępu bez tego.",
       "no_browser": "Rdzeń nie ma przeglądarki, w której mógłby otworzyć stronę. Zainstaluj Chromium albo Google Chrome na jego komputerze.",
       "launch_failed": "Przeglądarka rdzenia się nie uruchomiła.",
+      "proxy_bypassed": "Przeglądarka na tym komputerze omija proxy PartnerIT, więc strona nie została otwarta. Jej proxy lub WebRTC mogą ustawiać zasady firmowe.",
       "unsupported_platform": "System rdzenia nie obsługuje jeszcze sesji przeglądarki.",
       "web_window_detached": "Strona działa na tym komputerze, a okno nie jest teraz połączone z rdzeniem. Poczekaj, aż połączenie wróci."
     },

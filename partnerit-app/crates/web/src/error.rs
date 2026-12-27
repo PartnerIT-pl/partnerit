@@ -10,6 +10,8 @@ pub enum WebError {
     NoBrowser(String),
     /// The browser could not be started, or did not answer its first protocol call.
     LaunchFailed(String),
+    /// The local-browser mode's browser does not go out only through PartnerIT's proxy ([`crate::local`]), so it was ended.
+    ProxyBypassed(String),
     /// This platform cannot start the browser on a pipe yet (see `browser.rs`, Windows).
     UnsupportedPlatform,
     /// The browser has ended (its pipe closed, it exited or [`crate::WebSession::close`] ran).
@@ -85,6 +87,7 @@ impl WebError {
         match self {
             WebError::NoBrowser(_) => "no_browser",
             WebError::LaunchFailed(_) => "launch_failed",
+            WebError::ProxyBypassed(_) => "proxy_bypassed",
             WebError::UnsupportedPlatform => "unsupported_platform",
             WebError::BrowserEnded => "browser_ended",
             WebError::WindowDetached => "web_window_detached",
@@ -118,6 +121,7 @@ impl fmt::Display for WebError {
         match self {
             WebError::NoBrowser(d) => write!(f, "no Chromium-family browser (Chrome, Chromium or Edge) is installed: {d}"),
             WebError::LaunchFailed(d) => write!(f, "the browser could not be started: {d}"),
+            WebError::ProxyBypassed(d) => write!(f, "the browser does not keep to PartnerIT's proxy: {d}"),
             WebError::UnsupportedPlatform => write!(f, "starting the browser on a pipe is not supported on this platform yet"),
             WebError::BrowserEnded => write!(f, "the browser has ended"),
             WebError::WindowDetached => write!(f, "the operator's window is not connected; this session's browser runs on that window's computer"),

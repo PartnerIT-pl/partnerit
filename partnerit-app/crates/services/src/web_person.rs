@@ -73,7 +73,7 @@
 //! whether "Open in your browser" may be offered for this core (`web_open_external` would be allowed). Errors are
 //! `ApiError` `user_web_open_failed` with `{kind, detail}`: `kind` is `no_url`, `no_entry`, `entry_changed`,
 //! `needs_confirmation` (`person_entry.rs`: the entry is not what `shown` says, or waits for a confirmation), `bad_url`,
-//! `blocked_secret`, `no_browser`, `launch_failed`, `unsupported_platform`, `web_window_detached`.
+//! `blocked_secret`, `no_browser`, `launch_failed`, `proxy_bypassed`, `unsupported_platform`, `web_window_detached`.
 //!
 //! # `web_open_external`
 //!

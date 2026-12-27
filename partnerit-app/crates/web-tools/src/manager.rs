@@ -1462,6 +1462,7 @@ impl WebManager {
                 let (c, kind, advice) = match &e {
                     WebError::NoBrowser(_) => (code::NOT_AVAILABLE, "no_browser", "A Chromium-family browser (Chrome, Chromium or Edge) must be installed on this computer; tell the user."),
                     WebError::UnsupportedPlatform => (code::NOT_AVAILABLE, "unsupported_platform", "The web interface does not work on this system yet; tell the user."),
+                    WebError::ProxyBypassed(_) => (code::NOT_AVAILABLE, "proxy_bypassed", "Do not try again; tell the user."),
                     _ => (code::BUSY, "launch_failed", "Tell the user what failed."),
                 };
                 return Err(Fail::new(c, kind, format!("The browser could not be started: {e}. {advice}")));

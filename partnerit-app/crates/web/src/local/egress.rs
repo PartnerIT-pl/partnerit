@@ -24,7 +24,7 @@
 //! general policy: its pages could go past the proxy and learn the workstation's address.
 //!
 //! Anything else (a direct connection, a UDP candidate, or no answer within [`CHECK_TIMEOUT`]) ends the launch with
-//! `launch_failed`. The token is random per launch; requests without it are answered `404` and recorded nowhere.
+//! `proxy_bypassed`. The token is random per launch; requests without it are answered `404` and recorded nowhere.
 //!
 //! Limits: the check covers a policy that sends everything, or loopback, directly; a PAC script that sends only some
 //! other names or networks directly (for example the company's own) is not seen. The policies are read once, at the

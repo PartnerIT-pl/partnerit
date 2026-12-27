@@ -5,7 +5,7 @@
 //! 2. The window starts the session's proxy and browser ([`LocalBrowser::start`]) and opens the session's DevTools
 //!    stream, `relay.open {target: "cdp", session, token, browser}` (`browser`: `chromium`, `chrome`, `edge` or
 //!    `other`). It then answers the question `opened`, or the error's code (`no_browser`, `launch_failed`,
-//!    `unsupported_platform`, `io_error`) when the browser could not start.
+//!    `proxy_bypassed`, `unsupported_platform`, `io_error`) when the browser could not start.
 //! 3. Each connection of the browser is `relay.open {target: "web", session, token, host, port}`; the core decides it
 //!    by its relay rule and answers `relay_refused` (`403` to the browser) or opens it.
 //! 4. A link that comes back ([`WindowHost::link_up`]) opens the DevTools stream of every browser still running

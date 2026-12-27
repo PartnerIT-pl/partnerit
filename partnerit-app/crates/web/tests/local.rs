@@ -195,7 +195,7 @@ async fn a_local_browser_that_bypasses_its_proxy_is_refused() {
         let started = std::time::Instant::now();
         let r = LocalBrowser::start(&opts, "ai-web-local", "w1", opener).await;
         let e = r.expect_err(what);
-        assert_eq!(e.code(), "launch_failed", "{what}: {e}");
+        assert_eq!(e.code(), "proxy_bypassed", "{what}: {e}");
         assert!(e.to_string().contains("proxy"), "{what}: {e}");
         eprintln!("{what}: refused after {:?}: {e}", started.elapsed());
         assert!(opened.lock().unwrap().is_empty(), "{what}: the check opened relays: {:?}", opened.lock().unwrap());

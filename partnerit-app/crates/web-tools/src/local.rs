@@ -138,6 +138,7 @@ impl LocalBrowsers {
                     Some("opened") => rx.await.map_err(|_| WebError::LaunchFailed("the window's stream did not open".into())),
                     None => Err(WebError::WindowDetached),
                     Some("no_browser") => Err(WebError::NoBrowser("on the operator's computer".into())),
+                    Some("proxy_bypassed") => Err(WebError::ProxyBypassed("a policy of that browser may set its proxy or WebRTC".into())),
                     Some("unsupported_platform") => Err(WebError::UnsupportedPlatform),
                     Some(other) => Err(WebError::LaunchFailed(format!("the window answered {other}"))),
                 },

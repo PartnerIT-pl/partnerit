@@ -512,7 +512,7 @@ impl LocalBrowser {
         if let Err(why) = egress::run(&lb.bridge, &check).await {
             tracing::warn!("the local browser does not keep to PartnerIT's proxy, so the session is refused (a managed browser policy may set its proxy or WebRTC): {why}");
             lb.close();
-            return Err(WebError::LaunchFailed(format!("the browser does not use PartnerIT's proxy: {why}")));
+            return Err(WebError::ProxyBypassed(why));
         }
         lb.bridge.forget_held();
         Ok(lb)
