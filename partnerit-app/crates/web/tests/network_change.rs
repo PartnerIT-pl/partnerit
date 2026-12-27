@@ -298,6 +298,10 @@ async fn a_repeated_load_that_is_lost_too_is_repeated_again() {
     let n = nav.await.unwrap().unwrap();
     assert_eq!((n.title.as_str(), n.loaded, n.error), ("Panel", true, None));
     assert_eq!((fx.server.count("GET /called"), c.len()), (1, 2));
+    // Back leaves the page: the history has an entry for each load that was lost, and they are passed over.
+    fx.ws.back(&fx.tab, WAIT).await.unwrap();
+    until("Back did not leave the page", || fx.url() == format!("{}/", fx.origin)).await;
+    assert_eq!(fx.server.count("GET /called"), 1);
     drop(c);
 
     // Asked for by the page. The snapshot waits for the page through both repeats.

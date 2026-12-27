@@ -99,6 +99,9 @@ pub(crate) struct Tab {
     repeat: Option<Repeat>,
     /// The address whose load was repeated and how often, until the tab has a page again: at most [`REPEATS`] times.
     repeated: Option<(String, u32)>,
+    /// The history entries of the error pages whose load [`WebSession::navigate`] repeated: the page is in the history twice
+    /// then, and [`WebSession::back`] passes over the one that failed.
+    lost_entries: HashSet<i64>,
 }
 
 impl Tab {
@@ -820,6 +823,7 @@ impl WebSession {
             let settles = NETWORK_SETTLES.min(clock.page);
             tokio::time::sleep(settles).await;
             clock.passed(settles, false);
+            self.note_lost_entry(tab, &s, str_of(&v, "loaderId")).await;
             tracing::info!("a network interface changed during a load: the load is repeated ({repeats} of {REPEATS})");
             if let Some(t) = self.inner.st().tabs.get_mut(tab) {
                 t.repeated = Some((url.to_owned(), repeats));
@@ -863,6 +867,19 @@ impl WebSession {
             true
         };
         self.navigated(tab, loaded, error).await
+    }
+
+    /// Remembers the history entry of the error page a lost load left, when the tab shows it. Without the answer Back only goes
+    /// to the page the tab shows already, as before.
+    async fn note_lost_entry(&self, tab: &str, s: &str, loader: &str) {
+        if self.inner.st().tabs.get(tab).is_none_or(|t| loader.is_empty() || t.loader != loader) {
+            return;
+        }
+        let Ok(h) = self.call_tab("Page.getNavigationHistory", json!({}), s, ERROR_PAGE_WAIT).await else { return };
+        let id = h["currentIndex"].as_u64().and_then(|i| h["entries"][i as usize]["id"].as_i64());
+        if let (Some(id), Some(t)) = (id, self.inner.st().tabs.get_mut(tab)) {
+            t.lost_entries.insert(id);
+        }
     }
 
     /// One `Page.navigate`, answered when its document commits or fails.
@@ -914,11 +931,10 @@ impl WebSession {
         self.refuse_if_dialog(tab)?;
         let s = self.tab_session(tab)?;
         let h = self.call_tab("Page.getNavigationHistory", json!({}), &s, self.inner.conn.default_timeout()).await?;
-        let i = h["currentIndex"].as_i64().unwrap_or(0);
-        if i <= 0 {
-            return Err(WebError::NoHistory);
-        }
-        let entry = &h["entries"][(i - 1) as usize];
+        let i = h["currentIndex"].as_u64().unwrap_or(0) as usize;
+        let lost = self.inner.st().tabs.get(tab).map(|t| t.lost_entries.clone()).unwrap_or_default();
+        let before = h["entries"].as_array().and_then(|e| e.iter().take(i).rev().find(|e| !e["id"].as_i64().is_some_and(|id| lost.contains(&id))));
+        let Some(entry) = before else { return Err(WebError::NoHistory) };
         let id = entry["id"].clone();
         self.mark_api_nav(tab, entry["url"].as_str().unwrap_or_default());
         let ws = self.clone();
@@ -1600,6 +1616,7 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         reported: None,
                         repeat: None,
                         repeated: None,
+                        lost_entries: HashSet::new(),
                     },
                 );
                 st.sessions.insert(s.clone(), TargetSession { target: target.clone(), tab: target.clone(), parent: None, is_frame: false, epoch: 0, navigations: 0, from_cache: false });
