@@ -20,8 +20,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
  * `ssh_connect`, `ssh_command_sent`, sessions, leases, agents, login and logout, pauses, renames, `work_mode_changed`,
  * incident decisions), the details of a held command whose outcome is on its `approval_*` record (`approval_hold`,
  * `approval_decision`, `approval_used`), `askpass_prompt` (how a question was answered; the outcome of the connection
- * or of `su` is on its own record), `secret_detected` (it has its own mark) and `ssh_job_result` (the exit code is
- * inside a text meant for reading). The RDP and VNC kinds follow the same split (job-10b): a failed connection, a
+ * or of `su` is on its own record) and `secret_detected` (it has its own mark). The RDP and VNC kinds follow the same split (job-10b): a failed connection, a
  * PowerShell command's exit code or time-out, the worker's start, the drive's answer, and the refusals have an outcome;
  * prompts, connections, sends, ends, pauses, resizes and `rdp_put` do not.
  */
@@ -39,6 +38,8 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
       return null
     }
     case 'ssh_command_result':
+    // The exit code of a job is a field since job-10b; an older record has it only inside `state`, and no outcome.
+    case 'ssh_job_result':
     case 'rdp_exec_result':
       return typeof d.exit_code === 'number' ? (d.exit_code === 0 ? 'ok' : 'failed') : null
     case 'ssh_connect_failed':
@@ -135,7 +136,7 @@ export function summaryOf(r: Derivable): string {
   const d = r.data ?? {}
   // The same text the window's text filter looks in; the page words a command's exit code itself (AuditView.vue) before
   // it asks for this one.
-  if ((r.kind === 'ssh_command_result' || r.kind === 'rdp_exec_result') && typeof d.exit_code === 'number') return `exit code ${d.exit_code}`
+  if ((r.kind === 'ssh_command_result' || r.kind === 'ssh_job_result' || r.kind === 'rdp_exec_result') && typeof d.exit_code === 'number') return `exit code ${d.exit_code}`
   for (const f of SUMMARY_FIELDS) {
     const v = str(d[f])
     if (v) return v

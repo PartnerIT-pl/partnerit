@@ -2593,7 +2593,7 @@ impl SshManager {
         self.ensure_ready(&s).await?;
         match s.term.job_wait(who, job, Some(timeout)).await {
             Ok(st) => {
-                record(&self.audit, &s.ctx, "ssh_job_result", json!({"job": job, "state": st.text()}));
+                record(&self.audit, &s.ctx, "ssh_job_result", json!({"job": job, "state": st.text(), "exit_code": st.exit_code()}));
                 self.note_job(job, &st.text(), st.is_final());
                 Ok(json!({"session": s.name(), "job": job, "state": st.text(), "exit_code": st.exit_code()}))
             }
