@@ -359,15 +359,20 @@ export const vCard: ObjectDirective<HTMLElement> = {
   beforeUnmount: (card) => cards.get(card)?.(),
 }
 
-/** `v-more`: a box that scrolls its content (the bands under the top bar, a list in one of them, the lines above a terminal)
- *  says with `data-more` that there is more below its lower edge (components.css). */
+/** `v-more`: a box that scrolls its content (a side panel, the bands under the top bar, a list in one of them, the lines above
+ *  a terminal) says with `data-more` that there is more below its lower edge (components.css). `v-more="false"`: not now (a tab
+ *  that shows a remote desktop, whose picture the sign would cover). */
 const boxes = new WeakMap<HTMLElement, () => void>()
-export const vMore: ObjectDirective<HTMLElement> = {
-  mounted(box) {
+const quiet = new WeakSet<HTMLElement>()
+const ask = (box: HTMLElement, value: boolean | undefined) => (value === false ? quiet.add(box) : quiet.delete(box))
+export const vMore: ObjectDirective<HTMLElement, boolean | undefined> = {
+  mounted(box, { value }) {
+    ask(box, value)
     let frame = 0
     const measure = () => {
       frame = 0
-      mark(box)
+      if (quiet.has(box)) say(box, undefined)
+      else mark(box)
     }
     const soon = () => {
       frame ||= requestAnimationFrame(measure)
@@ -389,6 +394,11 @@ export const vMore: ObjectDirective<HTMLElement> = {
       sizes?.disconnect()
       changes.disconnect()
     })
+  },
+  updated(box, { value, oldValue }) {
+    if (value === oldValue) return
+    ask(box, value)
+    signs.get(box)?.()
   },
   beforeUnmount(box) {
     boxes.get(box)?.()

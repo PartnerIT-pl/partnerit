@@ -409,7 +409,12 @@ const DIALOG_LINT = `(async () => {
     // A dialog that decides opens at its top, also when a field further down has the keyboard: its button says that there is
     // more, and the first key brings the field into view (src/scroll-ends.ts).
     const reads = row?.querySelector('[data-step=show]') && [...dialog.querySelectorAll('.modal-body, .prompt-question, .modal-scroll')].every((e) => e.scrollTop < 1)
-    if (row && !reads && dialog.contains(focus) && !row.contains(focus) && focus.matches('input, select, textarea, button')) {
+    // The same with a warning above the field when the two have no room together: the warning is in view from its first line.
+    const warned = focus && row && [...dialog.querySelectorAll('.message[data-tone=warning], .message[data-tone=danger]')].filter(boxed).some((m) => {
+      const top = m.getBoundingClientRect().top, view = Math.max(0, dialog.getBoundingClientRect().top)
+      return top >= view - 1 && top < row.getBoundingClientRect().top && focus.getBoundingClientRect().bottom - top > row.getBoundingClientRect().top - view
+    })
+    if (row && !reads && !warned && dialog.contains(focus) && !row.contains(focus) && focus.matches('input, select, textarea, button')) {
       const f = focus.getBoundingClientRect(), r = row.getBoundingClientRect()
       if (f.bottom > r.top + 1 && f.top < r.bottom - 1) out.push('the focused ' + name(focus) + ' is behind the dialog buttons')
     }
@@ -4041,6 +4046,27 @@ async function keyChecks(mode, extra) {
         const said = await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"])')?.textContent ?? ''`)
         ok(said.includes(say(en, pl)) && !/the launch was refused/.test(said), `${lang}: the refusal ${error} is in the window's words`, said.slice(0, 400))
       }
+    }
+  })
+
+  // What a small window at 200 % text puts below the edge is announced, and a notice about the CLI is read before the field with the keyboard.
+  await group(mode, 'a small window says that there is more', async (ok) => {
+    await setup({ width: 800, height: 600, scale: 2 })
+    const signed = (box) => evaluate(`(() => { const e = document.querySelector('${box}'); return Boolean(e && e.scrollHeight - e.clientHeight - e.scrollTop > 4 && e.dataset.more === 'edge' && parseFloat(getComputedStyle(e, '::after').height) > 0) })()`)
+    for (const lang of ['en', 'pl']) {
+      await open(`panel=sessions&display=here&scroll=display&lang=${lang}${extra}`)
+      await sleep(200)
+      ok(await signed('[data-testid=sessions-panel]'), `${lang}: the Sessions panel`, 'no sign at its lower edge')
+      await open(`desktop=user&ps=not_entered&lang=${lang}${extra}`)
+      await sleep(200)
+      ok(await signed('.desktop-panel[data-part=powershell]'), `${lang}: the tab with a PowerShell`, 'no sign at its lower edge')
+      await evaluate(`document.querySelector('[data-testid=desktop-parts] button').click()`)
+      await sleep(200)
+      ok(await evaluate(`document.querySelector('.desktop-panel[data-part=desktop]')?.dataset.more === undefined`), `${lang}: the picture of the desktop is not covered by it`, 'the sign is there')
+      await open(`dialog=agent&clis=windows&lastagent=antigravity:&lang=${lang}${extra}`)
+      await sleep(500)
+      const at = await evaluate(`(() => { const m = document.querySelector('[data-testid=agent-cli-refusal]').getBoundingClientRect(); const b = document.querySelector('[data-testid=agent-start]').getBoundingClientRect(); return { above: Math.round(b.top - m.top), field: document.activeElement.dataset.testid } })()`)
+      ok(at.above <= 0 && at.field === 'agent-directory', `${lang}: the start dialog opens with its notice in view from the first line, and the keyboard in the field`, JSON.stringify(at))
     }
   })
 

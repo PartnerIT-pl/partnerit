@@ -1011,7 +1011,7 @@
 .hold[data-more='row'] > .hold-decision > .actions::before,
 .web-strip[data-more='row'] > .web-dialog-form::before,
 :is(.link-band, .tools-failed)[data-more='row'] > .link-band-actions::before,
-:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel)[data-more='edge']::after {
+:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel, .desktop-panel)[data-more='edge']::after {
   --more-room: var(--more-size, var(--space-4));
 
   content: '\25BE';
@@ -1077,7 +1077,7 @@
   content: none;
 }
 
-:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel)[data-more='edge']::after {
+:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel, .desktop-panel)[data-more='edge']::after {
   position: sticky;
   inset-block-end: 0;
   z-index: 1;

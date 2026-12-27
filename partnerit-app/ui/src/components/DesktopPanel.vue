@@ -29,6 +29,7 @@ import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
+import { vMore } from '../scroll-ends'
 import HandoverQuestion from './HandoverQuestion.vue'
 import { delegated, heldByPerson, personApi, questionFor } from '../person-sessions'
 import { holderWords } from '../person-text'
@@ -191,6 +192,7 @@ function sendCombo(name: string): void {
 <template>
   <section
     v-show="active"
+    v-more="psShown"
     class="term-panel desktop-panel"
     role="tabpanel"
     :data-part="powershell ? (psShown ? 'powershell' : 'desktop') : undefined"

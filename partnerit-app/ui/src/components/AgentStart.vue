@@ -9,13 +9,14 @@
 // cannot be changed while the agent runs. This dialog is the only place where an agent's workspace is chosen (job-lmk7). It
 // proposes the workspace of the last start on the core in use (none until then); opened by "Give to an agent" it names the
 // issue and proposes the workspace of its system, since only there the agent can read it.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AGENT_CLIS, agentChoice, agentClis, agentWorkspace, agentDefault, agentDirectoryState, agentProblemParts, checkAgentChoice, checkAgentDirectory, cliAdvice, cliRefusal, cliStateParts, cliTone, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
 import type { AgentCli, AgentCliState } from '../api'
 import { codeParts } from '../code-parts'
 import { kb, readRegistryLists, systemRow } from '../kb'
 import { showView, ui } from '../panels'
+import { showFirst } from '../scroll-ends'
 import { app } from '../state'
 import { openAgentTab } from '../workspace'
 import { hasWorkspaces, lastStarted, pathText, reaches, rememberStarted, rowById, scope, tree, within } from '../workspace-scope'
@@ -54,6 +55,21 @@ const note = computed(() => {
   const advice = cliAdvice(t, state)
   return advice && runsWithoutLogin(state) ? { refused: false, text: t('agent.start.freeOnly', { cli: t(`agent.cli.${cli.value}`) }), advice } : null
 })
+
+// What is known against the remembered CLI is read before the directory, which has the keyboard: in a small window the field
+// would scroll it away. Only as the dialog opens, until the person chooses or types.
+const noteEl = ref<HTMLElement | null>(null)
+let opening = true
+const noteFirst = () => {
+  if (!opening || !noteEl.value?.closest('dialog')?.open) return
+  opening = false
+  showFirst(noteEl.value)
+}
+onMounted(noteFirst)
+// A notice that comes in later pushes the field down: the dialog brings the field back first (scroll-ends.ts, in the next frame),
+// so where both have room both are in view.
+watch(noteEl, () => requestAnimationFrame(() => requestAnimationFrame(noteFirst)), { flush: 'post' })
+watch([cli, directory], () => (opening = false), { flush: 'sync' })
 
 // Where an empty field leads on the core in use, read as the dialog opens and again when the core in use changes. The
 // path is said under the field, never put into it: a typed path must exist and is not created.
@@ -142,7 +158,7 @@ function start(): void {
           <span v-if="stateOf(c)" class="choice-note" :data-tone="cliTone(stateOf(c)!)" :data-testid="`agent-cli-state-${c}`"><CodeText :parts="cliStateParts(t, stateOf(c)!)" /></span>
         </label>
       </fieldset>
-      <p v-if="note" class="message" :data-tone="note.refused ? 'warning' : 'info'" :data-testid="note.refused ? 'agent-cli-refusal' : 'agent-cli-limited'">
+      <p v-if="note" ref="noteEl" class="message" :data-tone="note.refused ? 'warning' : 'info'" :data-testid="note.refused ? 'agent-cli-refusal' : 'agent-cli-limited'">
         <Icon :name="note.refused ? 'alert' : 'info'" />
         <span>{{ note.text }} <CodeText :parts="note.advice" /></span>
       </p>

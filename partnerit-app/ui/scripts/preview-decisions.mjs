@@ -151,6 +151,14 @@ export async function decisions({ ui, views, only, setup, open, evaluate, sleep,
     // The preview has read and pressed the question already, to show what comes after: the state before it is checked.
     if (/-(refused|wrong|done|busy|typed|sending|failed|failed-long|unfinished|not-ready|timeout|gone|gone-ssh|unsigned|su|consent|credentials|declined|unavailable|add-uac|downloading|installing|installing-win|restart-waiting|tab-window|command-window|failed-signature|failed-cancelled)$/.test(name)) continue
     await evaluate(PAGE)
+    // "Remove anyway" was pressed by the preview, which had read the question first (it is checked in the states before the press),
+    // and the command runs: what is measured from here on says nothing about the press. The button must be off.
+    if (/-forced$/.test(name)) {
+      const s = await evaluate('window.__decide.state(0)')
+      if (s.gone || !s.off || s.step === 'show') fail(`${name} ${s.testid}`, 'the button works while its command runs')
+      else console.log(`PASS: ${name} ${s.testid}: off while its command runs`)
+      continue
+    }
     for (const p of await evaluate('window.__decide.plain()')) {
       if (RECORDS[p.testid]) console.log(`# ${name} ${p.testid}: the warning ${p.warning.id} is not whole on the screen (${RECORDS[p.testid]})`)
       else fail(`${name} ${p.testid}`, `works while the warning ${p.warning.id} is not whole on the screen: "${p.warning.first}"`)

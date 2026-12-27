@@ -271,6 +271,10 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
     key,
     () => {
       seen = new WeakMap()
+      // The next step of a dialog stands in the same element as the one before it: it is read from its top as well, not from
+      // where the step before was scrolled to.
+      const of = region()
+      if (of && of === followed) startTop(of)
       soon()
     },
     { flush: 'post' },

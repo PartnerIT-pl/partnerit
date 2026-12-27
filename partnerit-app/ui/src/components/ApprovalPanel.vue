@@ -187,7 +187,6 @@ function showTab(tab: Tab): void {
 <template>
   <SidePanel
     id="approvals-panel"
-    v-more
     :open="services.panelOpen"
     :title="t('approvals.title')"
     testid="approvals-panel"

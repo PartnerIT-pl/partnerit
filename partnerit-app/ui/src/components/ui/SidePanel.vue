@@ -2,10 +2,12 @@
 // A panel docked at the end of the main area, next to the terminals (approvals, sessions, synchronisation). It is a
 // complementary landmark named by its heading. Opening it moves the keyboard into it (to the element marked
 // `data-autofocus`, else its heading) unless `focusOnOpen` is false; Escape or the close button closes it, and the
-// keyboard goes back to where it came from, or to the terminal. It stays in the DOM while closed (v-show).
+// keyboard goes back to where it came from, or to the terminal. It stays in the DOM while closed (v-show). A panel longer
+// than its room says that there is more below (`v-more`).
 import { nextTick, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { returnFocus } from '../../focus-return'
+import { vMore } from '../../scroll-ends'
 
 const props = withDefaults(
   defineProps<{
@@ -60,6 +62,7 @@ function onEscape(e: KeyboardEvent): void {
     v-show="open"
     :id="id"
     ref="root"
+    v-more
     class="side-panel"
     data-region="side"
     :data-testid="testid"
