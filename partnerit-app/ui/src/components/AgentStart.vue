@@ -64,8 +64,30 @@ const noteFirst = () => {
   if (!opening || !noteEl.value?.closest('dialog')?.open) return
   opening = false
   showFirst(noteEl.value)
+  // Where neither the field nor the chosen CLI fits beside the message, the keyboard rests on the message: it is never out of view.
+  const box = noteEl.value.closest('.modal-body')!
+  const row = box.querySelector(':scope > .actions')!.getBoundingClientRect()
+  const at = document.activeElement?.getBoundingClientRect()
+  if (at && (at.top < box.getBoundingClientRect().top || at.bottom > row.top)) noteEl.value.focus({ preventScroll: true })
 }
-onMounted(noteFirst)
+// The keyboard starts in the directory field, the one thing to type. Where the dialog has no room for its title and that field
+// together (a small window at a large text size), it would open scrolled past the title and the choice of the CLI: there the
+// keyboard starts on the chosen CLI, at the top.
+const directoryInput = ref<HTMLInputElement | null>(null)
+function openAtTop(): void {
+  const field = directoryInput.value
+  const box = field?.closest('dialog')
+  if (!opening || !field || !box?.open || document.activeElement !== field) return
+  for (const e of box.querySelectorAll('.modal-body, .modal-scroll')) e.scrollTop = 0
+  const row = box.querySelector('.modal-body > .actions')!.getBoundingClientRect()
+  if (field.getBoundingClientRect().bottom + field.offsetHeight / 2 > row.top) box.querySelector<HTMLInputElement>('.agent-clis input:checked')?.focus()
+}
+onMounted(() => {
+  openAtTop()
+  noteFirst()
+})
+// What is known about the CLIs and the path under the field come in as the dialog opens, and take room.
+watch(() => [agentClis.list, agentDefault.path], () => requestAnimationFrame(openAtTop), { flush: 'post' })
 // A notice that comes in later pushes the field down: the dialog brings the field back first (scroll-ends.ts, in the next frame),
 // so where both have room both are in view.
 watch(noteEl, () => requestAnimationFrame(() => requestAnimationFrame(noteFirst)), { flush: 'post' })
@@ -158,7 +180,7 @@ function start(): void {
           <span v-if="stateOf(c)" class="choice-note" :data-tone="cliTone(stateOf(c)!)" :data-testid="`agent-cli-state-${c}`"><CodeText :parts="cliStateParts(t, stateOf(c)!)" /></span>
         </label>
       </fieldset>
-      <p v-if="note" ref="noteEl" class="message" :data-tone="note.refused ? 'warning' : 'info'" :data-testid="note.refused ? 'agent-cli-refusal' : 'agent-cli-limited'">
+      <p v-if="note" ref="noteEl" tabindex="-1" class="message" :data-tone="note.refused ? 'warning' : 'info'" :data-testid="note.refused ? 'agent-cli-refusal' : 'agent-cli-limited'">
         <Icon :name="note.refused ? 'alert' : 'info'" />
         <span>{{ note.text }} <CodeText :parts="note.advice" /></span>
       </p>
@@ -176,6 +198,7 @@ function start(): void {
         <template #default="{ describedby }">
           <input
             id="agent-directory"
+            ref="directoryInput"
             v-model="directory"
             name="agent-directory"
             type="text"

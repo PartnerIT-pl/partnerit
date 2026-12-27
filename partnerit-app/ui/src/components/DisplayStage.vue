@@ -19,8 +19,8 @@
 //     close, a separate window says it can be closed (its own close button does it).
 //
 // In a separate window there is no desktop around the programs: no padding and no footer, the desktop drawn at its own
-// size from the top left (scaled down only when the window is smaller), and the window follows the desktop's size
-// (the parent fits it). The keyboard: every key goes to the programs, except the window's own shortcuts; Ctrl+F6
+// size, and the window follows the desktop's size (the parent fits it). A tiling compositor can give the window a size of
+// its own instead (job-jtpn): the desktop is then scaled down as in a tab, never up, stands in the middle, and the bar says the scale. The keyboard: every key goes to the programs, except the window's own shortcuts; Ctrl+F6
 // leaves the canvas for the bar (DisplayWindow.vue in a window, the workspace's regions in a tab).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -155,6 +155,7 @@ defineExpose({ chrome, focusBar })
         <strong data-testid="display-label">{{ label }}</strong>
         <span v-if="coreName" class="muted" data-testid="display-core"> · {{ t('display.onCore', { core: coreName }) }}</span>
         <span v-if="phase !== 'running'" class="display-state" data-testid="display-state"> · {{ t(`display.state.${phase}`) }}</span>
+        <span v-if="place === 'window' && phase === 'running' && percent < 100" class="muted" data-testid="display-scale"> · {{ t('display.scaled', { percent }) }}</span>
       </span>
       <span class="term-bar-end">
         <button

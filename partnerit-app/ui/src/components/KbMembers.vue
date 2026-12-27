@@ -10,7 +10,7 @@ import { openConnect } from '../access'
 import { selectTarget } from '../kb'
 import type { HostRow, SystemRow } from '../kb-api'
 import { openKbDialog } from '../kb-dialogs'
-import { hostName } from '../registry'
+import { hostAddress, hostName } from '../registry'
 import Icon from './ui/Icon.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
@@ -58,7 +58,7 @@ function show(h: HostRow): void {
           <label class="kb-member-pick"><input v-model="picked" type="checkbox" :value="h.host_id" data-testid="kb-member-pick" /><span class="visually-hidden">{{ t('kb.members.pick', { host: hostName(h) }) }}</span></label>
           <Icon name="server" />
           <button type="button" class="btn-link" data-testid="kb-member-link" @click="show(h)">{{ hostName(h) }}</button>
-          <code v-if="h.address" class="kb-item-tag">{{ h.address }}</code>
+          <code v-if="hostAddress(h)" class="kb-item-tag">{{ hostAddress(h) }}</code>
           <StatusBadge v-if="h.connected === false" tone="warning">{{ t('registry.added.notConnected') }}</StatusBadge>
         </span>
         <button type="button" class="btn btn-sm" aria-haspopup="dialog" :aria-label="t('kb.members.connect', { host: hostName(h) })" data-testid="kb-member-connect" @click="openConnect(h.host_id)"><Icon name="plug" />{{ t('connect.action.connectHost') }}</button>

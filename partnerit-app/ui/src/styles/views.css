@@ -1776,6 +1776,16 @@
   padding-block-end: 0;
 }
 
+/* On a row of its own the strip has the room for longer titles: fewer tabs beside the selected one, each with a name that tells
+   it from the others (at 200 % text three letters of "demo-site" did not, job-ute3). The rest are a press away in the list of tabs. */
+.topbar[data-cramped='true'] .tab:not([data-selected='true']) {
+  min-inline-size: 7.5rem;
+}
+
+.topbar[data-cramped='true'] .tab[data-flagged='true']:not([data-selected='true']) {
+  min-inline-size: 9rem;
+}
+
 /* A cramped bar lays its tools out as one line of text that may break between any two of them (job-osn). The width the
    tools need is measured the same way in either layout (TerminalWorkspace.vue), so the bar does not flip between the two. */
 .topbar[data-cramped='true'] .toolbar {
@@ -2492,7 +2502,7 @@
 }
 
 /* ---- a display session (DisplayStage.vue): in a tab, a desktop panel; in a separate window, the programs alone under
-   one bar, drawn from the top left at their own size, with no padding, frame or footer around them. */
+   one bar, with no padding, frame or footer around them. */
 
 .display-stage-wrap {
   display: flex;
@@ -2528,10 +2538,11 @@
   margin: var(--space-3);
 }
 
+/* The window has the desktop's size, so nothing shows around it. Where the compositor gives the window another one (a tiling
+   desktop), the picture stands in the middle of the same quiet surface as in a tab. */
 .display-stage[data-place='window'] {
-  place-items: start;
   padding: 0;
-  background: var(--term-bg);
+  background: var(--surface-2);
 }
 
 .display-state {

@@ -522,7 +522,7 @@ async function giveBack(): Promise<void> {
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="desktop-control-user" :data-person="personHeld ? (row?.person?.request ? 'requested' : 'yours') : personDelegated ? 'delegated' : undefined">
-          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle', { agent: personAgent }) }}</strong> {{ t('person.bar.requested') }}</template>
+          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle') }}</strong> {{ t('person.bar.requested') }}</template>
           <template v-else-if="personHeld"><strong>{{ t('person.bar.yoursTitle') }}</strong> {{ t('person.bar.yours.web', { name: tab.name }) }}</template>
           <template v-else-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> {{ t('person.bar.paused.web') }}</template>
           <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('web.view.userByAgent', { name: tab.name }) : t('web.view.user', { name: tab.name }) }}</template>

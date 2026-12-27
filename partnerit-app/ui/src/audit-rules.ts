@@ -1,6 +1,6 @@
 // How a record reads: its outcome (the badge and the outcome filter) and its summary text. The window derives the same
-// two values for its filters (`outcome_of` and `summary_of` in `src-tauri/src/audit_view.rs`); both implementations run
-// the cases of `tests/fixtures/audit-derive.json` (`cargo test -p partnerit-app audit_view` and `npm run
+// two values for its filters (`outcome_of` and `summary_of` in `crates/services/src/audit_view.rs`); both implementations run
+// the cases of `tests/fixtures/audit-derive.json` (`cargo test -p partnerit-services audit_view` and `npm run
 // check:audit-rules`), so they cannot drift apart unnoticed (job-8vg.51). This file imports nothing, so a script can run it.
 
 /** The part of a record these rules read. */
@@ -13,7 +13,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 /**
  * The outcome of a record, for the kinds that have one. The window derives the same value for its filter
- * (`outcome_of` in `src-tauri/src/audit_view.rs`); the shared cases of `tests/fixtures/audit-derive.json` keep the two in
+ * (`outcome_of` in `crates/services/src/audit_view.rs`); the shared cases of `tests/fixtures/audit-derive.json` keep the two in
  * step, or the badge and the filter would disagree.
  *
  * Without an outcome on purpose: records of something that began or merely happened (`tool_call_started`,

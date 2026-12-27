@@ -40,7 +40,7 @@ async function takeBack(): Promise<void> {
     </template>
     <template v-else-if="state === 'requested'">
       <Icon name="message" />
-      <span class="term-bar-text" data-testid="person-requested"><strong>{{ t('person.bar.requestedTitle', { agent }) }}</strong> {{ t('person.bar.requested') }}</span>
+      <span class="term-bar-text" data-testid="person-requested"><strong>{{ t('person.bar.requestedTitle') }}</strong> {{ t('person.bar.requested') }}</span>
     </template>
     <template v-else>
       <Icon name="agent" />

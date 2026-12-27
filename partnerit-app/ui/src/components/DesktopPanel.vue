@@ -215,7 +215,7 @@ function sendCombo(name: string): void {
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="desktop-control-user" :data-person="personHeld ? (row?.person?.request ? 'requested' : 'yours') : personDelegated ? 'delegated' : undefined">
-          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle', { agent: personAgent }) }}</strong> <span class="desktop-bar-more">{{ t('person.bar.requested') }}</span></template>
+          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle') }}</strong> <span class="desktop-bar-more">{{ t('person.bar.requested') }}</span></template>
           <template v-else-if="personHeld"><strong>{{ t('person.bar.yoursTitle') }}</strong> <span class="desktop-bar-more">{{ t(`person.bar.yours.${tab.kind}`, { name: tab.name }) }}</span></template>
           <template v-else-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> <span class="desktop-bar-more">{{ t(`person.bar.paused.${tab.kind}`) }}</span></template>
           <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> <span class="desktop-bar-more">{{ byAgent ? t('rdp.view.userByAgent', { name: tab.name }) : t('rdp.view.user', { name: tab.name }) }}</span></template>

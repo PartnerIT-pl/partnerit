@@ -194,6 +194,30 @@
   }
 }
 
+/* A long state of the core (the lost link of another one) leaves the start no room for the words of both buttons: What's new?
+   keeps its icon first, then Check for updates too. The words stay in the tooltip and for assistive technology. */
+@container status-start (width < 21rem) {
+  .statusbar-start:has(> .update-check) > .whats-new-entry .status-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@container status-start (width < 15rem) {
+  .statusbar-start > .update-check .status-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 .update-check > .update-check-found {
   display: none;
 }
@@ -367,15 +391,25 @@
   }
 }
 
-/* A small window at a large text size (800 x 600 at 200 %): the number of records that wait gives way, so the last button of the
-   bar stays inside the window. The button opens the synchronisation, which says it. */
+/* A small window at a large text size (800 x 600 at 200 %): what the bar says besides the core is an icon, so that the core's name
+   can be read. The number of records that wait gives way, and the state of the synchronisation while it is the ordinary
+   one (a state that asks for something keeps its words); beside a problem of the login or a lost link of a core, also the work
+   mode, whose two icons differ. The words stay in the tooltips and for assistive technology. */
 @media (max-width: 30em) {
-  .statusbar [data-testid='sync-waiting'] {
+  .statusbar [data-testid='sync-waiting'],
+  .statusbar [data-testid='sync-entry'][data-state='up_to_date'] [data-testid='sync-state'],
+  .statusbar:has(.status-problem, .core-others-down, [data-testid='core-indicator-state']) [data-testid='work-mode-name'] {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  /* The core in use is named before the core whose link is lost. */
+  .core-indicator:has(> .core-others-down) > .core-indicator-name {
+    flex-shrink: 0;
+    max-inline-size: 8em;
   }
 }

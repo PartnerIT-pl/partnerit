@@ -35,7 +35,7 @@ import { kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
 import { closeView, ui } from '../panels'
-import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
+import { hostAddress, hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
 import { focusActiveTerminal } from '../workspace'
 import { openConnect } from '../access'
 import { chosen, hasWorkspaces, rowById, scope, workspacePath } from '../workspace-scope'
@@ -446,6 +446,7 @@ watch(() => kb.unassigned, pruneWaiting)
         <button type="button" class="btn btn-primary" aria-haspopup="dialog" data-testid="kb-host-add" @click="openKbDialog({ kind: 'host-form', host: null, systemId: null })"><Icon name="plus" />{{ t('kb.add.host') }}</button>
         <button type="button" class="btn" aria-haspopup="dialog" data-testid="kb-system-add" @click="openKbDialog({ kind: 'system-form', system: null })"><Icon name="plus" />{{ t('kb.add.system') }}</button>
         <button v-if="linkable()" type="button" class="btn" aria-haspopup="dialog" data-testid="kb-target-link" @click="openKbDialog({ kind: 'target-link', system: null, context: null })"><Icon name="plus" />{{ t('targets.link.open') }}</button>
+        <button v-if="scope.available" type="button" class="btn" aria-haspopup="dialog" data-testid="kb-workspaces" @click="ui.workspacesOpen = true"><Icon :name="hasWorkspaces() ? 'workspace' : 'plus'" />{{ t(hasWorkspaces() ? 'workspaces.title' : 'workspaces.manage.add') }}</button>
       </template>
     </EmptyState>
 
@@ -470,7 +471,7 @@ watch(() => kb.unassigned, pruneWaiting)
               <div v-if="selSystem.areas.length" class="entry-tags"><span class="muted">{{ t(selSystem.areas.length > 1 ? 'registry.system.areas' : 'registry.system.area') }}</span> <TagList :values="selSystem.areas" :label="t(selSystem.areas.length > 1 ? 'registry.system.areas' : 'registry.system.area')" testid="kb-system-areas" /></div>
             </template>
             <template v-else-if="selHost">
-              <code v-if="selHost.address && selHost.address !== selName" class="kb-address" data-testid="kb-address">{{ selHost.address }}</code>
+              <code v-if="hostAddress(selHost)" class="kb-address" data-testid="kb-address">{{ hostAddress(selHost) }}</code>
               <span v-if="selHost.given_name && selHost.machine_name && selHost.given_name !== selHost.machine_name" class="muted">{{ t('kb.host.reports', { name: selHost.machine_name }) }}</span>
             </template>
             <template v-else-if="selOther">

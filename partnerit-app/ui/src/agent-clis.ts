@@ -161,6 +161,12 @@ export function cliStateParts(t: T, c: AgentCliState): CodePart[] {
   return method ? [{ text: `${cliStateText(t, c)}: ` }, ...method] : [{ text: cliStateText(t, c) }]
 }
 
+/** A path as Windows writes it. */
+const windowsPath = (path: string | null | undefined): boolean => Boolean(path?.includes('\\'))
+
+/** The core in use runs on Windows, as far as the paths it sent tell. */
+const onWindows = (): boolean => windowsPath(agentDefault.path) || (agentClis.list ?? []).some((c) => windowsPath(c.program ?? c.outside_path))
+
 /**
  * What to do about a state that refuses a launch (for OpenCode: that limits it to the free models), as one sentence with
  * its literal (a command or a path) as a code part. Null when nothing needs doing. `cli` may be missing where only the
@@ -171,11 +177,12 @@ export function cliAdvice(
   c: { cli?: string; command?: string | null; installed: boolean; outside_path?: string | null; login?: string | null; login_command?: string | null; detail?: string | null },
 ): CodePart[] | null {
   const cli = c.cli ?? c.command ?? undefined
-  if (!c.installed && c.outside_path) return codeParts(t, 'agent.cliAdvice.outside', { path: c.outside_path })
+  if (!c.installed && c.outside_path) return codeParts(t, `agent.cliAdvice.${windowsPath(c.outside_path) ? 'outsideWindows' : 'outside'}`, { path: c.outside_path })
   // Grok Build is missing, but the program it replaced is there.
   const older = c.installed ? null : cursorOnly(c.detail)
   if (older) return codeParts(t, 'agent.cliAdvice.cursorOnly', older)
-  if (!c.installed) return codeParts(t, 'agent.cliAdvice.missing', { path: '~/.local/bin' })
+  // A login shell and its profile are no words of Windows, where the account's environment variables decide.
+  if (!c.installed) return onWindows() ? codeParts(t, 'agent.cliAdvice.missingWindows', {}) : codeParts(t, 'agent.cliAdvice.missing', { path: '~/.local/bin' })
   if (c.login !== 'not_logged_in' || !c.login_command) return null
   if (cli === 'opencode') return codeParts(t, 'agent.cliAdvice.loginOpencode', { command: c.login_command })
   if (cli === 'pi') return codeParts(t, 'agent.cliAdvice.loginPi', { command: c.login_command, inside: '/login' })
@@ -187,7 +194,8 @@ export function cliAdvice(
 export function cliRefusal(t: T, c: AgentCliState): { text: string; fix: CodePart[] } | null {
   if (cliTone(c) !== 'warning') return null
   if (c.unavailable) return refusalTexts(t, c.unavailable) ?? { text: c.unavailable, fix: [] }
-  return { text: t(c.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: t(`agent.cli.${c.cli}`) }), fix: cliAdvice(t, c) ?? [] }
+  // The row of the same CLI says "Outside the core's search path": not that it is missing.
+  return { text: t(`agent.start.${c.installed ? 'notLoggedIn' : c.outside_path ? 'outsidePath' : 'notInstalled'}`, { cli: t(`agent.cli.${c.cli}`) }), fix: cliAdvice(t, c) ?? [] }
 }
 
 /** Why a start with the choice would fail, in words, with what to do: the start screen and the Start agent dialog say it

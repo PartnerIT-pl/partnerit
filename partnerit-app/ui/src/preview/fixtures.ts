@@ -1068,7 +1068,8 @@ export const CURSOR_AGENT_ONLY = 'only the older Cursor CLI (cursor-agent) is in
  * Grok Build only the older `cursor-agent`; `grok`: Grok Build not logged in; `antigravity`: Antigravity CLI not logged in (`missing`:
  * not installed; `mixed`: through a company gateway); `unknown`: Claude Code's state
  * could not be read; `pi`: Pi not logged in, chosen in the start dialog; `opencode`: OpenCode without a provider,
- * chosen in the start dialog; `windows`: a core on Windows, which cannot start Antigravity CLI, chosen in the start dialog.
+ * chosen in the start dialog; `windows-missing`: a core on Windows where Copilot CLI is outside the search path and Codex
+ * CLI is not installed; `windows`: a core on Windows, which cannot start Antigravity CLI, chosen in the start dialog.
  */
 export function agentClis(kind: string | null): AgentCliState[] {
   const claude: AgentCliState = {
@@ -1122,6 +1123,18 @@ export function agentClis(kind: string | null): AgentCliState[] {
       { ...antigravity, ...gone },
     ]
   if (kind === 'windows') return [claude, copilot, codex, opencode, pi, grok, { ...antigravity, unavailable: ANTIGRAVITY_REFUSALS.agywindows }]
+  if (kind === 'windows-missing') {
+    const at = (c: AgentCliState, program: string) => ({ ...c, program })
+    return [
+      at(claude, 'C:\\Users\\ops\\.local\\bin\\claude.exe'),
+      { ...copilot, ...gone, outside_path: 'C:\\Users\\ops\\AppData\\Roaming\\npm\\copilot.cmd' },
+      { ...codex, ...gone },
+      at(opencode, 'C:\\Users\\ops\\.opencode\\bin\\opencode.exe'),
+      at(pi, 'C:\\Users\\ops\\.pi\\agent\\bin\\pi.cmd'),
+      at(grok, 'C:\\Users\\ops\\.grok\\bin\\grok.exe'),
+      { ...antigravity, unavailable: ANTIGRAVITY_REFUSALS.agywindows },
+    ]
+  }
   if (kind === 'grok') return [claude, copilot, codex, opencode, pi, { ...grok, login: 'not_logged_in', method: null }, antigravity]
   if (kind === 'antigravity') return [claude, copilot, codex, opencode, pi, grok, { ...antigravity, login: 'not_logged_in', method: null }]
   if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot, codex, opencode, pi, grok, antigravity]

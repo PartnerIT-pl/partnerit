@@ -30,7 +30,7 @@ function choose(a: RowAction): void {
 </script>
 
 <template>
-  <MenuButton ref="menu" :tip="t('common.moreActions', { of })" :label="t('common.moreActions', { of })" button-class="btn btn-sm btn-icon row-menu" :button-testid="testid">
+  <MenuButton ref="menu" :tip="t('common.moreActionsTip')" :label="t('common.moreActions', { of })" button-class="btn btn-sm btn-icon row-menu" :button-testid="testid">
     <template #button><Icon name="more" /></template>
     <template v-for="a in actions" :key="a.testid">
       <hr v-if="a.apart" aria-hidden="true" class="menu-rule" />

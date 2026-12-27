@@ -65,6 +65,9 @@ export const serverMode = () => !isStandalone()
 /** The name a host is shown with: the one a person gave it, else its machine name, else its address, else the start of its identifier. */
 export const hostName = (h: HostIdent) => h.given_name ?? h.machine_name ?? h.address ?? h.host_id.slice(0, 8)
 
+/** The address, when it says more than the name: a host called by its address on the port of SSH repeats it. */
+export const hostAddress = (h: HostIdent): string => (h.address && ![hostName(h), `${hostName(h)}:22`].includes(h.address) ? h.address : '')
+
 /** The count on the Systems tool: hosts that wait for a decision, and what agents added since the view was last open. */
 export const systemsCount = () => registry.waiting.length + registry.added.filter((a) => !registry.waiting.some((w) => w.host_id === a.target.id)).length
 

@@ -744,6 +744,7 @@
       "cancel": "Anuluj",
       "options": "Agent i katalog",
       "notInstalled": "{cli} nie jest zainstalowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone.",
+      "outsidePath": "{cli} jest poza ścieżką wyszukiwania używanego rdzenia, więc uruchomienie zostanie odrzucone.",
       "notLoggedIn": "{cli} nie jest zalogowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone.",
       "freeOnly": "{cli} nie ma podłączonego dostawcy w używanym rdzeniu, więc agent będzie korzystał tylko z darmowych modeli OpenCode.",
       "guardTitle": "Co aplikacja dokłada agentowi",
@@ -807,7 +808,9 @@
     },
     "cliAdvice": {
       "outside": "Znaleziono go w {path}, czyli poza ścieżką wyszukiwania rdzenia. Dodaj ten katalog do PATH w profilu logowania (~/.profile) konta rdzenia.",
+      "outsideWindows": "Znaleziono go w {path}, czyli poza ścieżką wyszukiwania rdzenia. Dodaj ten katalog do zmiennej Path w zmiennych środowiskowych konta rdzenia, a potem uruchom rdzeń ponownie.",
       "missing": "Zainstaluj go na komputerze rdzenia tam, gdzie znajdzie go powłoka logowania konta rdzenia, na przykład w {path}.",
+      "missingWindows": "Zainstaluj go na komputerze rdzenia w katalogu, który konto rdzenia ma w zmiennej Path, a potem uruchom rdzeń ponownie.",
       "cursorOnly": "Jest za to starsze narzędzie Cursora ({old}), którego PartnerIT nie obsługuje. Zastąp je Grok Build na komputerze rdzenia, na koncie rdzenia, poleceniem {command}.",
       "login": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command}.",
       "loginPi": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command} albo poleceniem {inside} w samym Pi.",
@@ -1826,6 +1829,7 @@
     "loading": "Wczytywanie…",
     "optional": "(opcjonalnie)",
     "moreActions": "Więcej czynności: {of}",
+    "moreActionsTip": "Więcej czynności",
     "steps": "Kroki",
     "stepDone": "gotowe",
     "copy": "Kopiuj",
@@ -4241,6 +4245,7 @@
       "programsMore": "{names} i jeszcze {n}"
     },
     "onCore": "Rdzeń: {core}",
+    "scaled": "Pomniejszenie do {percent}%",
     "state": {
       "starting": "Otwieranie…",
       "disconnected": "Rozłączona",
@@ -4582,8 +4587,8 @@
         "vnc": "Tylko Ty sterujesz sesją {name}; żaden agent nie może jej użyć.",
         "web": "Tylko Ty korzystasz ze strony {name}; żaden agent nie może jej użyć."
       },
-      "requestedTitle": "{agent} prosi o tę sesję.",
-      "requested": "Pytanie jest poniżej. Nic się nie zmieni, dopóki nie odpowiesz.",
+      "requestedTitle": "Poniżej czeka pytanie o tę sesję.",
+      "requested": "Nic się nie zmieni, dopóki nie odpowiesz.",
       "delegatedTitle": "Przekazana: {agent}.",
       "delegated": {
         "ssh": "Sesja {name} jest przekazana: agent w niej pisze, a Ty patrzysz.",
@@ -5170,7 +5175,7 @@
       "back": "Wszystkie zadania",
       "shut": "Zamknij podgląd",
       "copyId": "Kopiuj identyfikator {id}",
-      "madeBy": "Dodane {time}, {who}.",
+      "madeBy": "Dodane {time}, autor: {who}.",
       "madeByAgent": "Dodane przez agenta {time}, {who}.",
       "made": "Dodane {time}.",
       "changed": "Ostatnia zmiana: {time}.",

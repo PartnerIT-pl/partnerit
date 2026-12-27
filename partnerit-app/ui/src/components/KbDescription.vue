@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { kb, KB_TABS, type KbTab } from '../kb'
 import { kbErrorText, when } from '../kb-text'
 import { useRoving } from '../roving'
-import { formatSize } from '../text'
+import { formatSize, pathParts } from '../text'
 import KbFacts from './KbFacts.vue'
 import KbMarkdown from './KbMarkdown'
 import EmptyState from './ui/EmptyState.vue'
@@ -61,7 +61,7 @@ useRoving(tablist, {
       <template v-else-if="kb.doc && kb.doc.exists && kb.doc.text !== null">
         <div class="kb-doc-meta">
           <p class="muted" data-testid="kb-document-time">{{ t('kb.document.generated', { time: when(kb.doc.generated_at), size: formatSize(kb.doc.bytes) }) }}</p>
-          <p class="kb-doc-path"><span class="muted">{{ t('kb.document.file') }}</span> <code data-testid="kb-document-path">{{ kb.doc.path }}</code></p>
+          <p class="kb-doc-path"><span class="muted">{{ t('kb.document.file') }}</span> <code data-testid="kb-document-path"><template v-for="(part, i) in pathParts(kb.doc.path)" :key="i">{{ part }}<wbr /></template></code></p>
           <div class="segmented" role="group" :aria-label="t('kb.document.showAs')">
             <span class="muted" aria-hidden="true">{{ t('kb.document.showAs') }}</span>
             <span class="segmented-buttons">
@@ -76,7 +76,7 @@ useRoving(tablist, {
       </template>
       <EmptyState v-else-if="kb.doc" icon="book" testid="kb-document-none">
         {{ t('kb.document.none') }}
-        <template #hint>{{ t('kb.document.noneHint') }} <code class="kb-doc-path-inline">{{ kb.doc.path }}</code></template>
+        <template #hint>{{ t('kb.document.noneHint') }} <code class="kb-doc-path-inline"><template v-for="(part, i) in pathParts(kb.doc.path)" :key="i">{{ part }}<wbr /></template></code></template>
       </EmptyState>
     </div>
 

@@ -266,6 +266,9 @@ export function noteText(t: T, n: { kind: string; text: string } & Record<string
   }
 }
 
+/** A path in pieces that each end with its separator, so a wrapped path breaks between directories before it breaks in a name. */
+export const pathParts = (path: string): string[] => path.match(/[^\\/]*[\\/]|[^\\/]+$/g) ?? []
+
 const NOT_GUARDED: Record<NotGuardedBecause, string> = { no_session_start: 'noHooks', tools_lost: 'toolsLost', tools_not_connected: 'noTools', prompts_not_checked: 'noPrompts' }
 /** Every reason why an agent is not guarded, a sentence each: above its terminal and in the Sessions panel. An older core sends
  *  no reasons: they are told from what has reported. */

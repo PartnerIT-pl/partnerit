@@ -60,6 +60,8 @@ export const READ_LINT = `(() => {
       if (l.r.top < y - NEAR && l.r.bottom > y + NEAR) { out.push('a line is cut in half at ' + what + ': ' + say(l.n.nodeValue)); return }
     }
   }
+  // A box inside with a sign of its own ends above the row: what its sign covers is not cut at the row, and its end is read below.
+  const ownEnd = (e, around) => { const b = e.closest('[data-more=edge]'); return Boolean(b && b !== around && around.contains(b) && sign(b, '::after')) }
   const QUESTIONS = '.hold, .handover-card, .web-strip:has(form), .tab-question, dialog'
   for (const d of scope.querySelectorAll('.actions, .hold-decision, .link-band-actions, .web-dialog-form')) {
     if (!boxed(d) || getComputedStyle(d).position !== 'sticky') continue
@@ -67,7 +69,7 @@ export const READ_LINT = `(() => {
     const v = view(d.parentElement)
     if (r.top >= v.bottom - NEAR || r.bottom <= v.top) continue
     const around = d.closest('.hold, .handover-card, .web-strip, .modal-body, .prompt-question, .core-setup, .shell-bands') ?? d.parentElement
-    edge('the buttons of ' + name(around), r, r.top, sign(d, '::before'), lines.filter((l) => around.contains(l.el) && !d.contains(l.el)))
+    edge('the buttons of ' + name(around), r, r.top, sign(d, '::before'), lines.filter((l) => around.contains(l.el) && !d.contains(l.el) && !ownEnd(l.el, around)))
   }
   for (const b of scope.querySelectorAll('*')) {
     if (!boxed(b) || b.closest('.xterm') || !/(auto|scroll)/.test(getComputedStyle(b).overflowY) || b.matches('.picker-list') || b.scrollHeight - b.clientHeight - b.scrollTop <= 4) continue

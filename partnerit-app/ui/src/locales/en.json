@@ -744,6 +744,7 @@
       "cancel": "Cancel",
       "options": "Agent and directory",
       "notInstalled": "{cli} is not installed on the core in use, so the start will be refused.",
+      "outsidePath": "{cli} is outside the search path of the core in use, so the start will be refused.",
       "notLoggedIn": "{cli} is not logged in on the core in use, so the start will be refused.",
       "freeOnly": "{cli} has no provider connected on the core in use, so the agent will run on OpenCode's free models only.",
       "guardTitle": "What the application adds to the agent",
@@ -807,7 +808,9 @@
     },
     "cliAdvice": {
       "outside": "It was found at {path}, which is not on the core's search path. Put that directory on PATH in the login profile (~/.profile) of the core's account.",
+      "outsideWindows": "It was found at {path}, which is not on the core's search path. Add that directory to Path in the environment variables of the core's account, then start the core again.",
       "missing": "Install it on the core's computer where the login shell of the core's account finds it, for example in {path}.",
+      "missingWindows": "Install it on the core's computer in a directory that is on Path for the core's account, then start the core again.",
       "cursorOnly": "The older Cursor CLI ({old}) is installed instead, which PartnerIT does not support. Replace it with Grok Build on the core's computer, under the core's account, with {command}.",
       "login": "Log in on the core's computer, under the core's account, with {command}.",
       "loginPi": "Log in on the core's computer, under the core's account, with {command}, or with {inside} inside Pi.",
@@ -1826,6 +1829,7 @@
     "loading": "Loading…",
     "optional": "(optional)",
     "moreActions": "More actions for {of}",
+    "moreActionsTip": "More actions",
     "steps": "Steps",
     "stepDone": "done",
     "copy": "Copy",
@@ -4241,6 +4245,7 @@
       "programsMore": "{names} and {n} more"
     },
     "onCore": "Core: {core}",
+    "scaled": "Scaled to {percent}%",
     "state": {
       "starting": "Opening…",
       "disconnected": "Disconnected",
@@ -4582,8 +4587,8 @@
         "vnc": "Only you control {name}; no agent can use it.",
         "web": "Only you use {name}; no agent can use it."
       },
-      "requestedTitle": "{agent} asks for this session.",
-      "requested": "The question is below. Nothing changes until you answer.",
+      "requestedTitle": "A question about this session is waiting below.",
+      "requested": "Nothing changes until you answer.",
       "delegatedTitle": "With {agent}.",
       "delegated": {
         "ssh": "You handed {name} over: the agent types in it and you watch.",
@@ -5170,7 +5175,7 @@
       "back": "All issues",
       "shut": "Close the issue",
       "copyId": "Copy the identifier {id}",
-      "madeBy": "Created by {who}, {time}.",
+      "madeBy": "Created {time}, author: {who}.",
       "madeByAgent": "Created by an agent, {who}, {time}.",
       "made": "Created {time}.",
       "changed": "Last changed {time}.",

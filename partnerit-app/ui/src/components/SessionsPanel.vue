@@ -72,7 +72,7 @@ import { closeSide, showView } from '../panels'
 import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
 import { displayLabel, displayOwner, hasPrograms, programNames, showDisplay } from '../display'
 import type { DisplayView } from '../api'
-import { errorText, formatTime, notGuardedWhy } from '../text'
+import { errorText, formatTime, notGuardedWhy, pathParts } from '../text'
 import { activate, displayTab, openDesktopTab, openPersonView, openPowerShell, openSessionTab, personTabOf, startedTabOf } from '../workspace'
 import { connectUi } from '../access'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
@@ -123,8 +123,6 @@ onMounted(() => {
 onBeforeUnmount(() => window.clearInterval(timer))
 
 const clock = (ms: number) => timeOfDay(ms)
-/** A path in pieces that each end with `/`, so a wrapped path breaks between directories before it breaks in a name. */
-const pathParts = (path: string) => path.split('/').map((p, i, all) => (i < all.length - 1 ? `${p}/` : p)).filter(Boolean)
 /** A DOM id of the row: kind and name, since the name alone may be shared. */
 const rowId = (s: SessionRow) => `session-${s.kind}-${s.name}`
 

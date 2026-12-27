@@ -980,24 +980,26 @@
 
 /* A dialog that scrolls shows its scrollbar all the time, not only while it moves as WebKitGTK and macOS do: with a long
    form in a small window it says how much there is and where one is (job-c14i). Only a bar the page draws itself stays,
-   and the standard properties would switch that off. High contrast keeps the system's bar. */
+   and the standard properties would switch that off. High contrast keeps the system's bar.
+   So does a tab with a remote desktop that has to scroll (a small window at a large text size): the band that says it elsewhere
+   (scroll-ends.ts) would cover the picture. */
 @media (forced-colors: none) {
-  :root :is(.modal-body, .modal-scroll) {
+  :root :is(.modal-body, .modal-scroll, .desktop-panel, .display-stage-wrap) {
     scrollbar-color: auto;
   }
 
-  :is(.modal-body, .modal-scroll)::-webkit-scrollbar {
+  :is(.modal-body, .modal-scroll, .desktop-panel, .display-stage-wrap)::-webkit-scrollbar {
     inline-size: 0.5rem;
     block-size: 0.5rem;
   }
 
-  :is(.modal-body, .modal-scroll)::-webkit-scrollbar-thumb {
+  :is(.modal-body, .modal-scroll, .desktop-panel, .display-stage-wrap)::-webkit-scrollbar-thumb {
     /* Two borders as wide as half the bar: the colour is a control's boundary on a quiet band, a measured pair. */
     border: 0.25rem solid var(--border-strong);
     border-radius: var(--radius-sm);
   }
 
-  :is(.modal-body, .modal-scroll)::-webkit-scrollbar-track {
+  :is(.modal-body, .modal-scroll, .desktop-panel, .display-stage-wrap)::-webkit-scrollbar-track {
     background: var(--surface-2);
   }
 }

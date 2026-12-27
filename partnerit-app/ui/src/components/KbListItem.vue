@@ -8,7 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { cloneGroups, listNames } from '../clones'
 import { hostEntryIn } from '../kb'
 import type { HostRow } from '../kb-api'
-import { hostName, registry } from '../registry'
+import { hostAddress, hostName, registry } from '../registry'
 import { inProduction, isTarget, needsPerson, placementIn, scopeText, targetIcon, targetRow } from '../targets'
 import Icon from './ui/Icon.vue'
 import StatusBadge from './ui/StatusBadge.vue'
@@ -18,8 +18,7 @@ defineEmits<{ show: [] }>()
 const { t, locale } = useI18n()
 
 const notes = computed(() => hostEntryIn(props.host.host_id, props.systemId)?.notes ?? 0)
-/** The address, when it says more than the name: a host called by its address on the port of SSH repeats it. */
-const address = computed(() => (!isTarget(props.host) && props.host.address && ![hostName(props.host), `${hostName(props.host)}:22`].includes(props.host.address) ? props.host.address : ''))
+const address = computed(() => (isTarget(props.host) ? '' : hostAddress(props.host)))
 const target = computed(() => (isTarget(props.host) ? targetRow(props.host.host_id) : undefined))
 const name = computed(() => target.value?.label ?? hostName(props.host))
 const scope = computed(() => {

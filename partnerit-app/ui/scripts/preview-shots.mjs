@@ -1201,6 +1201,9 @@ const VIEWS = [
   ['cores-list-revoked-copy', 'dialog=cores&cores=many&login=through&revokedcopy=needs_login'],
   ['account-menu-through', 'menu=tools&cores=many&login=through&account=long'],
   ['agent-start-clis', 'dialog=agent&clis=missing'],
+  // A core on Windows: the advice names its environment variables, not a login profile.
+  ['agent-start-windows', 'dialog=agent&clis=windows-missing&lastagent=copilot:'],
+  ['cores-clis-windows', 'dialog=cores&clis=windows-missing&coredetails=all'],
   // An empty directory is the core's shared PartnerIT folder (job-1tvn): its path under the field, not yet created on a
   // Windows core, and a core that cannot say.
   ['agent-start-dir-windows', 'dialog=agent&defaultdir=windows'],
@@ -1708,17 +1711,17 @@ if (!args.includes('--no-shots')) {
         for (const type of ['keyDown', 'keyUp']) await page('Input.dispatchKeyEvent', { type, windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: type === 'keyDown' ? '\r' : undefined })
         await sleep(400)
       }
-      // A CLI chosen in the start dialog: its state's message under the choices.
+      // A CLI chosen in the start dialog: its state's message under the choices. (A real click also takes the keyboard there.)
       if (view === 'clis5-start-pi' || view === 'clis5-start-opencode') {
-        await evaluate(`document.querySelector('[data-testid=agent-cli-${view.slice(12)}]')?.click()`)
+        await evaluate(`{ const choice = document.querySelector('[data-testid=agent-cli-${view.slice(12)}]'); choice?.focus(); choice?.click() }`)
         await sleep(200)
       }
       if (view === 'grok-start-login' || view === 'grok-start-cursor') {
-        await evaluate(`document.querySelector('[data-testid=agent-cli-grok]')?.click()`)
+        await evaluate(`{ const choice = document.querySelector('[data-testid=agent-cli-grok]'); choice?.focus(); choice?.click() }`)
         await sleep(200)
       }
       if (view === 'agy-start-login') {
-        await evaluate(`document.querySelector('[data-testid=agent-cli-antigravity]')?.click()`)
+        await evaluate(`{ const choice = document.querySelector('[data-testid=agent-cli-antigravity]'); choice?.focus(); choice?.click() }`)
         await sleep(200)
       }
       if (view === 'agent-warnings-open' || view === 'agy-warnings' || view === 'clis5-warnings-codex' || view === 'grok-warnings' || view.startsWith('rest-warnings')) {
@@ -6993,6 +6996,26 @@ async function keyChecks(mode, extra) {
         if (at?.endsWith('!')) hidden.push(at.slice(0, -1))
       }
       ok(!hidden.length, `Tab through ${query.split('&').pop()} keeps every focused control clear of the buttons`, hidden.join(', '))
+    }
+  })
+  // At 800 x 600 with 200 % text (job-96og, job-68w5): the start dialog opens at its title, with the keyboard on the chosen CLI
+  // because the directory field has no room beside it, and the status bar names the core in use whole.
+  await group(mode, 'the start of an agent and the status bar in a small window', async (ok) => {
+    await setup({ width: 800, height: 600, scale: 2 })
+    for (const lang of ['', '&lang=pl']) {
+      await open(`dialog=agent${lang}${extra}`)
+      await sleep(700)
+      const view = `(() => { const b = document.querySelector('dialog[open]').getBoundingClientRect(), t = document.querySelector('#agent-start-title').getBoundingClientRect(), f = document.querySelector('#agent-directory').getBoundingClientRect(), row = document.querySelector('[data-testid=agent-start-submit]').closest('.actions').getBoundingClientRect(); return { title: t.top >= b.top && t.bottom <= row.top, field: f.top >= b.top && f.bottom <= row.top, focus: document.activeElement.name } })()`
+      const before = await evaluate(view)
+      ok(before.title && before.focus === 'agent-cli', 'the dialog opens at its title, with the keyboard on the chosen CLI', JSON.stringify(before))
+      await evaluate(`document.querySelector('#agent-directory').focus()`)
+      await sleep(200)
+      ok((await evaluate(view)).field, 'the directory field comes into view with the keyboard', JSON.stringify(await evaluate(view)))
+      for (const query of ['tab=1', 'tab=1&status=network', 'cores=many&linkdown=wss']) {
+        await open(`${query}${lang}${extra}`)
+        const name = await evaluate(`(() => { const e = document.querySelector('[data-testid=core-indicator-name]'); return [e.clientWidth, e.scrollWidth, e.textContent] })()`)
+        ok(name[0] > 0 && name[1] <= name[0], `the status bar names the core in use whole (${query})`, name.join(' '))
+      }
     }
   })
   // At 800 x 600 with 200 % text (job-ld3r): the answers are docked, and over them stand the session and the start of
