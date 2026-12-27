@@ -36,7 +36,7 @@
 //!   different URLs that would get one id are two entries. A retired web entry that is added again comes back as the form
 //!   says: what the form left empty (product, label, tunnel) is emptied.
 //!   `readyLines` (serial, boolean): whether the port signals "ready" on DTR and RTS; absent means on.
-//!   Without without `id` the id is chosen (the port; the display's port for VNC; scheme, port and path
+//!   Without `id` the id is chosen (the port; the display's port for VNC; scheme, port and path
 //!   for web; prefixed by the address when it is not one of the host's own) and a new entry needs `port` (or `display`
 //!   for VNC, `url` for web, `serial_port` for serial, whose `core` is this one when none is given). Every field is checked before the first is written. Setting a field of a retired
 //!   entry brings it back. `basis` defaults to "entered in the Systems view".

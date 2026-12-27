@@ -163,7 +163,8 @@ a web page when they can do the work: use the display for a program that has a w
 2. Take a screenshot with `tmux_display_screenshot` before and after every action; the image has the same red grid as
    the RDP screenshots. Take the coordinates for `tmux_display_click` from the grid and give `label` when you click.
    `tmux_display_type` types text (a newline presses Enter) into the focused window; `tmux_display_key` presses keys
-   such as `["Return"]`. Send them one after another, each after the previous result.
+   such as `["Return"]`. Send them one after another, each after the previous result. `display_program_not_ready`: the
+   program started last has no window yet, so nothing was typed; take a screenshot and click the window you want.
 3. A command that is destructive or risky, a click on a label that looks irreversible (Delete, Format, Uninstall, ...)
    and keys such as `alt+F4` are held for the user's approval like the SSH and RDP tools. Keep
    secrets off the command line and out of typed text. When a program asks for a password, ask the user to type it in the application's view

@@ -2,8 +2,10 @@
 //! ("Windows test host"). `#[ignore]`d, and SKIP unless `PARTNERIT_RDP_WIN_HOST` names the machine:
 //!
 //! ```sh
-//! PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-rdp-tools --test windows -- --ignored --nocapture
+//! PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-rdp-tools --test windows -- --ignored --nocapture --test-threads=1
 //! ```
+//!
+//! One at a time: the tests share one account, and Windows gives it one session.
 //!
 //! Environment as in `crates/rdp/tests/windows.rs`: `PARTNERIT_RDP_WIN_HOST`, `PARTNERIT_RDP_WIN_PORT`,
 //! `PARTNERIT_RDP_WIN_USER`, `PARTNERIT_RDP_WIN_PASSWORD`, `PARTNERIT_RDP_WIN_OUT` (a directory for a screenshot).

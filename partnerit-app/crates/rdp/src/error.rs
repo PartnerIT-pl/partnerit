@@ -104,8 +104,9 @@ impl LogonNotice {
     pub fn message(self) -> &'static str {
         match self {
             LogonNotice::SessionContention => {
-                "another account is signed in on the Windows computer, and Windows shows its Session Contention dialog in \
-                 this connection's session, asking whether to take that account's session over; the logon goes on only \
+                "another account is signed in on the Windows computer, or this account has another session there that does not \
+                 answer, and Windows shows its Session Contention dialog in this connection's session, asking whether to \
+                 end the other session; the logon goes on only \
                  when the dialog is answered in the session's picture or the other account signs out"
             }
             LogonNotice::SessionBusy => {
