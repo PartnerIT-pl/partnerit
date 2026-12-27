@@ -552,7 +552,7 @@ fn the_test_roots_are_outside_the_repository_and_the_project_beads_is_not_touche
     let db = fx.db_from_template(SYSTEM_A, "tp");
     let issue = db.create(&new_issue("x")).unwrap();
     db.close(&issue.id, "done").unwrap();
-    assert!(project_beads().is_dir(), "the project's .beads is expected next to the crates");
+    // A clone or a worktree has no `.beads` of the project: then none may have been made there either, which the comparison says.
     assert_eq!(&project_state(), BASELINE.get().unwrap());
 }
 
