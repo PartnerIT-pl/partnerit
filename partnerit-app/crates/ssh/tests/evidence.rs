@@ -88,3 +88,41 @@ async fn evidence_has_the_real_host_key_and_a_changed_key_is_noticed() {
     assert!(matches!(registry.observe(&ev2).unwrap(), Observation::KeyChanged { host: h } if h.id == host.id));
     assert_eq!(registry.hosts().len(), 1, "never merged on its own");
 }
+
+/// job-8vg.45 point 5: the user's configuration may store the key under an alias (`HostKeyAlias`), hash the names
+/// (`HashKnownHosts`) and keep the file at a path with spaces (usual on Windows); the fingerprint is still read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn evidence_is_read_with_an_alias_hashed_names_and_a_known_hosts_path_with_spaces() {
+    let test = "evidence_is_read_with_an_alias_hashed_names_and_a_known_hosts_path_with_spaces";
+    let Some(sshd) = Sshd::start(test) else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let real = container_fingerprints(&sshd, scratch.path());
+    let dir = tempfile::Builder::new().prefix("partnerit known hosts ").tempdir_in("/tmp").unwrap();
+    let known_hosts = dir.path().join("my known hosts");
+
+    let script = Script::new();
+    let setting = format!("UserKnownHostsFile=\"{}\"", known_hosts.display());
+    let fx = Fx::new(script.clone(), |s| {
+        s.connect_wait = Duration::from_secs(60);
+        for a in s.extra_args.iter_mut().filter(|a| a.starts_with("UserKnownHostsFile=")) {
+            a.clone_from(&setting);
+        }
+        s.extra_args.extend(["-o", "HashKnownHosts=yes", "-o", "HostKeyAlias=partnerit-alias"].map(String::from));
+    })
+    .await;
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let target = Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
+    let v = fx.mgr().connect(&conv(1), target, None, false, None).await.unwrap();
+    assert_eq!(v["state"], "READY", "{v}");
+    let session = v["session"].as_str().unwrap().to_string();
+    let ev = fx.mgr().host_evidence(&session).expect("the session holds evidence");
+    fx.finish().await;
+
+    let stored = std::fs::read_to_string(&known_hosts).expect("ssh wrote the file with spaces in its name");
+    assert!(stored.starts_with("|1|"), "the name is hashed: {stored}");
+    assert!(!ev.fingerprints.is_empty(), "no fingerprint was read");
+    for f in &ev.fingerprints {
+        assert!(real.contains(&f.value), "{f} is not one of the container's host keys {real:?}");
+    }
+}

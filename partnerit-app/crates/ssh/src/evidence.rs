@@ -8,9 +8,12 @@
 //! evaluates `Match exec` lines of the user's configuration, as any `ssh` run does.)
 //!
 //! There is no fingerprint when no entry is found: `StrictHostKeyChecking=no` with `UserKnownHostsFile=/dev/null`,
-//! a known-hosts file `ssh-keygen` cannot read, a file name with a space in it (`ssh -G` prints the files separated
-//! by spaces), a failed `ssh -G`/`ssh-keygen` or one that outlasts the time limit. The connect itself is never
-//! affected.
+//! a known-hosts file `ssh-keygen` cannot read, a failed `ssh -G`/`ssh-keygen` or one that outlasts the time limit.
+//! The connect itself is never affected.
+//!
+//! `ssh -G` prints the known-hosts files of one setting separated by spaces and does not quote a name that has one
+//! (`C:\Users\John Smith\.ssh\known_hosts`), so the names are put together again from the files that exist
+//! ([`split_files`]).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -27,7 +30,35 @@ pub(crate) struct EffectiveConfig {
     pub hostname: Option<String>,
     pub port: Option<u16>,
     pub host_key_alias: Option<String>,
-    pub known_hosts: Vec<PathBuf>,
+    /// The values of `userknownhostsfile` and `globalknownhostsfile`, as printed.
+    pub known_hosts: Vec<String>,
+}
+
+impl EffectiveConfig {
+    /// The known-hosts files of the configuration that exist.
+    fn files(&self) -> Vec<PathBuf> {
+        self.known_hosts.iter().flat_map(|v| split_files(v, |p| p.is_file())).collect()
+    }
+}
+
+/// The files of one `ssh -G` value: from each word on, the longest run of words (with the spaces between them) that
+/// names an existing file; a word that starts none is left out. So a name with spaces is found, and `none` or a file
+/// that does not exist gives nothing.
+fn split_files(value: &str, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let words: Vec<&str> = value.split(' ').collect();
+    let mut files = Vec::new();
+    let mut from = 0;
+    while from < words.len() {
+        let found = (from + 1..=words.len()).rev().map(|to| (to, PathBuf::from(words[from..to].join(" ")))).find(|(_, p)| !p.as_os_str().is_empty() && exists(p));
+        match found {
+            Some((to, file)) => {
+                files.push(file);
+                from = to;
+            }
+            None => from += 1,
+        }
+    }
+    files
 }
 
 pub(crate) fn parse_config(output: &str) -> EffectiveConfig {
@@ -39,9 +70,7 @@ pub(crate) fn parse_config(output: &str) -> EffectiveConfig {
             "hostname" => c.hostname = Some(value.to_string()),
             "port" => c.port = value.parse().ok(),
             "hostkeyalias" if value != "none" => c.host_key_alias = Some(value.to_string()),
-            "userknownhostsfile" | "globalknownhostsfile" => {
-                c.known_hosts.extend(value.split_whitespace().filter(|f| *f != "none").map(PathBuf::from));
-            }
+            "userknownhostsfile" | "globalknownhostsfile" if value != "none" => c.known_hosts.push(value.to_string()),
             _ => {}
         }
     }
@@ -247,7 +276,7 @@ fn read_known_within(
     let keygen = keygen_program(ssh);
     let mut found: Vec<Fingerprint> = Vec::new();
     let mut revoked: Vec<Fingerprint> = Vec::new();
-    for file in config.known_hosts.iter().filter(|f| f.is_file()) {
+    for file in &config.files() {
         for name in &names {
             let args = ["-l", "-E", "sha256", "-F", name, "-f", &file.to_string_lossy()].map(String::from);
             let listed = run("ssh-keygen", &keygen, &args, env, deadline)?.map(|o| parse_keygen(&o)).unwrap_or_default();
@@ -283,9 +312,18 @@ mod tests {
     use executable_for_tests as executable;
 
     #[test]
+    fn known_hosts_names_with_spaces_are_put_together_again() {
+        let real = ["/h/John Smith/.ssh/known_hosts", "/etc/ssh/ssh_known_hosts", "/a b c"];
+        let split = |v: &str| split_files(v, |p| real.iter().any(|r| Path::new(r) == p));
+        assert_eq!(split("/h/John Smith/.ssh/known_hosts /h/John Smith/.ssh/known_hosts2"), [PathBuf::from(real[0])]);
+        assert_eq!(split("/etc/ssh/ssh_known_hosts /a b c"), [PathBuf::from(real[1]), PathBuf::from(real[2])]);
+        assert_eq!(split("none"), Vec::<PathBuf>::new());
+    }
+
+    #[test]
     fn config_and_names() {
         let c = parse_config("user u\nhostname web.example\nport 2222\nhashknownhosts no\nglobalknownhostsfile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2\nuserknownhostsfile /home/u/.ssh/known_hosts\n");
-        assert_eq!(c.known_hosts.len(), 3);
+        assert_eq!(c.known_hosts, ["/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2", "/home/u/.ssh/known_hosts"]);
         assert_eq!(lookup_names(&c, "x", 22), ["[web.example]:2222"]);
         let c = parse_config("hostname web.example\nport 22\nuserknownhostsfile none\n");
         assert!(c.known_hosts.is_empty());
