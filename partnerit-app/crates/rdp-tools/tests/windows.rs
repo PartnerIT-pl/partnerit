@@ -56,8 +56,9 @@ const REDIRECT: &str = r"'tiny' > \\tsclient\ai\overwrite-redirect.txt";
 const OUT_FILE: &str = r"$a = 'Vt4Lq9'; $b = 'Zr2Wm7Xc'; ('region=north', ('pass' + 'word=' + $a + $b), 'port=8443') | Out-File \\tsclient\ai\settings-utf16.txt";
 /// Locks the session.
 const LOCK: &str = "Start-Process rundll32.exe 'user32.dll,LockWorkStation'; Start-Sleep 3; 'locked: ' + [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)";
-/// Ends the shell, so that nothing answers Win+R; it is started again after two and a half minutes.
-const NO_SHELL: &str = "$i = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', '-NoProfile -Command \"Start-Sleep 150; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }\"'; $i.UseShellExecute = $false; $i.CreateNoWindow = $true; [void][Diagnostics.Process]::Start($i); taskkill /f /im explorer.exe; Start-Sleep 3; 'explorer runs: ' + [bool](Get-Process explorer -ErrorAction SilentlyContinue)";
+/// Ends the shell, so that nothing answers Win+R; it is started again after two and a half minutes. By its process ids: the guard holds a
+/// forced end by a program's name.
+const NO_SHELL: &str = "$i = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', '-NoProfile -Command \"Start-Sleep 150; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }\"'; $i.UseShellExecute = $false; $i.CreateNoWindow = $true; [void][Diagnostics.Process]::Start($i); foreach ($p in Get-Process explorer) { taskkill /f /pid $p.Id }; Start-Sleep 3; 'explorer runs: ' + [bool](Get-Process explorer -ErrorAction SilentlyContinue)";
 const LONG_OLD: &str = "old content that is much longer than what the session writes over it, so a missing truncation shows as a tail\r\n";
 
 fn env(name: &str) -> Option<String> {
