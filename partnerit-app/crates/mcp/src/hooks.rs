@@ -936,6 +936,35 @@ mod tests {
         assert!(reason.contains("application's MCP tools") && !reason.contains("tmux_web_open"), "{reason}");
     }
 
+    /// job-ffgg: the path of a Windows shell, quoted or not, from every directory a Windows core sends.
+    #[test]
+    fn bare_windows_shells_are_denied_by_their_path() {
+        for cwd in [r"C:\Users\User", "C:/work", r"\\server\share"] {
+            for (cmd, program) in [
+                (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "powershell"),
+                (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NoExit", "powershell"),
+                (r"& C:\Windows\System32\cmd.exe /k", "cmd"),
+                (r"cd C:\work; C:\Windows\System32\cmd.exe", "cmd"),
+                (r"C:\Tools\pwsh -NoLogo", "pwsh"),
+                (r"& 'C:\Program Files\PowerShell\7\pwsh.exe'", "pwsh"),
+                (r"C:\Python312\python.exe", "python"),
+                (r"C:\Tools\node.exe -i", "node"),
+            ] {
+                for (cli, p) in [
+                    (CliKind::Codex, json!({"tool_name":"Bash","tool_input":{"command":cmd},"cwd":cwd})),
+                    (CliKind::Antigravity, json!({"tool_name":"run_command","tool_input":{"CommandLine":cmd},"cwd":cwd})),
+                ] {
+                    let d = decide(cli, p);
+                    assert_eq!(d.basis, Basis::Runs(vec![format!("{INTERACTIVE_LABEL}{program}")]), "{cli} {cwd} {cmd}");
+                }
+            }
+            for cmd in [r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -File C:\work\x.ps1", r"C:\Windows\System32\cmd.exe /c dir", r"C:\Python312\python.exe C:\work\x.py", r"type C:\work\powershell.exe"] {
+                let d = decide(CliKind::Codex, json!({"tool_name":"Bash","tool_input":{"command":cmd},"cwd":cwd}));
+                assert_eq!(d.decision, Decision::Allow, "{cwd} {cmd}: {d:?}");
+            }
+        }
+    }
+
     /// job-xsm5: a tunnel of a cluster or cloud client is refused like `ssh`, with the argument of `tmux_web_open` that does the same;
     /// the forms of the commands are tested in `partnerit-classify` (`cloud/tunnels.rs`).
     #[test]
