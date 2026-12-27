@@ -413,6 +413,28 @@ async fn a_machine_behind_an_allowed_address_stays_outside_and_the_next_agent_is
 }
 
 #[tokio::test]
+async fn a_record_made_at_an_allowed_address_after_the_answer_is_asked_about() {
+    let f = fx();
+    let a = f.agent("a");
+    let call = f.connect(&a, "db01.example.test:3389");
+    let q = f.question().await;
+    f.handover.answer(q.id, HandoverChoice::Allow, None).unwrap();
+    call.await.unwrap().unwrap();
+    // Somebody adds the machine behind the other port now; it has no fingerprint until the first connection.
+    let added = f.registry.add_host_by_agent("db01.example.test", 3389, None, "claude:test", "the desktop behind the same address", true).unwrap();
+    let partnerit_systems::HostAddition::Created(added) = added else { panic!("{added:?}") };
+    f.registry.set_host_workspace(&added.id, Some(&f.other)).unwrap();
+    let shown = Evidence::new("db01.example.test", 3389, None, vec![Fingerprint::new(FingerprintKind::RdpCertificate, "x509", "SHA256:fakeCertificateOfTheGateTests").unwrap()]);
+    f.session("rdp", "s", own(&a, "db01.example.test:3389", Some(shown), true));
+    let (gate, who) = (f.gate.clone(), a.clone());
+    let check = tokio::spawn(async move { gate.identified(&who, "rdp", "s").await });
+    let q = f.question().await;
+    f.handover.answer(q.id, HandoverChoice::Allow, None).unwrap();
+    check.await.unwrap().unwrap();
+    assert!(f.gate.usable(&a, "rdp", "s"), "what the person allowed can be used");
+}
+
+#[tokio::test]
 async fn which_sessions_an_agent_may_use() {
     let f = fx();
     let (a, b, person) = (f.agent("a"), f.agent("b"), conv("free"));

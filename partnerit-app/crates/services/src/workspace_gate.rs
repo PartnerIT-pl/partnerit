@@ -442,6 +442,9 @@ impl WindowGate {
                     }
                     (self.recorded)(&host);
                 }
+                // A record that the agent's own view did not match, for example one added by hand since: it has the machine's
+                // fingerprints now, so the next look finds it outside and the person is asked.
+                Ok(Observation::Known { .. }) if beside.is_some() => return Err(()),
                 Ok(_) => {}
                 Err(Error::OutsideWorkspace) => return Err(()),
                 Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
