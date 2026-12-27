@@ -457,19 +457,21 @@ pub(crate) fn digest(inner: &Inner, catalog: Sight<'_>, target: &Target, max_byt
             to_confirm.push(format!("{} {} = {}", host_name(inner, catalog, h), f.key, show(&f.key, &f.value)));
         }
     }
-    // The agents' facts: a collected value of the same key wins, so a different one is listed as a conflict.
+    // The facts of agents and of people: a different value of a key that was also collected is listed as a conflict.
     let mut agent_lines: Vec<String> = Vec::new();
     let mut conflicts: Vec<String> = Vec::new();
-    let mut agent_count = 0;
+    let (mut agent_count, mut person_count) = (0, 0);
     for h in hosts.iter().take(10) {
         let facts = agent_facts_in(inner, catalog, target, h, &shown_systems(catalog, target, h));
-        agent_count += facts.len();
+        let of_people = facts.iter().filter(|f| f.names_person()).count();
+        person_count += of_people;
+        agent_count += facts.len() - of_people;
         let collected = states.get(h.as_str());
         let mut newest: Vec<&AgentFact> = facts.clone();
         newest.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at));
         for f in &facts {
             if let Some(c) = collected.and_then(|hs| hs.current.get(&f.key)).filter(|c| f.conflicts_with(c)) {
-                conflicts.push(format!("{} {}: collected {}, agent {}", host_name(inner, catalog, h), f.key, show(&c.key, &c.value), f.value.display()));
+                conflicts.push(format!("{} {}: collected {}, {} {}", host_name(inner, catalog, h), f.key, show(&c.key, &c.value), if f.names_person() { "person" } else { "agent" }, f.value.display()));
             }
         }
         let shown: Vec<String> = newest
@@ -477,7 +479,7 @@ pub(crate) fn digest(inner: &Inner, catalog: Sight<'_>, target: &Target, max_byt
             .filter(|f| !collected.is_some_and(|hs| hs.current.contains_key(&f.key)))
             .map(|f| {
                 let v: String = f.value.display().chars().take(80).collect();
-                format!("{} = {v} ({}, {}{})", f.key, date(&f.recorded_at), f.protocol, if f.origin.is_some() { ", on another core" } else { "" })
+                format!("{} = {v} ({}, {}{})", f.key, date(&f.recorded_at), if f.names_person() { "a person" } else { f.protocol.as_str() }, if f.origin.is_some() { ", on another core" } else { "" })
             })
             .collect();
         if !shown.is_empty() {
@@ -490,12 +492,13 @@ pub(crate) fn digest(inner: &Inner, catalog: Sight<'_>, target: &Target, max_byt
     if !to_confirm.is_empty() {
         lines.push(format!("To be confirmed: {}.", some(&to_confirm, 5)));
     }
-    if agent_count > 0 {
-        lines.push(format!("Facts recorded by agents: {agent_count}; a collected value of the same key wins.{}", if agent_lines.is_empty() { "" } else { " Newest not collected:" }));
+    if agent_count + person_count > 0 {
+        let people = if person_count > 0 { format!("Facts entered or confirmed by a person: {person_count}. ") } else { String::new() };
+        lines.push(format!("{people}Facts recorded by agents: {agent_count}; a collected value of the same key wins.{}", if agent_lines.is_empty() { "" } else { " Newest not collected:" }));
         lines.extend(agent_lines);
     }
     if !conflicts.is_empty() {
-        lines.push(format!("Conflicts (collected value shown, agent's differs): {}.", some(&conflicts, 5)));
+        lines.push(format!("Conflicts (collected value shown, the recorded one differs): {}.", some(&conflicts, 5)));
     }
     if notes_hidden {
         lines.push("Notes: not shown.".into());

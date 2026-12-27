@@ -128,6 +128,15 @@ fn the_person_wins_the_collected_fact_beats_the_agent_and_conflicts_are_listed()
     assert_eq!(e[0].winner, Some(SourceKind::Person));
     assert!(!e[0].needs_confirmation || e[0].address.is_some());
     assert_eq!(e[0].account.as_deref(), Some("admin"));
+    // The document and the digest keep what the person wrote apart from what agents recorded.
+    let host = partnerit_kb::Target::host(HOST_A).unwrap();
+    let doc = kb.render(&host, &partnerit_kb::Catalog::default()).unwrap();
+    let (of_people, of_agents) = doc.split_once("## Facts recorded by agents").expect("the agents' part");
+    let of_people = of_people.split_once("## Facts entered or confirmed by a person").expect("the person's part").1;
+    assert!(of_people.contains("access.ssh[2222].account") && !of_agents.contains("access.ssh[2222].account"), "{doc}");
+    assert!(of_agents.contains("access.ssh[2222].address") && !of_people.contains("access.ssh[2222].address"), "{doc}");
+    let digest = kb.system_digest(&host, &partnerit_kb::Catalog::default(), 16384).unwrap();
+    assert!(digest.contains("Facts entered or confirmed by a person: 2. Facts recorded by agents: "), "{digest}");
     let port_sources: Vec<_> = e[0].sources.iter().filter(|s| s.field == "port").collect();
     assert_eq!(port_sources.len(), 2, "the person's and the agent's fact of the same key both stay");
     assert_eq!(port_sources[0].kind, SourceKind::Person);

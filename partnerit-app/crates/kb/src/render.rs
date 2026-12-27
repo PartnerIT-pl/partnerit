@@ -581,22 +581,28 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
         }
     }
 
-    // The agents' facts, beside the collected ones and never mixed with them: per host its own and those of the
-    // placements this document shows.
-    let mut body = String::new();
-    for h in &hosts {
-        let facts = agent_facts_in(inner, catalog, target, h, &shown_systems(catalog, target, h));
-        if facts.is_empty() {
-            continue;
+    // The facts of people and of agents, beside the collected ones and never mixed with them: per host its own and those of
+    // the placements this document shows.
+    for (by_person, intro) in [
+        (true, "## Facts entered or confirmed by a person\n\nWhat a person wrote or confirmed in the Systems view, each with the date and the author. For a way to reach a host, connections use the person's value. Elsewhere a collector's value of the same key is the one shown above, and a different value here is marked as a conflict.\n\n"),
+        (false, "## Facts recorded by agents\n\nWhat agents learned about the architecture while they worked (over SSH, RDP, VNC, web panels or a local shell), each with the date, the conversation, the session it came from and its basis. A collector's value of the same key wins: it is the one shown above, and a different value here is marked as a conflict.\n\n"),
+    ] {
+        let mut body = String::new();
+        for h in &hosts {
+            let mut facts = agent_facts_in(inner, catalog, target, h, &shown_systems(catalog, target, h));
+            facts.retain(|f| f.names_person() == by_person);
+            if facts.is_empty() {
+                continue;
+            }
+            if multi {
+                let _ = writeln!(body, "### {}\n", host_name(inner, catalog, h).replace(['\n', '\r'], " "));
+            }
+            render_agent_facts(&ctx, catalog, state(h), &facts, &mut body);
         }
-        if multi {
-            let _ = writeln!(body, "### {}\n", host_name(inner, catalog, h).replace(['\n', '\r'], " "));
+        if !body.is_empty() {
+            out.push_str(intro);
+            out.push_str(&body);
         }
-        render_agent_facts(&ctx, catalog, state(h), &facts, &mut body);
-    }
-    if !body.is_empty() {
-        out.push_str("## Facts recorded by agents\n\nWhat agents learned about the architecture while they worked (over SSH, RDP, VNC, web panels or a local shell), each with the date, the conversation, the session it came from and its basis. A collector's value of the same key wins: it is the one shown above, and a different value here is marked as a conflict.\n\n");
-        out.push_str(&body);
     }
 
     let to_confirm: Vec<&Fact> = hosts.iter().flat_map(|h| state(h).current.values()).filter(|f| f.confidence == Confidence::ToConfirm).collect();

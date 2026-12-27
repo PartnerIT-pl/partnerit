@@ -68,7 +68,7 @@ fn an_agents_fact_is_kept_beside_the_collected_one_which_wins_and_the_conflict_i
     let digest = kb.system_digest(&Target::host(HOST_A).unwrap(), &cat, 16384).unwrap();
     assert!(digest.contains("Facts recorded by agents: 3"), "{digest}");
     assert!(digest.contains("service[nginx] = reverse proxy"), "{digest}");
-    assert!(digest.contains("Conflicts (collected value shown, agent's differs)") && digest.contains(&collected.key), "{digest}");
+    assert!(digest.contains("Conflicts (collected value shown, the recorded one differs)") && digest.contains(&collected.key), "{digest}");
 
     let (hits, _) = kb.search("nginx reverse proxy", &Scope::All, &cat, 10);
     let hit = hits.iter().find(|h| h.kind == HitKind::AgentFact).expect("the agent's fact is found");

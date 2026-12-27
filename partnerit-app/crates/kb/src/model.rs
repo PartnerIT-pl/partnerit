@@ -529,6 +529,12 @@ impl AgentFact {
         self.origin.is_none() && self.author.starts_with(PERSON_AUTHOR_PREFIX)
     }
 
+    /// Whether a person is named as the author, on this core or another: which part of a document the fact stands in. It says
+    /// no more than the author's name beside it does; [`AgentFact::is_person`] is the one that counts.
+    pub fn names_person(&self) -> bool {
+        self.author.starts_with(PERSON_AUTHOR_PREFIX)
+    }
+
     pub(crate) fn slot(&self) -> String {
         fact_slot(&self.key, &self.author, self.origin.is_some())
     }
