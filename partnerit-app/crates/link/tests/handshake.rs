@@ -75,6 +75,7 @@ async fn a_window_with_an_accepted_key_is_welcomed_and_its_link_works() {
             protocol: PROTOCOL,
             min_protocol: MIN_PROTOCOL,
             capabilities: Vec::new(),
+            build: partnerit_link::BUILD.map(Into::into),
         }
     );
     assert_eq!(welcomed.transport, Transport::Ssh);

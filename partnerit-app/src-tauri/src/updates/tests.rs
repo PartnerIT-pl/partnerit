@@ -587,6 +587,7 @@ fn linked_as(version: &str, protocol: u32, min_protocol: u32) -> LinkState {
         protocol,
         min_protocol,
         capabilities: Vec::new(),
+        other_build: false,
     }
 }
 

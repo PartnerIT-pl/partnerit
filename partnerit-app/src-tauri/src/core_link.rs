@@ -200,6 +200,10 @@ pub enum LinkState {
         /// What the core can do: the commands, requests and streams it serves (`partnerit_link::CoreInfo::capabilities`).
         /// The page's `coreSupports` reads it to mark a feature an older core lacks.
         capabilities: Vec<String>,
+        /// The core is another build of the window's version (`partnerit_link::CoreInfo::other_build`), so a command can
+        /// be missing although the versions agree. Absent when not.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        other_build: bool,
     },
     /// The core could not be started or linked (`code`, `detail`), or the link ended (`core_link_lost`), or another
     /// window took the core over (`core_link_taken_over`), or the core stopped (`core_link_stopped`). With `reconnect` the window links the core again by itself
@@ -1303,6 +1307,10 @@ impl CoreLink {
             };
             self.emit("core-x11-notice", json!({ "kind": "no_display", "trust": trust }));
         }
+        let other_build = core.other_build();
+        if other_build {
+            window_log!("the core {} is another build of version {}: core {}, window {}", self.core, core.version, core.build.as_deref().unwrap_or("-"), partnerit_link::BUILD.unwrap_or("not stamped"));
+        }
         self.set_state(LinkState::Linked {
             instance: core.instance,
             host: core.host,
@@ -1316,6 +1324,7 @@ impl CoreLink {
             protocol: core.protocol,
             min_protocol: core.min_protocol,
             capabilities: core.capabilities,
+            other_build,
         });
     }
 
@@ -1880,8 +1889,10 @@ mod tests {
             protocol: 1,
             min_protocol: 1,
             capabilities: vec!["issues_list".into()],
+            other_build: false,
         };
         let v = serde_json::to_value(&linked).unwrap();
+        assert!(v.get("other_build").is_none(), "said only when it is so");
         assert_eq!((v["version"].as_str(), v["protocol"].as_u64(), v["min_protocol"].as_u64(), v["capabilities"].clone()), (Some("0.2.11"), Some(1), Some(1), json!(["issues_list"])));
     }
 

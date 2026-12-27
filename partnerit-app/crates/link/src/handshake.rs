@@ -36,6 +36,13 @@ pub const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
     _ => env!("CARGO_PKG_VERSION"),
 };
 
+/// Which build of [`VERSION`] this is: the commit, from the environment variable `PARTNERIT_BUILD` of scripts/release.sh
+/// (`-dirty-<hash>` behind it for a build of a changed tree). `None` in any other build.
+pub const BUILD: Option<&str> = match option_env!("PARTNERIT_BUILD") {
+    Some(b) if !b.is_empty() => Some(b),
+    _ => None,
+};
+
 /// The window–core link protocol this build speaks (owner's decision, 2026-12-21: a window and a core link when their
 /// protocols are compatible, whatever their program versions; job-q38c). Both ends send it in the handshake with
 /// [`MIN_PROTOCOL`], and a link opens when [`Protocols::compatible`] holds.
@@ -297,9 +304,19 @@ pub struct CoreInfo {
     /// calls anyway. A name for a feature that is not a command may be added the same way.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Which build of `version` the core is ([`BUILD`]); absent from a core whose build was not stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
 }
 
 impl CoreInfo {
+    /// Whether the core is another build of this window's version (job-6flo): the versions agree and commands may still
+    /// be missing on one side. It is said, never refused. A core that names no build, as every release before the
+    /// stamp, is never another one; a window without a stamp is another build than a core with one.
+    pub fn other_build(&self) -> bool {
+        other_build(VERSION, BUILD, &self.version, self.build.as_deref())
+    }
+
     pub fn protocols(&self) -> Protocols {
         Protocols { current: self.protocol, oldest: self.min_protocol }
     }
@@ -308,6 +325,10 @@ impl CoreInfo {
     pub fn supports(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|c| c == capability)
     }
+}
+
+fn other_build(version: &str, build: Option<&str>, core_version: &str, core_build: Option<&str>) -> bool {
+    version == core_version && core_build.is_some_and(|c| build != Some(c))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1378,6 +1399,7 @@ where
             protocol: PROTOCOL,
             min_protocol: MIN_PROTOCOL,
             capabilities: self.config.capabilities.clone(),
+            build: BUILD.map(str::to_string),
         };
         let msg = WelcomeOut {
             kind: "welcome",
@@ -1718,6 +1740,20 @@ where
 #[cfg(test)]
 mod mismatch_tests {
     use super::*;
+
+    #[test]
+    fn two_builds_of_one_version_are_told_apart_only_when_the_core_names_its_build() {
+        assert!(!other_build("0.3.2", Some("abc"), "0.3.2", Some("abc")), "a released pair");
+        assert!(other_build("0.3.2", Some("def"), "0.3.2", Some("abc")), "a test build of the window");
+        assert!(other_build("0.3.2", None, "0.3.2", Some("abc")), "a window built by hand");
+        assert!(!other_build("0.3.2", Some("abc"), "0.3.2", None), "a core without a stamp is accepted silently");
+        assert!(!other_build("0.3.2", Some("def"), "0.3.1", Some("abc")), "other versions are shown as versions");
+        // The field is optional on the wire both ways.
+        let old = r#"{"instance":"i","host":"h","account":"a","version":"0.3.1","protocol":1,"min_protocol":1,"capabilities":[]}"#;
+        let core: CoreInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(core.build, None);
+        assert_eq!(serde_json::to_string(&core).unwrap(), old);
+    }
 
     #[test]
     fn the_core_version_and_the_side_are_read_back_from_a_mismatch() {

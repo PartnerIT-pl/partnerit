@@ -131,6 +131,8 @@ export type CoreLinkState =
        * missing here needs a newer core (`coreSupports` in cores.ts).
        */
       capabilities?: string[]
+      /** The core is another build of the window's own version (a test build): a command can be missing all the same. */
+      other_build?: boolean
     }
   | {
       state: 'failed'

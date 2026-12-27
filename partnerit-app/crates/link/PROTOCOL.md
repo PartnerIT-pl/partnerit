@@ -186,7 +186,8 @@ signatures, no weak keys), and only then asks its program whether it accepts the
 asked about a key whose holder has not proved it.
 
 **The welcome.** `core` names the core: its instance id, host, account and version, its `protocol` and
-`min_protocol`, and `capabilities`: the name of every command, request and stream the core serves (the `ui.call`
+`min_protocol`, `build` (the commit it was built from; absent when the build was not stamped; a window of the same
+version and another build says so and links all the same), and `capabilities`: the name of every command, request and stream the core serves (the `ui.call`
 commands, the core's own `core_*` and `auth.*` commands, and the link methods `terminal.attach`, `view.open`,
 `files.put`, `files.get` and `relay.open`). A window marks a feature whose command the core does not list as needing
 a newer core instead of calling it; a call of an unlisted command still gets `unknown_command`. `transport` is the one the

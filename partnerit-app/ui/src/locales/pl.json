@@ -3269,6 +3269,7 @@
     "indicator": {
       "label": "Rdzeń",
       "tip": "Używany rdzeń PartnerIT. Wybierz inny rdzeń",
+      "otherBuild": "inna kompilacja",
       "otherDown": "{core}: brak połączenia",
       "othersDown": "rdzenie bez połączenia: {n}"
     },

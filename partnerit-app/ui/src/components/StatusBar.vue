@@ -314,6 +314,7 @@ function openCores(): void {
           <span class="status-label">{{ t('cores.indicator.label') }}:</span>
           <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ coreLabel(t, core) }}</span>
           <span v-if="state.core?.state !== 'linked'" data-testid="core-indicator-state"> · {{ linkShort(t, state.core) }}</span>
+          <span v-else-if="state.core.other_build" data-testid="core-indicator-build"> · {{ t('cores.indicator.otherBuild') }}</span>
           <span v-if="coreNeeds" class="core-indicator-update" data-testid="update-core" :data-state="coreVersionState">
             <Icon name="arrowUp" /><span class="visually-hidden">{{ coreVersionTip }}</span>
           </span>

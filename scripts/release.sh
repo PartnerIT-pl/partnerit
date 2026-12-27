@@ -295,6 +295,17 @@ if [ "$publish" = 1 ]; then
   echo
 fi
 
+# The build stamp (job-6flo): a window tells a core of the same version apart when it was built from another commit. The
+# crates read PARTNERIT_BUILD at compile time, like PARTNERIT_VERSION. Set here, after the version step has made the commit
+# that is released; every job of the workflow builds that same commit, so the programs of a release carry one stamp. On a
+# workstation a changed tree adds the hash of its changes; the workflow's own steps may touch files, so not there.
+PARTNERIT_BUILD="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null)"
+if [ -n "$PARTNERIT_BUILD" ] && [ -z "${GITHUB_ACTIONS:-}" ] && ! git -C "$ROOT" diff --quiet HEAD; then
+  PARTNERIT_BUILD="$PARTNERIT_BUILD-dirty-$(git -C "$ROOT" diff HEAD | git hash-object --stdin | cut -c1-8)"
+fi
+export PARTNERIT_BUILD
+echo "  build stamp: PARTNERIT_BUILD=${PARTNERIT_BUILD:-(none: no git repository)}"
+
 if [ "$dry" = 0 ]; then mkdir -p "$OUT"; WORK="$(mktemp -d)"; fi
 
 # THIRD_PARTY_NOTICES (job-x0e4, job-zcgr): the licences of what PartnerIT contains ask for their notice in every copy. Before

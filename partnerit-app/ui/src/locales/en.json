@@ -3269,6 +3269,7 @@
     "indicator": {
       "label": "Core",
       "tip": "The PartnerIT core in use. Choose another core",
+      "otherBuild": "another build",
       "otherDown": "{core}: no link",
       "othersDown": "cores without a link: {n}"
     },
