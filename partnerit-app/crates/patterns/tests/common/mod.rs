@@ -101,8 +101,9 @@ pub struct KnownDifference {
     pub port: char,
 }
 
-/// The listed differences. Every entry must name a guard answer, give both verdicts and a reason,
-/// and only tighten the guard: the driver lets the text through, the port refuses it.
+/// The listed differences. Every entry must name a guard answer, give both verdicts and a reason. It tightens the guard: the
+/// driver lets the text through, the port refuses it. The other way round only with `decided`: the date of the owner's decision
+/// that lets such texts pass.
 pub fn known_differences() -> Vec<KnownDifference> {
     let v = fixture("known-differences.json");
     v["differences"]
@@ -120,7 +121,8 @@ pub fn known_differences() -> Vec<KnownDifference> {
             };
             let (original, port) = (verdict("original"), verdict("port"));
             assert!(d["reason"].as_str().is_some_and(|r| r.len() > 20), "every known difference needs a reason: {d}");
-            assert!(original == '0' && port == '1', "{text:?} {name}: a deliberate difference may only tighten the guard (original pass, port refuse)");
+            let decided = d["decided"].as_str().is_some_and(|d| d == "2026-12-27");
+            assert!(original != port && (port == '1') != decided, "{text:?} {name}: a deliberate difference tightens the guard (original pass, port refuse), or loosens it by a dated decision of the owner");
             KnownDifference { text, set, original, port }
         })
         .collect()

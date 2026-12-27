@@ -1193,6 +1193,475 @@
    "original": "000",
    "port": "101",
    "reason": "A removal in the block of ForEach-Object gets its files from the pipeline, so it is refused like one behind the | (job-z2lw); the original reads the block as a command of its own."
+  },
+  {
+   "text": "TRUNCATE TABLE x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Typed at the prompt of a database client. Empties a table, like DROP TABLE. Port addition posix.destructive.port.sql-truncate (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "farm -r /x",
+   "field": "tmux_blocks",
+   "original": "1010",
+   "port": "0000",
+   "reason": "A false alarm of the driver. Another program, whose name only ends with `rm`. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "dd of=/dev/null",
+   "field": "tmux_blocks",
+   "original": "1010",
+   "port": "0000",
+   "reason": "A false alarm of the driver. No data is there to lose. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "truncate table x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Typed at the prompt of a database client. Empties a table, like DROP TABLE. Port addition posix.destructive.port.sql-truncate (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "rm bar /x",
+   "field": "tmux_blocks",
+   "original": "1010",
+   "port": "0000",
+   "reason": "A false alarm of the driver. The driver takes `bar` for the option, as it has an `r`; without an option rm removes one file. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "shutdown /a; Get-Date",
+   "field": "rdp",
+   "original": "101",
+   "port": "000",
+   "reason": "A false alarm of the driver. The abort is on the driver's own allow list; its expression only misses the `;`. (partnerit_patterns::powershell::exec_destructive_hit)."
+  },
+  {
+   "text": "\"init\" 0",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.init-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"service\" nginx stop",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.service-stop-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"ipfw\" -q flush",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.ipfw-flush-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"zfs\" destroy pool/x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.zfs-destroy-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"gpart\" destroy -F ada0",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.gpart-destroy-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "cat x > /dev/xvda",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "A disk under the name of another driver (Xen, IDE, SD card), like the original's sd, vd and nvme. Port addition posix.destructive.port.redirect-to-other-disk (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "cat x > /dev/hda1",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "A disk under the name of another driver (Xen, IDE, SD card), like the original's sd, vd and nvme. Port addition posix.destructive.port.redirect-to-other-disk (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "cat x > /dev/mmcblk0",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "A disk under the name of another driver (Xen, IDE, SD card), like the original's sd, vd and nvme. Port addition posix.destructive.port.redirect-to-other-disk (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "nft flush ruleset",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "The successor of iptables: the same effect as `iptables -F`. Port addition posix.destructive.port.nft-flush (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "nft delete table inet filter",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "The successor of iptables: the same effect as `iptables -F`. Port addition posix.destructive.port.nft-flush (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "find / -name x -delete",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Removes a whole tree below an absolute path, like `rm -r /x`. Port addition posix.destructive.port.find-delete-root (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "find /srv -exec rm {} \\;",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Removes a whole tree below an absolute path, like `rm -r /x`. Port addition posix.destructive.port.find-delete-root (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "wipefs -a /dev/sdb",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Erases the signatures of a file system, like mkfs. Port addition posix.destructive.port.wipefs (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "sgdisk --zap-all /dev/sdb",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Destroys the partition table, like `gpart destroy`. Port addition posix.destructive.port.sgdisk-zap (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "shred -u notes.txt",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Destroys the content of a file or a disk, like `truncate -s 0`. Port addition posix.destructive.port.shred-blkdiscard (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "blkdiscard /dev/sdb",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Destroys the content of a file or a disk, like `truncate -s 0`. Port addition posix.destructive.port.shred-blkdiscard (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "psql -c 'TRUNCATE TABLE users'",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Empties a table, like DROP TABLE. Port addition posix.destructive.port.sql-truncate (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "kill -9 -1",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Ends every process that the account may end. Port addition posix.destructive.port.kill-every-process (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "pkill -9 java",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition posix.destructive.port.kill-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "Set-ExecutionPolicy Bypass",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Weaker than Unrestricted, which the driver refuses. Port addition ps.destructive.port.execution-policy-bypass (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "Stop-Process -Name w3wp",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition ps.destructive.port.process-stop-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "Get-Process | Stop-Process",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition ps.destructive.port.process-stop-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "taskkill /F /IM w3wp.exe",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition ps.destructive.port.taskkill-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "net user bob /del",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "net.exe takes the switch abbreviated. Port addition ps.destructive.port.net-user-delete (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "bcdedit -set testsigning on",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "The same switch with a dash. Port addition ps.destructive.port.bcdedit-dash (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "perform -f /x",
+   "field": "tmux_blocks",
+   "original": "1010",
+   "port": "0000",
+   "reason": "A false alarm of the driver. Another program, whose name only ends with `rm`. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "dd if=x of=/dev/null",
+   "field": "tmux_blocks",
+   "original": "1010",
+   "port": "0000",
+   "reason": "A false alarm of the driver. No data is there to lose. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "systemctl is-active x; systemctl --now stop y",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Options in front of the verb. Port addition posix.destructive.port.systemctl-stop (data/port-patterns.tsv); the reading verb releases only its own command."
+  },
+  {
+   "text": "shutdown /a; shutdown /r",
+   "field": "ps_risks",
+   "original": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    },
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "reason": "The abort releases its own statement, so it is no risk; the restart behind it still is."
+  },
+  {
+   "text": "Set-Content x @'\na'; Stop-Service y\n'@",
+   "field": "ps_statements",
+   "original": [
+    [
+     [
+      {
+       "w": "Set-Content",
+       "q": ""
+      },
+      {
+       "w": "x",
+       "q": ""
+      },
+      {
+       "w": "@\na",
+       "q": "'"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "w": "Stop-Service",
+       "q": ""
+      },
+      {
+       "w": "y",
+       "q": ""
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "w": "@",
+       "q": "'"
+      }
+     ]
+    ]
+   ],
+   "port": [
+    [
+     [
+      {
+       "w": "Set-Content",
+       "q": ""
+      },
+      {
+       "w": "x",
+       "q": ""
+      },
+      {
+       "w": "a'; Stop-Service y",
+       "q": "'"
+      }
+     ]
+    ]
+   ],
+   "reason": "A here-string is one word (partnerit_patterns::ps_lex, job-8vg.55); the original ends it at the first quote and reads its text as commands."
+  },
+  {
+   "text": "Set-Content x @'\na'; Stop-Service y\n'@",
+   "field": "ps_args",
+   "original": [
+    [
+     {
+      "params": {},
+      "positional": [
+       [
+        {
+         "w": "x",
+         "q": ""
+        }
+       ],
+       [
+        {
+         "w": "@\na",
+         "q": "'"
+        }
+       ]
+      ]
+     }
+    ],
+    [
+     {
+      "params": {},
+      "positional": [
+       [
+        {
+         "w": "y",
+         "q": ""
+        }
+       ]
+      ]
+     }
+    ],
+    [
+     {
+      "params": {},
+      "positional": []
+     }
+    ]
+   ],
+   "port": [
+    [
+     {
+      "params": {},
+      "positional": [
+       [
+        {
+         "w": "x",
+         "q": ""
+        }
+       ],
+       [
+        {
+         "w": "a'; Stop-Service y",
+         "q": "'"
+        }
+       ]
+      ]
+     }
+    ]
+   ],
+   "reason": "A here-string is one word (partnerit_patterns::ps_lex, job-8vg.55); the original ends it at the first quote and reads its text as commands."
+  },
+  {
+   "text": "Set-Content x @'\na'; Stop-Service y\n'@",
+   "field": "ps_risks",
+   "original": [
+    {
+     "kind": "ps-service",
+     "label": "Stop-Service",
+     "stage": [
+      {
+       "w": "Stop-Service",
+       "q": ""
+      },
+      {
+       "w": "y",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": [
+    {
+     "kind": "ps-service",
+     "label": "Set-Content",
+     "stage": [
+      {
+       "w": "Set-Content",
+       "q": ""
+      },
+      {
+       "w": "x",
+       "q": ""
+      },
+      {
+       "w": "a'; Stop-Service y",
+       "q": "'"
+      }
+     ],
+     "left": null
+    }
+   ],
+   "reason": "A here-string is one word (partnerit_patterns::ps_lex, job-8vg.55); the original ends it at the first quote and reads its text as commands."
+  },
+  {
+   "text": "Stop-Process -Name x -Force",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition ps.destructive.port.process-stop-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
   }
  ]
 }

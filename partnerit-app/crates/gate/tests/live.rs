@@ -128,6 +128,40 @@ async fn rm_counts_files_and_size_and_leaves_the_tree() {
     assert_eq!(snapshot(tmp.path()), before, "the measurement changed the tree");
 }
 
+/// job-8vg.55: `find … -delete` is counted by the same `find`, which prints.
+#[tokio::test]
+async fn find_delete_counts_like_rm_and_deletes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = tmp.path().join("work");
+    for i in 0..3 {
+        write(&w.join(format!("logs/a b{i}.gz")), 5000);
+    }
+    write(&w.join("logs/keep\nit"), 10);
+    std::fs::create_dir_all(w.join("empty/x")).unwrap();
+    let before = snapshot(tmp.path());
+    let exec = local_exec(&w, tmp.path());
+    let limits = Limits::default();
+    let one = |r: Report| r.sections.into_iter().next().unwrap();
+    let s = one(measure_local_line("find logs -name '*.gz' -print -delete", &exec, &limits).await);
+    assert!(matches!(s.outcome, Outcome::RemoveFiles { files: 3, bytes, capped_at: None } if bytes >= 12_000), "{s:?}");
+    let mut items = s.items.clone();
+    items.sort();
+    assert_eq!(items, ["logs/a b0.gz", "logs/a b1.gz", "logs/a b2.gz"]);
+    assert_eq!(s.notes, [Note::Paths { targets: vec!["logs".into()] }]);
+    let s = one(measure_local_line("find ~/work \\( -name 'keep*' -o -name none \\) -delete", &exec, &limits).await);
+    assert!(matches!(s.outcome, Outcome::RemoveFiles { files: 1, .. }) && s.items[0].ends_with("keep?it"), "{s:?}");
+    assert_eq!(one(measure_local_line("find empty -delete", &exec, &limits).await).outcome, Outcome::RemoveEmptyPaths { paths: 2 });
+    assert_eq!(one(measure_local_line("find logs -name none -delete", &exec, &limits).await).outcome, Outcome::RemoveNothing { targets: vec!["logs".into()] });
+    for unknown in ["find missing -delete", "find $DIR -delete", "find logs/* -delete"] {
+        assert!(matches!(one(measure_local_line(unknown, &exec, &limits).await).outcome, Outcome::RemoveDynamicPath { .. }), "{unknown}");
+    }
+    let s = one(measure_local_line("find logs -exec touch {} \\; -delete", &exec, &limits).await);
+    assert_eq!((s.outcome, s.notes), (Outcome::Failed { title: "find -delete".into() }, vec![Note::NoRule]));
+    let capped = one(measure_local_line("find logs -delete", &exec, &Limits { count_max: 2, list_max: 1, ..limits }).await);
+    assert!(matches!(capped.outcome, Outcome::RemoveFiles { capped_at: Some(2), .. }) && capped.items.len() == 1, "{capped:?}");
+    assert_eq!(snapshot(tmp.path()), before, "the measurement changed the tree");
+}
+
 #[tokio::test]
 async fn rm_list_and_count_limits() {
     let tmp = tempfile::tempdir().unwrap();

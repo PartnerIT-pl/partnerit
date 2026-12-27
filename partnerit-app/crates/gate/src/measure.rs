@@ -19,7 +19,7 @@ use crate::format::cut;
 use crate::git::GIT_REFUSED;
 use crate::limits::{Limits, GIT_SHORT_TIMEOUT, GIT_TIMEOUT, POWERSHELL_TIMEOUT, RM_TIMEOUT};
 use crate::powershell::{ps_measure_command, read_ps_measure};
-use crate::remote::rm_script;
+use crate::remote::{find_dry_run_args, find_script, rm_script};
 use crate::report::{Note, Outcome, Report, Section, Unavailable, UnmeasuredAction};
 
 /// One held fragment (the original's `item`).
@@ -169,7 +169,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                     let title = risk.label();
                     let body = if let PosixRisk::Cloud(c) = risk {
                         cloud_body(c)
-                    } else if let PosixRisk::PowerShell(_) | PosixRisk::Unread | PosixRisk::FindDelete { .. } = risk {
+                    } else if let PosixRisk::PowerShell(_) | PosixRisk::Unread = risk {
                         unmeasured(&title)
                     } else if !budget.take() {
                         too_many(&title)
@@ -198,7 +198,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                     let title = format!("{origin} · {}", risk.label());
                     let (body, server) = if let PosixRisk::Cloud(c) = risk {
                         (cloud_body(c), None)
-                    } else if let PosixRisk::Unread | PosixRisk::FindDelete { .. } = risk {
+                    } else if let PosixRisk::Unread = risk {
                         (unmeasured(&title), None)
                     } else if !budget.take() {
                         (too_many(&title), None)
@@ -316,7 +316,8 @@ async fn measure(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Body {
         PosixRisk::GitClean { args, .. } => measure_clean(args, ctx).await,
         PosixRisk::GitResetHard { .. } | PosixRisk::GitCheckoutAll { .. } => measure_discard(risk, ctx).await,
         PosixRisk::Cloud(c) => Ok(Some(cloud_body(c))),
-        PosixRisk::PowerShell(_) | PosixRisk::Unread | PosixRisk::FindDelete { .. } => Ok(Some(unmeasured(&risk.label()))),
+        PosixRisk::FindDelete { args, .. } => measure_find_delete(risk, args, ctx).await,
+        PosixRisk::PowerShell(_) | PosixRisk::Unread => Ok(Some(unmeasured(&risk.label()))),
     };
     match result {
         Ok(Some(body)) => body,
@@ -379,6 +380,56 @@ async fn measure_rm(risk: &PosixRisk, targets: &[String], ctx: &mut Ctx<'_>) -> 
         notes.push(Note::CountIncomplete);
     }
     Ok(Some(Body { outcome: Outcome::RemoveFiles { files, bytes, capped_at: capped.then_some(ctx.limits.count_max) }, items: rest, more, notes }))
+}
+
+/// `find … -delete` (the port's own, job-8vg.55): the same `find`, which prints instead ([`find_dry_run_args`]), with the numbers of
+/// `rm`.
+async fn measure_find_delete(risk: &PosixRisk, args: &[String], ctx: &mut Ctx<'_>) -> Measured {
+    let Some((find, paths)) = find_dry_run_args(args) else {
+        return Ok(Some(unmeasured(&risk.label())));
+    };
+    let dynamic: Vec<String> = find.iter().filter(|t| t.contains('$') || t.contains('`')).cloned().collect();
+    if !dynamic.is_empty() {
+        return Ok(Some(Body::new(Outcome::RemoveDynamicPath { label: risk.label() }, vec![Note::DynamicPath { paths: dynamic }])));
+    }
+    // Whether the shell expands these is not known here, as the quotes around them are gone.
+    if paths.iter().any(|p| p.contains(['*', '?', '[', '{'])) || paths.iter().any(|p| p.starts_with('~') && p != "~" && !p.starts_with("~/")) {
+        return Ok(Some(Body::new(Outcome::RemoveDynamicPath { label: risk.label() }, vec![Note::PathsUnseen { targets: paths }])));
+    }
+    let script = find_script(ctx.limits);
+    let mut argv = vec!["bash", "-c", script.as_str(), "partnerit-gate"];
+    argv.extend(find.iter().map(String::as_str));
+    let run = ctx.exec(&argv, RM_TIMEOUT).await?;
+    if run.no_dir {
+        return Ok(None);
+    }
+    let lines: Vec<&str> = run.stdout.split('\n').filter(|l| !l.is_empty()).collect();
+    let numbers: Option<Vec<u64>> = lines.first().and_then(|head| head.split(' ').map(|x| x.trim().parse().ok()).collect());
+    let Some(&[files, bytes, directories, capped, unseen]) = numbers.as_deref() else {
+        let reason = cut(js_trim(&run.stderr), 200);
+        return Ok(Some(Body::failed(&risk.label(), if reason.is_empty() { "the count did not finish" } else { &reason })));
+    };
+    let (capped, unseen) = (capped != 0, unseen != 0);
+    let mut notes = vec![Note::Paths { targets: paths.clone() }];
+    if files == 0 && directories == 0 {
+        return Ok(Some(if unseen {
+            Body::new(Outcome::RemoveDynamicPath { label: risk.label() }, vec![Note::PathsUnseen { targets: paths }])
+        } else {
+            Body::new(Outcome::RemoveNothing { targets: paths }, Vec::new())
+        }));
+    }
+    if capped {
+        notes.push(Note::CountCapped { limit: ctx.limits.count_max });
+    }
+    if unseen {
+        notes.push(Note::CountIncomplete);
+    }
+    if files == 0 {
+        return Ok(Some(Body::new(Outcome::RemoveEmptyPaths { paths: directories }, notes)));
+    }
+    let items: Vec<String> = lines.iter().skip(1).map(|l| l.strip_prefix("./").unwrap_or(l).to_string()).collect();
+    let more = if capped { 0 } else { files.saturating_sub(items.len() as u64) };
+    Ok(Some(Body { outcome: Outcome::RemoveFiles { files, bytes, capped_at: capped.then_some(ctx.limits.count_max) }, items, more, notes }))
 }
 
 /// The dry run of a `git clean`: only the options that choose what is listed (`-d`, `-x`, `-X`, `--exclude`) are passed on,

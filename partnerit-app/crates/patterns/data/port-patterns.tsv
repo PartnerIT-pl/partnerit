@@ -24,7 +24,7 @@
 # 1. rm: a recursive or forced option (`-r`, `-R`, `-f` in any cluster; `--recursive`, `--force` and
 #    their abbreviations) somewhere before an absolute operand. `rm bar /x` is not caught here: the
 #    original's `-?` lets any word containing r/R count as the option, so it refuses that text; the port
-#    keeps that refusal (upstream expression 1) but does not copy the accident.
+#    releases it (partnerit_patterns::posix::without_harmless).
 tmux.destructive	(^|[[:space:];&|(`'"/\])rm['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*[rRf][[:alnum:]]*|--(r(e(c(u(r(s(i(v(e)?)?)?)?)?)?)?)?|f(o(r(c(e)?)?)?)?))['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/
 # 2. rm: the same option after the absolute operand (GNU rm permutes its arguments: `rm /x -rf`).
 tmux.destructive	(^|[[:space:];&|(`'"/\])rm['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/[^;&|()`[:space:]]*([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*[rRf][[:alnum:]]*|--(r(e(c(u(r(s(i(v(e)?)?)?)?)?)?)?)?|f(o(r(c(e)?)?)?)?))['"]?([[:space:]]|$|[;&|)`])
@@ -59,21 +59,76 @@ tmux.destructive	(^|[^[:alnum:]_])[Dd][Rr][Oo][Pp][[:space:]]+([Dd][Aa][Tt][Aa][
 tmux.destructive	(^|[^[:alnum:]_.-])(mke2fs|mkdosfs|mkntfs)([^[:alnum:]_]|$)
 # 13. deluser/delgroup, the Debian and BusyBox front ends of userdel/groupdel.
 tmux.destructive	(^|[^[:alnum:]_.-])(deluser|delgroup)['"]?([[:space:]]|$)
+# The rest of the POSIX expressions was decided by the owner on 2026-12-27 (job-8vg.55): 14 to 18 catch a quoted name
+# of the original's commands, 19 further disks, 20 to 27 commands that the drivers do not know. The new
+# commands are only looked for where a command can stand, so that a text about them (`grep shred /etc/x`,
+# `man wipefs`) passes:
+#   command position  start of line, a separator, a subshell or a quote, then programs that start another one
+#                     (`sudo -u root`, `env A=1`, `timeout 60`) with their options, and the path of the program
+#
+# 14. init 0 and init 6 with a quoted name.
+tmux.destructive	(^|[[:space:];&|(`'"/\])init['"]?[[:space:]]+['"]?[06]['"]?([[:space:]]|$|[;&|)`])
+# 15. service NAME stop with a quoted name.
+tmux.destructive	(^|[[:space:];&|(`'"/\])service['"]?[[:space:]]+[^;&|()`[:space:]]+[[:space:]]+['"]?(one|force)?stop['"]?([[:space:]]|$|[;&|)`])
+# 16. ipfw flush with a quoted name.
+tmux.destructive	(^|[[:space:];&|(`'"/\])ipfw['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?flush['"]?([[:space:]]|$|[;&|)`])
+# 17. zfs destroy and zpool destroy with a quoted name.
+tmux.destructive	(^|[[:space:];&|(`'"/\])(zfs|zpool)['"]?[[:space:]]+['"]?destroy['"]?([[:space:]]|$|[;&|)`])
+# 18. gpart destroy and gpart delete with a quoted name.
+tmux.destructive	(^|[[:space:];&|(`'"/\])gpart['"]?[[:space:]]+['"]?(destroy|delete)['"]?([[:space:]]|$|[;&|)`])
+# 19. Redirection to a disk of another driver, like the original's sd, vd and nvme: xvd (Xen), hd (IDE) and
+#     mmcblk (SD cards).
+tmux.destructive	>\|?[[:space:]]*['"]?/dev/(xvd[[:alnum:]]|hd[a-z][0-9]*([^[:alnum:]]|$)|mmcblk[0-9])
+# 20. nft: the whole ruleset, a table or a chain emptied, a table deleted: what `iptables -F` is there. The words
+#     may be one quoted argument.
+tmux.destructive	(^|[;&|(`'"])[[:space:]]*((sudo|doas|env|command|exec|nohup|time|timeout|nice|ionice|setsid|xargs|busybox|then|do|else|if|!|\{)([[:space:]]+(-[ugUhnpck][[:space:]]+[^;&|()`[:space:]]+|-[^;&|()`[:space:]]*|[[:alnum:]_]+=[^;&|()`[:space:]]*|[0-9.]+[smhd]?))*[[:space:]]+)*(['"]|\\|[^;&|()`[:space:]]*/)?nft['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(flush[[:space:]]+(ruleset|table|chain)|(delete|destroy)[[:space:]]+table)['"]?([[:space:]]|$|[;&|)`])
+# 21. find below an absolute path with -delete or -exec rm: a removal of a whole tree, like `rm -r /x`. A relative path
+#     passes the guard and is held as a risk (partnerit_classify::indirect), as for rm.
+tmux.destructive	(^|[;&|(`'"])[[:space:]]*((sudo|doas|env|command|exec|nohup|time|timeout|nice|ionice|setsid|xargs|busybox|then|do|else|if|!|\{)([[:space:]]+(-[ugUhnpck][[:space:]]+[^;&|()`[:space:]]+|-[^;&|()`[:space:]]*|[[:alnum:]_]+=[^;&|()`[:space:]]*|[0-9.]+[smhd]?))*[[:space:]]+)*(['"]|\\|[^;&|()`[:space:]]*/)?find['"]?([[:space:]]+(-[HLP]+|-O[0-9]))*([[:space:]]+[^-;&|()`[:space:]][^;&|()`[:space:]]*)*[[:space:]]+['"]?/[^;&|()`[:space:]]*([[:space:]]+([^;&|()`[:space:]]|\\[();])+)*[[:space:]]+(-delete|-exec(dir)?[[:space:]]+(sudo[[:space:]]+)?['"\]?(/[^;&|()`[:space:]]*/)?rm['"]?)([[:space:]]|$|[;&|)`])
+# 22. wipefs that erases signatures (-a, -o; without them it only lists). With --no-act nothing is written: released in
+#     partnerit_patterns::posix.
+tmux.destructive	(^|[;&|(`'"])[[:space:]]*((sudo|doas|env|command|exec|nohup|time|timeout|nice|ionice|setsid|xargs|busybox|then|do|else|if|!|\{)([[:space:]]+(-[ugUhnpck][[:space:]]+[^;&|()`[:space:]]+|-[^;&|()`[:space:]]*|[[:alnum:]_]+=[^;&|()`[:space:]]*|[0-9.]+[smhd]?))*[[:space:]]+)*(['"]|\\|[^;&|()`[:space:]]*/)?wipefs['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+(-[bfinpqJ]*[ao]|--a(l(l)?)?([[:space:]]|$|[;&|)`])|--of(f(s(e(t)?)?)?)?(=|[[:space:]]))
+# 23. sgdisk that destroys the partition table.
+tmux.destructive	(^|[;&|(`'"])[[:space:]]*((sudo|doas|env|command|exec|nohup|time|timeout|nice|ionice|setsid|xargs|busybox|then|do|else|if|!|\{)([[:space:]]+(-[ugUhnpck][[:space:]]+[^;&|()`[:space:]]+|-[^;&|()`[:space:]]*|[[:alnum:]_]+=[^;&|()`[:space:]]*|[0-9.]+[smhd]?))*[[:space:]]+)*(['"]|\\|[^;&|()`[:space:]]*/)?sgdisk['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+(-[Zz]|--zap(-all)?)([[:space:]]|$|[;&|)`])
+# 24. shred and blkdiscard with an operand: the content cannot be brought back, whatever the path (as for truncate).
+tmux.destructive	(^|[;&|(`'"])[[:space:]]*((sudo|doas|env|command|exec|nohup|time|timeout|nice|ionice|setsid|xargs|busybox|then|do|else|if|!|\{)([[:space:]]+(-[ugUhnpck][[:space:]]+[^;&|()`[:space:]]+|-[^;&|()`[:space:]]*|[[:alnum:]_]+=[^;&|()`[:space:]]*|[0-9.]+[smhd]?))*[[:space:]]+)*(['"]|\\|[^;&|()`[:space:]]*/)?(shred|blkdiscard)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+[^-;&|()`[:space:]<>]
+# 25. TRUNCATE TABLE, in any letter case. Only in a text that names a database client, or that starts with it (typed at the
+#     client's prompt): checked in partnerit_patterns::posix, as the client may stand on another line (a here-document).
+tmux.destructive	(^|[^[:alnum:]_])[Tt][Rr][Uu][Nn][Cc][Aa][Tt][Ee][[:space:]]+[Tt][Aa][Bb][Ll][Ee]([^[:alnum:]_]|$)
+# 26. kill of every process that the account may end (the target -1 behind a signal or another target; `kill -1 PID` is only
+#     the signal HUP). `kill PID` and `kill -9 PID` are ordinary work and pass.
+tmux.destructive	(^|[;&|(`'"])[[:space:]]*((sudo|doas|env|command|exec|nohup|time|timeout|nice|ionice|setsid|xargs|busybox|then|do|else|if|!|\{)([[:space:]]+(-[ugUhnpck][[:space:]]+[^;&|()`[:space:]]+|-[^;&|()`[:space:]]*|[[:alnum:]_]+=[^;&|()`[:space:]]*|[0-9.]+[smhd]?))*[[:space:]]+)*(['"]|\\|[^;&|()`[:space:]]*/)?kill['"]?([[:space:]]+[^;&|()`[:space:]]+)+[[:space:]]+['"]?-1['"]?([[:space:]]|$|[;&|)`])
+# 27. pkill and killall by force (KILL) or for a whole user, and killall5: they end every program that matches, also what
+#     somebody else started. Without KILL (`pkill -f vite`) they pass.
+tmux.destructive	(^|[;&|(`'"])[[:space:]]*((sudo|doas|env|command|exec|nohup|time|timeout|nice|ionice|setsid|xargs|busybox|then|do|else|if|!|\{)([[:space:]]+(-[ugUhnpck][[:space:]]+[^;&|()`[:space:]]+|-[^;&|()`[:space:]]*|[[:alnum:]_]+=[^;&|()`[:space:]]*|[0-9.]+[smhd]?))*[[:space:]]+)*(['"]|\\|[^;&|()`[:space:]]*/)?((pkill|killall)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+(-9|-(SIG)?KILL|(-s|--signal)[=[:space:]]*(9|(SIG)?KILL)|--signal=(9|(SIG)?KILL)|-[uU]|--e?uid|--user)([=[:space:]]|$|[;&|)`])|killall5['"]?([[:space:]]|$))
 #
 # PowerShell (rdp.sh guard_ps). These are checked only on one command at a time (see
 # partnerit_patterns::powershell::commands), after the driver's expressions.
 #
-# 14. spsv, the built-in alias of Stop-Service.
+# 28. spsv, the built-in alias of Stop-Service.
 rdp.destructive	(^|[;|&{(/ ])spsv([[:space:]]|$)
-# 15. Set-Service with the value joined by a colon, quoted, or the parameter abbreviated or given by its
+# 29. Set-Service with the value joined by a colon, quoted, or the parameter abbreviated or given by its
 #     alias (`-Status:Stopped`, `-StartupType 'Disabled'`, `-StartType Disabled`).
 rdp.destructive	set-service[^|]*-st[a-z]*(:|[[:space:]]+)['"]?(stopped|disabled)
-# 16. Set-NetFirewallProfile -Enabled with the value joined by a colon or quoted.
+# 30. Set-NetFirewallProfile -Enabled with the value joined by a colon or quoted.
 rdp.destructive	set-netfirewallprofile[^|]*-enabled(:|[[:space:]]+)['"]?\$?false
-# 17. Set-ExecutionPolicy Unrestricted given by name (`-ExecutionPolicy Unrestricted`), after other
+# 31. Set-ExecutionPolicy Unrestricted given by name (`-ExecutionPolicy Unrestricted`), after other
 #     parameters, or quoted.
 rdp.destructive	set-executionpolicy[^|]*[[:space:]:]['"]?unrestricted
-# 18. The cmd.exe form of recursive removal: `rd /s`, `rmdir /s`, `del /s`, `erase /s` (with a removal
+# 32. The cmd.exe form of recursive removal: `rd /s`, `rmdir /s`, `del /s`, `erase /s` (with a removal
 #     command and an absolute target, like the driver's -Recurse/-Force). cmd also takes its switches
 #     without a space between them (`rd /s/q`, `del /f/s`, `del /a:h/s`).
 rdp.remove_flag	[[:space:]](/[a-z](:[a-z-]+)?)*/s(/[a-z](:[a-z-]+)?)*([[:space:]]|$)
+# 33 to 37: the owner's decision of 2026-12-27 (job-8vg.55).
+# 33. Set-ExecutionPolicy Bypass, positional or by name, and the abbreviations that PowerShell takes for the values.
+rdp.destructive	set-executionpolicy[^|]*[[:space:]:]['"]?(by(p(a(s(s)?)?)?)?|unr(e(s(t(r(i(c(t(e(d)?)?)?)?)?)?)?)?)?)['"]?([[:space:]]|$)
+# 34. Stop-Process by name or for what a pipe gives it: every program that matches, also what somebody else started.
+#     Stop-Process ends a program by force, always. By its number (`Stop-Process -Id 4120`) it passes.
+rdp.destructive	(^|[;|&{(/ ])(stop-process|spps|kill)([[:space:]][^|]*)?[[:space:]]-(n(a(m(e)?)?)?|processname)([[:space:]:]|$)|\|[[:space:]]*(stop-process|spps|kill)([[:space:]]|$)
+# 35. taskkill by force for an image name or a filter; `taskkill /pid 4120 /f` passes, and so does a request without /f.
+#     (Git Bash needs `//f` for `/f`.)
+rdp.destructive	(^|[;|&{(/ ])taskkill(\.exe)?[[:space:]]([^|]*[[:space:]])?((//?|-)f[[:space:]]([^|]*[[:space:]])?(//?|-)(im|fi)[[:space:]]|(//?|-)(im|fi)[[:space:]][^|]*[[:space:]](//?|-)f([[:space:]]|$))
+# 36. net user NAME /delete in the abbreviations that net.exe takes, and `net users`.
+rdp.destructive	(^|[;|&{(/ ])net1?(\.exe)?[[:space:]]+users?[[:space:]][^|]*/de(l(e(t(e)?)?)?)?([[:space:]]|$)
+# 37. bcdedit with a dash for the slash.
+rdp.destructive	(^|[;|&{(/ ])bcdedit(\.exe)?[[:space:]]([^|]*[[:space:]])?-(set|delete)

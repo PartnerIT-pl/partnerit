@@ -1,5 +1,5 @@
 {
- "note": "Guard answers where partnerit-patterns deliberately differs from the drivers (the oracle's sets: grep with the original expressions). Each entry: input text, guard answer (set), the driver's verdict (original), the port's verdict (port), reason. The conformance tests fail on an unlisted difference, on a listed one that no longer differs, and on an entry that loosens the guard.",
+ "note": "Guard answers where partnerit-patterns deliberately differs from the drivers (the oracle's sets: grep with the original expressions). Each entry: input text, guard answer (set), the driver's verdict (original), the port's verdict (port), reason. The conformance tests fail on an unlisted difference, on a listed one that no longer differs, and on an entry that loosens the guard without `decided`, the date of the owner's decision.",
  "differences": [
   {
    "text": "rm --recursive /x",
@@ -413,6 +413,250 @@
    "original": "pass",
    "port": "refuse",
    "reason": "A pipeline goes on after the line end behind its `|`. rdp.sh reads line by line, so the removal that gets the output of the first line has no pipe there (partnerit_patterns::powershell::commands)."
+  },
+  {
+   "text": "\"init\" 0",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.init-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"service\" nginx stop",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.service-stop-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"ipfw\" -q flush",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.ipfw-flush-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"zfs\" destroy pool/x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.zfs-destroy-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "\"gpart\" destroy -F ada0",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The name of the command in quotes is the same command. Port addition posix.destructive.port.gpart-destroy-quoted (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "cat x > /dev/xvda",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "A disk under the name of another driver (Xen, IDE, SD card), like the original's sd, vd and nvme. Port addition posix.destructive.port.redirect-to-other-disk (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "cat x > /dev/hda1",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "A disk under the name of another driver (Xen, IDE, SD card), like the original's sd, vd and nvme. Port addition posix.destructive.port.redirect-to-other-disk (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "cat x > /dev/mmcblk0",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "A disk under the name of another driver (Xen, IDE, SD card), like the original's sd, vd and nvme. Port addition posix.destructive.port.redirect-to-other-disk (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "nft flush ruleset",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The successor of iptables: the same effect as `iptables -F`. Port addition posix.destructive.port.nft-flush (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "nft delete table inet filter",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The successor of iptables: the same effect as `iptables -F`. Port addition posix.destructive.port.nft-flush (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "find / -name x -delete",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Removes a whole tree below an absolute path, like `rm -r /x`. Port addition posix.destructive.port.find-delete-root (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "find /srv -exec rm {} \\;",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Removes a whole tree below an absolute path, like `rm -r /x`. Port addition posix.destructive.port.find-delete-root (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "wipefs -a /dev/sdb",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Erases the signatures of a file system, like mkfs. Port addition posix.destructive.port.wipefs (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "sgdisk --zap-all /dev/sdb",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Destroys the partition table, like `gpart destroy`. Port addition posix.destructive.port.sgdisk-zap (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "shred -u notes.txt",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Destroys the content of a file or a disk, like `truncate -s 0`. Port addition posix.destructive.port.shred-blkdiscard (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "blkdiscard /dev/sdb",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Destroys the content of a file or a disk, like `truncate -s 0`. Port addition posix.destructive.port.shred-blkdiscard (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "psql -c 'TRUNCATE TABLE users'",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Empties a table, like DROP TABLE. Port addition posix.destructive.port.sql-truncate (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "kill -9 -1",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Ends every process that the account may end. Port addition posix.destructive.port.kill-every-process (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "pkill -9 java",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition posix.destructive.port.kill-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "Set-ExecutionPolicy Bypass",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Weaker than Unrestricted, which the driver refuses. Port addition ps.destructive.port.execution-policy-bypass (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "Stop-Process -Name w3wp",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition ps.destructive.port.process-stop-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "Get-Process | Stop-Process",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition ps.destructive.port.process-stop-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "taskkill /F /IM w3wp.exe",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Ends by force every program that matches, also what somebody else started. Port addition ps.destructive.port.taskkill-by-name (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "net user bob /del",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "net.exe takes the switch abbreviated. Port addition ps.destructive.port.net-user-delete (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "bcdedit -set testsigning on",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "The same switch with a dash. Port addition ps.destructive.port.bcdedit-dash (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "systemctl is-active x; systemctl --now stop y",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Options in front of the verb. Port addition posix.destructive.port.systemctl-stop (data/port-patterns.tsv); the reading verb releases only its own command."
+  },
+  {
+   "text": "rm bar /x",
+   "set": "tmux_destructive",
+   "original": "refuse",
+   "port": "pass",
+   "decided": "2026-12-27",
+   "reason": "A false alarm of the driver. The driver takes `bar` for the option, as it has an `r`; without an option rm removes one file. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "perform -f /x",
+   "set": "tmux_destructive",
+   "original": "refuse",
+   "port": "pass",
+   "decided": "2026-12-27",
+   "reason": "A false alarm of the driver. Another program, whose name only ends with `rm`. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "dd if=x of=/dev/null",
+   "set": "tmux_destructive",
+   "original": "refuse",
+   "port": "pass",
+   "decided": "2026-12-27",
+   "reason": "A false alarm of the driver. No data is there to lose. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "shutdown /a; Get-Date",
+   "set": "rdp_destructive",
+   "original": "refuse",
+   "port": "pass",
+   "decided": "2026-12-27",
+   "reason": "A false alarm of the driver. The abort is on the driver's own allow list; its expression only misses the `;`. (partnerit_patterns::powershell::exec_destructive_hit)."
+  },
+  {
+   "text": "TRUNCATE TABLE x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Typed at the prompt of a database client. Empties a table, like DROP TABLE. Port addition posix.destructive.port.sql-truncate (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "truncate table x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Typed at the prompt of a database client. Empties a table, like DROP TABLE. Port addition posix.destructive.port.sql-truncate (data/port-patterns.tsv), by the owner's decision of 2026-12-27."
+  },
+  {
+   "text": "farm -r /x",
+   "set": "tmux_destructive",
+   "original": "refuse",
+   "port": "pass",
+   "decided": "2026-12-27",
+   "reason": "A false alarm of the driver. Another program, whose name only ends with `rm`. (partnerit_patterns::posix::without_harmless)."
+  },
+  {
+   "text": "dd of=/dev/null",
+   "set": "tmux_destructive",
+   "original": "refuse",
+   "port": "pass",
+   "decided": "2026-12-27",
+   "reason": "A false alarm of the driver. No data is there to lose. (partnerit_patterns::posix::without_harmless)."
   }
  ]
 }

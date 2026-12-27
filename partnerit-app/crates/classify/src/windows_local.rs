@@ -11,7 +11,7 @@
 //! - `rd /s`, `rmdir /s`, `del /s` and `erase /s` of `cmd` remove as `-Recurse` does, and `-WhatIf` does not release them.
 //!
 //! Limits: those of [`crate::detect`] for Windows lines (aliases and functions of the line, .NET, WMI, script files); a
-//! command with the same effect that no rule names (`Stop-Process`, `sc delete`, `[IO.Directory]::Delete`); SQL in the
+//! command with the same effect that no rule names (`Stop-Process` with a number, `sc delete`, `[IO.Directory]::Delete`); SQL in the
 //! argument of a client. A line of a Git Bash heredoc counts as a statement, because PowerShell has no heredoc.
 
 use std::cell::RefCell;
@@ -151,11 +151,13 @@ fn unit_risk(stage: Stage, piped: bool, left: Option<Stage>) -> Option<PsRisk> {
         return (piped || flagged).then_some(PsRisk::Remove { command: name, piped, flagged, stage, left });
     }
     let args_text = stage_names(args);
-    let (rule, kind) = pattern(&name).or_else(|| {
+    let found = pattern(&name).or_else(|| {
         let whole = pattern(&format!("{name}{args_text}"))?;
         // With another command in front the arguments alone match: they only speak of it.
         pattern(&format!("x{args_text}")).is_none().then_some(whole)
-    })?;
+    });
+    // `Get-Process node | Stop-Process`
+    let (rule, kind) = found.or_else(|| piped.then(|| addition_pattern(&format!("| {name}"))).flatten())?;
     let first = args_text.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     let label = match name.as_str() {
         "reg" | "wevtutil" | "vssadmin" | "wbadmin" => format!("{name} {first}"),

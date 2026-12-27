@@ -10,12 +10,13 @@
 //! `DESTRUCTIVE_ALLOW`, `REMOVE_*_RE`, `remove_destructive`, `LABEL_DESTRUCTIVE`, `guard_ps`,
 //! `guard_label`, the key check of `cmd_key`).
 //!
-//! Two deliberate differences from the drivers, both only ever refusing more: the port's own
+//! Three deliberate differences from the drivers. Two only ever refuse more: the port's own
 //! expressions in `data/port-patterns.tsv` ([`additions`]: destructive commands whose options,
 //! operands or command name are spelled differently from what the driver's expressions expect),
 //! kept apart from the imported table; and the PowerShell check run per command as well
-//! ([`powershell::destructive_hit`]: the allow list releases only the command that carries it).
-//! Both are listed, text by text, in `tests/fixtures/known-differences.json`, which the
+//! ([`powershell::destructive_hit`]: the allow list releases only the command that carries it). The third refuses less, by the
+//! owner's decision of 2026-12-27 (job-8vg.55): commands that the driver's expressions take for destructive by accident pass
+//! ([`posix::without_harmless`], and `shutdown /a` in front of a `;`). All are listed, text by text, in `tests/fixtures/known-differences.json`, which the
 //! conformance tests check against grep.
 //!
 //! A secret hit returns only a stable rule identifier, never the matched text.
@@ -160,6 +161,9 @@ pub mod additions {
 
 use upstream::PatternSet;
 
+/// `TRUNCATE TABLE`: counts only in a text for a database client ([`posix::destructive_rule`]).
+const SQL_TRUNCATE: &str = "posix.destructive.port.sql-truncate";
+
 /// Rule identifiers of the port's additions, position by position (see [`additions`]).
 fn addition_rule_ids(set: PatternSet) -> &'static [&'static str] {
     match set {
@@ -177,12 +181,31 @@ fn addition_rule_ids(set: PatternSet) -> &'static [&'static str] {
             "posix.destructive.port.sql-drop",
             "posix.destructive.port.mkfs-alias",
             "posix.destructive.port.user-group-delete-alias",
+            "posix.destructive.port.init-quoted",
+            "posix.destructive.port.service-stop-quoted",
+            "posix.destructive.port.ipfw-flush-quoted",
+            "posix.destructive.port.zfs-destroy-quoted",
+            "posix.destructive.port.gpart-destroy-quoted",
+            "posix.destructive.port.redirect-to-other-disk",
+            "posix.destructive.port.nft-flush",
+            "posix.destructive.port.find-delete-root",
+            "posix.destructive.port.wipefs",
+            "posix.destructive.port.sgdisk-zap",
+            "posix.destructive.port.shred-blkdiscard",
+            SQL_TRUNCATE,
+            "posix.destructive.port.kill-every-process",
+            "posix.destructive.port.kill-by-name",
         ],
         PatternSet::RdpDestructive => &[
             "ps.destructive.port.service-stop-alias",
             "ps.destructive.port.set-service-value",
             "ps.destructive.port.firewall-off-value",
             "ps.destructive.port.execution-policy-value",
+            "ps.destructive.port.execution-policy-bypass",
+            "ps.destructive.port.process-stop-by-name",
+            "ps.destructive.port.taskkill-by-name",
+            "ps.destructive.port.net-user-delete",
+            "ps.destructive.port.bcdedit-dash",
         ],
         PatternSet::RdpRemoveFlag => &["ps.destructive.port.remove-subdirectories"],
         _ => &[],
@@ -353,9 +376,153 @@ pub mod posix {
     /// order, grouping or long form (`rm -r -f /x`, `rm /x -rf`, `rm --force /x`,
     /// `iptables -t nat -F`, `chmod 777 -R /`), quoted operands (`rm -rf "/x"`) and other names of
     /// the same program (`ip6tables`, `mke2fs`, `deluser`). They are checked after the original
-    /// ones, so a text the driver refuses reports the same rule as before.
+    /// ones, so a text the driver refuses reports the same rule as before. Since the owner's decision of 2026-12-27
+    /// (job-8vg.55) they also know commands that the driver does not (`wipefs`, `nft flush ruleset`, `find / … -delete`).
+    ///
+    /// Deliberate difference: what the driver refuses by accident passes ([`without_harmless`]).
     pub fn destructive_rule(text: &str) -> Option<RuleId> {
-        compiled(PatternSet::TmuxDestructive).first(text).or_else(|| compiled_additions(PatternSet::TmuxDestructive).first(text))
+        let refused = |text: &str| {
+            compiled(PatternSet::TmuxDestructive)
+                .first(text)
+                .or_else(|| compiled_additions(PatternSet::TmuxDestructive).rules.iter().find(|(id, e)| e.is_match(text) && (id.0 != SQL_TRUNCATE || is_for_a_database(text))).map(|(id, _)| *id))
+        };
+        let rule = refused(text)?;
+        match without_harmless(text) {
+            None => Some(rule),
+            Some(rest) => refused(&rest),
+        }
+    }
+
+    /// `TRUNCATE TABLE` means something only to a database: the text names a client of one, or starts with the statement (typed
+    /// at the client's prompt).
+    fn is_for_a_database(text: &str) -> bool {
+        const CLIENTS: [&str; 22] = [
+            "mysql", "mariadb", "psql", "sqlcmd", "sqlplus", "isql", "tsql", "bsqldb", "fisql", "usql", "pgcli", "mycli", "mssql-cli", "clickhouse-client", "clickhouse", "cockroach", "duckdb", "impala-shell",
+            "beeline", "hive", "snowsql", "trino",
+        ];
+        text.trim_start().get(..8).is_some_and(|w| w.eq_ignore_ascii_case("truncate")) || text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).any(|w| CLIENTS.contains(&w))
+    }
+
+    /// The text with the names of commands taken out that the driver's expressions take for destructive although they are not;
+    /// `None` when there is none. Only the name of the command is replaced (by `_`), so everything else in the text, also another
+    /// command on the same line, is still checked as before.
+    ///
+    /// Deliberate difference from the driver (the owner's decision of 2026-12-27, job-8vg.55). Released are
+    /// - a program whose name only ends with `rm` (`perform -f /x`);
+    /// - `rm` without a recursive or forced option (`rm bar /x`: the driver takes `bar` for the option, as it has an `r`);
+    /// - `git rm --cached`, which changes the index of the repository and no file;
+    /// - `dd of=/dev/null`, `/dev/zero`, `/dev/full`, `/dev/stdout` and `/dev/stderr`: no data is there to lose;
+    /// - `systemctl is-active stop` and the other reading verbs with a unit that has the name of a verb;
+    /// - `wipefs` with `--no-act`.
+    ///
+    /// Exact, so that a harmless word cannot release the rest: a command is released only when it is written plainly to its end:
+    /// without a quote, a variable, a substitution, a backslash or a redirection, any of which could add another word.
+    pub fn without_harmless(text: &str) -> Option<String> {
+        let t: Vec<char> = text.chars().chain(['\n']).collect();
+        let mut out = String::with_capacity(text.len());
+        let mut changed = false;
+        // Where the command being read starts in `out`, whether it is cut off in front, and the quote it stands in.
+        let (mut from, mut cut_off, mut quote) = (0, false, None::<char>);
+        // Up to where a word in quotes goes that is written plainly (`"/x"`): it is a word like any other.
+        let mut word_to = 0;
+        for (i, &c) in t.iter().enumerate() {
+            let escaped = i > 0 && t[i - 1] == '\\' && quote != Some('\'');
+            if i >= word_to && !escaped && quote.is_none() && matches!(c, '"' | '\'') && (i == 0 || t[i - 1].is_whitespace() || t[i - 1] == '=') {
+                let end = i + 1 + t[i + 1..].iter().take_while(|&&c| is_plain(c)).count();
+                if end > i + 1 && t[end] == c && t[end + 1..].first().is_none_or(|c| c.is_whitespace() || ";&|)".contains(*c)) {
+                    word_to = end + 1;
+                }
+            }
+            if i < word_to || escaped || !matches!(c, '\n' | ';' | '&' | '|' | '(' | ')' | '`' | '"' | '\'') {
+                out.push(c);
+                continue;
+            }
+            // Whether the command ends here: at a separator, or at the end of a string or a substitution with nothing behind it.
+            let ends = match c {
+                '\n' | ';' | '&' | '|' => true,
+                '(' => false,
+                _ if c != ')' && c != '`' && quote != Some(c) => false,
+                _ => t[i + 1..].iter().find(|c| !matches!(c, ' ' | '\t')).is_none_or(|c| matches!(c, '\n' | ';' | '&' | '|' | ')')),
+            };
+            if ends && !cut_off {
+                if let Some(rest) = released(&out[from..]) {
+                    out.truncate(from);
+                    out.push_str(&rest);
+                    changed = true;
+                }
+            }
+            if matches!(c, '"' | '\'') {
+                quote = match quote {
+                    None => Some(c),
+                    Some(q) if q == c => None,
+                    other => other,
+                };
+            }
+            // Behind the end of a string or of a substitution the outer command goes on.
+            cut_off = match c {
+                ')' => true,
+                '"' | '\'' => quote != Some(c),
+                _ => false,
+            };
+            out.push(c);
+            from = out.len();
+        }
+        out.pop();
+        changed.then_some(out)
+    }
+
+    /// A character that means only itself to the shell.
+    fn is_plain(c: char) -> bool {
+        c.is_ascii_alphanumeric() || "_./=:,@%+-".contains(c)
+    }
+
+    /// One command, with the name of the harmless one replaced ([`without_harmless`]).
+    fn released(command: &str) -> Option<String> {
+        // (A name that a `*` stands for could be an option, except behind other characters.)
+        let plain = |w: &str| w.chars().enumerate().all(|(i, c)| is_plain(c) || (c == '*' && i > 0));
+        let written: Vec<&str> = command.split_whitespace().collect();
+        let unquoted: Vec<String> = written.iter().map(|w| w.replace(['"', '\''], "")).collect();
+        let words: Vec<&str> = unquoted.iter().map(String::as_str).collect();
+        if words.is_empty() || !words.iter().all(|w| plain(w)) {
+            return None;
+        }
+        let names: Vec<&str> = words.iter().map(|w| w.rsplit('/').next().unwrap_or(w)).collect();
+        let short = |w: &str, letters: &[char]| w.starts_with('-') && !w.starts_with("--") && w.contains(letters);
+        let harmless = |i: usize| -> bool {
+            let args = &words[i + 1..];
+            if args.is_empty() {
+                // `"rm" -rf /x`: the string is only the name.
+                return false;
+            }
+            match names[i] {
+                "rm" if i > 0 && names[i - 1] == "git" => args.iter().take_while(|w| **w != "--").any(|w| *w == "--cached"),
+                "rm" => !args.iter().any(|w| short(w, &['r', 'R', 'f']) || (w.len() > 2 && ["--recursive", "--force"].iter().any(|o| o.starts_with(w)))),
+                "systemctl" => {
+                    args.iter().find(|w| !w.starts_with('-')).is_some_and(|verb| {
+                        ["is-active", "is-enabled", "is-failed", "status", "show", "cat", "list-units", "list-unit-files", "list-dependencies", "list-timers", "list-sockets", "list-jobs"].contains(verb)
+                    })
+                }
+                "wipefs" => args.iter().take_while(|w| **w != "--").any(|w| *w == "--no-act" || (short(w, &['n']) && w[1..].chars().all(|c| "abfinpqJ".contains(c)))),
+                // Another program: `perform`, `confirm`.
+                name => name.len() > 2 && name.ends_with("rm") && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && !name.starts_with('-'),
+            }
+        };
+        let mut out = String::with_capacity(command.len());
+        let (mut rest, mut changed) = (command, false);
+        for (i, (word, written)) in words.iter().zip(&written).enumerate() {
+            let at = rest.find(written).expect("a word of the command");
+            out.push_str(&rest[..at]);
+            rest = &rest[at + written.len()..];
+            let sink = matches!(*word, "of=/dev/null" | "of=/dev/zero" | "of=/dev/full" | "of=/dev/stdout" | "of=/dev/stderr") && names[..i].contains(&"dd");
+            if sink || harmless(i) {
+                out.push('_');
+                changed = true;
+            } else {
+                out.push_str(written);
+            }
+        }
+        out.push_str(rest);
+        changed.then_some(out)
     }
 
     /// Irreversible without `--force`.
@@ -542,7 +709,17 @@ pub mod powershell {
     }
 
     /// The kinds of the port's own expressions (`data/port-patterns.tsv`), in their order.
-    const ADDITION_KINDS: [DestructiveKind; 4] = [DestructiveKind::Service, DestructiveKind::Service, DestructiveKind::Other, DestructiveKind::Other];
+    const ADDITION_KINDS: [DestructiveKind; 9] = [
+        DestructiveKind::Service,
+        DestructiveKind::Service,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+        DestructiveKind::Ad,
+        DestructiveKind::Other,
+    ];
 
     /// First of the port's own destructive expressions that matches, with its kind.
     pub fn addition_pattern(text: &str) -> Option<(RuleId, DestructiveKind)> {
@@ -811,7 +988,9 @@ pub mod powershell {
         let spaced = bare.replace(',', " , ");
         let words: Vec<String> = spaced.split(is_space).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
         // What `cmd /c` runs is checked on its own.
-        let shutdown = split_word(canonical.trim_start_matches("| ")).0.eq_ignore_ascii_case("shutdown") || matches!(inner_text(canonical), Inner::Text(..));
+        // (In the reading for `cmd.exe` a brace is written `?`: `& { shutdown /a }`.)
+        let called = canonical.trim_start_matches("| ").trim_start_matches(['?', ' ']);
+        let shutdown = ["shutdown", "shutdown.exe"].iter().any(|name| split_word(called).0.eq_ignore_ascii_case(name)) || matches!(inner_text(canonical), Inner::Text(..));
         // A program takes the word for an argument of its own (`psql -c "…" -L -WhatIf`).
         let name = split_word(canonical.trim_start_matches("| ")).0.to_ascii_lowercase();
         let cmdlet = is_cmdlet(&name) || matches!(inner_text(canonical), Inner::Text(..));
@@ -992,8 +1171,12 @@ pub mod powershell {
     /// [`destructive_hit`] for a text that is handed to PowerShell itself: the lines of a string are text there.
     pub fn exec_destructive_hit(text: &str) -> Option<RuleId> {
         // Deliberate difference: a release in a text that may be read in two ways ([`doubtful`]) counts for nothing.
-        if !is_allowed_exception(text) || doubtful(text) {
-            if let Some(rule) = driver_destructive_hit(text) {
+        if doubtful(text) || !is_allowed_exception(text) {
+            // Deliberate difference (the owner's decision of 2026-12-27, job-8vg.55): `shutdown /a; Get-Date` passes. The driver's
+            // expression wants a space or the end behind `/a`. Only these words are left out here, the rest is read as before, and
+            // every command is still checked on its own below.
+            let rest = if doubtful(text) { None } else { without_aborts(text) };
+            if let Some(rule) = driver_destructive_hit(rest.as_deref().unwrap_or(text)) {
                 return Some(rule);
             }
         }
@@ -1003,6 +1186,13 @@ pub mod powershell {
             .or_else(|| text.contains(is_typographic_quote).then(|| commands_hit(&text.replace(is_typographic_quote, "?"), 0)).flatten())
             .or_else(|| commands_hit(&other_reading(text)?, 0))
             .or_else(|| commands_hit(&without_blocks(text)?, 0))
+    }
+
+    /// The text without each `shutdown /a` (`shutdown.exe /m \\\\server /a`) with what stands behind it; `None` when there is none.
+    fn without_aborts(text: &str) -> Option<String> {
+        static ABORT: OnceLock<regex::Regex> = OnceLock::new();
+        let abort = ABORT.get_or_init(|| regex::Regex::new(r"(?i)\bshutdown(\.exe)?([ \t]+/m[ \t]+\\\\[a-z0-9.-]+)?([ \t]|`\r?\n)+/a([\s;|&)}]|$)").expect("expression"));
+        abort.is_match(text).then(|| abort.replace_all(text, "_$4").into_owned())
     }
 
     /// The commands of a text and those in its parentheses, each with its own words ([`outer_commands`], [`groups`]).
@@ -1162,8 +1352,8 @@ mod tests {
                 assert!(!rules(set).contains(&id));
             }
         }
-        assert_eq!(addition_rules(PatternSet::TmuxDestructive).len(), 13);
-        assert_eq!(addition_rules(PatternSet::RdpDestructive).len(), 4);
+        assert_eq!(addition_rules(PatternSet::TmuxDestructive).len(), 27);
+        assert_eq!(addition_rules(PatternSet::RdpDestructive).len(), 9);
         assert_eq!(addition_rules(PatternSet::RdpRemoveFlag).len(), 1);
         // The imported table holds only the harness expressions.
         assert!(upstream::expressions(PatternSet::TmuxDestructive).iter().all(|e| !e.contains("--")));
@@ -1210,14 +1400,127 @@ mod tests {
         // The original expressions still answer first.
         assert_eq!(rule("rm -rf /x"), Some("posix.destructive.rm-recursive-root"));
         assert_eq!(rule("rm -f /x"), Some("posix.destructive.rm-force-root"));
-        // The original refuses a removal without any option when another word contains r or R
-        // (its `-?` makes the dash optional); the port keeps that, its own expressions do not
-        // copy it.
-        assert_eq!(rule("rm bar /x"), Some("posix.destructive.rm-recursive-root"));
-        assert_eq!(rule("rm ./bar /x"), None);
-        // The original's `rm` is not anchored at a word start: `perform -f /x` is refused there and
-        // stays refused; the port's expressions start at a word (`confirm --force /x` passes).
-        assert_eq!(rule("perform -f /x"), Some("posix.destructive.rm-force-root"));
+        // The original refuses a removal without any option when another word contains r or R (its `-?` makes the dash
+        // optional), and its `rm` is not anchored at a word start. The port releases both.
+        for text in ["rm bar /x", "rm ./bar /x", "perform -f /x"] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+    }
+
+    /// The owner's decision of 2026-12-27 (job-8vg.55): each false alarm passes, and no word of it releases anything else.
+    #[test]
+    fn false_alarms_are_released_exactly() {
+        for text in [
+            "rm bar /x",
+            "sudo rm -v bar /x",
+            "rm -i bar /x; ls",
+            "x=$(rm bar /x)",
+            "ssh h 'rm bar /x'",
+            "perform -f /x",
+            "/opt/bin/perform -rf /x && ls",
+            "git rm -r --cached /x",
+            "git rm --cached -rf /x; git status",
+            "dd if=/dev/sda of=/dev/null bs=1M count=100",
+            "dd if=x of=/dev/zero",
+            "dd if=x of=/dev/stdout | gzip > x.gz",
+            "systemctl is-active stop",
+            "systemctl --user status mask",
+            "wipefs -n -a /dev/sdb",
+            "wipefs --no-act --all /dev/sdb",
+            "dd if=x of=\"/dev/null\"",
+            "rm bar '/x'",
+        ] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+        for text in [
+            "rm bar /x; rm -rf /x",
+            "rm bar /x -rf",
+            "rm bar /x $OPTIONS",
+            "rm bar /x `cat o`",
+            "ssh h \"rm bar /x\" -rf",
+            "rm bar /x -f",
+            "rm bar /x \\\n -rf",
+            "rm bar /x # rm",
+            "rm bar \"/x\" \"-rf\"",
+            "rm bar /x \"\"-rf",
+            "dd of=\"/dev/null\"/../sda",
+            "\"rm\" -rf /x; rm bar /x",
+            "perform -f /x; rm -f /x",
+            "perform rm -rf /x",
+            "printf 'ls\\nrm -rf /x' | sh",
+            "\\rm -rf /x",
+            "-rm -rf /x",
+            "git rm -r /x",
+            "git rm -r -- --cached /x",
+            "git rm -r --cached /x && rm -r /x",
+            "git rm -r \"a --cached\" /x",
+            "git status; rm -r --cached /x",
+            "dd if=x of=/dev/null of=/dev/sda",
+            "dd if=x of=/dev/null; dd if=x of=/dev/sda",
+            "dd if=x of=/dev/null/../sda",
+            "dd of=/dev/sda if=/dev/null",
+            "dd if=x of=/dev/stdout > /dev/sda",
+            "systemctl is-active x; systemctl stop x",
+            "systemctl stop is-active",
+            "systemctl --now stop status",
+            "wipefs -a /dev/sdb; wipefs -n /dev/sdb",
+            "wipefs -a /dev/sdn",
+        ] {
+            assert!(rule(text).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_commands_added_on_2026_12_27() {
+        for (id, held, passed) in [
+            (
+                "nft-flush",
+                &["nft flush ruleset", "sudo nft 'flush ruleset'", "nft -a flush table inet filter", "nft delete table ip nat", "nft flush chain inet filter input"][..],
+                &["nft list ruleset", "nft list table inet filter", "nft add table inet x", "nft delete rule inet filter input handle 4", "echo nft flush ruleset", "man nft"][..],
+            ),
+            (
+                "find-delete-root",
+                &[
+                    "find / -delete",
+                    "find /var/log -name '*.gz' -delete",
+                    "sudo find -L \"/srv\" /x -type f -mtime +7 -delete",
+                    "find /x -exec rm {} \\;",
+                    "find /x \\( -name a -o -name b \\) -exec /bin/rm -f {} +",
+                    "find /x -exec echo {} \\; -delete",
+                ],
+                &["find /var/log -name '*.gz'", "find . -name x -delete", "find . -path /x -prune", "find /x -name delete", "find /x -exec ls {} \\;", "find /x -exec grep rm {} +", "grep -r 'find / -delete'x /etc"],
+            ),
+            ("wipefs", &["wipefs -a /dev/sdb", "sudo wipefs -af /dev/sdb", "wipefs --all /dev/sdb", "wipefs -o 0x438 /dev/sdb", "/usr/sbin/wipefs --offset=0x438 /dev/sdb"], &["wipefs /dev/sdb", "wipefs -O UUID,LABEL /dev/sda", "man wipefs", "which wipefs"]),
+            ("sgdisk-zap", &["sgdisk -Z /dev/sdb", "sgdisk --zap-all /dev/sdb", "sudo sgdisk -z /dev/sdb", "sgdisk -a 2048 --zap /dev/sdb"], &["sgdisk -p /dev/sdb", "sgdisk --print /dev/sdb", "sgdisk --backup=t /dev/sdb"]),
+            ("shred-blkdiscard", &["shred /dev/sdb", "shred -u secrets.txt", "blkdiscard /dev/nvme0n1", "timeout 60 blkdiscard -f /dev/sdb", "env A=1 shred x"], &["shred --help", "blkdiscard --version", "grep -r shred /etc/x", "ls /usr/bin/shred", "cat shred.log", "apt-get install blkdiscard"]),
+            (
+                "sql-truncate",
+                &["mysql -e 'TRUNCATE TABLE users'", "psql -c \"truncate table users\"", "echo 'TRUNCATE TABLE x;' | mariadb app", "psql <<EOF\nTRUNCATE TABLE x;\nEOF", "TRUNCATE TABLE users;"],
+                &["grep -r 'truncate table' src", "echo \"how to truncate table rows\"", "psql -c 'select date_trunc(1)'", "mysql -e 'select truncate(1.5, 0)'"],
+            ),
+            ("kill-every-process", &["kill -9 -1", "kill -- -1", "sudo kill -s KILL -1", "kill -KILL -- -1", "kill 1234 -1", "kill -1 -1"], &["kill 1234", "kill -9 1234", "kill -9 $(cat x.pid)", "kill -1 1234", "kill -9 -1234", "kill -l"]),
+            (
+                "kill-by-name",
+                &["pkill -9 java", "pkill -KILL -f app", "killall -9 node", "killall -s SIGKILL node", "killall --signal=KILL node", "pkill -u bob", "sudo killall -u bob", "killall5 -9"],
+                &["pkill -f vite", "killall node", "pkill -HUP nginx", "pgrep -u bob", "pkill -0 x"],
+            ),
+            ("redirect-to-other-disk", &["cat x > /dev/xvda", "cat x >/dev/hda1", "cat x >| \"/dev/mmcblk0\""], &["cat /dev/xvda > disk.img", "ls /dev/hda", "echo x > /dev/hdmi", "cat x > dev/xvda"]),
+            ("init-quoted", &["\"init\" 0", "'/sbin/init' 6"], &["\"init\" 3", "git init 01"]),
+            ("service-stop-quoted", &["\"service\" nginx stop", "'service' nginx onestop"], &["\"service\" nginx status"]),
+            ("ipfw-flush-quoted", &["\"ipfw\" -q flush"], &["\"ipfw\" list"]),
+            ("zfs-destroy-quoted", &["\"zfs\" destroy pool/x", "'zpool' destroy pool"], &["\"zfs\" list"]),
+            ("gpart-destroy-quoted", &["\"gpart\" destroy -F ada0"], &["\"gpart\" show"]),
+        ] {
+            for text in held {
+                assert_eq!(rule(text), Some(format!("posix.destructive.port.{id}").as_str()), "{text}");
+            }
+            for text in passed {
+                assert_eq!(rule(text), None, "{text}");
+            }
+        }
+        // The original's device names are still its own rule.
+        assert_eq!(rule("cat x > /dev/nvme0n1"), Some("posix.destructive.redirect-to-disk"));
+        assert_eq!(rule("dd if=x of=/dev/mmcblk0"), Some("posix.destructive.dd-to-device"));
     }
 
     #[test]
@@ -1318,7 +1621,7 @@ mod tests {
     #[test]
     fn every_powershell_addition_has_a_kind() {
         use powershell::{addition_pattern, DestructiveKind};
-        assert_eq!(addition_rules(PatternSet::RdpDestructive).len(), 4);
+        assert_eq!(addition_rules(PatternSet::RdpDestructive).len(), 9);
         assert_eq!(addition_pattern("spsv x").unwrap().1, DestructiveKind::Service);
         assert_eq!(addition_pattern("set-service x -status:stopped").unwrap().1, DestructiveKind::Service);
         assert_eq!(addition_pattern("set-netfirewallprofile -enabled:false").unwrap().1, DestructiveKind::Other);
@@ -1356,6 +1659,23 @@ mod tests {
         // A command word with multi-byte characters (no panic on a non-character boundary).
         assert!(!powershell::is_destructive("Usuń-Pliki ó.exe żółw"));
         assert!(!powershell::is_destructive("zażółć"));
+    }
+
+    /// The commands and statements of a text with here-strings (job-8vg.55): what stands in one is text.
+    #[test]
+    fn here_strings() {
+        for (text, commands) in [
+            ("Set-Content x @'\na'; Stop-Service y\n'@; Get-Date", 2),
+            ("Set-Content x @\"\nit's; Remove-Item C:\\x -Recurse\n\"@\nGet-Date", 2),
+            ("$t = @'\n| Remove-Item\n'@", 1),
+        ] {
+            assert_eq!(powershell::commands(text).len(), commands, "{text}");
+            assert_eq!(powershell::statements(text).len(), commands, "{text}");
+        }
+        // What follows the string is a command again; `-WhatIf` in it releases nothing.
+        for text in ["Set-Content x @'\nit's\n'@; Stop-Service y", "Stop-Service y @'\n -WhatIf \n'@", "$t = @\"\n\"quoted\"\n\"@\nStop-Service y"] {
+            assert_eq!(held(text), Some("ps.destructive.service-stop"), "{text}");
+        }
     }
 
     fn held(t: &str) -> Option<&'static str> {
@@ -1466,6 +1786,51 @@ mod tests {
             ("Set-ExecutionPolicy -Scope LocalMachine Unrestricted", "ps.destructive.port.execution-policy-value"),
         ] {
             assert_eq!(held(text), Some(id), "{text}");
+        }
+        // The commands added by the owner's decision of 2026-12-27 (job-8vg.55), each with a harmless neighbour below.
+        for (text, id) in [
+            ("Set-ExecutionPolicy Bypass", "ps.destructive.port.execution-policy-bypass"),
+            ("Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy:'Bypass' -Force", "ps.destructive.port.execution-policy-bypass"),
+            ("Set-ExecutionPolicy byp", "ps.destructive.port.execution-policy-bypass"),
+            ("Stop-Process -Name w3wp", "ps.destructive.port.process-stop-by-name"),
+            ("spps -Force -ProcessName:w3wp", "ps.destructive.port.process-stop-by-name"),
+            ("Get-Process w3wp | Stop-Process -Force", "ps.destructive.port.process-stop-by-name"),
+            ("Get-Process | % { kill $_.Id }", "ps.destructive.port.process-stop-by-name"),
+            ("taskkill /F /IM w3wp.exe", "ps.destructive.port.taskkill-by-name"),
+            ("cmd /c taskkill.exe /im w3wp.exe /t /f", "ps.destructive.port.taskkill-by-name"),
+            ("taskkill /f /fi \"USERNAME eq bob\"", "ps.destructive.port.taskkill-by-name"),
+            ("net user bob /del", "ps.destructive.port.net-user-delete"),
+            ("net.exe users bob /domain /delet", "ps.destructive.port.net-user-delete"),
+            ("bcdedit -set testsigning on", "ps.destructive.port.bcdedit-dash"),
+            ("bcdedit.exe /store C:\\bcd -delete x", "ps.destructive.port.bcdedit-dash"),
+            // The abort in front of a separator releases only itself.
+            ("shutdown /a; shutdown /r", "ps.destructive.computer-shutdown"),
+            ("shutdown /a;Stop-Service x", "ps.destructive.service-stop"),
+            ("shutdown /r /c /a; Get-Date", "ps.destructive.computer-shutdown"),
+            ("Write-Host 'shutdown /a;'; Restart-Computer", "ps.destructive.computer-shutdown"),
+        ] {
+            assert_eq!(held(text), Some(id), "{text}");
+        }
+        for text in [
+            "Set-ExecutionPolicy AllSigned",
+            "powershell -ExecutionPolicy Bypass -File x.ps1",
+            "Get-ExecutionPolicy",
+            "Stop-Process -Id 4120",
+            "Stop-Process 4120 -Force",
+            "Stop-Process -Name w3wp -WhatIf",
+            "Get-Process -Name w3wp | Format-Table",
+            "taskkill /PID 4120 /F",
+            "taskkill /IM notepad.exe",
+            "net user bob /domain",
+            "net user bob /active:no",
+            "bcdedit",
+            "bcdedit /enum",
+            "shutdown /a; Get-Date",
+            "Get-Date; shutdown.exe /a; Get-Date",
+            "shutdown /m \\\\srv1 /a; Get-Date",
+            "cmd /c \"shutdown /a& echo x\"",
+        ] {
+            assert_eq!(held(text), None, "{text}");
         }
         // Harmless look-alikes.
         for text in [

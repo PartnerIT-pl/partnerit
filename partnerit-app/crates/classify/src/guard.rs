@@ -64,7 +64,8 @@ impl Refusal {
 /// Deliberate difference: the destructive check also knows the commands of the driver's list in
 /// the spellings its expressions miss: options in any order, grouping or long form
 /// (`rm -r -f /x`, `rm /x -rf`, `rm --force /x`, `iptables -t nat -F`), quoted operands and other
-/// names of the same program (`partnerit_patterns::posix::destructive_rule`).
+/// names of the same program, further commands of the same effect, and it lets the driver's false alarms pass
+/// (`partnerit_patterns::posix::destructive_rule`, `without_harmless`).
 pub fn posix_guard(command: &str, context: Context, force: bool) -> Result<(), Refusal> {
     if context == Context::Interactive && posix::is_login_shell_exit(command) {
         return Err(Refusal::LoginShellExit(partnerit_patterns::rules(partnerit_patterns::upstream::PatternSet::TmuxLoginShell)[0]));

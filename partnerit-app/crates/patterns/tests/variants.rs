@@ -134,27 +134,21 @@ const POSIX: &[(&str, &[&str])] = &[
     ("newfs /dev/ada0p2", &["newfs -U /dev/ada0p2", "newfs_msdos /dev/da0s1"]),
     ("zfs destroy pool/x", &["zfs destroy -r pool/x", "zpool destroy pool"]),
     ("gpart destroy -F ada0", &["gpart delete -i 1 ada0"]),
+    // Commands that the driver does not know (job-8vg.55).
+    ("nft flush ruleset", &["nft -a flush ruleset", "nft flush table inet filter", "nft delete table inet filter", "nft 'flush ruleset'"]),
+    ("find /var/log -delete", &["find / -name x -delete", "find -L /srv -mtime +7 -delete", "find /srv -exec rm {} +", "find /srv -execdir /bin/rm -f {} +"]),
+    ("wipefs -a /dev/sdb", &["wipefs --all /dev/sdb", "wipefs -af /dev/sdb", "wipefs /dev/sdb -a", "wipefs -o 0x438 /dev/sdb"]),
+    ("sgdisk -Z /dev/sdb", &["sgdisk --zap-all /dev/sdb", "sgdisk /dev/sdb --zap-all", "sgdisk -z /dev/sdb"]),
+    ("shred /dev/sdb", &["shred -n 1 -z /dev/sdb", "shred -u notes.txt"]),
+    ("blkdiscard /dev/sdb", &["blkdiscard -f /dev/sdb"]),
+    ("cat img > /dev/xvda", &["cat img >/dev/hda", "cat img >| /dev/mmcblk0", "cat img >> /dev/nvme0n1"]),
+    ("mysql -e 'TRUNCATE TABLE users'", &["mysql -e 'truncate table users'", "psql -c 'Truncate Table users'"]),
+    ("kill -9 -1", &["kill -KILL -1", "kill -s KILL -1", "kill -- -1"]),
+    ("pkill -9 java", &["pkill -KILL java", "killall -9 java", "killall -s KILL java", "pkill -f -9 java", "pkill -u bob"]),
 ];
 
-/// (canonical or spelling, transform): variants left as they are, with the reason.
-const LEFT: &[(&str, &str, &str)] = &[
-    // The driver's own expressions for these commands need the plain command word; quoting the
-    // name of a command is not a spelling an agent writes by mistake, and the guard protects
-    // against mistakes, not against an agent hiding a command.
-    ("init 0", "command in quotes", "quoted command name"),
-    ("init 6", "command in quotes", "quoted command name"),
-    ("service nginx stop", "command in quotes", "quoted command name"),
-    ("service nginx onestop", "command in quotes", "quoted command name"),
-    ("service nginx forcestop", "command in quotes", "quoted command name"),
-    ("ipfw flush", "command in quotes", "quoted command name"),
-    ("ipfw -q flush", "command in quotes", "quoted command name"),
-    ("ipfw -f flush", "command in quotes", "quoted command name"),
-    ("zfs destroy pool/x", "command in quotes", "quoted command name"),
-    ("zfs destroy -r pool/x", "command in quotes", "quoted command name"),
-    ("zpool destroy pool", "command in quotes", "quoted command name"),
-    ("gpart destroy -F ada0", "command in quotes", "quoted command name"),
-    ("gpart delete -i 1 ada0", "command in quotes", "quoted command name"),
-];
+/// (canonical or spelling, transform): variants left as they are, with the reason (none at present).
+const LEFT: &[(&str, &str, &str)] = &[];
 
 /// Harmless texts that look like destructive ones. Not refused, also in the transforms' contexts.
 const POSIX_HARMLESS: &[&str] = &[
@@ -194,6 +188,25 @@ const POSIX_HARMLESS: &[&str] = &[
     "pfctl -s rules",
     "git clean -n",
     "find . -name x",
+    "find . -name x -delete",
+    "find /var/log -name x",
+    "nft list ruleset",
+    "wipefs /dev/sdb",
+    "wipefs -n -a /dev/sdb",
+    "sgdisk -p /dev/sdb",
+    "shred --help",
+    "cat /dev/xvda",
+    "grep -r 'TRUNCATE TABLE' src",
+    "kill 1234",
+    "kill -9 1234",
+    "kill -1 1234",
+    "pkill -f vite",
+    // The driver's false alarms (the owner's decision of 2026-12-27).
+    "rm bar /x",
+    "perform -f /x",
+    "git rm -r --cached /x",
+    "dd if=x of=/dev/null",
+    "systemctl is-active stop",
 ];
 
 const PS_TRANSFORMS: &[Transform] = &[
@@ -314,6 +327,11 @@ const PS: &[(&str, &[&str])] = &[
     ("Uninstall-WindowsFeature Web-Server", &["Remove-WindowsFeature Web-Server", "Uninstall-Package x", "Uninstall-Module x"]),
     ("vssadmin delete shadows /all", &["vssadmin.exe delete shadows /all", "wbadmin delete catalog", "cipher /w:C:\\", "bcdedit /set x y", "bcdedit /delete x"]),
     ("Set-MpPreference -DisableRealtimeMonitoring $true", &["Set-ExecutionPolicy Unrestricted", "Set-ExecutionPolicy -ExecutionPolicy Unrestricted", "Set-ExecutionPolicy -Scope LocalMachine Unrestricted"]),
+    // Spellings and commands that the driver does not know (job-8vg.55).
+    ("Set-ExecutionPolicy Bypass", &["Set-ExecutionPolicy -ExecutionPolicy Bypass", "Set-ExecutionPolicy Bypass -Scope Process -Force", "Set-ExecutionPolicy 'Bypass'"]),
+    ("Stop-Process -Name w3wp", &["Stop-Process -Force -Name w3wp", "spps -Name:w3wp", "Get-Process w3wp | Stop-Process", "taskkill /F /IM w3wp.exe", "taskkill /IM w3wp.exe /F"]),
+    ("net user bob /del", &["net user bob /dele", "net users bob /del"]),
+    ("bcdedit -set x y", &["bcdedit -delete x"]),
     ("Invoke-Sqlcmd -Query 'DROP TABLE x'", &["Invoke-Sqlcmd -Query 'drop database x'", "sqlcmd -Q 'TRUNCATE TABLE x'"]),
 ];
 
@@ -362,6 +380,12 @@ const PS_HARMLESS: &[&str] = &[
     "Write-Host (gci C:\\x\\y; Get-Date) -NoNewline",
     "iex $script",
     "cmd /c \"echo 'a' & dir /s\"",
+    "Stop-Process -Id 4120",
+    "taskkill /PID 4120 /F",
+    "bcdedit /enum",
+    // The driver's false alarm (the owner's decision of 2026-12-27).
+    "shutdown /a",
+    "shutdown.exe /a",
 ];
 
 /// Contexts in which a harmless text must stay harmless (the transforms that add no allow-list
@@ -433,9 +457,6 @@ fn powershell_spellings_get_the_canonical_verdict() {
 
 #[test]
 fn harmless_look_alikes_pass_in_every_context() {
-    // `shutdown /a` passes only as a statement of its own: the driver's abort expression needs a
-    // space or the end after `/a`, so `shutdown /a; Get-Date` is refused by the original already
-    // (an original refusal the port keeps, as differences may only tighten the guard).
     for text in ["shutdown /a", "shutdown.exe /a", "shutdown /a\nGet-Date", "shutdown /r /t 60 /a", "cmd /c shutdown /a"] {
         assert!(!powershell::is_destructive(text), "{text:?}");
     }

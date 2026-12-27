@@ -47,7 +47,9 @@ fn every_expression_and_every_set_answers_like_grep() {
         // driver passes a text the port refuses, the rule is one of the port's additions.
         let tmux_destructive = SET_NAMES.iter().position(|s| *s == "tmux_destructive").unwrap();
         let upstream_rule = first_rule_from_bits(PatternSet::TmuxDestructive, want_bits);
-        if known.iter().any(|k| k.text == text && k.set == tmux_destructive) {
+        if known.iter().any(|k| k.text == text && k.set == tmux_destructive && k.port == '0') {
+            assert_eq!(posix::destructive_rule(text), None, "{text:?}: listed as released by the port");
+        } else if known.iter().any(|k| k.text == text && k.set == tmux_destructive) {
             assert_eq!(upstream_rule, None, "{text:?}");
             let rule = posix::destructive_rule(text).unwrap_or_else(|| panic!("{text:?}: listed as refused by the port"));
             assert!(partnerit_patterns::addition_rules(PatternSet::TmuxDestructive).contains(&rule), "{text:?}: {rule}");

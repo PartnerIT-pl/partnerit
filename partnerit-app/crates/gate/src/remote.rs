@@ -247,9 +247,88 @@ echo "$files $(( ${kb:-0} * 1024 )) ${#paths[@]} $cut $unseen"
 $t2 find "${paths[@]}" \( -type f -o -type l \) 2>/dev/null | head -n {LIST_MAX} | LC_ALL=C tr '\001-\011\013-\037\177' '?'
 "#;
 
+/// What a `find … -delete` would remove (the port's own, job-8vg.55), in the numbers and lines of [`rm_script`]; `paths` counts the
+/// directories among it. The arguments are those of [`find_dry_run_args`].
+pub fn find_script(limits: &Limits) -> String {
+    FIND_SCRIPT_TEMPLATE.replace("{COUNT_MAX}", &limits.count_max.to_string()).replace("{LIST_MAX}", &limits.list_max.to_string())
+}
+
+const FIND_SCRIPT_TEMPLATE: &str = r#"
+args=(); for p in "$@"; do case "$p" in "~"|"~/"*) p="$HOME${p#\~}";; esac; args+=("$p"); done
+if command -v timeout >/dev/null 2>&1; then t1="timeout 10"; t2="timeout 5"; else t1=; t2=; fi
+files=(); dirs=0; cut=0; unseen=1
+while IFS= read -r -d '' p; do
+  case "$p" in "rc 0") unseen=0; break;; "rc "*) break;; esac
+  if [[ -d "$p" && ! -L "$p" ]]; then dirs=$((dirs + 1)); else files+=("$p"); fi
+  if (( ${#files[@]} > {COUNT_MAX} )); then cut=1; unseen=0; break; fi
+done < <($t1 find "${args[@]}" 2>/dev/null; printf 'rc %s\0' "$?")
+kb=0
+if (( ${#files[@]} )); then
+  while read -r n _; do case "$n" in ''|*[!0-9]*) ;; *) kb=$((kb + n));; esac; done < <(printf '%s\0' "${files[@]}" | $t2 xargs -0 du -sk -- 2>/dev/null)
+fi
+echo "${#files[@]} $((kb * 1024)) $dirs $cut $unseen"
+(( ${#files[@]} )) && printf '%s\0' "${files[@]:0:{LIST_MAX}}" | LC_ALL=C tr '\001-\037\177' '?' | tr '\000' '\n'
+exit 0
+"#;
+
+/// The arguments of a `find` that prints what `find args… -delete` would delete, and the paths where it starts. `None` when an
+/// argument is not one of those known here to read only (`-exec` runs a program, `-fprint` writes a file).
+///
+/// `-delete` becomes `-print0` at its place, so the conditions around it count as before; `-depth` is what `-delete` turns on
+/// itself. What only prints is left out.
+pub fn find_dry_run_args(args: &[String]) -> Option<(Vec<String>, Vec<String>)> {
+    const PLAIN: [&str; 32] = [
+        "(", ")", "!", ",", "-not", "-a", "-and", "-o", "-or", "-depth", "-d", "-daystart", "-empty", "-executable", "-false", "-follow", "-ignore_readdir_race", "-mount", "-noignore_readdir_race", "-noleaf", "-nogroup",
+        "-nouser", "-nowarn", "-prune", "-quit", "-readable", "-true", "-warn", "-writable", "-x", "-xdev", "-X",
+    ];
+    const WITH_VALUE: [&str; 32] = [
+        "-amin", "-anewer", "-atime", "-cmin", "-cnewer", "-ctime", "-fstype", "-gid", "-group", "-ilname", "-iname", "-inum", "-ipath", "-iregex", "-iwholename", "-links", "-lname", "-maxdepth", "-mindepth", "-mmin",
+        "-mtime", "-name", "-path", "-perm", "-regex", "-regextype", "-samefile", "-size", "-type", "-uid", "-user", "-wholename",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    let mut words = args.iter().peekable();
+    while let Some(o) = words.next_if(|w| matches!(w.as_str(), "-H" | "-L" | "-P")) {
+        out.push(o.clone());
+    }
+    let mut paths = Vec::new();
+    while let Some(p) = words.next_if(|w| !w.starts_with('-') && !matches!(w.as_str(), "(" | "!")) {
+        paths.push(p.clone());
+    }
+    if paths.is_empty() {
+        paths.push(".".into());
+    }
+    out.extend(paths.iter().cloned());
+    out.push("-depth".into());
+    while let Some(w) = words.next() {
+        match w.as_str() {
+            "-delete" => out.push("-print0".into()),
+            "-print" | "-print0" | "-ls" => out.push("-true".into()),
+            "-printf" => {
+                words.next()?;
+                out.push("-true".into());
+            }
+            plain if PLAIN.contains(&plain) => out.push(w.clone()),
+            test if WITH_VALUE.contains(&test) || (test.starts_with("-newer") && test.len() <= 8) => out.extend([w.clone(), words.next()?.clone()]),
+            _ => return None,
+        }
+    }
+    Some((out, paths))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_find_that_is_measured_only_reads() {
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let (args, paths) = find_dry_run_args(&words("-L a b ( -name x -o -newermt yesterday ) -print -delete")).unwrap();
+        assert_eq!((args.join(" ").as_str(), paths.join(" ").as_str()), ("-L a b -depth ( -name x -o -newermt yesterday ) -true -print0", "a b"));
+        assert_eq!(find_dry_run_args(&words("-type f -delete")).unwrap().0, words(". -depth -type f -print0"));
+        for unknown in ["/x -exec rm {} ; -delete", "/x -execdir a ; -delete", "/x -ok a ; -delete", "/x -fprint /etc/passwd -delete", "/x -fls f -delete", "-files0-from f -delete", "/x -delete -name", "-D tree /x -delete"] {
+            assert_eq!(find_dry_run_args(&words(unknown)), None, "{unknown}");
+        }
+    }
 
     #[test]
     fn shq_quotes() {
