@@ -391,7 +391,7 @@ async fn navigation_held_new_origin_asked_refusal_remembered() {
     let m = h.mark();
     h.open("/admin").await;
     let ev = h.events_since(m);
-    assert!(ev.iter().any(|e| matches!(e, SessionEvent::Navigation(n) if !n.question && n.url.ends_with("/admin"))), "{ev:#?}");
+    assert!(ev.iter().any(|e| matches!(e, SessionEvent::Navigation(n) if !n.question && !n.refused && n.url.ends_with("/admin"))), "{ev:#?}");
     // Another origin, refused: the navigation fails and the page stays.
     let m = h.mark();
     let (ws, tab, url) = (h.ws.clone(), h.tab.clone(), h.c.cross("/table"));
@@ -408,6 +408,7 @@ async fn navigation_held_new_origin_asked_refusal_remembered() {
     let m = h.mark();
     assert!(matches!(h.ws.navigate(&h.tab, &h.c.cross("/long"), WAIT).await, Err(WebError::NavigationRefused(_))));
     assert!(!h.events_since(m).iter().any(|e| matches!(e, SessionEvent::Navigation(n) if n.question)));
+    assert!(h.events_since(m).iter().any(|e| matches!(e, SessionEvent::Navigation(n) if n.refused)), "the event says it was refused");
     assert_eq!(h.ws.origin_decision(&q.origin), Some(false));
     // A link to the refused origin (a click, not the library's navigation) is held and refused the same way.
     h.ws.decide_origin(&origin, true);

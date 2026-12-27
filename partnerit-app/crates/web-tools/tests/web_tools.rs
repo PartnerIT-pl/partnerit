@@ -487,6 +487,15 @@ async fn new_origins_are_asked_and_a_refusal_is_remembered() {
     let refused = fx.of_kind("web_origin_refused");
     assert_eq!(refused.len(), 1);
     assert_eq!((refused[0]["data"]["origin"].as_str().unwrap(), refused[0]["data"]["by"].as_str().unwrap()), (cross.as_str(), "user"));
+    // The page leads there again: refused by the same answer, and recorded as refused, not as an opened page (job-96pk).
+    fx.ok(fx.m.navigate(&a, None, &fx.c.url("/")).await);
+    let snap = fx.snapshot(&a).await;
+    fx.keep(&fx.m.click(&a, None, &reference(&snap, "link", "redirect to another origin"), None).await);
+    wait_until("the second refusal record", || fx.of_kind("web_origin_refused").len() == 2).await;
+    let second = &fx.of_kind("web_origin_refused")[1]["data"];
+    assert_eq!((second["origin"].as_str().unwrap(), second["by"].as_str().unwrap()), (cross.as_str(), "remembered"));
+    assert_eq!(fx.script.asked(|q| q.origins.len()), 1);
+    assert!(!fx.of_kind("web_navigated").iter().any(|r| r["data"]["url"].as_str().is_some_and(|u| u.starts_with(&cross))), "{:#?}", fx.of_kind("web_navigated"));
     fx.finish().await;
 }
 

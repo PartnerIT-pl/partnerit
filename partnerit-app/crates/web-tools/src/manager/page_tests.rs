@@ -434,7 +434,7 @@ async fn a_pages_records_are_bounded_and_counted() {
     let long = format!("http://127.0.0.1/{}", "a".repeat(20_000));
     for _ in 0..500 {
         fx.m.on_event(&fx.s, SessionEvent::Navigation(partnerit_web::NavigationRequest {
-            id: 1, tab: fx.s.current_tab(), url: long.clone(), origin: "http://127.0.0.1".into(), top_level: true, frame_id: String::new(), cause: None, redirect: false, question: false,
+            id: 1, tab: fx.s.current_tab(), url: long.clone(), origin: "http://127.0.0.1".into(), top_level: true, frame_id: String::new(), cause: None, redirect: false, question: false, refused: false,
         }));
     }
     fx.m.end_all("test finished").await;

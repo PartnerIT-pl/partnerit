@@ -1758,7 +1758,7 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
             }
         }
         let decision = st.origins.get(&origin).copied();
-        let req = NavigationRequest { id, tab, url: short, origin: origin.clone(), top_level, frame_id, cause, redirect, question: decision.is_none() };
+        let req = NavigationRequest { id, tab, url: short, origin: origin.clone(), top_level, frame_id, cause, redirect, question: decision.is_none(), refused: decision == Some(false) };
         if decision.is_none() {
             if let Some(q) = st.nav_by_origin.get(&origin).copied() {
                 // A question about this origin is open: the request waits for the same answer.

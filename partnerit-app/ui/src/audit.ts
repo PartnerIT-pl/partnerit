@@ -287,10 +287,11 @@ export { outcomeOf, summaryOf } from './audit-rules'
 export type Who = { kind: 'user' } | { kind: 'application' } | { kind: 'agent'; cli: string | null; id: string }
 
 /** `by` values that name an actor other than the user. The SSH, RDP and VNC records put the user's name in `by`; the web
- *  records put an actor there (`user`, `agent`, `page`, `application`, `known_certificates`), and so do those about
+ *  records put an actor there (`user`, `agent`, `page`, `application`, `known_certificates`, `remembered`: an earlier
+ *  refusal), and so do those about
  *  clusters and accounts (`person`, `agent`, `core`: the core by itself, when it starts or starts an agent). */
 const NOT_USER_BY = new Set(['agent', 'page'])
-const APPLICATION_BY = new Set(['application', 'known_certificates', 'core'])
+const APPLICATION_BY = new Set(['application', 'known_certificates', 'remembered', 'core'])
 
 /** Who did it: the user (a record with `by` naming the user), an agent's conversation, or the application itself. */
 export function whoOf(r: AuditRecord, facets: AuditFacets | null): Who {

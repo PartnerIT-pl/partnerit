@@ -1708,12 +1708,22 @@ impl WebManager {
                     }
                 } else if n.top_level {
                     let api = n.cause.as_deref() == Some("api");
-                    let data = json!({"url": recorded_address(s, &n.url), "cause": n.cause, "redirect": n.redirect, "by": if api { self.actor_label(s) } else { "page" }});
-                    if api {
-                        self.record_actor(s, "web_navigated", data);
+                    let ctx = if s.paused() { s.ctx.user_context() } else { s.ctx.audit_context() };
+                    if n.refused {
+                        // The user's earlier refusal decided it: nothing was opened (job-96pk).
+                        let data = json!({"origin": n.origin, "by": "remembered", "cause": n.cause, "top_level": true, "url": recorded_address(s, &n.url)});
+                        if api {
+                            self.record_actor(s, "web_origin_refused", data);
+                        } else {
+                            self.record_of_page(s, &ctx, "web_origin_refused", data);
+                        }
                     } else {
-                        let ctx = if s.paused() { s.ctx.user_context() } else { s.ctx.audit_context() };
-                        self.record_of_page(s, &ctx, "web_navigated", data);
+                        let data = json!({"url": recorded_address(s, &n.url), "cause": n.cause, "redirect": n.redirect, "by": if api { self.actor_label(s) } else { "page" }});
+                        if api {
+                            self.record_actor(s, "web_navigated", data);
+                        } else {
+                            self.record_of_page(s, &ctx, "web_navigated", data);
+                        }
                     }
                 }
             }

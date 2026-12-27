@@ -69,6 +69,8 @@ pub struct NavigationRequest {
     pub redirect: bool,
     /// Whether the origin is new to the session and the request waits for an answer.
     pub question: bool,
+    /// The origin was refused earlier in this session, and so was this request with it: it never left the browser.
+    pub refused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
