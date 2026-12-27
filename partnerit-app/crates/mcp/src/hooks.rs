@@ -602,7 +602,8 @@ pub fn denial_message(programs: &[String]) -> String {
              sees the session and answers its login. The tools copy no files: ask the user for that.",
             list(&logins)
         ));
-        if logins.iter().any(|l| l.as_str() != LOGINS[2]) {
+        // The relays named here are those of a Compute Engine and an EC2 instance; `tpu-vm ssh` has none.
+        if logins.iter().any(|l| [LOGINS[0], LOGINS[1], LOGINS[3]].contains(&l.as_str())) {
             text.push_str(
                 " Only a machine without an address you can reach needs the provider's relay (`gcloud compute ssh \
                  --tunnel-through-iap`, `aws ec2-instance-connect ssh --connection-type eice`): the application has no tool \
@@ -1024,6 +1025,8 @@ mod tests {
             ("az ssh vm --ip 10.0.0.4", "az ssh vm", "tmux_ssh_connect", false),
             ("aws ec2-instance-connect ssh --instance-id i-0", "aws ec2-instance-connect ssh", "tmux_ssh_connect", true),
             ("kubectl proxy --port=8001 &", "kubectl proxy", "tmux_web_open", false),
+            ("gcloud compute tpus tpu-vm ssh my-tpu --zone z", "gcloud compute tpus tpu-vm ssh", "tmux_ssh_connect", false),
+            ("gcloud alpha compute tpus tpu-vm scp x my-tpu:/tmp", "gcloud compute tpus tpu-vm scp", "tmux_ssh_connect", false),
         ] {
             for (cli, p) in [(CliKind::Claude, claude_bash(cmd)), (CliKind::Copilot, copilot_bash(cmd)), (CliKind::Codex, claude_bash(cmd)), (CliKind::Antigravity, agy_command(cmd))] {
                 let d = decide(cli, p);
@@ -1034,7 +1037,7 @@ mod tests {
                 assert!(!reason.contains("web browser") && !reason.contains("partnerit-core"), "{reason}");
             }
         }
-        for cmd in ["gcloud compute ssh vm-1 --tunnel-through-iap", "az network bastion ssh --name b", "aws ssm start-session --target i-0", "kubectl exec -it web-0 -- sh", "gcloud compute instances list"] {
+        for cmd in ["gcloud compute ssh vm-1 --tunnel-through-iap", "az network bastion ssh --name b", "aws ssm start-session --target i-0", "kubectl exec -it web-0 -- sh", "gcloud compute instances list", "aws ec2-instance-connect open-tunnel --instance-id i-0", "az ssh arc -g rg -n arc-1", "gcloud cloud-shell ssh", "gcloud workstations ssh ws-1", "gcloud compute tpus tpu-vm list"] {
             assert_eq!(decide(CliKind::Claude, claude_bash(cmd)).decision, Decision::Allow, "{cmd}");
         }
     }

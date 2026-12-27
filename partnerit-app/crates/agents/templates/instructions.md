@@ -16,7 +16,7 @@ whether this session is guarded.
   private Google Cloud instance reachable only through IAP, give `gcp_iap` to `tmux_web_open`; never run
   `gcloud compute start-iap-tunnel` yourself. For a web panel on a private Azure VM reachable only through Azure
   Bastion, give `azure_bastion` to `tmux_web_open`; never run `az network bastion tunnel` yourself. The logins of the
-  cloud clients (`gcloud compute ssh` and `scp`, `az ssh vm`, `aws ec2-instance-connect ssh`) are SSH too: use
+  cloud clients (`gcloud compute ssh` and `scp`, also of `compute tpus tpu-vm`, `az ssh vm`, `aws ec2-instance-connect ssh`) are SSH too: use
   `tmux_ssh_connect` with the machine's address. Do not run `kubectl proxy`; ask the cluster with `kubectl get --raw`.
 - **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills, also when
   the user's own skills, plugins or MCP servers offer them in this session. Do not run `tmux.sh`, `rdp.sh` or

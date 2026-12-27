@@ -7,6 +7,16 @@
 //! that only the provider's relay can make is left alone: `gcloud compute ssh --tunnel-through-iap`, `az network bastion ssh` and
 //! `rdp`, `az ssh vm` to an Azure Arc server, `aws ec2-instance-connect ssh` through an Instance Connect Endpoint, and the shell of
 //! `aws ssm start-session` (its port forwards are [`super::tunnels`]).
+//!
+//! Left alone for the same reason (job-j4ol):
+//! - `aws ec2-instance-connect open-tunnel` goes only through an Instance Connect Endpoint, also with `--local-port`;
+//! - `az ssh arc` is for Azure Arc servers, which the provider's relay reaches;
+//! - `gcloud workstations ssh` and `start-tcp-tunnel`: a Cloud Workstation is reached through the tunnel of the service, and
+//!   `tmux_web_open` has no argument for it;
+//! - `gcloud cloud-shell ssh`, `scp` and `get-mount-command`: Cloud Shell is not a machine of the user with a known address. The client
+//!   starts it and sets up its key (`~/.ssh/google_compute_engine` by default), and `tmux_ssh_connect` has no way to do that.
+//!
+//! A TPU VM has an address like any Compute Engine instance (`--internal-ip` chooses the internal one), so its `ssh` and `scp` are refused.
 
 use super::{basename, full_options, tool_and_args, CloudTool, Parsed, AWS_VALUES, KUBECTL_SHORTS, KUBECTL_VALUES};
 
@@ -14,7 +24,8 @@ use super::{basename, full_options, tool_and_args, CloudTool, Parsed, AWS_VALUES
 pub const PROXY: &str = "kubectl proxy";
 
 /// The labels of the logins.
-pub const LOGINS: [&str; 4] = ["gcloud compute ssh", "gcloud compute scp", "az ssh vm", "aws ec2-instance-connect ssh"];
+pub const LOGINS: [&str; 6] =
+    ["gcloud compute ssh", "gcloud compute scp", "az ssh vm", "aws ec2-instance-connect ssh", "gcloud compute tpus tpu-vm ssh", "gcloud compute tpus tpu-vm scp"];
 
 /// A matcher for [`crate::detect_in`]: the label ([`LOGINS`], [`PROXY`]) of what `words` (one simple command from its command word on)
 /// does. Help, and a `gcloud` command that only prints what it would run, do nothing.
@@ -46,8 +57,9 @@ pub fn login_launch(words: &[&str]) -> Option<String> {
             if p.help() || p.on("dry-run") || given(&p, "tunnel-through-iap", 2) {
                 return None;
             }
-            let at = [["compute", "ssh"], ["compute", "scp"]].iter().position(|c| runs(&verbs, c))?;
-            LOGINS[at]
+            let commands: [(&[&str], usize); 4] =
+                [(&["compute", "ssh"], 0), (&["compute", "scp"], 1), (&["compute", "tpus", "tpu-vm", "ssh"], 4), (&["compute", "tpus", "tpu-vm", "scp"], 5)];
+            LOGINS[commands.iter().find(|(c, _)| runs(&verbs, c))?.1]
         }
         CloudTool::Az => {
             let p = Parsed::new(&args, &[], &[('h', "help", false)]);
@@ -83,6 +95,10 @@ mod tests {
             ("bash -c 'gcloud compute ssh vm-1'", LOGINS[0]),
             ("gcloud compute scp ./x vm-1:/tmp/x", LOGINS[1]),
             ("CLOUDSDK_CORE_PROJECT=shop gcloud beta compute scp --recurse vm-1:/etc .", LOGINS[1]),
+            ("gcloud compute tpus tpu-vm ssh my-tpu --zone us-central1-a", LOGINS[4]),
+            ("gcloud alpha compute tpus tpu-vm ssh op@my-tpu --internal-ip --command 'uptime'", LOGINS[4]),
+            ("gcloud --project shop compute tpus tpu-vm ssh my-tpu --worker=all", LOGINS[4]),
+            ("gcloud compute tpus tpu-vm scp ./x my-tpu:/tmp/x --zone z", LOGINS[5]),
             ("az ssh vm -g rg -n vm-1", LOGINS[2]),
             ("az --subscription s ssh vm --ip 10.0.0.4", LOGINS[2]),
             ("aws ec2-instance-connect ssh --instance-id i-0", LOGINS[3]),
@@ -112,7 +128,26 @@ mod tests {
             "aws ssm start-session --target i-0",
             "aws ec2-instance-connect ssh --instance-id i-0 --connection-type eice",
             "aws ec2-instance-connect ssh --instance-id i-0 --eice-options maxTunnelDuration=60",
+            "aws ec2-instance-connect open-tunnel --instance-id i-0",
+            "aws ec2-instance-connect open-tunnel --instance-id i-0 --remote-port 3389 --local-port 13389",
+            "gcloud workstations ssh ws-1 --cluster c --config k --region r",
+            "gcloud beta workstations start-tcp-tunnel ws-1 22 --local-host-port=localhost:2222",
+            "gcloud cloud-shell ssh --command=ls",
+            "gcloud cloud-shell scp localhost:x cloudshell:x",
+            "gcloud cloud-shell get-mount-command /mnt/shell",
             // No login.
+            "aws ec2-instance-connect open-tunnel help",
+            "az ssh arc --help",
+            "gcloud compute tpus tpu-vm ssh --help",
+            "gcloud help compute tpus tpu-vm scp",
+            "gcloud compute tpus tpu-vm ssh my-tpu --dry-run",
+            "gcloud compute tpus tpu-vm describe ssh",
+            "gcloud compute tpus tpu-vm list",
+            "gcloud compute tpus tpu-vm start scp",
+            "gcloud cloud-shell ssh --help",
+            "gcloud workstations ssh --help",
+            "gcloud workstations list",
+            "gcloud workstations describe ssh --cluster c --config k --region r",
             "gcloud compute ssh --help",
             "gcloud help compute ssh",
             "gcloud compute ssh vm-1 --dry-run",
