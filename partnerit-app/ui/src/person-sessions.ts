@@ -14,7 +14,9 @@
 //     existing web view on `session`
 //   - `web_open_external {hostId?, entry?, shown?, url?}` → `{url}` (refused by a core that is not this computer's; the core
 //     records it), then the window's own `open_in_system_browser {url}`, which hands the address to the person's browser
-//   - the four open commands also take `attempt`, the page's identifier of the attempt, and `user_open_cancel {attempt}` →
+//   - `user_console_open` for a device's console, over Telnet or a serial port (api.ts `consoleOpen`; job-il3, job-bcth): it
+//     answers when the connection or the port is open, and the person logs in by typing in the tab
+//   - the five open commands also take `attempt`, the page's identifier of the attempt, and `user_open_cancel {attempt}` →
 //     `{state: cancelled|finished|unknown}` stops it (job-7qhx.29); the event `user-open-attempt` `{attempt, protocol,
 //     session}` names its session before anything is asked (connect-attempt.ts)
 //   - `session_take_back {kind, name}`
@@ -42,7 +44,9 @@ import { connectAsks, setConnectAsks, type ConnectQuestion, type Outside } from 
 
 export { delegated, heldByPerson, isPerson, personState, personTypes, type PersonState } from './session-control'
 
-export type PersonKind = 'ssh' | 'rdp' | 'vnc' | 'web'
+export type PersonKind = 'ssh' | 'rdp' | 'vnc' | 'web' | 'console'
+/** The kinds that are a terminal of the core, shown in a terminal tab. */
+export type TerminalKind = 'ssh' | 'console'
 
 const on = (core: string | null) => (core ? { coreId: core } : {})
 

@@ -24,6 +24,7 @@ import LoginScreen from './components/LoginScreen.vue'
 import ModeChoice from './components/ModeChoice.vue'
 import PasswordDialog from './components/PasswordDialog.vue'
 import RdpPromptDialog from './components/RdpPromptDialog.vue'
+import ConsolePromptDialog from './components/ConsolePromptDialog.vue'
 import VncPromptDialog from './components/VncPromptDialog.vue'
 import WebPromptDialog from './components/WebPromptDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
@@ -211,6 +212,7 @@ watch(
        registration of an RDP core, the start, the login screen while the link is made again). -->
   <RdpPromptDialog v-if="app.state" />
   <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
+  <ConsolePromptDialog v-if="app.state?.screen === 'workspace'" />
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />
   <!-- The keyboard after a question that closed by itself. -->
   <KeyboardHold />

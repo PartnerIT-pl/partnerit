@@ -30,7 +30,7 @@ export function coreWords(t: T, text: string): string {
 }
 
 /** The protocol's name as people say it. */
-export const protocolName = (t: T, p: string) => t(`connect.protocol.${['ssh', 'rdp', 'vnc', 'web'].includes(p) ? p : 'other'}`, { protocol: p })
+export const protocolName = (t: T, p: string) => t(`connect.protocol.${['ssh', 'rdp', 'vnc', 'web', 'telnet', 'serial'].includes(p) ? p : 'other'}`, { protocol: p })
 
 /** Where a value comes from, with its date: "yours, 2026-12-10", "suggested by Claude Code (ab12cd34), 2026-11-02". */
 export function sourceText(t: T, te: Te, s: AccessSource | undefined, e?: AccessEntry): string {

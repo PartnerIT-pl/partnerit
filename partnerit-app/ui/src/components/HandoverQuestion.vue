@@ -62,7 +62,8 @@ const where = computed(() => {
 })
 /** The session as its card and its tab name it. */
 const session = computed(() => namedWithAddress(props.q.session, sessionOf(props.q.session, props.q.protocol, props.q.core ?? null), services.sessions))
-const gets = computed(() => (te(`person.question.gets.${props.q.inherits}`) ? t(`person.question.gets.${props.q.inherits}`) : t('person.question.gets.shell')))
+/** A console is a terminal of a device, for which the question's `inherits` has no word of its own. */
+const gets = computed(() => (props.q.protocol === 'console' ? t('console.handover.gets') : te(`person.question.gets.${props.q.inherits}`) ? t(`person.question.gets.${props.q.inherits}`) : t('person.question.gets.shell')))
 
 function takeFocus(): void {
   if (handover.focusKey !== key.value) return

@@ -42,6 +42,8 @@ const READINESS: [string, string][] = [
   ['the shell is not one', 'shell'],
   ['the shell did not answer', 'shellSlow'],
   ['another operation on the session', 'busy'],
+  ['another call on the console', 'busy'],
+  ['the device waits for a password', 'devicePassword'],
   ['the session was handed to another conversation', 'otherConversation'],
 ]
 export function readinessWords(t: T, reason: string | undefined): string {

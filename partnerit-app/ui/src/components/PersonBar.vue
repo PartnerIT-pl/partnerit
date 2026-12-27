@@ -4,7 +4,7 @@
 // asks for this session": the question is right under the bar (HandoverQuestion.vue). "With <agent>": the person
 // handed it over and watches; Take control and Give back control (a short intervention: the agent waits and keeps the session)
 // and Take back (the hand-over ends, the person's keys work again). There is no "Hand over" (owner's decision 3).
-// Used by the terminal of a person's SSH session and by the bars of a person's desktop and web page.
+// Used by the terminal of a person's SSH session or console (whose own marks and tools go into the slot) and by the bars of a person's desktop and web page.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type SessionRow } from '../api'
@@ -37,10 +37,12 @@ async function takeBack(): Promise<void> {
     <template v-if="state === 'yours'">
       <Icon name="user" />
       <span class="term-bar-text" data-testid="person-yours"><strong>{{ t('person.bar.yoursTitle') }}</strong> {{ t(`person.bar.yours.${kind}`, { name: row.name }) }}</span>
+      <slot />
     </template>
     <template v-else-if="state === 'requested'">
       <Icon name="message" />
       <span class="term-bar-text" data-testid="person-requested"><strong>{{ t('person.bar.requestedTitle') }}</strong> {{ t('person.bar.requested') }}</span>
+      <slot />
     </template>
     <template v-else>
       <Icon name="agent" />
@@ -49,6 +51,7 @@ async function takeBack(): Promise<void> {
         {{ row.paused ? t(`person.bar.paused.${kind}`) : t(`person.bar.delegated.${kind}`, { name: row.name }) }}
       </span>
       <span class="term-bar-end person-bar-actions">
+        <slot />
         <button v-if="!row.paused" v-tip="withKeys(t('sessions.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="person-pause" aria-keyshortcuts="Control+Shift+D" @click="emit('pause')"><Icon name="keyboard" />{{ t('sessions.control.take') }}</button>
         <button v-else v-tip="withKeys(t('sessions.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="person-resume" aria-keyshortcuts="Control+Shift+D" @click="emit('resume')"><Icon name="play" />{{ t('sessions.control.giveBack') }}</button>
         <button type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>

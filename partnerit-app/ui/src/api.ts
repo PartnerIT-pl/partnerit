@@ -7,6 +7,7 @@
 // whose workspace the page shows (`shownCore`).
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import type { ShownEntry } from './access-confirm'
 
 /** An event of one core: its id on the list of cores and the core's own payload. */
 export interface CoreEvent<T> {
@@ -316,7 +317,7 @@ export interface CoreX11Notice {
 
 /** What "end all and stop" ended, by kind, before the core stopped (`core_end_all_and_stop`). */
 export interface EndAllAndStopResult {
-  ended: { agents: number; ssh: number; rdp: number; vnc: number; web: number; display: number; programs?: number; holds: number }
+  ended: { agents: number; ssh: number; rdp: number; vnc: number; web: number; console?: number; display: number; programs?: number; holds: number }
   stopping: true
 }
 
@@ -713,6 +714,8 @@ export type HoldOrigin =
   /** A web session (an agent's click, typing or key): its name and the origin of its page; null once it has ended. The
    * held element has a picture (`approval_picture`). */
   | { kind: 'web'; session: string; origin: string | null }
+  /** A device's console: its name and target (`host:port`, or the serial port); null once it has ended. */
+  | { kind: 'console'; session: string; target: string | null }
   | { kind: 'local'; directory: string | null }
   | { kind: 'other'; origin: string }
 
@@ -1134,7 +1137,7 @@ export interface ConsoleOpen {
   hostId?: string
   entry?: string
   /** The entry as the dialog showed it (access-confirm.ts); the core refuses another one. */
-  shown?: Record<string, unknown>
+  shown?: ShownEntry
   address?: string
   port?: number
   account?: string

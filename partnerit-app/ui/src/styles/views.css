@@ -5099,3 +5099,17 @@
     border-color: CanvasText;
   }
 }
+
+/* The marks and the one tool of a console in the bar over it (ConsoleTools.vue): together, at the bar's end. */
+.console-tools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.console-tools + .term-bar-end,
+.person-bar-actions .console-tools {
+  margin-inline-start: 0;
+}

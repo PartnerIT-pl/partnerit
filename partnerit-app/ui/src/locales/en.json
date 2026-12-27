@@ -163,7 +163,12 @@
       "not_paused": "Take control of the session first: the agents still have it.",
       "unsupported": "Taking back this kind of session is not possible yet.",
       "not_delegated": "The session is not handed to an agent, so there is nothing to take back.",
-      "custody": "The session could not be taken back: {detail}"
+      "custody": "The session could not be taken back: {detail}",
+      "session_not_paused": "Take control of the session first: the agents still have it.",
+      "session_handed_over": "You handed this session to an agent. Take control or take it back first.",
+      "session_handing_over": "A question about this session waits for your answer. Answer it first.",
+      "session_ended": "This session has ended.",
+      "break_failed": "The Break was not sent: {detail}"
     },
     "agent_cli_not_logged_in": "{name} is not logged in on the PartnerIT core's computer, so the agent was not started.",
     "file_too_large": "The file is larger than the core takes ({limit}).",
@@ -319,7 +324,33 @@
     "incident_decision_changed": "This decision was already undone or changed. The list now shows what stands.",
     "display_not_left": "The agent of these programs still runs.",
     "agent_gone": "This agent has already ended: there is nothing to show or end.",
-    "question_open": "A question about another agent's programs is open. Answer it, then try again."
+    "question_open": "A question about another agent's programs is open. Answer it, then try again.",
+    "user_console_open_failed": "The console did not open: {detail}",
+    "user_console_open_failed_kind": {
+      "entry_changed": "Nothing was opened: this way in has changed since the window showed it. Check its values, then connect again.",
+      "needs_confirmation": "Nothing was opened: this way in has values that wait for your confirmation. Check them, then choose “Confirm and connect”.",
+      "no_address": "Enter an address: neither the way in nor the host has one recorded.",
+      "no_entry": "Nothing was opened: this way in is no longer recorded for the host. Choose another one, or add it again.",
+      "usage": "These settings cannot be used for a console. Check the address, the port and the line settings.",
+      "not_a_host": "This is not the address of a device. Enter a host name or an IP address, without a path.",
+      "no_port": "Choose the serial port of the device.",
+      "other_core": "The port is on the computer of the core {core}. Link this window to that core, then connect.",
+      "other_core_any": "The port is on another core’s computer. Link this window to that core, then connect.",
+      "cancelled": "The connection was cancelled.",
+      "already_connected": "This serial port is already open in another console. Show that console from the Sessions panel, or disconnect it first.",
+      "connect_failed": "The device did not accept the connection. Check the address and the port, and whether Telnet is turned on in the device.",
+      "connect_timed_out": "The device did not answer in time. Check the address, the port and the firewall.",
+      "serial_port_missing": "The serial port is not there now. Plug the adapter in and choose the port again.",
+      "serial_not_a_port": "This is not a serial port. Choose one from the list.",
+      "serial_port_denied": "The core’s account may not open this port; members of the group {group} may. Run the command below, sign out of that computer and in again, then connect.",
+      "serial_port_denied_any": "The core’s account may not open this port. Ask the administrator of that computer for access to it.",
+      "serial_port_busy": "Another program is using this serial port. Close it, then connect again.",
+      "serial_port_busy_by": "The program {program} is using this serial port. Close it, then connect again.",
+      "serial_settings_refused": "The adapter does not accept these line settings. Choose another speed, or 8 data bits, no parity and 1 stop bit.",
+      "serial_open_failed": "The serial port could not be opened. Unplug the adapter, plug it in again and connect.",
+      "terminal_failed": "The terminal for the console could not be opened. Close a terminal you do not need, then connect again.",
+      "too_many_sessions": "Too many consoles are open. Disconnect one you do not need, then connect again."
+    }
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1040,7 +1071,8 @@
       "rdp": "RDP session",
       "vnc": "VNC session",
       "tunnel": "SSH tunnel",
-      "web": "Web session"
+      "web": "Web session",
+      "console": "Device console"
     },
     "show": "Show",
     "waiting": "Sessions that wait for you: {n} of {total}",
@@ -3671,7 +3703,7 @@
       "ends": "Everything that runs on this core ends:",
       "what": {
         "agents": "the agents and their programs",
-        "terminals": "the terminals and SSH sessions",
+        "terminals": "the terminals, SSH sessions and device consoles",
         "desktops": "the RDP, VNC and web sessions",
         "display": "the display sessions",
         "holds": "the commands waiting for your approval, which are refused"
@@ -3693,7 +3725,8 @@
         "web": "web sessions: {n}",
         "display": "display sessions: {n}",
         "holds": "commands refused: {n}",
-        "programs": "programs: {n}"
+        "programs": "programs: {n}",
+        "console": "device consoles: {n}"
       }
     },
     "install": {
@@ -4162,7 +4195,8 @@
         "web_window_detached": "Agent’s step on a page in a browser on this computer",
         "web_files_local": "File of a page in a browser on this computer",
         "relay_refused": "Connection of a page to another host",
-        "web_host": "Page asking for another host"
+        "web_host": "Page asking for another host",
+        "console_password": "Device password"
       },
       "why": {
         "web_window_detached": "This session’s browser runs on this computer, so no agent could use it while the window was away. Now that the window is back, the session goes on.",
@@ -4321,6 +4355,8 @@
       "rdp": "Remote desktop (RDP)",
       "vnc": "VNC",
       "web": "Web panel",
+      "telnet": "Telnet",
+      "serial": "Serial port",
       "other": "{protocol}"
     },
     "kind": {
@@ -4366,7 +4402,10 @@
       "gcp_iap": "Through Google Cloud IAP",
       "azure_bastion": "Through Azure Bastion",
       "portEmpty": "Empty means {port}, the default.",
-      "displayEmpty": "Empty means display {n}, as recorded."
+      "displayEmpty": "Empty means display {n}, as recorded.",
+      "core": "Core with the port",
+      "serial_port": "Serial port",
+      "line": "Line settings"
     },
     "list": {
       "title": "Ways in",
@@ -4585,7 +4624,8 @@
         "ssh": "Only your keys reach {name}; no agent can use it.",
         "rdp": "Only you control {name}; no agent can use it.",
         "vnc": "Only you control {name}; no agent can use it.",
-        "web": "Only you use {name}; no agent can use it."
+        "web": "Only you use {name}; no agent can use it.",
+        "console": "Only your keys reach {name}; no agent can use it."
       },
       "requestedTitle": "A question about this session is waiting below.",
       "requested": "Nothing changes until you answer.",
@@ -4594,13 +4634,15 @@
         "ssh": "You handed {name} over: the agent types in it and you watch.",
         "rdp": "You handed {name} over: the agent controls it and you watch.",
         "vnc": "You handed {name} over: the agent controls it and you watch.",
-        "web": "You handed {name} over: the agent uses the page and you watch."
+        "web": "You handed {name} over: the agent uses the page and you watch.",
+        "console": "You handed {name} over: the agent types in it and you watch."
       },
       "paused": {
         "ssh": "You have control: your keys reach the session, and the agent waits until you give control back.",
         "rdp": "You have control: the agent waits until you give control back.",
         "vnc": "You have control: the agent waits until you give control back.",
-        "web": "You have control: the agent waits until you give control back."
+        "web": "You have control: the agent waits until you give control back.",
+        "console": "You have control: your keys reach the device, and the agent waits until you give control back."
       }
     },
     "row": {},
@@ -4636,7 +4678,8 @@
         "busy": "Another operation on the session was still running.",
         "otherConversation": "The session was handed to another conversation in the meantime.",
         "other": "The core says: {reason}",
-        "unknown": "The core did not say why."
+        "unknown": "The core did not say why.",
+        "devicePassword": "The device was waiting for a password. Type it first; the agent can then ask again."
       }
     },
     "toast": {
@@ -4670,7 +4713,7 @@
     "agent": "An agent CLI in a directory, with the guards of PartnerIT.",
     "agentLast": "Last time: {cli} in",
     "agentShared": "the shared PartnerIT folder",
-    "connect": "SSH, RDP, VNC or a web panel of a host."
+    "connect": "SSH, RDP, VNC, a web panel or a device console."
   },
   "targets": {
     "kind": {
@@ -5924,6 +5967,104 @@
         "notDecrypted": "PowerShell could not read the password or set the variable. If you did not expect that, another program in the session may have answered and read it: change this password.",
         "other": "The password was not set: {detail}"
       }
+    }
+  },
+  "console": {
+    "connectSerial": "Connect to a serial port…",
+    "connectSerialTitle": "Connect to a serial port",
+    "noPassword": "No password is asked here: you type it in the terminal when the device asks.",
+    "accountHint": "Only shown and recorded; you type it when the device asks.",
+    "notRecorded": "This address is not in the registry. A device on another port than 23 is not recorded: one server often leads to many devices, each on its own port.",
+    "ended": "The console has ended: it was disconnected, or the connection to the device was lost.",
+    "unmeasured": "The command goes to a device: PartnerIT cannot try it out first or measure what it changes.",
+    "origin": {
+      "open": "Console {session}",
+      "ended": "Console {session} (ended)"
+    },
+    "handover": {
+      "gets": "The agent gets the console as it is now, logged in to the device as you are. You can take it back at any time."
+    },
+    "run": {
+      "opening": "Opening the port…"
+    },
+    "details": {
+      "serial": "Port, line settings, system"
+    },
+    "device": "Device: {device}",
+    "confirm": "This ends the connection to the device. An agent that is using the console loses it. The device keeps running, and may stay logged in for whoever connects next.",
+    "unencrypted": {
+      "short": "Not encrypted",
+      "tip": "Telnet is not encrypted: everything you type and see, passwords too, crosses the network in the clear.",
+      "connect": "Telnet is not encrypted: everything you type and see, passwords too, crosses the network in the clear. Use it only on a network you trust.",
+      "password": "Telnet is not encrypted: this password crosses the network in the clear, and anyone on the way can read it.",
+      "row": "Telnet is not encrypted: what is typed and shown crosses the network in the clear."
+    },
+    "break": {
+      "send": "Send Break",
+      "sent": "Break sent",
+      "tip": "Sends the BREAK signal, which opens the boot menu or password recovery on many devices. Some devices stop their running system on it."
+    },
+    "serial": {
+      "core": "Core with the port",
+      "coreHint": "The ports are those of this core’s computer.",
+      "portLocal": "Serial port of this computer",
+      "portOn": "Serial port of the computer of “{core}”",
+      "hereLocal": "The port is on this computer.",
+      "hereOn": "The port is on the computer of the core “{core}”.",
+      "notLinked": "The port is on the computer of the core “{core}”, and this window is not linked to it. Link the core first, then connect.",
+      "elsewhere": "This window is not linked to that core, so its ports cannot be listed.",
+      "none": "No serial port was found. Plug in the console adapter: it appears here by itself.",
+      "count": "Serial ports found: {n}",
+      "builtIn": "Built-in port",
+      "number": "Adapter serial number {serial}",
+      "gone": "Not connected now",
+      "denied": "No permission",
+      "deniedGroup": "The core’s account may not open this port; members of the group {group} may. Run the command below, then sign out of that computer and in again.",
+      "deniedAny": "The core’s account may not open this port. Ask the administrator of that computer for access to it.",
+      "portNeeded": "Choose the serial port of the device.",
+      "speed": "Speed (baud)",
+      "speedHint": "The same as on the device; most use 9600 or 115200.",
+      "speedOther": "Other speed…",
+      "speedCustom": "Other speed",
+      "speedCustomHint": "From 50 to 12000000.",
+      "speedInvalid": "Enter a whole number from 50 to 12000000.",
+      "more": "Data bits, parity, stop bits, flow control: {frame}, {flow}",
+      "flowIs": {
+        "none": "no flow control",
+        "rtscts": "RTS/CTS",
+        "xonxoff": "XON/XOFF"
+      },
+      "dataBits": "Data bits",
+      "parity": "Parity",
+      "parityIs": {
+        "none": "None",
+        "even": "Even",
+        "odd": "Odd"
+      },
+      "stopBits": "Stop bits",
+      "flow": "Flow control",
+      "flowName": {
+        "none": "None",
+        "rtscts": "Hardware (RTS/CTS)",
+        "xonxoff": "Software (XON/XOFF)"
+      },
+      "ready": "Signal “ready” when the port opens (DTR and RTS)",
+      "readyHint": "Most devices expect it. Clear it for a board that restarts when the port opens.",
+      "lineTip": "The settings of the serial line. When they differ from the device’s, its output is unreadable.",
+      "notFromHere": "A serial port can be checked only by the core whose computer has it, and this window is not linked to that core.",
+      "onCore": "On the computer of the core “{core}”"
+    },
+    "prompt": {
+      "kind": {
+        "password": "Device password"
+      },
+      "text": "An agent’s console waits for a password. You type it here.",
+      "says": "The device wrote this, not PartnerIT:",
+      "device": "Device",
+      "field": "Password",
+      "empty": "Leave it empty if the device has no password.",
+      "neverStored": "Typed characters are hidden. The password goes only to the device: the agent never sees it, and it is not stored. After Cancel the device still waits for it.",
+      "submit": "Send password"
     }
   }
 }

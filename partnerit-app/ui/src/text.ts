@@ -6,6 +6,7 @@ import type { AgentEnded, AgentView, ApiError, ApprovalEndedData, HoldOrigin, Ho
 import { connectError } from './connect-errors'
 import type { CloseInfo } from './terminal-session'
 import { decimal } from './datetime'
+import { busyProgram, deniedGroup, otherCore } from './serial-line'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
@@ -45,6 +46,15 @@ export function errorText(t: T, te: Te, e: ApiError): string {
     const kind = `errors.${e.code}_kind.${String(data.kind ?? '')}`
     return te(kind) ? t(kind) : t(key, { detail: String(data.detail ?? data.kind ?? '') })
   }
+  // The person's console did not open (job-il3, job-bcth): each reason in words; the group, the program and the core come
+  // out of the core's sentence (serial-line.ts). What the network or the system said stays with those it explains.
+  if (e.code === 'user_console_open_failed') {
+    const [kind, detail] = [String(data.kind ?? ''), String(data.detail ?? '')]
+    const named = { group: deniedGroup(detail), program: busyProgram(detail), core: otherCore(detail)?.replace(/ \(.*\)$/, '') ?? null }
+    const own = kind === 'serial_port_denied' && !named.group ? 'serial_port_denied_any' : kind === 'serial_port_busy' && named.program ? 'serial_port_busy_by' : kind === 'other_core' && !named.core ? 'other_core_any' : kind
+    const text = `errors.${e.code}_kind.${own}`
+    return te(text) ? t(text, { ...named, detail }) : t(key, { detail: detail || kind })
+  }
   // A connection of a session's browser on this computer the core did not open: the relay rule's reason, in words.
   if (e.code === 'relay_refused') return t(key, { reason: relayReasonText(t, te, data.reason) })
   // A size limit is a count of bytes: said in the window's units (`file_too_large`, `clipboard_too_large`).
@@ -52,8 +62,9 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   return te(key) ? t(key, { detail: '', reason: '', platform: '', limit: '', rule: '', ...named }) : t('errors.unknown', { detail: e.code })
 }
 
-/** Why a terminal ended: "exited (code)", "killed", and so on. */
-export function closeText(t: T, c: CloseInfo): string {
+/** Why a terminal ended: "exited (code)", "killed", and so on. A device's console runs no program, so it has no exit code. */
+export function closeText(t: T, c: CloseInfo, console = false): string {
+  if (console && (c.reason === 'exited' || c.reason === 'killed')) return t('console.ended')
   switch (c.reason) {
     case 'exited':
       return c.signal != null ? t('terminal.closed.signaled', { signal: c.signal }) : t('terminal.closed.exited', { code: c.exit_code ?? 0 })
@@ -115,6 +126,10 @@ export function originParts(t: T, o: HoldOrigin): { label: string; detail: strin
       return o.target
         ? { label: t('approvals.origin.vncSession', { session: o.session }), detail: o.target }
         : { label: t('approvals.origin.vncEnded', { session: o.session }), detail: null }
+    case 'console':
+      return o.target
+        ? { label: t('console.origin.open', { session: o.session }), detail: o.target }
+        : { label: t('console.origin.ended', { session: o.session }), detail: null }
     case 'web':
       return o.origin
         ? { label: t('approvals.origin.webSession', { session: o.session }), detail: o.origin }
@@ -220,6 +235,8 @@ export function noteText(t: T, n: { kind: string; text: string } & Record<string
       return t('approvals.note.gui_label', { label: str(n.label) })
     case 'web_unmeasured':
       return t('approvals.note.web_unmeasurable')
+    case 'console_unmeasured':
+      return t('console.unmeasured')
     case 'command_error':
       return web ? t('approvals.note.web_unmeasurable') : n.text
     case 'timed_out':

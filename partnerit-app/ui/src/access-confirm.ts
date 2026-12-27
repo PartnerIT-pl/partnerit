@@ -32,6 +32,9 @@ export interface ShownEntry {
   awsSsm: string | null
   gcpIap: string | null
   azureBastion: string | null
+  core: string | null
+  serialPort: string | null
+  line: string | null
   binding: string | null
 }
 export const shownEntry = (e: AccessEntry, binding?: string | null): ShownEntry => ({
@@ -46,6 +49,9 @@ export const shownEntry = (e: AccessEntry, binding?: string | null): ShownEntry 
   awsSsm: e.aws_ssm ?? null,
   gcpIap: e.gcp_iap ?? null,
   azureBastion: e.azure_bastion ?? null,
+  core: e.core ?? null,
+  serialPort: e.serial_port ?? null,
+  line: e.line ?? null,
   binding: binding || null,
 })
 

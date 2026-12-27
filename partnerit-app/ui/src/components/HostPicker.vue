@@ -7,10 +7,11 @@
 // first row, Enter on a row takes it. The count of matches is said in a polite status line. Taking a host opens its
 // connection dialog (ConnectDialog.vue). A text that reads as an address is offered as the last row, "Connect to
 // <address>" (owner's decision of 2026-12-16, point 6): the way to a host the registry does not have
-// (ConnectAddressDialog.vue). It comes after the recorded hosts, so nobody takes it by habit for one of them.
+// (ConnectAddressDialog.vue). It comes after the recorded hosts, so nobody takes it by habit for one of them. A button under
+// the list opens that dialog for a serial port, whose device has no address.
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { addressText, allHosts, connectUi, hostAt, openConnect, openConnectAddress, typedAddress } from '../access'
+import { addressText, allHosts, connectUi, hostAt, openConnect, openConnectAddress, openConnectSerial, typedAddress } from '../access'
 import { kb, reloadKb, systemRow } from '../kb'
 import type { HostRow } from '../kb-api'
 import { hostName } from '../registry'
@@ -71,6 +72,12 @@ function takeTyped(): void {
   if (!a) return
   connectUi.picker = false
   void nextTick(() => openConnectAddress(a))
+}
+
+/** The console of a device on a serial cable has no address to type. */
+function takeSerial(): void {
+  connectUi.picker = false
+  void nextTick(openConnectSerial)
 }
 
 function onFieldKey(e: KeyboardEvent): void {
@@ -155,6 +162,7 @@ const close = () => (connectUi.picker = false)
           </button>
         </li>
       </ul>
+      <button type="button" class="btn btn-sm picker-serial" aria-haspopup="dialog" data-testid="picker-serial" @click="takeSerial()"><Icon name="terminal" />{{ t('console.connectSerial') }}</button>
     </div>
   </ModalDialog>
 </template>

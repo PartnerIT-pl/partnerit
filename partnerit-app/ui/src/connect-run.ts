@@ -2,12 +2,12 @@
 // typed address), so both behave alike:
 //   - SSH goes on in a terminal's tab: the dialog closes at once, the tab shows the login and its question, and the way
 //     back opens the dialog again with what was typed (workspace.ts `openPersonTerminal`, TerminalPanel.vue);
-//   - RDP, VNC and web have nothing to show until they are connected: the dialog shows the attempt (ConnectProgress.vue)
+//   - RDP, VNC, web and a console have nothing to show until they are connected: the dialog shows the attempt (ConnectProgress.vue)
 //     in the place of the form, steps aside for its question (`questionCovers`), and either opens the tab or comes back to
 //     the form, which kept its values. What the person stopped themselves (Cancel, or No to a question) is no error.
 import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError } from './api'
+import { api, asApiError, type ApiError, type ConsoleOpen } from './api'
 import { isStaleEntry } from './access-confirm'
 import { attemptEnded, cancelAttempt, connectPressed, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
 import { connectError } from './connect-errors'
@@ -17,9 +17,10 @@ import { showView } from './panels'
 import { showFirst } from './scroll-ends'
 import { whenUncovered } from './question-turn'
 import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
+import { accountOf, deniedGroup, groupCommand } from './serial-line'
 import { errorText } from './text'
 import { wayProblem, type RowTunnel } from './web-ways'
-import { openDesktopTab, openPersonTerminal } from './workspace'
+import { openDesktopTab, openPersonTerminal, openPersonView } from './workspace'
 
 export type ConnectRequest = {
   /** What the person connects to, as the dialog's title names it. */
@@ -29,7 +30,7 @@ export type ConnectRequest = {
   core: string | null
   /** A web panel's tunnel, said while the attempt runs (web-ways.ts). */
   tunnel?: RowTunnel | null
-} & ({ kind: 'ssh'; open: SshOpen } | { kind: 'rdp'; open: RdpOpen } | { kind: 'vnc'; open: VncOpen } | { kind: 'web'; open: WebOpen })
+} & ({ kind: 'ssh'; open: SshOpen } | { kind: 'rdp'; open: RdpOpen } | { kind: 'vnc'; open: VncOpen } | { kind: 'web'; open: WebOpen } | { kind: 'console'; open: ConsoleOpen })
 
 /** Gives the form's field the keyboard and, in a small window, scrolls so that the error above it is read from its start; the
  *  first letter typed brings the field into view again. */
@@ -71,6 +72,8 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
       const o = await personApi.vncOpen({ ...r.open, attempt: a.id }, r.core)
       return { session: o.session, clear: !o.encrypted && !o.route.startsWith('direct (loopback)') }
     }
+    // The tab fits the terminal to itself as it opens.
+    if (r.kind === 'console') return { session: (await api.consoleOpen({ ...r.open, attempt: a.id }, 80, 24, r.core)).session, clear: false }
     if (r.kind !== 'web') return null
     const o = await personApi.webOpen({ ...r.open, attempt: a.id }, r.core)
     a.session = o.session
@@ -81,6 +84,14 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     // The certificate was refused: the session holds nothing but the browser's error page.
     await api.webSessionDisconnect(o.session, r.core).catch(() => {})
     return null
+  }
+
+  /** The command that lets the core's account use a serial port it was refused. */
+  async function groupHelp(err: ApiError, on: string | null): Promise<string | null> {
+    const d = (err.data ?? {}) as { kind?: string; detail?: string }
+    if (d.kind !== 'serial_port_denied') return null
+    const label = await api.serialPorts(on).then((p) => p.core, () => null)
+    return groupCommand(deniedGroup(String(d.detail ?? '')), accountOf(label))
   }
 
   async function run(r: ConnectRequest): Promise<void> {
@@ -113,14 +124,15 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
         const known = dialog.recorded && r.kind === 'vnc' ? connectError(String((err.data as { detail?: string } | undefined)?.detail ?? '')) : null
         needsEdit.value = known?.key === 'foreignListener'
         problem.value = known && needsEdit.value ? t('connect.dialog.foreignListener', known.named) : (way?.text ?? errorText(t, te, err))
-        problemCommand.value = way?.command ?? null
+        problemCommand.value = way?.command ?? (r.kind === 'console' ? await groupHelp(err, r.core) : null)
       }
     } finally {
       endAttempt(a)
     }
     if (gone) return
     if (opened) {
-      openDesktopTab(opened.session, r.kind, r.core)
+      if (r.kind === 'console') openPersonView(opened.session, r.host, r.core, 'console')
+      else openDesktopTab(opened.session, r.kind, r.core)
       // The core chose the route: a direct connection that is not loopback crosses the network in the clear, said again
       // after the dialog's warning, since the person may not have read it.
       if (opened.clear)

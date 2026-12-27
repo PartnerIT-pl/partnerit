@@ -9,7 +9,7 @@ import { PowerShellSession } from './powershell-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
 import { TerminalSession, type Opener } from './terminal-session'
 import { controlOf } from './session-control'
-import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen } from './person-sessions'
+import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen, type TerminalKind } from './person-sessions'
 import { app } from './state'
 import { endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
 
@@ -22,8 +22,10 @@ export interface Tab {
   /** Set for an agent tab opened again on a launch that ran on without one (agent-reopen.ts): its terminal, known
    *  before the session has started. */
   reopened?: string
-  /** Set for the view of an SSH session: the session's name. */
+  /** Set for the view of an agent's SSH session or console: the session's name. */
   view?: string
+  /** What `view` and `person` name: an SSH session, or a device's console (Telnet or a serial port). */
+  of?: TerminalKind
   /** Set for the person's own SSH session (design direct-connect.md 6.2): its name once the core named it, and the host
    *  it was opened to. Reactive: the name arrives after the tab is made. */
   person?: PersonTab
@@ -66,6 +68,14 @@ const CONTROL: Record<ControlKind, { pause: (name: string, core?: string | null)
   vnc: { pause: api.vncSessionPause, resume: api.vncSessionResume },
   web: { pause: api.webSessionPause, resume: api.webSessionResume },
 }
+
+/** The same for the sessions that are a terminal, with the command that gives the terminal to a tab. */
+const TERMINAL: Record<TerminalKind, { view: (name: string, core?: string | null) => Promise<{ terminal: string; cols: number; rows: number }>; pause: (name: string, core?: string | null) => Promise<void>; resume: (name: string, core?: string | null) => Promise<void> }> = {
+  ssh: { view: api.sessionView, pause: api.sessionPause, resume: api.sessionResume },
+  console: { view: api.consoleSessionView, pause: api.consoleSessionPause, resume: api.consoleSessionResume },
+}
+/** The kind of the session a terminal tab shows. */
+export const terminalKind = (tab: Tab): TerminalKind => tab.of ?? 'ssh'
 
 export type AnyTab = Tab | DesktopTab
 
@@ -255,17 +265,17 @@ export async function giveBackControl(tab: DesktopTab): Promise<void> {
 function controlledSession(tab: Tab | undefined): string | null {
   const name = tab?.view ?? tab?.person?.name
   if (!tab || !name || tab.session.state.status !== 'running' || elsewhere(tab.session.core)) return null
-  const row = sessionOf(name, 'ssh', tab.session.core)
+  const row = sessionOf(name, terminalKind(tab), tab.session.core)
   return row && !heldByPerson(row) && controlOf(row).who !== 'none' ? name : null
 }
 
-/** The person takes (or gives back) the control of the SSH session a terminal tab shows; the terminal gets the keyboard. */
+/** The person takes (or gives back) the control of the session a terminal tab shows; the terminal gets the keyboard. */
 export async function setTerminalControl(tab: Tab, take: boolean): Promise<void> {
   const name = controlledSession(tab)
   if (!name) return
   tab.session.state.problem = null
   try {
-    await (take ? api.sessionPause(name, tab.session.core) : api.sessionResume(name, tab.session.core))
+    await TERMINAL[terminalKind(tab)][take ? 'pause' : 'resume'](name, tab.session.core)
     if (workspace.activeKey === tab.key) tab.session.focus()
   } catch (e) {
     tab.session.state.problem = asApiError(e)
@@ -286,7 +296,7 @@ export function desktopControllable(): boolean {
 export function toggleDesktopControl(): void {
   const terminal = activeTerminal()
   const name = controlledSession(terminal)
-  if (terminal && name) return void setTerminalControl(terminal, !sessionOf(name, 'ssh', terminal.session.core)?.paused)
+  if (terminal && name) return void setTerminalControl(terminal, !sessionOf(name, terminalKind(terminal), terminal.session.core)?.paused)
   const tab = activeDesktop()
   if (!tab || !desktopControllable()) return
   // Either way the desktop keeps (or gets) the keyboard: typing goes on there once the user has control.
@@ -371,26 +381,26 @@ export async function dropTab(tab: Tab): Promise<void> {
 }
 
 /**
- * A tab that shows an SSH session's terminal (the sessions panel's "Show"). What is typed in it reaches the session
+ * A tab that shows the terminal of an SSH session or a console (the sessions panel's "Show"). What is typed in it reaches the session
  * only while the user has paused the session; closing the tab leaves the session as it is. One view per session: an
  * open one is shown again.
  */
-export function openSessionTab(name: string): Tab {
+export function openSessionTab(name: string, kind: TerminalKind = 'ssh'): Tab {
   const core = shownCore()
-  const existing = workspace.tabs.find((t) => t.view === name && t.session.core === core)
+  const existing = workspace.tabs.find((t) => t.view === name && terminalKind(t) === kind && t.session.core === core)
   if (existing) {
     workspace.activeKey = existing.key
     return existing
   }
   const key = nextKey++
   const opener = async () => {
-    const v = await api.sessionView(name, core)
+    const v = await TERMINAL[kind].view(name, core)
     return { id: v.terminal, size: { cols: v.cols, rows: v.rows } }
   }
   const session = new TerminalSession(opener)
-  const tab: Tab = markRaw({ key, number: key, session, view: name })
+  const tab: Tab = markRaw({ key, number: key, session, view: name, of: kind })
   // Typed text is sent only while the session is paused by the user.
-  session.inputAllowed = () => Boolean(sessionOf(name, 'ssh', core)?.paused)
+  session.inputAllowed = () => Boolean(sessionOf(name, kind, core)?.paused)
   session.term.options.disableStdin = true
   workspace.tabs.push(tab)
   workspace.activeKey = key
@@ -431,9 +441,10 @@ export function openPersonTerminal(open: SshOpen, host: string, core: string | n
   return tab
 }
 
-/** The person's own SSH session shown again (the Sessions panel's Show, after the window was closed): its terminal. */
-export function openPersonView(name: string, host: string, core: string | null): Tab {
-  const existing = workspace.tabs.find((t) => (t.person?.name === name || t.view === name) && t.session.core === core)
+/** The terminal of the person's own SSH session or console: shown again (the Sessions panel's Show, after the window was closed),
+ *  or a console that the Connect dialog has just opened. */
+export function openPersonView(name: string, host: string, core: string | null, kind: TerminalKind = 'ssh'): Tab {
+  const existing = personTabOf(kind, name, core) as Tab | undefined
   if (existing) {
     workspace.activeKey = existing.key
     return existing
@@ -441,11 +452,11 @@ export function openPersonView(name: string, host: string, core: string | null):
   const key = nextKey++
   const person = reactive({ name: name as string | null, host })
   // The person's own session follows the window's size, so the view's fixed size is not kept.
-  const opener = async () => ({ id: (await api.sessionView(name, core)).terminal })
+  const opener = async () => ({ id: (await TERMINAL[kind].view(name, core)).terminal })
   const session = new TerminalSession(opener, core)
-  session.inputAllowed = () => personTypes(personRow('ssh', name, core))
-  session.sizeFrozen = () => delegated(personRow('ssh', name, core))
-  const tab: Tab = markRaw({ key, number: key, session, person })
+  session.inputAllowed = () => personTypes(personRow(kind, name, core))
+  session.sizeFrozen = () => delegated(personRow(kind, name, core))
+  const tab: Tab = markRaw({ key, number: key, session, person, of: kind })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
@@ -453,7 +464,7 @@ export function openPersonView(name: string, host: string, core: string | null):
 
 /** The tab of the person's own session `name` of `kind` on `core`, if it is open. */
 export function personTabOf(kind: string, name: string, core: string | null): AnyTab | undefined {
-  if (kind === 'ssh') return workspace.tabs.find((t) => (t.person?.name === name || t.view === name) && t.session.core === core)
+  if (kind === 'ssh' || kind === 'console') return workspace.tabs.find((t) => (t.person?.name === name || t.view === name) && terminalKind(t) === kind && t.session.core === core)
   return workspace.desktops.find((d) => d.kind === kind && d.name === name && d.desktop.core === core)
 }
 

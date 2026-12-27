@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // "Connect to a new address" (owner's decision of 2026-12-16, point 6): the connection to an address the registry does not
-// have, opened by the last row of the host picker (HostPicker.vue). The form of ConnectDialog.vue without a recorded way
+// have, opened by the last row of the host picker (HostPicker.vue), and to a serial port, which has no address (SerialFields.vue). The form of ConnectDialog.vue without a recorded way
 // in: the person says the protocol, and the fields that protocol needs (a port left empty is its default), prefilled from
 // what they typed. It says that nothing is recorded yet: the core records the host only after the login (or the
 // connection) has succeeded. An address pasted with its port or account (`admin@10.0.0.5:2222`) is taken apart when the
@@ -9,7 +9,7 @@
 // opens; a dialog opened from a cluster's or a cloud account's page starts with that way and its binding chosen.
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { addressText, checkCores, connectUi, DEFAULT_PORT, hostAt, openConnectAddress, PROTOCOLS, typedAddress, type ConnectDraft, type Protocol, type TypedAddress } from '../access'
+import { addressText, checkCores, connectUi, DEFAULT_PORT, hostAt, isConsole, openConnectAddress, PROTOCOLS, typedAddress, type ConnectDraft, type Protocol, type TypedAddress } from '../access'
 import { protocolName } from '../access-text'
 import { shownCore } from '../api'
 import { focusWithProblem, useConnectRun } from '../connect-run'
@@ -17,7 +17,10 @@ import { coreLabel } from '../cores'
 import { hostName } from '../registry'
 import { questionCovers } from '../question-turn'
 import { argsTunnel, emptyWay, readWay, type WayDraft, type WayField } from '../web-ways'
+import { emptySerial, lineArgs, portName, validBaud, type SerialDraft } from '../serial-line'
+import ConnectCoreField from './ConnectCoreField.vue'
 import ConnectProgress from './ConnectProgress.vue'
+import SerialFields from './SerialFields.vue'
 import WebWayFields from './WebWayFields.vue'
 import ApproveButton from './ui/ApproveButton.vue'
 import CopyCommand from './ui/CopyCommand.vue'
@@ -37,6 +40,8 @@ const domain = ref(from?.domain ?? '')
 const via = ref(from?.via ?? '')
 const url = ref(from?.url ?? props.typed.url ?? '')
 const way = ref<WayDraft>(from?.web ?? emptyWay())
+const serial = ref<SerialDraft>(from?.serial ?? emptySerial())
+const serialErrors = ref<{ port?: string; baud?: string }>({})
 const wayErrors = ref<Partial<Record<WayField, string>>>({})
 type Field = 'address' | 'port' | 'account' | 'via' | 'url'
 const errors = ref<Partial<Record<Field, string>>>({})
@@ -49,6 +54,7 @@ watch(
   (p) => {
     errors.value = {}
     wayErrors.value = {}
+    serialErrors.value = {}
     problem.value = null
     if (p === 'web' && !url.value && address.value.trim()) url.value = `https://${addressText(address.value.trim(), Number(port.value) || null)}/`
   },
@@ -69,10 +75,11 @@ const choices = computed(() => checkCores(shown).map((row) => ({ id: row.id, lab
 const core = ref<string | null>(from?.core ?? shown)
 /** A recorded host that has the address already (the person asked for other connection details). */
 const known = computed(() => {
+  if (protocol.value === 'serial') return undefined
   const at = protocol.value === 'web' ? typedAddress(url.value)?.address : address.value.trim()
   return core.value === shown && at ? hostAt(at) : undefined
 })
-const unencrypted = computed(() => protocol.value === 'vnc' && !via.value.trim())
+const unencrypted = computed(() => (protocol.value === 'vnc' && !via.value.trim()) || protocol.value === 'telnet')
 /** Nothing later may say it again (a server without a password): it has been in view before the button connects. */
 const warning = ref<HTMLElement | null>(null)
 const warned = () => warning.value
@@ -82,7 +89,10 @@ const machine = computed(() => typedAddress(protocol.value === 'web' ? url.value
 function check(): number | null {
   const e: Partial<Record<Field, string>> = {}
   const n = port.value.trim() ? Number(port.value) : null
-  if (protocol.value === 'web') {
+  serialErrors.value = protocol.value === 'serial' ? { port: serial.value.port ? undefined : t('console.serial.portNeeded'), baud: validBaud(serial.value.baud) ? undefined : t('console.serial.speedInvalid') } : {}
+  if (protocol.value === 'serial') {
+    // Said above.
+  } else if (protocol.value === 'web') {
     if (typedAddress(url.value)?.protocol !== 'web') e.url = t('connect.entry.urlInvalid')
     wayErrors.value = readWay(t, way.value, url.value, false).errors
   } else {
@@ -100,7 +110,7 @@ async function connect(): Promise<void> {
   if (attempt.value) return
   split()
   const typed = check()
-  if (Object.keys(errors.value).length || (protocol.value === 'web' && Object.keys(wayErrors.value).length)) {
+  if (Object.keys(errors.value).length || serialErrors.value.port || serialErrors.value.baud || (protocol.value === 'web' && Object.keys(wayErrors.value).length)) {
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.connect-dialog [aria-invalid=true]')?.focus())
     return
   }
@@ -110,22 +120,27 @@ async function connect(): Promise<void> {
     const args = readWay(t, way.value, url.value, false).args ?? {}
     return run({ ...to, kind: 'web', target: url.value.trim(), tunnel: argsTunnel(args), open: { url: url.value.trim(), ...args } })
   }
+  if (p === 'serial') {
+    const { port: serialPort } = serial.value
+    return run({ host: portName(serialPort), core: core.value, kind: 'console', target: serialPort, open: { interface: 'serial', serialPort, line: lineArgs(serial.value) } })
+  }
   const at = { address: address.value.trim(), port: typed ?? DEFAULT_PORT[p] }
   const target = addressText(at.address, at.port)
   const acc = account.value.trim() || null
   if (p === 'ssh') return run({ ...to, kind: 'ssh', target, open: { ...at, account: acc } })
   if (p === 'rdp') return run({ ...to, kind: 'rdp', target, open: { ...at, account: acc, domain: domain.value.trim() || null } })
+  if (p === 'telnet') return run({ ...to, kind: 'console', target, open: { interface: 'telnet', ...at, ...(acc ? { account: acc } : {}) } })
   return run({ ...to, kind: 'vnc', target, open: { ...at, account: acc, via: via.value.trim() || null } })
 }
 
 /** The form is back after an attempt: the keyboard goes to the address, the likeliest thing to correct. */
 function returned(): void {
-  void nextTick(() => focusWithProblem(protocol.value === 'web' && way.value.way !== 'direct' ? '[data-testid=web-way-choice] input:checked' : '[data-testid=connect-address], [data-testid=connect-url-field]'))
+  void nextTick(() => focusWithProblem(protocol.value === 'web' && way.value.way !== 'direct' ? '[data-testid=web-way-choice] input:checked' : protocol.value === 'serial' ? '[data-testid=serial-port] input:checked, [data-testid=serial-speed]' : '[data-testid=connect-address], [data-testid=connect-url-field]'))
 }
 /** Opens this dialog again as it is now. */
 function back(): () => void {
   const typed = props.typed
-  const draft: ConnectDraft = { protocol: protocol.value, address: address.value, port: port.value, account: account.value, domain: domain.value, via: via.value, url: url.value, core: core.value, web: way.value }
+  const draft: ConnectDraft = { protocol: protocol.value, address: address.value, port: port.value, account: account.value, domain: domain.value, via: via.value, url: url.value, core: core.value, web: way.value, serial: serial.value }
   return () => openConnectAddress(typed, draft)
 }
 function close(): void {
@@ -140,11 +155,12 @@ function close(): void {
       <template v-else>
         <div class="modal-head">
           <Icon name="plug" />
-          <h2 id="connect-title">{{ t('connect.dialog.title', { host: machine }) }}</h2>
+          <h2 id="connect-title">{{ protocol === 'serial' ? t('console.connectSerialTitle') : t('connect.dialog.title', { host: machine }) }}</h2>
         </div>
-        <p class="session-note" data-testid="connect-new-note" :data-known="known?.host_id">
+        <p v-if="protocol !== 'serial'" class="session-note" data-testid="connect-new-note" :data-known="known?.host_id">
           <Icon name="info" />
           <span v-if="known">{{ t('connect.address.known', { host: hostName(known) }) }}</span>
+          <span v-else-if="protocol === 'telnet' && port.trim() && Number(port) !== 23">{{ t('console.notRecorded') }}</span>
           <span v-else>{{ t(protocol === 'ssh' || protocol === 'rdp' ? 'connect.address.newLogin' : 'connect.address.newConnection') }}</span>
         </p>
         <fieldset class="choice-list access-entry-protocols">
@@ -167,6 +183,10 @@ function close(): void {
             </template>
           </FormField>
           <WebWayFields v-if="protocol === 'web'" v-model="way" :url="url" :errors="wayErrors" :bound="null" :core="core" @edited="(f) => f !== 'way' && delete wayErrors[f]" />
+          <template v-else-if="protocol === 'serial'">
+            <ConnectCoreField v-model="core" :choices="choices" :label="t('console.serial.core')" :hint="t('console.serial.coreHint')" />
+            <SerialFields v-model="serial" :core="core" :errors="serialErrors" ready :refused="Boolean(problem)" @edited="(f) => delete serialErrors[f]" />
+          </template>
           <div v-else class="field-row">
             <FormField id="connect-address" :label="t('connect.field.address')" :hint="t('connect.entry.addressHintNone')" :error="errors.address">
               <template #default="{ describedby, invalid }">
@@ -178,9 +198,9 @@ function close(): void {
                 <input id="connect-port" v-model="port" type="text" inputmode="numeric" name="port" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-port" @input="delete errors.port" />
               </template>
             </FormField>
-            <FormField v-if="protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :error="errors.account" error-testid="connect-account-error">
+            <FormField v-if="protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :optional="protocol === 'telnet'" :hint="protocol === 'telnet' ? t('console.accountHint') : null" :error="errors.account" error-testid="connect-account-error">
               <template #default="{ describedby, invalid }">
-                <input id="connect-account" v-model="account" class="input" type="text" name="account" required autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-account" @input="delete errors.account" />
+                <input id="connect-account" v-model="account" class="input" type="text" name="account" :required="protocol !== 'telnet'" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-account" @input="delete errors.account" />
               </template>
             </FormField>
             <FormField v-if="protocol === 'rdp'" id="connect-domain" :label="t('connect.field.domain')" optional>
@@ -194,19 +214,10 @@ function close(): void {
               </template>
             </FormField>
           </div>
-          <p v-if="unencrypted" ref="warning" class="message" data-decided data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.address.vncUnencrypted') }}</span></p>
+          <p v-if="unencrypted" ref="warning" class="message" data-decided data-tone="warning" :data-testid="`connect-${protocol}-warning`"><Icon name="alert" /><span>{{ t(protocol === 'telnet' ? 'console.unencrypted.connect' : 'connect.address.vncUnencrypted') }}</span></p>
         </div>
-        <FormField v-if="choices.length > 1" id="connect-core" :label="t('connect.dialog.core')" :hint="t('connect.address.coreHint')">
-          <template #default="{ describedby }">
-            <span class="select-wrap">
-              <select id="connect-core" v-model="core" name="core" class="input" data-testid="connect-core" :aria-describedby="describedby">
-                <option v-for="c in choices" :key="c.id ?? ''" :value="c.id">{{ c.label }}</option>
-              </select>
-              <Icon name="chevronDown" />
-            </span>
-          </template>
-        </FormField>
-        <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
+        <ConnectCoreField v-if="protocol !== 'serial'" v-model="core" :choices="choices" :hint="t('connect.address.coreHint')" />
+        <p id="connect-hint" class="field-hint">{{ t(isConsole(protocol) ? 'console.noPassword' : 'connect.dialog.hint') }}</p>
         <div class="actions">
           <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
           <ApproveButton own :when="unencrypted" :region="warned" type="submit" class="btn btn-primary" data-testid="connect-ok"><Icon name="plug" />{{ t('connect.dialog.connect') }}</ApproveButton>

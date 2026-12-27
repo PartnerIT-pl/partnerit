@@ -13,7 +13,7 @@
 // is no login), or when the session is gone; `outcome` then says which.
 //
 // Where an attempt is shown: SSH on its tab (TerminalPanel.vue: the bar with Cancel, ssh's question over the terminal);
-// RDP, VNC and web in the Connect dialog (connect-run.ts), which steps aside for the attempt's question
+// RDP, VNC, web and consoles in the Connect dialog (connect-run.ts), which steps aside for the attempt's question
 // (`questionCovers` in question-turn.ts).
 import { computed, reactive, watch } from 'vue'
 import { listenCore, type Question, type RdpQuestion, type VncQuestion, type WebQuestion } from './api'
@@ -98,7 +98,7 @@ export function attemptEnded(a: ConnectAttempt): Promise<void> {
   })
 }
 
-/** The attempt that runs in the Connect dialog (RDP, VNC, web), which covers the tabs meanwhile. */
+/** The attempt that runs in the Connect dialog (RDP, VNC, web, a console), which covers the tabs meanwhile. */
 export const dialogAttempt = computed(() => connecting.attempts.find((a) => a.kind !== 'ssh'))
 
 /** The attempt a question belongs to, so the usual question dialogs can leave it to the view of the attempt. */

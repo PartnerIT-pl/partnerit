@@ -17,12 +17,16 @@ const props = defineProps<{ attempt: ConnectAttempt; request: ConnectRequest; st
 const emit = defineEmits<{ stop: [] }>()
 const { t } = useI18n()
 
+/** A serial port has no address and nobody answers there: it is opened. */
+const serial = computed(() => props.request.kind === 'console' && props.request.open.interface === 'serial')
+const protocol = computed(() => (props.request.kind === 'console' ? props.request.open.interface : props.request.kind))
 const phase = computed(() => phaseOf(props.attempt))
 const status = computed(() => {
   if (phase.value === 'cancelling') return t('connect.run.cancelling')
   if (phase.value === 'asking') return t('connect.run.asking')
   // A tunnel opens before the browser starts: the core waits for it to be ready (job-vygv to job-jh8v).
   if (props.attempt.kind === 'web') return t(props.attempt.following ? 'connect.run.page' : props.request.tunnel ? `web.way.opening.${props.request.tunnel.kind}` : 'connect.run.browser')
+  if (serial.value) return t('console.run.opening')
   return t('connect.run.answer')
 })
 const account = computed(() => ('account' in props.request.open ? props.request.open.account : null))
@@ -42,8 +46,8 @@ onMounted(() => cancel.value?.focus())
     <h2 id="connect-title">{{ t('connect.run.title', { host: request.host }) }}</h2>
   </div>
   <dl class="connect-facts">
-    <div><dt>{{ t('connect.entry.protocol') }}</dt><dd>{{ protocolName(t, request.kind) }}</dd></div>
-    <div><dt>{{ t('connect.field.address') }}</dt><dd><code>{{ request.target }}</code></dd></div>
+    <div><dt>{{ t('connect.entry.protocol') }}</dt><dd>{{ protocolName(t, protocol) }}</dd></div>
+    <div><dt>{{ t(serial ? 'connect.field.serial_port' : 'connect.field.address') }}</dt><dd><code>{{ request.target }}</code></dd></div>
     <div v-if="account"><dt>{{ t('connect.field.account') }}</dt><dd>{{ account }}</dd></div>
     <div v-if="via"><dt>{{ t('connect.field.via') }}</dt><dd><code>{{ via }}</code></dd></div>
     <div v-if="request.tunnel" data-testid="connect-tunnel" :data-kind="request.tunnel.kind"><dt>{{ t('web.way.legend') }}</dt><dd>{{ tunnelLine(t, request.tunnel) }}</dd></div>

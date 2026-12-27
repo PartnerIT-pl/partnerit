@@ -9,7 +9,7 @@ type T = (key: string, named?: Record<string, unknown>) => string
 
 /** The address the session is connected to, without the account and the port; null where the row has none of its own. */
 export function addressOf(s: SessionRow): string | null {
-  if (s.kind === 'web' || s.kind === 'tunnel') return null
+  if (s.kind === 'web' || s.kind === 'tunnel' || s.console?.interface === 'serial') return null
   // Through a tunnel the target is an address behind the SSH host (mostly localhost): the SSH host is the machine.
   const target = (s.vnc?.tunnelled && s.vnc.via) || s.target
   const at = target.slice(target.lastIndexOf('@') + 1)

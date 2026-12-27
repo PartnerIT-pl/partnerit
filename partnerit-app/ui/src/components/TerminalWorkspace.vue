@@ -17,7 +17,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { vMore } from '../scroll-ends'
-import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, workspace, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
+import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app, isStandalone } from '../state'
 import { api } from '../api'
@@ -119,14 +119,14 @@ const title = (tab: AnyTab): string =>
       ? displayLabel(t, displaySeen(tab.name, tab.desktop.core))
       : t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.kind === 'web' ? tab.name : named(tab.kind, tab.name, tab.desktop.core) })
     : tab.person
-      ? (tab.person.name ? named('ssh', tab.person.name, tab.session.core) : tab.person.host)
+      ? (tab.person.name ? named(terminalKind(tab), tab.person.name, tab.session.core) : tab.person.host)
       : tab.view
-        ? t('sessions.view.title', { name: named('ssh', tab.view, tab.session.core) })
+        ? t('sessions.view.title', { name: named(terminalKind(tab), tab.view, tab.session.core) })
         : tab.agent
           ? agentTabTitle(tab)
           : t('terminal.tabTitle', { n: tab.number })
 /** A session's name, with its address where the Sessions panel shows it (session-title.ts). */
-const named = (kind: 'ssh' | 'rdp' | 'vnc' | 'display', name: string, core: string | null) => namedWithAddress(name, sessionOf(name, kind, core), services.sessions)
+const named = (kind: 'ssh' | 'console' | 'rdp' | 'vnc' | 'display', name: string, core: string | null) => namedWithAddress(name, sessionOf(name, kind, core), services.sessions)
 /** A long title in two parts: the end is the last eight characters of the name with what the title adds in brackets. */
 function longTitle(tab: AnyTab): { start: string; end: string } | null {
   const whole = title(tab)
@@ -161,7 +161,7 @@ const controlled = (tab: AnyTab) => {
 /** The person's own session shown in the tab (design direct-connect.md 6.4), once the core has named it. */
 const personOf = (tab: AnyTab) => {
   if (isDesktop(tab)) return tab.kind === 'display' ? undefined : personRow(tab.kind, tab.name, tab.desktop.core)
-  return tab.person?.name ? personRow('ssh', tab.person.name, tab.session.core) : undefined
+  return tab.person?.name ? personRow(terminalKind(tab), tab.person.name, tab.session.core) : undefined
 }
 /** An agent asks for the tab's session: the strip marks the tab, like an ssh question, since the answer is there. */
 const personAsks = (tab: AnyTab): HandoverQuestion | undefined => {

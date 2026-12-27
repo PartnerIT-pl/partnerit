@@ -22,13 +22,16 @@ import { cores } from './cores'
 import { hostRow, isHost, kb } from './kb'
 import type { HostRow } from './kb-api'
 import { hostName } from './registry'
+import type { SerialDraft } from './serial-line'
 import type { WayDraft } from './web-ways'
 
-export type Protocol = 'ssh' | 'rdp' | 'vnc' | 'web'
-export const PROTOCOLS: readonly Protocol[] = ['ssh', 'rdp', 'vnc', 'web']
+export type Protocol = 'ssh' | 'rdp' | 'vnc' | 'web' | 'telnet' | 'serial'
+export const PROTOCOLS: readonly Protocol[] = ['ssh', 'rdp', 'vnc', 'web', 'telnet', 'serial']
+/** The protocols of a device's console: a terminal of the core over Telnet or a serial port (crates/services/src/console.rs). */
+export const isConsole = (p: string): p is 'telnet' | 'serial' => p === 'telnet' || p === 'serial'
 /** The protocols the default-port probe knows (no web panel is ever searched for). */
 export const PROBED: readonly Protocol[] = ['ssh', 'rdp', 'vnc']
-export const DEFAULT_PORT: Record<Exclude<Protocol, 'web'>, number> = { ssh: 22, rdp: 3389, vnc: 5900 }
+export const DEFAULT_PORT: Record<Exclude<Protocol, 'web' | 'serial'>, number> = { ssh: 22, rdp: 3389, vnc: 5900, telnet: 23 }
 
 export type SourceKind = 'person' | 'configuration' | 'connection' | 'agent'
 export type FactValue = boolean | number | string | string[]
@@ -87,6 +90,11 @@ export interface AccessEntry {
   aws_ssm?: string | null
   gcp_iap?: string | null
   azure_bastion?: string | null
+  /** A serial port: the core whose computer has it (`<account>@<computer> (<instance>)`), the port by its stable name and the
+   *  settings of the line (`9600 8N1`, serial-line.ts). Absent when there is none. */
+  core?: string | null
+  serial_port?: string | null
+  line?: string | null
   reached_from: string[]
   last_used: string | null
   retired: boolean
@@ -157,6 +165,7 @@ export interface CheckTarget {
   port?: number
   display?: number
   url?: string
+  serialPort?: string
   viaTunnel?: boolean
 }
 
@@ -190,6 +199,10 @@ export interface EntryFields {
   awsSsm?: string
   gcpIap?: string
   azureBastion?: string
+  /** A serial port, the core whose computer has it (its label from `serial_ports`), and the settings of the line. */
+  core?: string
+  serialPort?: string
+  line?: string
 }
 
 const on = (core: string | null) => (core ? { coreId: core } : {})
@@ -353,6 +366,7 @@ async function checkVia(hostId: string, e: AccessEntry, core: string | null, via
       ...(e.port !== null ? { port: e.port } : {}),
       ...(e.display !== null ? { display: e.display } : {}),
       ...(e.url ? { url: e.url } : {}),
+      ...(e.serial_port ? { serialPort: e.serial_port } : {}),
       viaTunnel: [e.via, e.kubernetes, e.aws_ssm, e.gcp_iap, e.azure_bastion].some((w) => w != null),
     },
     via,
@@ -380,7 +394,7 @@ export function missingProbed(w: HostWays): Protocol[] {
 
 /** The source of the entry's identifying field, whose kind the entry shows ("yours", "in the configuration"). */
 export function winnerSource(e: AccessEntry): AccessSource | undefined {
-  const field = e.protocol === 'web' ? 'url' : e.port !== null ? 'port' : e.display !== null ? 'display' : 'address'
+  const field = e.protocol === 'web' ? 'url' : e.protocol === 'serial' ? 'serial_port' : e.port !== null ? 'port' : e.display !== null ? 'display' : 'address'
   return e.sources.find((s) => s.field === field && s.kind === e.winner) ?? e.sources[0]
 }
 
@@ -400,9 +414,10 @@ export const addressText = (address: string, port: number | null): string => {
   return port === null ? shown : `${shown}:${port}`
 }
 
-/** Where the entry leads, as one line: `address:port`, the display, or the URL. */
+/** Where the entry leads, as one line: `address:port`, the display, the URL, or the serial port with its line. */
 export function targetText(e: AccessEntry, fallbackAddress: string | null): string {
   if (e.protocol === 'web') return e.url ?? ''
+  if (e.protocol === 'serial') return [e.serial_port ?? '?', e.line].filter(Boolean).join(', ')
   const address = e.address ?? fallbackAddress ?? '?'
   const shown = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address
   if (e.protocol === 'vnc' && e.display !== null && e.port === null) return `${shown}:${e.display + 5900} (:${e.display})`
@@ -449,12 +464,12 @@ export interface TypedAddress {
   /** The whole address when it is a web page's (`http://` or `https://`). */
   url: string | null
   /** What the text itself says about the protocol: a URL's scheme or a well-known port; null: the person chooses. */
-  protocol: 'ssh' | 'rdp' | 'vnc' | 'web' | null
+  protocol: Protocol | null
 }
 
 /**
  * `web01.example.test`, `admin@10.0.5.7:2222`, `[2001:db8::5]:22`, `2001:db8::5`, `https://panel.example.test:8443/`;
- * also `ssh://`, `rdp://` and `vnc://` before an address. Null when the text is no address (a space in it, a port out of
+ * also `ssh://`, `rdp://`, `vnc://` and `telnet://` before an address. Null when the text is no address (a space in it, a port out of
  * range, a name that starts with a hyphen): the core checks again.
  */
 export function typedAddress(text: string): TypedAddress | null {
@@ -468,7 +483,7 @@ export function typedAddress(text: string): TypedAddress | null {
       return null
     }
   }
-  const scheme = t.match(/^(ssh|rdp|vnc):\/\//i)
+  const scheme = t.match(/^(ssh|rdp|vnc|telnet):\/\//i)
   if (scheme) t = t.slice(scheme[0].length).replace(/\/$/, '')
   const at = t.lastIndexOf('@')
   const account = at > 0 ? t.slice(0, at) : null
@@ -477,8 +492,8 @@ export function typedAddress(text: string): TypedAddress | null {
   if (!m) return null
   const port = m[2] === undefined ? null : Number(m[2])
   if (port !== null && (port < 1 || port > 65535)) return null
-  const known = port === 22 ? 'ssh' : port === 3389 ? 'rdp' : port !== null && port >= 5900 && port <= 5999 ? 'vnc' : null
-  return { address: m[1], port, account, url: null, protocol: (scheme?.[1].toLowerCase() as 'ssh' | 'rdp' | 'vnc' | undefined) ?? known }
+  const known = port === 22 ? 'ssh' : port === 23 ? 'telnet' : port === 3389 ? 'rdp' : port !== null && port >= 5900 && port <= 5999 ? 'vnc' : null
+  return { address: m[1], port, account, url: null, protocol: (scheme?.[1].toLowerCase() as Protocol | undefined) ?? known }
 }
 
 // ---- the dialogs of the ways in (mounted once, in the workspace: TerminalWorkspace.vue)
@@ -512,6 +527,8 @@ export interface ConnectDraft {
   address?: string
   via?: string
   url?: string
+  /** The serial port and its line; also of the dialog for a recorded host. */
+  serial?: SerialDraft
 }
 
 export function openConnect(hostId: string, entry: string | null = null, draft?: ConnectDraft): void {
@@ -520,6 +537,8 @@ export function openConnect(hostId: string, entry: string | null = null, draft?:
 export function openConnectAddress(typed: TypedAddress, draft?: ConnectDraft): void {
   connectUi.address = { typed, draft, key: ++dialogKey }
 }
+/** The same dialog for a serial port, which has no address to type. */
+export const openConnectSerial = (): void => openConnectAddress({ address: '', port: null, account: null, url: null, protocol: 'serial' })
 
 /** Every host of the shown registry once (a host in several systems is listed once). A cluster or a cloud account has no
  *  session to open. */

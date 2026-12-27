@@ -3,7 +3,7 @@
 // `scripts/check-question-rules.mjs` run this file as it is.
 
 /** Which kind of question it is; the order is the order in which waiting questions are taken. */
-export const QUEUES = ['link', 'core', 'ssh', 'rdp', 'vnc', 'web'] as const
+export const QUEUES = ['link', 'core', 'ssh', 'rdp', 'vnc', 'console', 'web'] as const
 export type Queue = (typeof QUEUES)[number]
 
 /** `modal`: a dialog over the window; a number: on that tab, which the person is looking at; `away`: on a tab the person is

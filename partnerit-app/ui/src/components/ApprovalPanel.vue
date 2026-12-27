@@ -149,7 +149,7 @@ function summary(h: HoldView): string {
   return [outcomeText(t, first, isWeb(h)), rest.length ? t('approvals.more', { n: rest.length }) : ''].filter(Boolean).join(' ')
 }
 
-const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessions', local: 'terminal', other: 'terminal' } as const
+const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessions', console: 'terminal', local: 'terminal', other: 'terminal' } as const
 
 async function decide(id: string, decision: 'approve' | 'cancel', core?: string): Promise<void> {
   problem.value = null

@@ -9,7 +9,7 @@ import CoreElsewhere from './CoreElsewhere.vue'
 import { agentEndText, closeText, errorText, notGuardedWhy } from '../text'
 import { withKeys } from '../keyboard'
 import { vMore } from '../scroll-ends'
-import { closeTab, elsewhere, setTerminalControl, type Tab } from '../workspace'
+import { closeTab, elsewhere, setTerminalControl, terminalKind, type Tab } from '../workspace'
 import CodeText from './ui/CodeText.vue'
 import PlainText from './ui/PlainText.vue'
 import Icon from './ui/Icon.vue'
@@ -26,6 +26,7 @@ import HandoverQuestion from './HandoverQuestion.vue'
 import { connectAskOf, connectKey } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
 import PersonBar from './PersonBar.vue'
+import ConsoleTools from './ConsoleTools.vue'
 
 const props = defineProps<{ tab: Tab; active: boolean }>()
 const { t, te } = useI18n()
@@ -72,7 +73,7 @@ const endedText = computed(() => (ended.value ? agentEndText(t, t(`agent.cli.${e
 
 // The view of an SSH session (the sessions panel's "Show"): read-only while agents may use the session, writable only
 // while the user has paused it. The keys are refused in Rust as well (`terminal_input`).
-const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view, 'ssh', session.core) : undefined))
+const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view, terminalKind(props.tab), session.core) : undefined))
 const paused = computed(() => Boolean(viewed.value?.paused))
 // What the core answered when the control could not change hands, also by the shortcut (workspace.ts).
 const problem = computed(() => (session.state.problem ? errorText(t, te, session.state.problem) : null))
@@ -110,7 +111,7 @@ watchEffect(() => {
 // whose it is, and an agent's question for it under the bar. The person's keys reach it while it is theirs, or while
 // they paused the conversation they handed it to (the core refuses them otherwise as well).
 const personName = computed(() => props.tab.person?.name ?? null)
-const personSession = computed(() => (props.tab.person ? personRow('ssh', personName.value, session.core) : undefined))
+const personSession = computed(() => (props.tab.person ? personRow(terminalKind(props.tab), personName.value, session.core) : undefined))
 // The core keeps the size of a session handed to an agent (terminal-session.ts `sizeFrozen`): once it is back with the
 // person, the terminal fits its tab again.
 watch(
@@ -134,7 +135,7 @@ function frameKey(e: KeyboardEvent): void {
 /** The agent of this tab waits: it wants to connect outside its workspace. */
 // Like `agent`, read again when the session's state changes, because its terminal id is no reactive value.
 const connectAsked = computed(() => (props.tab.agent && session.state.status !== 'starting' ? connectAskOf(session.id, session.core) : undefined))
-const personAsked = computed(() => (personName.value ? questionFor('ssh', personName.value, session.core) : undefined))
+const personAsked = computed(() => (personName.value ? questionFor(terminalKind(props.tab), personName.value, session.core) : undefined))
 watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
 })
@@ -178,6 +179,9 @@ watch(loginFailed, (failed) => {
 // both, as a remote desktop does (workspace.ts).
 const take = () => setTerminalControl(props.tab, true)
 const giveBack = () => setTerminalControl(props.tab, false)
+/** The device's console this tab shows: what its bar says of the line, and whether the person's keys reach it. */
+const consoleRow = computed(() => (viewed.value?.console ? viewed.value : personSession.value?.console ? personSession.value : undefined))
+const consoleTypes = computed(() => (props.tab.view ? paused.value : personTypes(personSession.value)))
 
 onMounted(() => {
   session.setVisible(props.active)
@@ -290,6 +294,7 @@ watch(
       <template v-else-if="paused">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="view-writable">{{ t('sessions.view.writable', { name: tab.view }) }}</span>
+        <ConsoleTools v-if="consoleRow" :row="consoleRow" :types="consoleTypes" @failed="(e) => (session.state.problem = e)" @sent="session.focus()" />
         <button type="button" v-tip="withKeys(t('sessions.control.giveBack'), 'desktopControl')" class="btn btn-sm btn-primary term-bar-end" data-testid="view-hand-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
           <Icon name="play" />{{ t('sessions.control.giveBack') }}
         </button>
@@ -298,6 +303,7 @@ watch(
         <Icon name="lock" />
         <span class="term-bar-text" data-testid="view-readonly">{{ t('sessions.view.readonly', { name: tab.view }) }}</span>
         <span v-if="scrolls" class="muted" data-testid="view-scrolls">{{ t('sessions.view.scrolls') }}</span>
+        <ConsoleTools v-if="consoleRow" :row="consoleRow" :types="consoleTypes" @failed="(e) => (session.state.problem = e)" @sent="session.focus()" />
         <button type="button" v-tip="withKeys(t('sessions.control.take'), 'desktopControl')" class="btn btn-sm term-bar-end" data-testid="view-pause" aria-keyshortcuts="Control+Shift+D" @click="take()">
           <Icon name="keyboard" />{{ t('sessions.control.take') }}
         </button>
@@ -317,11 +323,13 @@ watch(
       <PersonBar
         v-else-if="personSession"
         :row="personSession"
-        kind="ssh"
+        :kind="terminalKind(tab)"
         @pause="take()"
         @resume="giveBack()"
         @returned="session.focus()"
-      />
+      >
+        <ConsoleTools v-if="consoleRow" :row="consoleRow" :types="consoleTypes" @failed="(e) => (session.state.problem = e)" @sent="session.focus()" />
+      </PersonBar>
       <p v-if="stopProblem" class="term-status" data-tone="danger" role="alert" data-testid="person-login-problem"><Icon name="alert" />{{ stopProblem }}</p>
     </template>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
@@ -358,7 +366,7 @@ watch(
     </p>
     <!-- An agent's tab says how it ended in the bar above; while its launch is still listed, its end is being settled. -->
     <p v-else-if="session.state.close && !ended && (!agent || away)" class="term-status" data-tone="neutral" role="status">
-      <Icon name="power" /><span data-testid="close-reason">{{ closeText(t, session.state.close) }}</span>
+      <Icon name="power" /><span data-testid="close-reason">{{ closeText(t, session.state.close, terminalKind(tab) === 'console') }}</span>
     </p>
   </section>
 </template>

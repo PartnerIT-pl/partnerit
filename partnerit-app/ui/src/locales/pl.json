@@ -163,7 +163,12 @@
       "not_paused": "Najpierw przejmij kontrolę nad sesją: sterują nią jeszcze agenci.",
       "unsupported": "Odbieranie sesji tego rodzaju nie jest jeszcze możliwe.",
       "not_delegated": "Sesja nie jest przekazana agentowi, więc nie ma czego odbierać.",
-      "custody": "Nie udało się odebrać sesji: {detail}"
+      "custody": "Nie udało się odebrać sesji: {detail}",
+      "session_not_paused": "Najpierw przejmij kontrolę nad sesją: sterują nią jeszcze agenci.",
+      "session_handed_over": "Ta sesja jest przekazana agentowi. Najpierw przejmij kontrolę albo ją odbierz.",
+      "session_handing_over": "Na Twoją odpowiedź czeka pytanie o tę sesję. Najpierw na nie odpowiedz.",
+      "session_ended": "Ta sesja się zakończyła.",
+      "break_failed": "Sygnał Break nie został wysłany: {detail}"
     },
     "agent_cli_not_logged_in": "{name} nie jest zalogowany na komputerze rdzenia PartnerIT, więc agent nie został uruchomiony.",
     "file_too_large": "Plik jest większy, niż przyjmuje rdzeń (limit: {limit}).",
@@ -319,7 +324,33 @@
     "incident_decision_changed": "Tę decyzję już cofnięto albo zmieniono. Lista pokazuje aktualny stan.",
     "display_not_left": "Agent, który uruchomił te programy, nadal działa.",
     "agent_gone": "Ten agent już się zakończył: nie ma czego pokazać ani zakończyć.",
-    "question_open": "Otwarte jest pytanie o programy innego agenta. Odpowiedz na nie i spróbuj ponownie."
+    "question_open": "Otwarte jest pytanie o programy innego agenta. Odpowiedz na nie i spróbuj ponownie.",
+    "user_console_open_failed": "Konsola się nie otworzyła: {detail}",
+    "user_console_open_failed_kind": {
+      "entry_changed": "Nic nie zostało otwarte: ta droga dostępu zmieniła się, odkąd okno ją pokazało. Sprawdź jej wartości i połącz się ponownie.",
+      "needs_confirmation": "Nic nie zostało otwarte: ta droga dostępu ma wartości, które czekają na Twoje potwierdzenie. Sprawdź je i wybierz „Potwierdź i połącz”.",
+      "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
+      "no_entry": "Nic nie zostało otwarte: ta droga dostępu nie jest już zapisana dla hosta. Wybierz inną albo dodaj ją ponownie.",
+      "usage": "Tych ustawień nie da się użyć do konsoli. Sprawdź adres, port i ustawienia linii.",
+      "not_a_host": "To nie jest adres urządzenia. Wpisz nazwę hosta albo adres IP, bez ścieżki.",
+      "no_port": "Wybierz port szeregowy urządzenia.",
+      "other_core": "Port jest w komputerze rdzenia {core}. Połącz okno z tym rdzeniem i spróbuj ponownie.",
+      "other_core_any": "Port jest w komputerze innego rdzenia. Połącz okno z tym rdzeniem i spróbuj ponownie.",
+      "cancelled": "Połączenie zostało anulowane.",
+      "already_connected": "Ten port szeregowy jest już otwarty w innej konsoli. Pokaż ją z panelu Sesje albo najpierw ją rozłącz.",
+      "connect_failed": "Urządzenie nie przyjęło połączenia. Sprawdź adres i port oraz to, czy Telnet jest w nim włączony.",
+      "connect_timed_out": "Urządzenie nie odpowiedziało na czas. Sprawdź adres, port i zaporę.",
+      "serial_port_missing": "Tego portu szeregowego teraz nie ma. Podłącz adapter i wybierz port ponownie.",
+      "serial_not_a_port": "To nie jest port szeregowy. Wybierz go z listy.",
+      "serial_port_denied": "Konto rdzenia nie może otworzyć tego portu; mogą to zrobić członkowie grupy {group}. Uruchom poniższe polecenie, wyloguj się z tego komputera, zaloguj ponownie i połącz.",
+      "serial_port_denied_any": "Konto rdzenia nie może otworzyć tego portu. Poproś administratora tego komputera o dostęp.",
+      "serial_port_busy": "Tego portu szeregowego używa inny program. Zamknij go i połącz się ponownie.",
+      "serial_port_busy_by": "Tego portu szeregowego używa program {program}. Zamknij go i połącz się ponownie.",
+      "serial_settings_refused": "Adapter nie przyjmuje takich ustawień linii. Wybierz inną prędkość albo 8 bitów danych, brak parzystości i 1 bit stopu.",
+      "serial_open_failed": "Nie udało się otworzyć portu szeregowego. Odłącz adapter, podłącz go ponownie i połącz się.",
+      "terminal_failed": "Nie udało się otworzyć terminalu dla konsoli. Zamknij niepotrzebny terminal i połącz się ponownie.",
+      "too_many_sessions": "Otwartych jest zbyt wiele konsol. Rozłącz niepotrzebną i połącz się ponownie."
+    }
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1040,7 +1071,8 @@
       "rdp": "Sesja RDP",
       "vnc": "Sesja VNC",
       "tunnel": "Tunel SSH",
-      "web": "Sesja przeglądarki"
+      "web": "Sesja przeglądarki",
+      "console": "Konsola urządzenia"
     },
     "show": "Pokaż",
     "waiting": "Sesje, które czekają na Ciebie: {n} z {total}",
@@ -3671,7 +3703,7 @@
       "ends": "Zakończy się wszystko, co działa na tym rdzeniu:",
       "what": {
         "agents": "agenci i ich programy",
-        "terminals": "terminale i sesje SSH",
+        "terminals": "terminale, sesje SSH i konsole urządzeń",
         "desktops": "sesje RDP, VNC i sesje przeglądarki",
         "display": "sesje graficzne",
         "holds": "polecenia czekające na Twoją zgodę: zostaną odrzucone"
@@ -3693,7 +3725,8 @@
         "web": "sesje przeglądarki: {n}",
         "display": "sesje graficzne: {n}",
         "holds": "odrzucone polecenia: {n}",
-        "programs": "programy: {n}"
+        "programs": "programy: {n}",
+        "console": "konsole urządzeń: {n}"
       }
     },
     "install": {
@@ -4162,7 +4195,8 @@
         "web_window_detached": "Krok agenta na stronie w przeglądarce na tym komputerze",
         "web_files_local": "Plik strony z przeglądarki na tym komputerze",
         "relay_refused": "Połączenie strony z innym hostem",
-        "web_host": "Strona prosząca o inny host"
+        "web_host": "Strona prosząca o inny host",
+        "console_password": "Hasło do urządzenia"
       },
       "why": {
         "web_window_detached": "Przeglądarka tej sesji działa na tym komputerze, więc żaden agent nie mógł z niej korzystać, gdy okna nie było. Okno wróciło, więc sesja trwa dalej.",
@@ -4321,6 +4355,8 @@
       "rdp": "Pulpit zdalny (RDP)",
       "vnc": "VNC",
       "web": "Panel WWW",
+      "telnet": "Telnet",
+      "serial": "Port szeregowy",
       "other": "{protocol}"
     },
     "kind": {
@@ -4366,7 +4402,10 @@
       "gcp_iap": "Przez Google Cloud IAP",
       "azure_bastion": "Przez Azure Bastion",
       "portEmpty": "Puste pole oznacza port domyślny, {port}.",
-      "displayEmpty": "Puste pole oznacza zapisany ekran {n}."
+      "displayEmpty": "Puste pole oznacza zapisany ekran {n}.",
+      "core": "Rdzeń z portem",
+      "serial_port": "Port szeregowy",
+      "line": "Ustawienia linii"
     },
     "list": {
       "title": "Drogi dostępu",
@@ -4585,7 +4624,8 @@
         "ssh": "Do sesji {name} trafiają tylko Twoje klawisze; żaden agent nie może jej użyć.",
         "rdp": "Tylko Ty sterujesz sesją {name}; żaden agent nie może jej użyć.",
         "vnc": "Tylko Ty sterujesz sesją {name}; żaden agent nie może jej użyć.",
-        "web": "Tylko Ty korzystasz ze strony {name}; żaden agent nie może jej użyć."
+        "web": "Tylko Ty korzystasz ze strony {name}; żaden agent nie może jej użyć.",
+        "console": "Do konsoli {name} trafiają tylko Twoje klawisze; żaden agent nie może jej użyć."
       },
       "requestedTitle": "Poniżej czeka pytanie o tę sesję.",
       "requested": "Nic się nie zmieni, dopóki nie odpowiesz.",
@@ -4594,13 +4634,15 @@
         "ssh": "Sesja {name} jest przekazana: agent w niej pisze, a Ty patrzysz.",
         "rdp": "Sesja {name} jest przekazana: agent nią steruje, a Ty patrzysz.",
         "vnc": "Sesja {name} jest przekazana: agent nią steruje, a Ty patrzysz.",
-        "web": "Strona {name} jest przekazana: agent z niej korzysta, a Ty patrzysz."
+        "web": "Strona {name} jest przekazana: agent z niej korzysta, a Ty patrzysz.",
+        "console": "Konsola {name} jest przekazana: agent w niej pisze, a Ty patrzysz."
       },
       "paused": {
         "ssh": "Sterujesz Ty: do sesji trafiają Twoje klawisze, a agent czeka, aż oddasz kontrolę.",
         "rdp": "Sterujesz Ty: agent czeka, aż oddasz kontrolę.",
         "vnc": "Sterujesz Ty: agent czeka, aż oddasz kontrolę.",
-        "web": "Sterujesz Ty: agent czeka, aż oddasz kontrolę."
+        "web": "Sterujesz Ty: agent czeka, aż oddasz kontrolę.",
+        "console": "Sterujesz Ty: do urządzenia trafiają Twoje klawisze, a agent czeka, aż oddasz kontrolę."
       }
     },
     "row": {},
@@ -4636,7 +4678,8 @@
         "busy": "Na sesji trwała jeszcze inna operacja.",
         "otherConversation": "W międzyczasie sesję przekazano innej rozmowie.",
         "other": "Rdzeń podaje: {reason}",
-        "unknown": "Rdzeń nie podał powodu."
+        "unknown": "Rdzeń nie podał powodu.",
+        "devicePassword": "Urządzenie czekało na hasło. Najpierw je wpisz; agent może wtedy poprosić ponownie."
       }
     },
     "toast": {
@@ -4670,7 +4713,7 @@
     "agent": "Agent w wybranym katalogu, z zabezpieczeniami PartnerIT.",
     "agentLast": "Ostatnio: {cli}, katalog",
     "agentShared": "wspólny PartnerIT",
-    "connect": "SSH, RDP, VNC albo panel WWW hosta."
+    "connect": "SSH, RDP, VNC, panel WWW albo konsola urządzenia."
   },
   "targets": {
     "kind": {
@@ -5924,6 +5967,104 @@
         "notDecrypted": "PowerShell nie mógł odczytać hasła albo ustawić zmiennej. Jeśli to Cię dziwi, mógł odpowiedzieć i odczytać je inny program w tej sesji: zmień to hasło.",
         "other": "Hasła nie ustawiono: {detail}"
       }
+    }
+  },
+  "console": {
+    "connectSerial": "Połącz z portem szeregowym…",
+    "connectSerialTitle": "Połączenie z portem szeregowym",
+    "noPassword": "Okno nie pyta tu o hasło: wpiszesz je w terminalu, gdy urządzenie o nie poprosi.",
+    "accountHint": "Tylko do pokazania i zapisu; wpiszesz je, gdy urządzenie o nie zapyta.",
+    "notRecorded": "Tego adresu nie ma w rejestrze. Urządzenie na innym porcie niż 23 nie zostanie zapisane: za jednym serwerem bywa wiele urządzeń, każde na swoim porcie.",
+    "ended": "Konsola się zakończyła: została rozłączona albo połączenie z urządzeniem zostało przerwane.",
+    "unmeasured": "Polecenie trafi do urządzenia: PartnerIT nie może go wcześniej wypróbować ani zmierzyć, co zmieni.",
+    "origin": {
+      "open": "Konsola {session}",
+      "ended": "Konsola {session} (zakończona)"
+    },
+    "handover": {
+      "gets": "Agent dostanie konsolę w obecnym stanie, zalogowaną do urządzenia tak jak u Ciebie. W każdej chwili możesz ją odebrać."
+    },
+    "run": {
+      "opening": "Otwieranie portu…"
+    },
+    "details": {
+      "serial": "Port, ustawienia linii, system"
+    },
+    "device": "Urządzenie: {device}",
+    "confirm": "To zakończy połączenie z urządzeniem. Agent, który używa konsoli, straci ją. Urządzenie działa dalej i może pozostać zalogowane dla następnej osoby, która się połączy.",
+    "unencrypted": {
+      "short": "Bez szyfrowania",
+      "tip": "Telnet nie szyfruje: wszystko, co wpisujesz i widzisz, także hasła, idzie przez sieć otwartym tekstem.",
+      "connect": "Telnet nie szyfruje: wszystko, co wpisujesz i widzisz, także hasła, idzie przez sieć otwartym tekstem. Używaj go tylko w sieci, której ufasz.",
+      "password": "Telnet nie szyfruje: to hasło pójdzie przez sieć otwartym tekstem i może je odczytać każdy po drodze.",
+      "row": "Telnet nie szyfruje: to, co się wpisuje i widzi, idzie przez sieć otwartym tekstem."
+    },
+    "break": {
+      "send": "Wyślij Break",
+      "sent": "Wysłano Break",
+      "tip": "Wysyła sygnał BREAK, który na wielu urządzeniach otwiera menu startowe lub odzyskiwanie hasła. Niektóre urządzenia zatrzymują przy nim działający system."
+    },
+    "serial": {
+      "core": "Rdzeń z portem",
+      "coreHint": "Pokazane są porty komputera tego rdzenia.",
+      "portLocal": "Port szeregowy tego komputera",
+      "portOn": "Port szeregowy komputera rdzenia „{core}”",
+      "hereLocal": "Port jest w tym komputerze.",
+      "hereOn": "Port jest w komputerze rdzenia „{core}”.",
+      "notLinked": "Port jest w komputerze rdzenia „{core}”, z którym to okno nie jest połączone. Najpierw połącz okno z tym rdzeniem.",
+      "elsewhere": "To okno nie jest połączone z tym rdzeniem, więc nie pokaże listy jego portów.",
+      "none": "Nie znaleziono portu szeregowego. Podłącz adapter konsoli: pojawi się tu sam.",
+      "count": "Znalezione porty szeregowe: {n}",
+      "builtIn": "Port wbudowany",
+      "number": "Numer seryjny adaptera {serial}",
+      "gone": "Teraz niepodłączony",
+      "denied": "Brak uprawnień",
+      "deniedGroup": "Konto rdzenia nie może otworzyć tego portu; mogą to zrobić członkowie grupy {group}. Uruchom poniższe polecenie, potem wyloguj się z tego komputera i zaloguj ponownie.",
+      "deniedAny": "Konto rdzenia nie może otworzyć tego portu. Poproś administratora tego komputera o dostęp.",
+      "portNeeded": "Wybierz port szeregowy urządzenia.",
+      "speed": "Prędkość (bod)",
+      "speedHint": "Taka sama jak w urządzeniu; zwykle 9600 lub 115200.",
+      "speedOther": "Inna prędkość…",
+      "speedCustom": "Inna prędkość",
+      "speedCustomHint": "Od 50 do 12000000.",
+      "speedInvalid": "Wpisz liczbę całkowitą od 50 do 12000000.",
+      "more": "Bity danych, parzystość, bity stopu, sterowanie przepływem: {frame}, {flow}",
+      "flowIs": {
+        "none": "bez sterowania",
+        "rtscts": "RTS/CTS",
+        "xonxoff": "XON/XOFF"
+      },
+      "dataBits": "Bity danych",
+      "parity": "Parzystość",
+      "parityIs": {
+        "none": "Brak",
+        "even": "Parzysta",
+        "odd": "Nieparzysta"
+      },
+      "stopBits": "Bity stopu",
+      "flow": "Sterowanie przepływem",
+      "flowName": {
+        "none": "Brak",
+        "rtscts": "Sprzętowe (RTS/CTS)",
+        "xonxoff": "Programowe (XON/XOFF)"
+      },
+      "ready": "Sygnalizuj gotowość po otwarciu portu (DTR i RTS)",
+      "readyHint": "Większość urządzeń tego oczekuje. Odznacz dla płytki, która restartuje się przy otwarciu portu.",
+      "lineTip": "Ustawienia linii szeregowej. Gdy różnią się od ustawień urządzenia, tekst jest nieczytelny.",
+      "notFromHere": "Port szeregowy może sprawdzić tylko rdzeń na komputerze z tym portem, a to okno nie jest z nim połączone.",
+      "onCore": "W komputerze rdzenia „{core}”"
+    },
+    "prompt": {
+      "kind": {
+        "password": "Hasło do urządzenia"
+      },
+      "text": "Konsola agenta czeka na hasło. Wpisujesz je tutaj.",
+      "says": "To napisało urządzenie, nie PartnerIT:",
+      "device": "Urządzenie",
+      "field": "Hasło",
+      "empty": "Zostaw puste, jeśli urządzenie nie ma hasła.",
+      "neverStored": "Wpisywane znaki są ukryte. Hasło trafia tylko do urządzenia: agent go nie widzi i nie jest nigdzie zapisywane. Po anulowaniu urządzenie nadal na nie czeka.",
+      "submit": "Wyślij hasło"
     }
   }
 }

@@ -30,6 +30,7 @@ import {
   connectUi,
   DEFAULT_PORT,
   hostPart,
+  isConsole,
   loadWays,
   missingProbed,
   openAskAgent,
@@ -42,9 +43,11 @@ import {
   waysOf,
   type AccessEntry,
   type ConnectDraft,
+  PROTOCOLS,
+  type Protocol,
 } from '../access'
 import { confirmKey, isStaleEntry, shownEntry, toConfirm } from '../access-confirm'
-import { day, entrySource, protocolName } from '../access-text'
+import { coreOfInstance, coreWords, day, entrySource, protocolName } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
 import { connectPressed } from '../connect-attempt'
 import { focusWithProblem, useConnectRun } from '../connect-run'
@@ -63,6 +66,8 @@ import { questionCovers } from '../question-turn'
 import { useReached } from '../reached'
 import { useSettled } from '../settle'
 import { errorText } from '../text'
+import { lineArgs, lineText, serialDraft, validBaud, type SerialDraft } from '../serial-line'
+import SerialFields from './SerialFields.vue'
 import ConfirmValues from './ConfirmValues.vue'
 import ConnectProgress from './ConnectProgress.vue'
 import FormField from './ui/FormField.vue'
@@ -79,10 +84,10 @@ const host = computed(() => hostRow(props.hostId))
 const name = computed(() => (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
 const ways = computed(() => waysOf(props.hostId, shown))
 /** The ways to connect: not the retired ones, and not a cluster's or an account's own contexts and profiles. */
-const entries = computed(() => (ways.value.data?.entries ?? []).filter((e) => !e.retired && ['ssh', 'rdp', 'vnc', 'web'].includes(e.protocol)))
+const entries = computed(() => (ways.value.data?.entries ?? []).filter((e) => !e.retired && PROTOCOLS.includes(e.protocol as Protocol)))
 const fallback = computed(() => hostPart(host.value?.address))
 const keyOf = (e: AccessEntry) => `${e.protocol}:${e.id}`
-const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe' }
+const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', telnet: 'terminal', serial: 'terminal' }
 
 const chosen = ref<string>(props.entry ?? '')
 const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value))
@@ -101,6 +106,9 @@ function entryDraft(e: AccessEntry | undefined): WayDraft {
   const linked = b && targetRow(props.hostId)?.ways.find((w) => (b.field === 'context' ? w.context : w.profile))
   return b && linked ? { ...d, [b.field]: (b.field === 'context' ? linked.context : linked.profile) ?? '' } : d
 }
+/** The line of the chosen serial port, for this connection. */
+const serial = ref<SerialDraft>(serialDraft(null, null))
+const serialErrors = ref<{ baud?: string }>({})
 const busy = ref(false)
 /** What is wrong with a field, said under it once the person presses Connect; gone as they type. */
 const errors = ref<{ account?: string; port?: string }>({})
@@ -126,11 +134,14 @@ watch(
     if (draft && e && keyOf(e) === props.entry) {
       ;({ account: account.value, port: port.value, domain: domain.value } = draft)
       way.value = draft.web ?? entryDraft(e)
+      serial.value = draft.serial ?? serialDraft(e.serial_port, e.line)
       draft = undefined
       return
     }
     way.value = entryDraft(e)
     wayErrors.value = {}
+    serial.value = serialDraft(e?.serial_port, e?.line)
+    serialErrors.value = {}
     account.value = e?.account ?? ''
     port.value = e ? String(e.port ?? (e.display !== null ? e.display : '')) : ''
     domain.value = e?.domain ?? ''
@@ -175,6 +186,15 @@ const defaultCore = computed(() => {
 const core = ref<string | null>(props.draft?.core ?? null)
 watch(defaultCore, (d) => (core.value ??= d), { immediate: true })
 const coreRowOf = (id: string | null) => choices.value.find((c) => c.row.id === id)?.row
+/** The core of a serial way in is the one whose computer has the port: there is nothing to choose. Null while this window is not
+ *  linked to it. */
+const portCore = computed(() => {
+  const e = entry.value
+  if (e?.protocol !== 'serial') return null
+  const row = e.core ? coreOfInstance(e.core) : coreRowOf(shown)
+  return row && choices.value.some((c) => c.row.id === row.id) ? row : null
+})
+const through = computed(() => (entry.value?.protocol === 'serial' ? (portCore.value?.id ?? null) : core.value))
 const isLocal = computed(() => coreRowOf(core.value)?.transport === 'local')
 /** The record the core takes an empty binding from: this host, when it is a cluster or an account and the core lists it. */
 const bound = computed(() => (core.value === shown && isTarget(host.value) ? name.value : null))
@@ -186,7 +206,7 @@ const needsConfirm = computed(() => Boolean(entry.value?.needs_confirmation))
  *  in view before the button connects (reached.ts). It then waits for a moment (settle.ts): always when it confirms, because
  *  its words have changed, and otherwise only after it has shown something. */
 const confirming = computed(() => Boolean(entry.value && toConfirm(entry.value).length))
-const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
+const unencrypted = computed(() => (entry.value?.protocol === 'vnc' && !entry.value.via) || entry.value?.protocol === 'telnet')
 /** Something has to be seen before the button works. */
 const must = computed(() => confirming.value || unencrypted.value)
 const note = ref<HTMLElement | null>(null)
@@ -229,7 +249,9 @@ async function connect(external = false): Promise<void> {
   const e = entry.value
   // The core is chosen once the one remembered for the host is read. Without one the window would take the core in use,
   // not the one this dialog shows a moment later: Enter pressed that early does nothing (job-7g4n).
-  if (!e || !core.value || busy.value || attempt.value) return
+  if (!e || busy.value || attempt.value) return
+  if (e.protocol === 'serial' && !portCore.value) return void (problem.value = t('console.serial.notLinked', { core: coreWords(t, e.core ?? '') }))
+  if (!through.value) return
   if (!mayConfirm()) return
   problem.value = null
   needsEdit.value = false
@@ -237,14 +259,15 @@ async function connect(external = false): Promise<void> {
   // SSH and RDP need an account (the core refuses them without one): said here, before anything is tried.
   errors.value = {
     account: (e.protocol === 'ssh' || e.protocol === 'rdp') && !account.value.trim() ? t('connect.dialog.accountNeeded') : undefined,
-    port: e.protocol !== 'web' && Number.isNaN(p) ? t('connect.dialog.portInvalid') : undefined,
+    port: e.protocol !== 'web' && e.protocol !== 'serial' && Number.isNaN(p) ? t('connect.dialog.portInvalid') : undefined,
   }
   wayErrors.value = e.protocol === 'web' && e.url ? readWay(t, way.value, e.url, Boolean(bound.value)).errors : {}
-  if (errors.value.account || errors.value.port || Object.keys(wayErrors.value).length) {
+  serialErrors.value = e.protocol === 'serial' && !validBaud(serial.value.baud) ? { baud: t('console.serial.speedInvalid') } : {}
+  if (errors.value.account || errors.value.port || serialErrors.value.baud || Object.keys(wayErrors.value).length) {
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.connect-dialog [aria-invalid=true]')?.focus())
     return
   }
-  const via = core.value
+  const via = through.value
   const sameCore = via === shown
   const address = e.address ?? fallback.value ?? ''
   const fingerprints = sameCore ? undefined : (ways.value.data?.fingerprints ?? []).map((f) => f.value)
@@ -259,6 +282,7 @@ async function connect(external = false): Promise<void> {
   const args = e.protocol === 'web' && e.url ? (readWay(t, way.value, e.url, Boolean(bound.value)).args ?? {}) : {}
   const acc = account.value.trim() || null
   const dom = domain.value.trim() || null
+  const line = serial.value
   const byDisplay = e.protocol === 'vnc' && e.display !== null && e.port === null
   const to = { host: name.value, core: via }
   const seen = JSON.stringify(shownEntry(e))
@@ -274,7 +298,7 @@ async function connect(external = false): Promise<void> {
         return
       }
     }
-    if (via) void rememberCore(props.hostId, via)
+    if (via && e.protocol !== 'serial') void rememberCore(props.hostId, via)
     if (external) {
       // The core checks that it is this computer's and records it; the window then hands the address to the person's own
       // browser, outside the application (no gate, no audit of what happens there).
@@ -298,11 +322,19 @@ async function connect(external = false): Promise<void> {
     await run({ ...to, kind: 'web', target: e.url, tunnel: same ? entryTunnel(e) : argsTunnel(args), open: same ? named : { ...(hostId ? { hostId } : {}), url: e.url, label: named.label, ...args } })
     return
   }
+  if (e.protocol === 'serial') {
+    const port = e.serial_port ?? ''
+    // As recorded, the entry alone says it all; through another core, or with another line, the fields do.
+    const asRecorded = hostId && line.readyLines && lineText(line) === lineText(serialDraft(port, e.line))
+    await run({ ...to, kind: 'console', target: port, open: { interface: 'serial', ...named, ...(hostId ? {} : { serialPort: port }), ...(asRecorded ? {} : { line: lineArgs(line) }), ...(acc ? { account: acc } : {}) } })
+    return
+  }
   const number = p ?? (byDisplay ? e.display! : DEFAULT_PORT[e.protocol as keyof typeof DEFAULT_PORT])
   const target = addressText(address, byDisplay ? 5900 + number : number)
   if (e.protocol === 'ssh') await run({ ...to, kind: 'ssh', target, open: { ...named, address, port: number, account: acc, expectFingerprints: fingerprints } })
   else if (e.protocol === 'rdp') await run({ ...to, kind: 'rdp', target, open: { ...named, address, port: number, account: acc, domain: dom, expectFingerprints: fingerprints } })
   else if (e.protocol === 'vnc') await run({ ...to, kind: 'vnc', target, open: { ...named, address, ...(byDisplay ? { display: number } : { port: number }), via: e.via, account: acc } })
+  else if (e.protocol === 'telnet') await run({ ...to, kind: 'console', target, open: { interface: 'telnet', ...named, address, port: number, ...(acc ? { account: acc } : {}) } })
 }
 
 /** Reads the ways in again and lets the fields follow the chosen one. */
@@ -321,7 +353,7 @@ function returned(): void {
 function back(): () => void {
   const { hostId } = props
   const key = chosen.value
-  const draft = { account: account.value, port: port.value, domain: domain.value, core: core.value, web: way.value }
+  const draft = { account: account.value, port: port.value, domain: domain.value, core: core.value, web: way.value, serial: serial.value }
   return () => openConnect(hostId, key, draft)
 }
 
@@ -459,7 +491,7 @@ function ask(): void {
               <ConfirmValues :entry="entry" />
             </div>
           </div>
-          <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
+          <p v-if="unencrypted" class="message" data-tone="warning" :data-testid="`connect-${entry.protocol}-warning`"><Icon name="alert" /><span>{{ t(entry.protocol === 'telnet' ? 'console.unencrypted.connect' : 'connect.dialog.vncUnencrypted') }}</span></p>
         </div>
         <p v-if="entry.protocol === 'vnc' && entry.via" class="session-note"><Icon name="lock" /><span>{{ t('connect.dialog.vncVia', { via: entry.via }) }}</span></p>
         <template v-if="entry.protocol === 'web'">
@@ -467,10 +499,14 @@ function ask(): void {
           <p class="field-hint">{{ isLocal ? t('connect.dialog.webLocal') : t('connect.dialog.webCore') }}</p>
           <WebWayFields v-model="way" :url="entry.url ?? ''" :errors="wayErrors" :bound="bound" :core="core" @edited="(f) => f !== 'way' && delete wayErrors[f]" />
         </template>
+        <template v-else-if="entry.protocol === 'serial'">
+          <p class="session-note" data-testid="connect-serial-where" :data-linked="Boolean(portCore)"><Icon :name="portCore ? 'server' : 'alert'" /><span>{{ portCore ? (portCore.transport === 'local' ? t('console.serial.hereLocal') : t('console.serial.hereOn', { core: coreLabel(t, portCore) })) : t('console.serial.notLinked', { core: coreWords(t, entry.core ?? '') }) }}</span></p>
+          <SerialFields :key="keyOf(entry)" v-model="serial" :core="portCore?.id" :errors="serialErrors" :pick="false" ready :refused="Boolean(problem)" @edited="delete serialErrors.baud" />
+        </template>
         <div v-else class="field-row">
-          <FormField v-if="entry.protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :hint="t('connect.dialog.accountHint')" :error="errors.account" error-testid="connect-account-error">
+          <FormField v-if="entry.protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :optional="entry.protocol === 'telnet'" :hint="t(entry.protocol === 'telnet' ? 'console.accountHint' : 'connect.dialog.accountHint')" :error="errors.account" error-testid="connect-account-error">
             <template #default="{ describedby, invalid }">
-              <input class="input" id="connect-account" v-model="account" type="text" name="account" required autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-account" @input="delete errors.account" />
+              <input class="input" id="connect-account" v-model="account" type="text" name="account" :required="entry.protocol !== 'telnet'" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-account" @input="delete errors.account" />
             </template>
           </FormField>
           <FormField v-if="entry.protocol === 'rdp'" id="connect-domain" :label="t('connect.field.domain')" optional>
@@ -487,7 +523,7 @@ function ask(): void {
       </div>
 
       <!-- The core the connection goes through. -->
-      <FormField v-if="entry && choices.length > 1" id="connect-core" v-slot="{ describedby }" :label="t('connect.dialog.core')" :hint="core === shown ? t('connect.dialog.coreHint') : t('connect.dialog.coreOtherHint')">
+      <FormField v-if="entry && entry.protocol !== 'serial' && choices.length > 1" id="connect-core" v-slot="{ describedby }" :label="t('connect.dialog.core')" :hint="core === shown ? t('connect.dialog.coreHint') : t('connect.dialog.coreOtherHint')">
         <span class="select-wrap">
         <select id="connect-core" v-model="core" name="core" class="input" data-testid="connect-core" :aria-describedby="describedby">
           <optgroup v-if="reached.length" :label="t('connect.dialog.coresReached')">
@@ -500,15 +536,15 @@ function ask(): void {
           <Icon name="chevronDown" />
         </span>
       </FormField>
-      <p v-else-if="entry && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
+      <p v-else-if="entry && entry.protocol !== 'serial' && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
 
-      <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
+      <p id="connect-hint" class="field-hint">{{ t(entry && isConsole(entry.protocol) ? 'console.noPassword' : 'connect.dialog.hint') }}</p>
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy || !core" data-testid="connect-external" @click="connect(true)">
           <Icon name="appWindow" />{{ t('connect.dialog.external') }}
         </button>
-        <button v-if="entry" ref="okButton" type="submit" class="btn btn-primary" :aria-disabled="busy || !core || waits" :data-settling="waits || undefined" :data-step="show ? 'show' : undefined" :data-decides-part="must || undefined" data-testid="connect-ok">
+        <button v-if="entry" ref="okButton" type="submit" class="btn btn-primary" :aria-disabled="busy || (!through && entry.protocol !== 'serial') || waits" :data-settling="waits || undefined" :data-step="show ? 'show' : undefined" :data-decides-part="must || undefined" data-testid="connect-ok">
           <Icon :name="show ? 'chevronDown' : 'plug'" />{{ okText }}
         </button>
       </div>

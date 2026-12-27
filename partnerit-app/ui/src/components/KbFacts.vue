@@ -69,7 +69,7 @@ const SUBJECTS = ['os', 'version', 'service', 'port', 'role', 'dependency', 'net
 /** What a fact of an agent is about, by its catalogue name; a subject this page does not know yet is shown as it is. */
 const subjectName = (subject: string) => (SUBJECTS.includes(subject) ? t(`kb.facts.subject.${subject}`) : subject)
 
-const CHANNELS = ['ssh', 'rdp', 'vnc', 'web', 'local', 'other']
+const CHANNELS = ['ssh', 'rdp', 'vnc', 'web', 'telnet', 'serial', 'local', 'other']
 /** How an agent learned a fact: the channel, and the session where there was one. */
 function channel(f: AgentFact): string {
   const via = CHANNELS.includes(f.protocol) ? t(`kb.facts.channel.${f.protocol}`) : f.protocol

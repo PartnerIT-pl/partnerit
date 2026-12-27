@@ -38,7 +38,7 @@ import {
   type ProbeSuggestion,
 } from '../access'
 import { confirmKey, toConfirm } from '../access-confirm'
-import { checkText, day, entrySource, kindWord, protocolName, valueText } from '../access-text'
+import { checkText, coreOfInstance, coreWords, day, entrySource, kindWord, protocolName, valueText } from '../access-text'
 import { asApiError, shownCore } from '../api'
 import { activeCore, coreLabel } from '../cores'
 import { kbErrorText } from '../kb-text'
@@ -77,9 +77,12 @@ watch(
   { immediate: true },
 )
 
-const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe' }
+const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', telnet: 'terminal', serial: 'terminal' }
 const key = (e: AccessEntry) => `${e.protocol}:${e.id}`
 const rowId = (e: AccessEntry) => `access-${e.protocol}-${e.id}`
+/** The core that a check of the entry runs through: a serial port is seen only by the core whose computer has it. Undefined while
+ *  this window is not linked to that one. */
+const checksVia = (e: AccessEntry) => (e.protocol !== 'serial' ? via.value : !e.core ? core : viaChoices.value.find((c) => c.id === coreOfInstance(e.core!)?.id)?.id)
 /** The entry's own name: the person's label, else the product, else nothing (the protocol and target say it). */
 const nameOf = (e: AccessEntry) => e.label ?? e.product ?? null
 
@@ -102,9 +105,9 @@ async function act(id: string, fn: () => Promise<string | null>): Promise<void> 
 
 const check = (e: AccessEntry) =>
   act(`check:${key(e)}`, async () => {
-    const r = await checkEntry(props.host.host_id, e, core, via.value)
-    if (!r.checked || !r.last_check) return t('connect.check.notFromHere')
-    return viaOther.value ? `${checkText(t, r.last_check)}. ${t('connect.via.notStoredShort')}` : checkText(t, r.last_check)
+    const r = await checkEntry(props.host.host_id, e, core, checksVia(e))
+    if (!r.checked || !r.last_check) return t(e.protocol === 'serial' ? 'console.serial.notFromHere' : 'connect.check.notFromHere')
+    return isUnstored(ways.value, e) ? `${checkText(t, r.last_check)}. ${t('connect.via.notStoredShort')}` : checkText(t, r.last_check)
   })
 
 const confirm = (e: AccessEntry) =>
@@ -150,9 +153,9 @@ async function toggleRetired(): Promise<void> {
 
 // ---- the menus
 
-/** What a row does less often than Connect. A VNC through SSH cannot be checked from outside. */
+/** What a row does less often than Connect. A VNC through SSH cannot be checked from outside, nor a serial port by another core. */
 const actionsOf = (e: AccessEntry): RowAction[] => [
-  ...(e.protocol === 'vnc' && e.via ? [] : [{ label: t('connect.action.check'), icon: 'refresh' as const, testid: 'access-check-button', run: () => void check(e) }]),
+  ...((e.protocol === 'vnc' && e.via) || checksVia(e) === undefined ? [] : [{ label: t('connect.action.check'), icon: 'refresh' as const, testid: 'access-check-button', run: () => void check(e) }]),
   { label: t('connect.action.edit'), icon: 'sliders', testid: 'access-edit', dialog: true, run: () => openEntryDialog(props.host.host_id, null, e) },
   ...(e.retired ? [] : [{ label: t('connect.action.retire'), icon: 'power' as const, testid: 'access-retire', apart: true, run: () => void retire(e) }]),
 ]
@@ -200,6 +203,7 @@ const listActions = computed<RowAction[]>(() => [
           </p>
           <p class="access-meta">
             <span data-testid="access-source"><PlainText :text="entrySource(t, te, e)" /></span>
+            <span v-if="e.protocol === 'serial' && e.core" data-testid="access-core"><PlainText :text="t('console.serial.onCore', { core: coreWords(t, e.core) })" /></span>
             <span v-if="e.via"><PlainText :text="t('connect.list.via', { via: e.via })" /></span>
             <span v-if="e.domain">{{ t('connect.list.domain', { domain: e.domain }) }}</span>
           </p>

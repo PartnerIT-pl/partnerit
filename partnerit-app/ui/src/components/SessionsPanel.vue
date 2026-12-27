@@ -79,7 +79,8 @@ import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { linkDown } from '../link'
 import { app } from '../state'
 import { warningParts } from '../launch-texts.ts'
-import { delegated, isPerson, personApi, personState, questionFor, questionKey, type PersonKind } from '../person-sessions'
+import { delegated, isPerson, personApi, personState, questionFor, questionKey, type PersonKind, type TerminalKind } from '../person-sessions'
+import { protocolName } from '../access-text'
 import { askerWords, holderWords } from '../person-text'
 import { canStart, runs, stateIcon, stateWords } from '../powershell-text'
 import { controlOf, isKept, shellOf, type SessionControl } from '../session-control'
@@ -112,7 +113,7 @@ const problem = ref<string | null>(null)
 // The active core's name over its lists, when things name their core.
 const listCore = computed(() => coreTag(t, app.state?.active_core))
 const confirming = ref<{ name: string; host: string; which: string; kind: SessionRow['kind']; tunnelled: boolean; core: string | null } | null>(null)
-/** The RDP or VNC session that is being handed to an agent, and the agent chosen. */
+/** The session that is being handed to an agent, and the agent chosen. */
 const handing = ref<SessionRow | null>(null)
 const handTo = ref<string>('')
 let timer: number | undefined
@@ -143,6 +144,14 @@ const DESKTOP = {
   vnc: { pause: api.vncSessionPause, resume: api.vncSessionResume, takeover: api.vncSessionTakeover, disconnect: api.vncSessionDisconnect },
   web: { pause: api.webSessionPause, resume: api.webSessionResume, takeover: api.webSessionTakeover, disconnect: api.webSessionDisconnect },
 } satisfies Record<ControlKind, unknown>
+/** The same for the sessions that are a terminal. Handing over an SSH session answers with who had it; nothing is said of it, as
+ *  for the other kinds. */
+const TERMINALS = {
+  ssh: { pause: api.sessionPause, resume: api.sessionResume, takeover: api.sessionTakeover, disconnect: api.sessionDisconnect },
+  console: { pause: api.consoleSessionPause, resume: api.consoleSessionResume, takeover: api.consoleSessionTakeover, disconnect: api.consoleSessionDisconnect },
+}
+const isTerminal = (k: SessionRow['kind']): k is TerminalKind => k === 'ssh' || k === 'console'
+const commandsOf = (k: SessionRow['kind']) => (isDesktopKind(k) ? DESKTOP[k] : TERMINALS[k === 'console' ? 'console' : 'ssh'])
 
 /** Whether the panel must say that no browser is installed (the web sessions cannot start). */
 const noBrowser = computed(() => services.webStatus?.browser.available === false)
@@ -289,6 +298,7 @@ function detailsText(s: SessionRow): string {
   if (isKept(s)) return t('sessions.details.webGone')
   if (s.kind === 'web') return t(tunnelShown(s) ? 'sessions.details.webTunnel' : 'sessions.details.web')
   if (s.kind === 'tunnel') return t(opening(s) ? 'sessions.details.tunnelOpening' : 'sessions.details.tunnel')
+  if (s.console?.interface === 'serial') return t('console.details.serial')
   if (isRemoteDesktop(s)) return t(tunnelShown(s) ? 'sessions.details.desktopTunnel' : 'sessions.details.desktop')
   return t(s.jobs.length ? 'sessions.details.sshJobs' : s.last_command ? 'sessions.details.sshLast' : 'sessions.details.ssh')
 }
@@ -298,7 +308,7 @@ const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
   ...(delegated(s) ? [{ label: t('sessions.takeBack'), icon: 'arrowLeft', testid: 'session-take-back', run: () => void takeBack(s) } as RowAction] : []),
   { label: t('sessions.audit'), icon: 'list', testid: 'session-audit', run: () => showAudit({ session: s.name }) },
   ...(canStart(s.powershell) && !runs(s.powershell) && c.who !== 'none' ? [{ label: t('powershell.startOpen'), icon: 'play', testid: 'session-powershell-start', dialog: true, run: () => openPowerShell(s.name, s.core ?? null, true) } as RowAction] : []),
-  ...(isDesktopKind(s.kind) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
+  ...((isDesktopKind(s.kind) || isTerminal(s.kind)) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
   ...endAction(s),
 ]
 /** How the row's session is ended. Stopping a web session that is still being opened ends nothing anyone works in, so it does not
@@ -377,14 +387,14 @@ async function act(fn: () => Promise<unknown>): Promise<boolean> {
 }
 
 function watchSession(s: SessionRow): void {
-  if (isPerson(s) && s.kind === 'ssh') {
+  if (isPerson(s) && isTerminal(s.kind)) {
     const open = personTabOf(s.kind, s.name, s.core ?? null)
     if (open) activate(open.key)
-    else openPersonView(s.name, s.host, s.core ?? null)
+    else openPersonView(s.name, s.host, s.core ?? null, s.kind)
     return
   }
   if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind, s.core ?? null)
-  else openSessionTab(s.name)
+  else openSessionTab(s.name, isTerminal(s.kind) ? s.kind : 'ssh')
 }
 
 const takeBack = (s: SessionRow) => act(() => personApi.takeBack(s.kind as PersonKind, s.name, s.core ?? null))
@@ -491,11 +501,10 @@ const showDisplayRow = (v: DisplayView) => act(() => showDisplay(t, v))
 
 /** Whether the control of a session can change hands: not once it ended, and not while the person holds their own. */
 const canControl = (s: SessionRow, c: SessionControl) => c.who !== 'none' && (!isPerson(s) || delegated(s))
-const pause = (s: SessionRow) => act(() => (isDesktopKind(s.kind) ? DESKTOP[s.kind].pause(s.name, s.core) : api.sessionPause(s.name, s.core)))
+const pause = (s: SessionRow) => act(() => commandsOf(s.kind).pause(s.name, s.core))
 const resume = (s: SessionRow) =>
   act(async () => {
-    if (!isDesktopKind(s.kind)) return api.sessionResume(s.name, s.core)
-    await DESKTOP[s.kind].resume(s.name, s.core)
+    await commandsOf(s.kind).resume(s.name, s.core)
     // Giving control of a web session back answers the agent's request the user did in the page.
     if (s.kind === 'web') await finishAskedInPage(s.name, s.core ?? null)
   })
@@ -549,7 +558,7 @@ watch(rows, () => void afterGone())
 async function disconnect(): Promise<void> {
   const c = confirming.value
   confirming.value = null
-  if (c) await rowGoes(sessionKey({ ...c, core: c.core ?? undefined }), () => (isDesktopKind(c.kind) ? DESKTOP[c.kind].disconnect(c.name, c.core) : c.kind === 'tunnel' ? api.webSessionDisconnect(c.name, c.core) : api.sessionDisconnect(c.name, c.core)))
+  if (c) await rowGoes(sessionKey({ ...c, core: c.core ?? undefined }), () => (c.kind === 'tunnel' ? api.webSessionDisconnect(c.name, c.core) : commandsOf(c.kind).disconnect(c.name, c.core)))
 }
 
 /** What ending the session ends, by kind. */
@@ -557,10 +566,11 @@ function confirmText(c: { kind: SessionRow['kind']; tunnelled: boolean }): strin
   if (c.kind === 'rdp') return t('rdp.confirm.text')
   if (c.kind === 'vnc') return c.tunnelled ? t('vnc.confirm.textTunnel') : t('vnc.confirm.text')
   if (c.kind === 'web' || c.kind === 'tunnel') return t('web.confirm.text')
+  if (c.kind === 'console') return t('console.confirm')
   return t('sessions.confirm.text')
 }
 
-// ---- handing an RDP or VNC session to an agent
+// ---- handing a session to an agent (never the person's own: there the agent asks and the person answers)
 
 /** The agents the session can be handed to: every running agent of the window except the one that holds it. */
 const candidates = computed<AgentView[]>(() => {
@@ -578,9 +588,8 @@ async function handOver(): Promise<void> {
   const s = handing.value
   const agent = services.agents.find((a) => a.conversation === handTo.value)
   handing.value = null
-  if (!s || !agent || !isDesktopKind(s.kind)) return
-  const kind = s.kind
-  const ok = await act(() => DESKTOP[kind].takeover(s.name, agent.conversation, s.core))
+  if (!s || !agent) return
+  const ok = await act(() => commandsOf(s.kind).takeover(s.name, agent.conversation, s.core))
   if (ok) announce(t('rdp.takeover.done', { name: s.name, agent: agentName(agent) }))
 }
 </script>
@@ -664,6 +673,7 @@ async function handOver(): Promise<void> {
       </div>
       <p class="meta session-id">
         <span class="mono" data-testid="session-name">{{ s.name }}</span>
+        <span v-if="s.console" data-testid="session-interface" :data-interface="s.console.interface">{{ protocolName(t, s.console.interface) }}</span>
         <span v-if="s.account" data-testid="session-account">{{ t('sessions.account', { account: s.account }) }}</span>
       </p>
       <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
@@ -702,6 +712,9 @@ async function handOver(): Promise<void> {
           <Icon name="alert" /><span>{{ t('vnc.row.unencrypted') }}</span>
         </p>
       </template>
+      <p v-if="s.console && !s.console.encrypted && s.state !== 'ENDED'" class="message" data-tone="warning" data-testid="session-warning" data-warning="unencrypted">
+        <Icon name="alert" /><span>{{ t('console.unencrypted.row') }}</span>
+      </p>
       <!-- Who has control: one statement, the badge; beside it the shell's state and the number of its background jobs,
            under it why. What an agent left to the person is said at the top of the row. -->
       <div
@@ -741,6 +754,8 @@ async function handOver(): Promise<void> {
           <p class="meta" data-testid="session-where">
             <!-- A web row shows its origin in the page address below. -->
             <span v-if="s.kind !== 'web'" class="mono" data-testid="session-target">{{ s.target }}</span>
+            <span v-if="s.console?.line" data-testid="session-line">{{ s.console.line }}</span>
+            <span v-if="s.console?.device && s.console.device !== s.target" data-testid="session-device">{{ t('console.device', { device: s.console.device }) }}</span>
             <span v-if="s.kind !== 'tunnel' && s.kind !== 'web'" data-testid="session-system" :data-assigned="s.system_assigned" :data-count="s.systems.length">{{ systemText(s) }}</span>
             <span v-if="s.workspaces?.length" data-testid="session-workspaces">{{ t('workspaces.inline', { names: s.workspaces.map((w) => workspaceOf(t, w)).join(', ') }) }}</span>
             <span v-if="isRemoteDesktop(s)" data-testid="session-desktop-size">{{

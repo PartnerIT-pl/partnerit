@@ -505,7 +505,7 @@ export interface HostDeleteInfo {
   /** The issues tied to the host: they stay and lose the tie. Null: an issue database could not be read. */
   issues: number | null
   /** The open sessions of this core to the host; while there are any the deletion is refused. */
-  sessions: { kind: 'ssh' | 'rdp' | 'vnc' | 'web' | 'tunnel'; name: string }[]
+  sessions: { kind: 'ssh' | 'rdp' | 'vnc' | 'web' | 'tunnel' | 'console'; name: string }[]
 }
 
 export interface HostDeleted {

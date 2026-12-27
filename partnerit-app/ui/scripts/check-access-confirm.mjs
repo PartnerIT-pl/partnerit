@@ -29,9 +29,11 @@ same(unconfirmed(entry(read, via)).map((s) => s.field), ['via'], 'the note names
 const plain = { protocol: 'web', id: 'main', address: null, port: null, display: null, url: 'https://pve.example.test:8006/', account: null, domain: null, via: 'tester@jump.example.test:22', kubernetes: null, gcp_iap: 'zone-a/vm:80', label: 'PVE' }
 same(
   shownEntry(plain, ''),
-  { address: null, port: null, display: null, url: plain.url, account: null, domain: null, via: plain.via, kubernetes: null, awsSsm: null, gcpIap: plain.gcp_iap, azureBastion: null, binding: null },
+  { address: null, port: null, display: null, url: plain.url, account: null, domain: null, via: plain.via, kubernetes: null, awsSsm: null, gcpIap: plain.gcp_iap, azureBastion: null, core: null, serialPort: null, line: null, binding: null },
   'the entry as shown',
 )
+const port = { ...plain, protocol: 'serial', core: 'tester@lab.example.test (core-fake)', serial_port: '/dev/ttyUSB0', line: '9600 8N1' }
+same([shownEntry(port).core, shownEntry(port).serialPort, shownEntry(port).line], [port.core, port.serial_port, port.line], 'the serial port as shown')
 same(shownEntry(plain, 'prod').binding, 'prod', 'the link shown for the forward')
 const rust = readFileSync(new URL('../../crates/services/src/person_entry.rs', import.meta.url), 'utf8')
 const fields = [...rust.slice(rust.indexOf('pub struct Shown {'), rust.indexOf('impl Shown')).matchAll(/pub (\w+):/g)].map((m) => m[1].replace(/_(\w)/g, (_, c) => c.toUpperCase()))
@@ -56,7 +58,7 @@ for (const [lang, configuration] of [['en', 'configuration'], ['pl', 'konfigurac
     same(text.includes(configuration), what === 'configuration', `${lang}, ${what}: says "${configuration}" ("${text}")`)
   }
   same(new Set(Object.values(texts)).size, 5, `${lang}: each origin has its own words`)
-  for (const f of ['address', 'port', 'display', 'url', 'via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion', 'product', 'label', 'account', 'domain'])
+  for (const f of ['address', 'port', 'display', 'url', 'via', 'kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion', 'core', 'serial_port', 'line', 'product', 'label', 'account', 'domain'])
     same(typeof find(`connect.field.${f}`), 'string', `${lang}: the field ${f} has a name`)
 }
 

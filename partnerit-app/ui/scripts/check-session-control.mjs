@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { controlOf, isDesktopKind, personTypes, shellOf, userHasControl, waitsForPerson } from '../src/session-control.ts'
 
-const KINDS = ['ssh', 'rdp', 'vnc', 'web']
+const KINDS = ['ssh', 'rdp', 'vnc', 'web', 'console']
 const AGENT = { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }
 const ASKER = { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }
 const SINCE = 1_700_000_000_000

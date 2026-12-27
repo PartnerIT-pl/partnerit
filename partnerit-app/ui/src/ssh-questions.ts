@@ -35,11 +35,11 @@ export function tabOfAsker(a: Asker): Tab | undefined {
     const tab = agent ? workspace.tabs.find((t) => t.session.state.status !== 'starting' && t.session.id === agent.terminal && t.session.core === core) : undefined
     if (tab) return tab
   }
-  const own = workspace.tabs.find((t) => t.person?.name === a.session && t.session.core === core && (t.session.state.status === 'starting' || t.session.state.status === 'running'))
+  const own = workspace.tabs.find((t) => t.person?.name === a.session && t.of !== 'console' && t.session.core === core && (t.session.state.status === 'starting' || t.session.state.status === 'running'))
   if (own) return own
   // A view of a session that has ended (and whose name came back for a new one) is not the place.
   if (!sessionOf(a.session, 'ssh', core)) return undefined
-  return workspace.tabs.find((t) => t.view === a.session && t.session.core === core)
+  return workspace.tabs.find((t) => t.view === a.session && t.of !== 'console' && t.session.core === core)
 }
 
 /** The person is looking at the tab: it is the one shown and no view (audit, incidents, systems) covers it. */

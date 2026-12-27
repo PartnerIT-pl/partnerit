@@ -1,5 +1,5 @@
 // The one turn of all the window's questions: ssh's for a core's link, a pairing, ssh's and su's of the sessions (in a
-// dialog or on the session's tab, ssh-questions.ts), RDP's, VNC's and the web sessions'. One is shown at a time, and it
+// dialog or on the session's tab, ssh-questions.ts), RDP's, VNC's, the consoles' and the web sessions'. One is shown at a time, and it
 // stays until the person answers it, it is gone, or the person leaves its tab. A question that arrives meanwhile waits,
 // whatever its kind, and the shown one says how many do. The rules are in question-rules.ts.
 //
@@ -64,6 +64,8 @@ const asked = computed<Asked[]>(() => {
     ...(working ? services.prompts.questions : []).map((q) => of('ssh', q, placeOfSsh(q), ofPerson(q) || Boolean(tabOfAsker(q)?.person), ofDialog(q))),
     ...services.rdpPrompts.map((q) => of('rdp', q, 'modal', ofPerson(q), ofDialog(q))),
     ...(working ? services.vncPrompts : []).map((q) => of('vnc', q, 'modal', ofPerson(q), ofDialog(q))),
+    // Only an agent's console asks here.
+    ...(working ? services.consolePrompts : []).map((q) => of('console', q, 'modal', false)),
     // An agent's request the person is doing in the page waits in the page's tab.
     ...(working ? services.webPrompts : [])
       .filter((q) => !services.askInPage.includes(itemKey(q.core, q.id)))
@@ -206,6 +208,10 @@ export function calmWords(t: ComposerTranslation, te: (key: string) => boolean):
   if (turn.queue === 'vnc') {
     const q = find('vnc', services.vncPrompts)
     return { title: kind('vnc.prompt.kind', q?.kind ?? ''), about: q?.target ?? '' }
+  }
+  if (turn.queue === 'console') {
+    const q = find('console', services.consolePrompts)
+    return { title: kind('console.prompt.kind', q?.kind ?? ''), about: q?.target ?? '' }
   }
   if (turn.queue === 'web') {
     const q = find('web', services.webPrompts)
