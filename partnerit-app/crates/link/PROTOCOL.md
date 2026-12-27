@@ -683,7 +683,8 @@ The status, also the payload of the event `auth` at every change:
 work is refused (`not_logged_in`, `ticket_expired`, `login_required`). An expired ticket that cannot be renewed ends no
 session; a revoked device or a disabled user ends everything on the core. `ended` says why the last login ended
 everything (`revoked`: the server refused the device or the user; `logout`), until the next `auth.begin` or login, and
-is null otherwise; the window's login screen says why from it. `renewal_failed` is the error code of the last failed
+is null otherwise; the window's login screen says why from it. `login_code` is there while a login waits (`login_waiting`): the
+short code of its authorization request, which the server's login page shows too. `renewal_failed` is the error code of the last failed
 renewal of the ticket (`network`, `server_status`, `storage`, or another code of the login) while the core retries it,
 and null once a renewal or a login succeeds and after a logout or a revocation; the window's status bar says it quietly.
 It is `server_url_insecure` for as long as the core runs with a configured server address that starts with `http://`

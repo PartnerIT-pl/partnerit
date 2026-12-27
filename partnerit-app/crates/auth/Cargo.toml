@@ -22,6 +22,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+# The short code of a login (src/login_code.rs; the version already in the workspace lock file).
+pbkdf2 = "0.13"
 thiserror = "2"
 url = "2"
 # Key store: Secret Service on Linux, Credential Manager on Windows, Keychain on macOS (the default `v1` feature).

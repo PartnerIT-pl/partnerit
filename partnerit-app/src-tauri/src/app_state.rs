@@ -137,6 +137,9 @@ pub struct AppState {
     /// New work is refused until the core's ticket is renewed; open terminals go on.
     pub work_paused: bool,
     pub login_waiting: bool,
+    /// The short code of the login that waits; the server's login page shows the same one, so the person sees that the
+    /// page belongs to this window. `None` when no login waits, or the core is older than the code.
+    pub login_code: Option<String>,
     /// The last login ended in this error (`login.error.<code>`).
     pub login_error: Option<&'static str>,
     pub server: ServerState,
@@ -1046,6 +1049,7 @@ impl Controller {
             status: if on_workspace && server_mode { Self::renewal_status(&auth) } else { None },
             work_paused: on_workspace && server_mode && refusal,
             login_waiting: server_mode && self.login.is_open(),
+            login_code: if server_mode && self.login.is_open() { Self::auth_field(&auth, "login_code").and_then(Value::as_str).map(str::to_string) } else { None },
             login_error: if screen == Screen::Login { inner.login_error } else { None },
             server: Self::with_core_refusal(self.server_state(&inner, pinned.as_ref()), &auth),
             persistent_store: !server_mode || Self::auth_field(&auth, "refresh_token").and_then(|t| t.get("place")).and_then(Value::as_str) != Some("window"),

@@ -74,6 +74,8 @@ export interface AppState {
   /** New work is refused until the ticket is renewed; open terminals go on. */
   work_paused: boolean
   login_waiting: boolean
+  /** The short code (`XXXX-XXXX`) of the login that waits, the same as on the server's login page; null when none waits. */
+  login_code?: string | null
   /** The last login ended in this error: `login.error.<code>`. */
   login_error: string | null
   server: { url: string | null; source: 'environment' | 'file' | 'none'; error: string | null; editable: boolean }

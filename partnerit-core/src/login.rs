@@ -134,6 +134,10 @@ pub struct Status {
     pub account: Option<Account>,
     /// A login begun with `auth.begin` and not completed yet.
     pub login_waiting: bool,
+    /// The short code of the login that waits, which the server's login page shows too, so that the person can match the
+    /// page to their window ([`partnerit_auth::login_code`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_code: Option<String>,
     /// Why the last login ended everything on the core (`revoked`: the server refused the device or the user;
     /// `logout`), until the next `auth.begin` or login; null otherwise. The window's login screen says why from it.
     pub ended: Option<&'static str>,
@@ -176,6 +180,8 @@ pub struct Login {
     place: RefreshTokenPlace,
     rotation: AtomicU64,
     login_waiting: AtomicBool,
+    /// [`Status::login_code`], kept from the last `auth.begin`.
+    login_code: Mutex<Option<String>>,
     /// A delegated login is being completed: its `LoggedIn` is not an interactive login.
     delegated_login: AtomicBool,
     /// [`Status::ended`].
@@ -244,6 +250,7 @@ impl Login {
             place,
             rotation: AtomicU64::new(0),
             login_waiting: AtomicBool::new(false),
+            login_code: Mutex::new(None),
             delegated_login: AtomicBool::new(false),
             ended: Mutex::new(None),
             renewal_failed: Mutex::new(None),
@@ -408,6 +415,7 @@ impl Login {
             owner: auth.owner(),
             account,
             login_waiting: self.login_waiting.load(Ordering::SeqCst),
+            login_code: self.login_waiting.load(Ordering::SeqCst).then(|| self.login_code.lock().unwrap_or_else(|e| e.into_inner()).clone()).flatten(),
             ended: *self.ended.lock().unwrap_or_else(|e| e.into_inner()),
             renewal_failed: if self.insecure() { Some(partnerit_auth::AuthError::InsecureServer.code()) } else { *self.renewal_failed.lock().unwrap_or_else(|e| e.into_inner()) },
             revoked_copy: *self.revoked_copy.lock().unwrap_or_else(|e| e.into_inner()),
@@ -567,7 +575,13 @@ pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) ->
         "auth.status" => Ok(raw(&login.status())),
         "auth.begin" => {
             let auth = login.auth.clone();
-            let url = blocking(move || auth.begin()).await?.map_err(flow)?;
+            let begun = blocking(move || {
+                let url = auth.begin()?;
+                let code = url::Url::parse(&url).ok().and_then(|u| partnerit_auth::login_code(&u));
+                Ok::<_, FlowError>((url, code))
+            });
+            let (url, code) = begun.await?.map_err(flow)?;
+            *login.login_code.lock().unwrap_or_else(|e| e.into_inner()) = code;
             login.login_waiting.store(true, Ordering::SeqCst);
             login.set_ended(None);
             login.announce();
