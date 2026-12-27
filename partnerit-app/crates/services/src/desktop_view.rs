@@ -39,8 +39,8 @@
 //!
 //! | code | meaning | produced by |
 //! |---|---|---|
-//! | `client_disconnected` | the person ended the session from the window | RDP and VNC `ClientDisconnect`, web `Closed` (which does not say who closed it) |
-//! | `agent_disconnected` | an agent disconnected the session it opened | RDP and VNC `AgentDisconnect` |
+//! | `client_disconnected` | the person ended the session from the window | `ClientDisconnect` |
+//! | `agent_disconnected` | an agent disconnected the session it opened | `AgentDisconnect` |
 //! | `host_refused` | the person did not allow the agent's work on the host the session reached | `Application`, `end_unjudged` of the tools |
 //! | `login_ended` | the login ended (logout, revocation, offline grace, expiry) | `Application`, `services::Ending::Login` |
 //! | `core_stopped` | the core program stopped | `Application`, `services::Ending::CoreStopped` |
@@ -49,7 +49,8 @@
 //! | `taken_over` | another connection took the session over | RDP `OtherConnection` |
 //! | `network_lost` | the connection broke or the server stopped answering | RDP `ConnectionLost`, `NotAnswering` |
 //! | `connection_closed` | the connection closed and the library cannot say whether the server or the network did | VNC `ConnectionClosed` |
-//! | `tunnel_closed` | the SSH tunnel the session ran through ended | `VncSession::ended_with_tunnel` |
+//! | `tunnel_closed` | the SSH tunnel the session ran through ended | `VncSession::ended_with_tunnel`, web `Application` |
+//! | `forward_closed` | the forwarded connection of a web session through a cluster or a cloud (kubectl port-forward, Session Manager, IAP, Azure Bastion) ended; the reason names it | web `Application` |
 //! | `browser_ended` | the browser of a web session ended by itself (it crashed, was killed, or its pipe broke) | web `BrowserExited` |
 //! | `failed` | a protocol error or an engine failure | `Protocol`, VNC `Failed` |
 //! | `ended` | the session ended and no reason was recorded | none |

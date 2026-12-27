@@ -236,7 +236,7 @@ async fn run() {
     let end = web.mgr.lost().into_iter().find(|i| i.name == "ai-grafana-2").and_then(|i| i.tunnel).and_then(|t| t.end).expect("the ended session is kept for its row (job-kti1)");
     assert_eq!((end.failed, end.code.as_str(), end.cause.as_deref()), (false, "restart_failed", Some("bastion_no_native_client")));
     mode(None);
-    web.end("the test ended").await;
+    web.end("core_stopped", "the test ended").await;
 
     // 8. The audit log: the tunnels' opening and closing, the failures, the session's record names the tunnel, the
     //    agent's calls; nothing of az's output.
@@ -256,7 +256,7 @@ async fn run() {
     assert!(calls.len() >= 9, "the opens are recorded as the agent's calls: {calls:?}");
     let ended = fx.audit_records("web_ended");
     assert!(ended.iter().all(|l| l["data"]["tunnelled"] == true), "{ended:?}");
-    assert!(ended.iter().any(|l| l.to_string().contains("the Azure Bastion tunnel ended")), "the session's end names its tunnel: {ended:?}");
+    assert!(ended.iter().any(|l| l["data"]["code"] == "forward_closed" && l.to_string().contains("the Azure Bastion tunnel ended")), "the session's end names its tunnel: {ended:?}");
     let text = fx.audit_text();
     for never in ["Opening tunnel on port", "Tunnel is ready", "Ctrl + C", "AADSTS70043", "alice@example.test", "misspelled", "SKU must be"] {
         assert!(!text.contains(never), "az's output is not recorded: {never}");

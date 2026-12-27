@@ -40,9 +40,8 @@
 //! The `pointer` message: `visible` is true while the user has control (the browser draws no cursor into its pictures,
 //! so the page draws a marker); `x`, `y` are the user's last pointer position in picture pixels.
 //!
-//! The `closed` message's codes are those of `desktop_view.rs`; the web view produces `client_disconnected` (the
-//! application ended the session: the user's Disconnect, the agent's close, the end of the login or of the window) and
-//! `browser_ended` (the browser died by itself). When the whole login ends the views are closed first and get no
+//! The `closed` message's codes are those of `desktop_view.rs`: who or what ended the session, as for RDP and VNC, and
+//! `browser_ended` when the browser died by itself. When the whole login ends the views are closed first and get no
 //! message.
 //!
 //! ## `web_view_resize({name, width, height})`

@@ -1502,6 +1502,8 @@ export type DesktopEndCode =
   | 'connection_closed'
   /** The SSH tunnel of the session ended. */
   | 'tunnel_closed'
+  /** The forwarded connection of a web session through a cluster or a cloud ended; `reason` says which one and why. */
+  | 'forward_closed'
   | 'failed'
   | 'ended'
   /** A web session's browser ended by itself. */

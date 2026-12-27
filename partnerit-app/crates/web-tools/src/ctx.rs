@@ -31,7 +31,7 @@
 //! | `web_input_blocked` | the guard refused an input (secret, or the gate not available) | tool, category, rule |
 //! | `web_lease_refused` | another conversation holds the session | holder, idle_secs |
 //! | `web_disconnect` | the agent or the user ended the session | by, user |
-//! | `web_ended` + `session_closed` | the session ended | code (`client_disconnected`, `browser_ended`), reason |
+//! | `web_ended` + `session_closed` | the session ended | code (who or what ended it: the table in `desktop_view.rs`), reason |
 //! | `lease_acquired`, `lease_released`, `lease_taken_over` | (typed events) | |
 //! | `approval_*` | the approval gate's records (`partnerit-approvals`) | |
 //!

@@ -798,7 +798,8 @@ that core, else its own `web_local` setting) runs its browser on the window's co
   keeps the value and applies it when they start; it writes no record then.
 - **Start.** The core asks the window's own question `web_browser` with the payload `{session, token}`. The window
   starts the browser (`--remote-debugging-pipe`, a fresh profile, its HTTP proxy on `127.0.0.1` with a credential of
-  the session) and answers `opened`, or an error code (`no_browser`, `launch_failed`, `unsupported_platform`). With no
+  the session) and answers `opened`, or an error code (`no_browser`, `launch_failed`, `proxy_bypassed`, `unsupported_platform`,
+  `io_error`). With no
   window attached the open is refused at once (`web_window_detached`).
 - **DevTools.** The window opens `relay.open {target:"cdp", session, token, browser}` (`browser`: `chromium`, `chrome`,
   `edge`, `other`); the core answers `{"target":"cdp"}`. Both directions carry the browser's records, JSON each ended by

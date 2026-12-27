@@ -218,7 +218,7 @@ async fn run() {
     let end = web.mgr.lost().into_iter().find(|i| i.name == "ai-grafana-2").and_then(|i| i.tunnel).and_then(|t| t.end).expect("the ended session is kept for its row (job-kti1)");
     assert_eq!((end.failed, end.code.as_str(), end.cause.as_deref()), (false, "restart_failed", Some("iap_backend_unreachable")));
     mode(None);
-    web.end("the test ended").await;
+    web.end("core_stopped", "the test ended").await;
 
     // 8. The audit log: the forwards' opening and closing, the failures, the session's record names the forward, the
     //    agent's calls; nothing of gcloud's output.
@@ -237,7 +237,7 @@ async fn run() {
     assert!(calls.len() >= 7, "the opens are recorded as the agent's calls: {calls:?}");
     let ended = fx.audit_records("web_ended");
     assert!(ended.iter().all(|l| l["data"]["tunnelled"] == true), "{ended:?}");
-    assert!(ended.iter().any(|l| l.to_string().contains("the IAP TCP forward ended")), "the session's end names its forward: {ended:?}");
+    assert!(ended.iter().any(|l| l["data"]["code"] == "forward_closed" && l.to_string().contains("the IAP TCP forward ended")), "the session's end names its forward: {ended:?}");
     let text = fx.audit_text();
     for never in ["Testing if tunnel connection works", "Listening on port", "Reauthentication failed", "alice@example.test", "[4033", "[4003", "Server shutdown complete"] {
         assert!(!text.contains(never), "gcloud's output is not recorded: {never}");

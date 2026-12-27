@@ -304,7 +304,7 @@ mod tests {
         assert!(!is_error, "{text}");
         let left = tunnel_rows(&ssh.mgr, |n| layer.mgr.is_opening(n));
         assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["ai-admin"], "{left:?}");
-        assert_eq!(layer.end("the user logged out").await, 1);
+        assert_eq!(layer.end("login_ended", "the user logged out").await, 1);
         assert!(ssh.mgr.forwards().is_empty(), "the web layer closed its tunnels before the SSH layer ended");
         ssh.mgr.end_all("the user logged out").await;
         page.abort();
@@ -326,6 +326,9 @@ mod tests {
         assert_eq!(calls.len(), 3, "the three opens are recorded as the agent's calls: {calls:?}");
         let ended = of("web_ended");
         assert!(ended.len() == 3 && ended.iter().all(|l| l.to_string().contains("\"tunnelled\":true")), "{ended:?}");
+        // In the order of their ends: the person's own session, the agent's close, the end of the login (job-oppf).
+        let code = |l: &serde_json::Value| ["client_disconnected", "agent_disconnected", "login_ended"].into_iter().find(|c| l.to_string().contains(&format!("\"code\":\"{c}\"")));
+        assert_eq!(ended.iter().map(code).collect::<Vec<_>>(), [Some("client_disconnected"), Some("agent_disconnected"), Some("login_ended")], "{ended:?}");
 
         // Nothing of this test is left: no ssh or askpass process names its state directory.
         let SshSide { mgr, client, pty, askpass, dir: ssh_dir, .. } = ssh;

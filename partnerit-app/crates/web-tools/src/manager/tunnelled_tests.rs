@@ -268,7 +268,7 @@ async fn a_session_through_ssh_is_disconnected_while_it_opens() {
     // The name is free again.
     open().await.unwrap().unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
     assert_eq!((ssh.opened.load(Ordering::SeqCst), m.list().len()), (2, 1));
-    m.end_all("test finished").await;
+    m.end_all("ended_all", "test finished").await;
 }
 
 fn end() -> Option<crate::responder::ReachedThrough> {
@@ -316,7 +316,7 @@ async fn an_agents_tunnel_that_ends_elsewhere_than_the_address_says_waits_for_th
     assert!(q.tunnel.is_some() && !q.before_opening);
     let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
     assert!(log.lines().any(|l| l.contains("web_origin_refused") && l.contains("localhost:8443")) && log.lines().any(|l| l.contains("web_origin_allowed") && l.contains("localhost:8444")));
-    m.end_all("test finished").await;
+    m.end_all("ended_all", "test finished").await;
 }
 
 /// The questions, the approvals and the results of a tunnelled page say where it is; those of another site do not.
@@ -337,7 +337,7 @@ async fn a_tunnelled_page_is_named_with_its_end() {
     m.type_text(&who, None, &field.0, "x", false, None).await.expect_err("a password is the person's");
     let q = asked.secrets.lock().unwrap().pop().expect("asked");
     assert_eq!((q.origin.as_str(), q.tunnel), ("http://panel.example.test", end()));
-    m.end_all("test finished").await;
+    m.end_all("ended_all", "test finished").await;
 }
 
 /// A certificate accepted behind a tunnel counts for that end only, not for the address as such; one accepted for the address
@@ -366,7 +366,7 @@ async fn a_certificate_is_remembered_with_the_end_that_presented_it() {
     m.ask_certificate(&s, shown(&tunnel)).await;
     let q = asked.certificates.lock().unwrap().pop().expect("asked");
     assert_eq!((q.known, q.unread, q.error.as_str()), (None, true, "ERR_CERT_AUTHORITY_INVALID"));
-    m.end_all("test finished").await;
+    m.end_all("ended_all", "test finished").await;
 }
 
 /// A tunnel whose session never came to be is closed all the same.
@@ -421,7 +421,7 @@ async fn the_end_of_the_login_stops_an_open_on_its_way() {
     let m = manager(dir.path());
     let g = m.opening("ai-panel", &kube());
     assert!(!*g.opening.stop.borrow());
-    m.end_all("logged out").await;
+    m.end_all("login_ended", "logged out").await;
     assert!(*g.opening.stop.borrow());
 }
 
@@ -540,5 +540,5 @@ async fn a_pages_questions_about_hosts_are_bounded() {
     s.relay_hosts.lock().unwrap().extend((0..MAX_ASKED_HOSTS).map(|i| (format!("a{i}.example.test"), false)));
     assert!(!m.ask_host(&s, "one-more.example.test", 443).await);
     assert_eq!(asked.hosts.load(Ordering::SeqCst), MAX_PAGE_QUESTIONS);
-    m.end_all("test finished").await;
+    m.end_all("ended_all", "test finished").await;
 }

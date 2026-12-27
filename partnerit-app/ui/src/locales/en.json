@@ -2649,6 +2649,7 @@
       "network_lost": "The connection to the server was lost.",
       "connection_closed": "The connection closed: by the server or the network.",
       "failed": "The connection failed.",
+      "forward_closed": "The connection to the page through the cluster or the cloud closed, and the session ended with it.",
       "view_message_invalid": "The core sent a message that PartnerIT could not read. The session may still be running: check the Sessions and agents panel.",
       "ended": "The session ended for no recorded reason.",
       "browser_ended": "The browser ended by itself."

@@ -489,7 +489,7 @@ impl WebManager {
     /// The session of an open is listed now. When the person stopped it meanwhile (its browser was starting), it ends.
     pub(crate) async fn unless_stopped(&self, opening: Option<OpeningGuard>, s: &Arc<Session>, opener: &Opener<'_>) -> Result<(), Fail> {
         if opening.is_some_and(|g| *g.opening.stop.borrow()) {
-            self.end_session(s, "closed by the user").await;
+            self.end_session(s, partnerit_web::EndReason::ClientDisconnect).await;
             return Err(stopped(opener));
         }
         Ok(())
@@ -743,7 +743,7 @@ impl WebManager {
     }
 
     /// Waits for the end of the session's browser, or of its tunnel: a tunnel that ends on its own ends the session, with
-    /// the tunnel's end as the reason. Returns the browser's end.
+    /// the tunnel's end as the reason. Returns why the session ended.
     pub(crate) async fn wait_session_end(s: &Session) -> partnerit_web::EndReason {
         let Some(t) = s.tunnel.clone() else { return s.web.wait_ended().await };
         tokio::select! {
@@ -756,17 +756,15 @@ impl WebManager {
                     "azure_bastion" => "the Azure Bastion tunnel",
                     _ => "the SSH tunnel",
                 };
-                {
-                    let mut note = s.end_note.lock().unwrap_or_else(|p| p.into_inner());
-                    // With a note the session is being ended already, and its tunnel with it.
-                    if note.is_none() {
-                        *note = Some(format!("{what} ended: {why}"));
-                        let _ = s.last_page.set(s.page(&s.current_tab()));
-                        let (code, cause) = t.tunnel.end_code();
-                        let _ = s.tunnel_end.set(TunnelEnd { failed: false, code: code.into(), cause, at_ms: now_ms() });
-                    }
+                // An end that began already ends its tunnel too, and gives the reason.
+                if !s.ending.load(Ordering::SeqCst) && s.web.end_reason().is_none() {
+                    let _ = s.last_page.set(s.page(&s.current_tab()));
+                    let (code, cause) = t.tunnel.end_code();
+                    let _ = s.tunnel_end.set(TunnelEnd { failed: false, code: code.into(), cause, at_ms: now_ms() });
+                    // The window's words for `tunnel_closed` name the SSH tunnel.
+                    let code = if what == "the SSH tunnel" { "tunnel_closed" } else { "forward_closed" };
+                    let _ = s.web.close_as(partnerit_web::EndReason::Application { code, text: format!("{what} ended: {why}") }).await;
                 }
-                let _ = s.web.close().await;
                 s.web.wait_ended().await
             }
         }

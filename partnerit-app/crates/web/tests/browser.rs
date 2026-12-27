@@ -252,7 +252,7 @@ impl H {
         let profile = self.ws.browser().profile_dir().to_path_buf();
         self.ws.close().await.expect("close");
         assert!(!profile.exists(), "the profile {} is left", profile.display());
-        assert_eq!(self.ws.end_reason(), Some(EndReason::Closed));
+        assert_eq!(self.ws.end_reason(), Some(EndReason::ClientDisconnect));
         drop(self.profile_root);
         drop(self.downloads);
     }

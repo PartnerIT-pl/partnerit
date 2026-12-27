@@ -436,7 +436,7 @@ async fn run(c: Cluster) {
         assert!(!is_error, "{text}");
         assert!(web_rows_with(&web.mgr, other).is_empty());
     }
-    web.end("the test ended").await;
+    web.end("core_stopped", "the test ended").await;
 
     // 8. The audit log: the forwards' opening and closing, the session's record names the forward, the agent's calls.
     let opened = fx.audit_records("kube_forward_opened");
@@ -454,6 +454,6 @@ async fn run(c: Cluster) {
     assert!(ended.iter().all(|l| l["data"]["tunnelled"] == true), "{ended:?}");
     if c.stand_in.is_some() {
         assert!(closed.iter().any(|l| l["data"]["reason"].as_str().is_some_and(|r| r.contains("could not be started again"))), "{closed:?}");
-        assert!(ended.iter().any(|l| l.to_string().contains("the kubectl port-forward ended")), "the session's end names its forward: {ended:?}");
+        assert!(ended.iter().any(|l| l["data"]["code"] == "forward_closed" && l.to_string().contains("the kubectl port-forward ended")), "the session's end names its forward: {ended:?}");
     }
 }

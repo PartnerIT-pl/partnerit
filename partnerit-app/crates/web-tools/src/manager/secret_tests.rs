@@ -214,7 +214,7 @@ async fn an_answer_for_a_changed_field_goes_nowhere() {
         assert_eq!((change, typed(&fx.snapshot().await).as_str()), (change, ""), "the value was typed somewhere");
         assert_eq!((change, outcome.as_str()), (change, "failed"));
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// A page that moves the focus a moment after the field got it: the value is in the password field all the same, never in
@@ -227,7 +227,7 @@ async fn a_focus_moved_by_a_timer_does_not_divert_the_value() {
         fx.fill().await;
         assert_eq!(typed(&fx.snapshot().await), ["pw"].repeat(n).join(" "));
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// The answer waits for the action that has the session, and is not put in between its steps.
@@ -245,7 +245,7 @@ async fn the_answer_waits_for_the_action_in_progress() {
     drop(long_action);
     assert_eq!(filled.await.unwrap(), "provided");
     assert_eq!(typed(&fx.snapshot().await), "pw");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// A field that became a password field while the call waited for the session: the user is asked without the session
@@ -266,7 +266,7 @@ async fn a_late_password_field_is_asked_without_holding_the_session() {
     let outcome = tokio::time::timeout(Duration::from_secs(20), done(call, answer)).await.expect("the answer waits for its own call");
     assert_eq!(outcome, "provided");
     assert_eq!(typed(&fx.snapshot().await), "user");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// After the value is in, the page shows it: by the field's type, or by a plain field in its place.
@@ -288,7 +288,7 @@ async fn a_shown_password_is_in_no_result() {
         let (v, _) = fx.m.screenshot(&fx.who, None, None).await.unwrap_or_else(|f| panic!("{}", f.message));
         assert_eq!(v["masked_fields"], 1, "{button}: {v}");
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// The same for a value the user typed while in control of the page.
@@ -306,7 +306,7 @@ async fn a_password_typed_in_control_stays_hidden_in_a_plain_field() {
     fx.click("Swap").await;
     let snap = fx.snapshot().await;
     assert!(snap.contains("textbox \"Plain\" password") && !snap.contains(VALUE), "{snap}");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// The question names the origin that gets the value: the frame's, not the tab's.
@@ -331,7 +331,7 @@ async fn a_field_in_a_frame_is_asked_with_the_frames_origin() {
     let snap = fx.snapshot().await;
     assert_eq!(typed(&snap), if outcome == "provided" { "pw pw pw" } else { "pw pw" });
     assert!(snap.contains("\"outer:\""), "{snap}");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// job-olyo: what the page's scripts say is not asked, and they do not see the value on its way into the field.
@@ -345,7 +345,7 @@ async fn a_page_that_names_another_origin_is_asked_about_with_its_own() {
         assert_eq!((q.origin, q.page_origin, q.sandboxed), (origin, page, false), "{path}");
         assert_eq!(done(call, answer).await, "provided", "{path}");
         assert_eq!(typed(&fx.snapshot().await), "pw", "{path}");
-        fx.m.end_all("test finished").await;
+        fx.m.end_all("ended_all", "test finished").await;
     }
 }
 
@@ -359,7 +359,7 @@ async fn a_sandboxed_frame_is_not_asked_about_as_the_page() {
         let origin = frame.map(str::to_string).unwrap_or_else(|| own.replace("127.0.0.1", "localhost"));
         assert_eq!((q.origin, q.page_origin, q.sandboxed), (origin, Some(own), true), "{path}");
         assert_eq!(done(call, answer).await, "provided", "{path}");
-        fx.m.end_all("test finished").await;
+        fx.m.end_all("ended_all", "test finished").await;
     }
 }
 
@@ -376,7 +376,7 @@ async fn a_sandboxed_page_is_not_asked_about_as_a_frame() {
     let reference = fx.reference("textbox \"Password\"").await;
     let tab = fx.s.web.describe(&reference).await.unwrap().tab;
     fx.m.ask_file(&fx.s, partnerit_web::FileChooserRequest { id: 0, tab, multiple: false, reference: Some(reference) }).await;
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
     let log = std::fs::read_to_string(fx._dir.path().join("audit.jsonl")).unwrap();
     for kind in ["web_secret_provided", "web_file_chooser"] {
         let rec: Value = log.lines().map(|l| serde_json::from_str(l).unwrap()).find(|r: &Value| r["kind"] == kind).unwrap();
@@ -400,7 +400,7 @@ async fn a_dialog_on_the_way_to_the_field_keeps_the_value_out() {
         assert_eq!(typed(&fx.snapshot().await), "", "{button}");
         // Without the dialog the same field takes the value.
         fx.fill().await;
-        fx.m.end_all("test finished").await;
+        fx.m.end_all("ended_all", "test finished").await;
     }
 }
 
@@ -411,7 +411,7 @@ async fn a_file_chooser_in_a_sandboxed_frame_is_recorded_with_the_frame() {
     let reference = fx.reference("textbox \"Password\"").await;
     let tab = fx.s.web.describe(&reference).await.unwrap().tab;
     fx.m.ask_file(&fx.s, partnerit_web::FileChooserRequest { id: 0, tab, multiple: false, reference: Some(reference) }).await;
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
     let log = std::fs::read_to_string(fx._dir.path().join("audit.jsonl")).unwrap();
     let rec: Value = log.lines().map(|l| serde_json::from_str(l).unwrap()).find(|r: &Value| r["kind"] == "web_file_chooser").unwrap();
     let own = fx.url.trim_end_matches('/');
@@ -434,7 +434,7 @@ async fn a_frame_that_moves_after_the_question_gets_nothing() {
     let (call, q, answer) = fx.ask().await;
     assert_eq!((format!("{}/", q.origin), q.page_origin), (fx.url.clone(), None));
     assert_eq!(done(call, answer).await, "provided");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// job-txin: a field that is gone before the question is not asked about, and the result says that nobody was asked.
@@ -457,5 +457,5 @@ async fn a_field_gone_before_the_question_is_not_asked_about() {
     answer.send(SecretAnswer::Cancel).unwrap();
     let f = call.await.unwrap().expect_err("refused");
     assert_eq!((f.data["user_answer"].as_str(), f.data["asked_user"].as_bool()), (Some("cancelled"), Some(true)));
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }

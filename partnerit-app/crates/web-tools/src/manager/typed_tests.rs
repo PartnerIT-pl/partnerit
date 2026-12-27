@@ -397,7 +397,7 @@ async fn a_password_the_page_repeats_is_in_no_result_and_no_record() {
     for t in said {
         assert!(!t.contains("FAKE-pass"), "{t}");
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const PATHS: Pages = &[
@@ -433,7 +433,7 @@ async fn a_password_in_the_address_is_in_no_result_and_no_record() {
     for t in said {
         assert!(!t.contains("FAKE"), "{t}");
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const TITLED: Pages = &[("/", "<!doctype html><title>Calm</title><label>Note <input id=n></label><script>n.addEventListener('input',()=>{document.title=n.value?'Now '+n.value:'Calm'})</script>")];
@@ -491,7 +491,7 @@ async fn a_title_made_of_what_the_person_types_is_not_given() {
     click_and_type(&fx, place, "FAKE-more");
     titled("Now FAKE-more").await;
     assert!(!fx.m.sessions(&who).to_string().contains("FAKE"));
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const LEFT: Pages = &[
@@ -515,7 +515,7 @@ async fn a_password_typed_on_a_page_that_was_left_is_withheld() {
     fx.m.resume_by_user(&fx.s.name()).await.unwrap();
     let seen = fx.seen().await;
     assert!(seen.contains("You entered [withheld]"), "{seen}");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const LOGIN: Pages = &[
@@ -558,5 +558,5 @@ async fn what_a_page_prefilled_is_not_the_persons() {
     assert_eq!(fx.m.resume_by_user(&fx.s.name()).await, Some(1));
     let seen = fx.seen().await;
     assert!(seen.contains("MTU\\\" edited-by-user") && seen.contains("value=\\\"root\\\""), "{seen}");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }

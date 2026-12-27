@@ -292,27 +292,35 @@ pub enum OptionChoice {
     Label(String),
 }
 
-/// Why a session ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// Why a session ended: the same kinds of ends as the RDP and VNC libraries have.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndReason {
-    /// The owner closed it ([`crate::WebSession::close`]).
-    Closed,
+    /// [`crate::WebSession::close`] was called: the person ended it.
+    ClientDisconnect,
+    /// The agent closed the session it opened.
+    AgentDisconnect,
+    /// The application ended it for a reason of its own: the caller's stable code, which readers match on, and its text,
+    /// which they only show.
+    Application { code: &'static str, text: String },
     /// The browser ended by itself (crashed, killed, or its pipe broke).
     BrowserExited,
 }
 
 impl EndReason {
-    /// The code in the desktop view's table (`desktop_view.rs`): `client_disconnected` or `browser_ended`.
-    pub fn code(self) -> &'static str {
+    /// The code in the desktop view's table (`desktop_view.rs`).
+    pub fn code(&self) -> &'static str {
         match self {
-            EndReason::Closed => "client_disconnected",
+            EndReason::ClientDisconnect => "client_disconnected",
+            EndReason::AgentDisconnect => "agent_disconnected",
+            EndReason::Application { code, .. } => code,
             EndReason::BrowserExited => "browser_ended",
         }
     }
-    pub fn message(self) -> String {
+    pub fn message(&self) -> String {
         match self {
-            EndReason::Closed => "the web session was closed".into(),
+            EndReason::ClientDisconnect => "closed by the user".into(),
+            EndReason::AgentDisconnect => "closed by the agent".into(),
+            EndReason::Application { text, .. } => text.clone(),
             EndReason::BrowserExited => "the browser ended".into(),
         }
     }

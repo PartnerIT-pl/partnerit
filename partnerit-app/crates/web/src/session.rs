@@ -496,12 +496,17 @@ impl WebSession {
         self.inner.dsf
     }
 
-    /// Ends the browser and removes its profile.
+    /// Ends the browser and removes its profile; the person ended the session, or the last handle went.
     pub async fn close(&self) -> Result<()> {
+        self.close_as(EndReason::ClientDisconnect).await
+    }
+
+    /// [`WebSession::close`] with who or what ends the session. The first end counts.
+    pub async fn close_as(&self, reason: EndReason) -> Result<()> {
         self.inner.closing.store(true, Ordering::SeqCst);
         self.inner.ended.send_if_modified(|e| {
             if e.is_none() {
-                *e = Some(EndReason::Closed);
+                *e = Some(reason);
                 true
             } else {
                 false
@@ -512,14 +517,14 @@ impl WebSession {
 
     /// Why the session ended, once it has.
     pub fn end_reason(&self) -> Option<EndReason> {
-        *self.inner.ended.borrow()
+        self.inner.ended.borrow().clone()
     }
 
     /// Waits until the session ends.
     pub async fn wait_ended(&self) -> EndReason {
         let mut rx = self.inner.ended.subscribe();
         loop {
-            if let Some(r) = *rx.borrow_and_update() {
+            if let Some(r) = rx.borrow_and_update().clone() {
                 return r;
             }
             if rx.changed().await.is_err() {
@@ -1118,7 +1123,7 @@ async fn event_loop(inner: Weak<Inner>, mut events: mpsc::Receiver<Event>) {
     // The pipe closed.
     if let Some(i) = inner.upgrade() {
         let by_owner = i.closing.load(Ordering::SeqCst);
-        let reason = if by_owner { EndReason::Closed } else { EndReason::BrowserExited };
+        let reason = if by_owner { EndReason::ClientDisconnect } else { EndReason::BrowserExited };
         i.ended.send_if_modified(|e| {
             if e.is_none() {
                 *e = Some(reason);
@@ -1127,7 +1132,7 @@ async fn event_loop(inner: Weak<Inner>, mut events: mpsc::Receiver<Event>) {
                 false
             }
         });
-        let code = i.ended.borrow().map(|r| r.code()).unwrap_or("browser_ended");
+        let code = i.ended.borrow().as_ref().map(|r| r.code()).unwrap_or("browser_ended");
         i.emit(SessionEvent::BrowserEnded { code });
         // Wake every waiter on a tab's counters.
         i.st().tabs.clear();

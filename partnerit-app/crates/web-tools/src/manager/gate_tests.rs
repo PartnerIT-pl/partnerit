@@ -147,7 +147,7 @@ async fn a_repeated_call_is_held_for_the_session_as_it_is_now() {
     fx.panel.decide(&second, PanelDecision::Approve).unwrap();
     fx.m.click(&fx.who, None, &del, Some(second.as_str())).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
     assert_eq!(fx.clicked().await, "note note delete");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// Lets the spawned call run up to where it waits (for the lock, the stand-in of a long action).
@@ -176,7 +176,7 @@ async fn an_action_queued_before_an_approved_click_withdraws_it() {
     let f = approved.await.unwrap().expect_err("the approved click was done after another action that came after its check");
     assert_eq!(f.kind, "session_changed", "{}", f.message);
     assert_eq!(fx.clicked().await, "note", "the withdrawn click must not have run");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// An approved click that waits first is checked and done before the plain click behind it.
@@ -197,7 +197,7 @@ async fn an_approved_click_queued_first_is_done_with_nothing_between() {
     approved.await.unwrap().unwrap_or_else(|f| panic!("the approved click: {} {}", f.kind, f.message));
     plain.await.unwrap().unwrap_or_else(|f| panic!("the plain click: {} {}", f.kind, f.message));
     assert_eq!(fx.clicked().await, "delete note");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// job-4edi: a plain click on "Note" waits for the session; meanwhile the page renames the button to "Remove", a name the
@@ -226,5 +226,5 @@ async fn an_element_renamed_while_the_click_waits_is_not_clicked() {
     let removed = fx.button("Remove").await;
     let f = fx.m.click(&fx.who, None, &removed, None).await.expect_err("held");
     assert_eq!(f.kind, "held_for_approval", "{}", f.message);
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }

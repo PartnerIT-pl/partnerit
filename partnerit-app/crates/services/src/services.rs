@@ -1484,7 +1484,7 @@ impl Services {
             r.display_tools.settle().await;
             // The web before SSH: its sessions are browsers of their own, but a tunnelled one's tunnel is an `ssh` process
             // of the SSH layer, which the session closes itself (with the end of the login as the reason).
-            if tokio::time::timeout(END_LIMIT, r.web.end(reason)).await.is_err() {
+            if tokio::time::timeout(END_LIMIT, r.web.end(code, reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the web sessions timed out");
             }
             // VNC before SSH: a tunnel is an `ssh` process of the SSH layer, and a session that ends first closes its own
@@ -1637,7 +1637,7 @@ impl Services {
         let display = tokio::time::timeout(END_LIMIT, r.display.end_sessions()).await.unwrap_or_default();
         r.display_tools.settle().await;
         // The same order as the end of the login: the web and VNC before SSH (their tunnels are ssh), RDP.
-        let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions(reason)).await.unwrap_or(0);
+        let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions("ended_all", reason)).await.unwrap_or(0);
         let vnc = tokio::time::timeout(END_LIMIT, r.vnc.end_sessions("ended_all", reason)).await.unwrap_or(0);
         let ssh = r.ssh.list().len();
         if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {

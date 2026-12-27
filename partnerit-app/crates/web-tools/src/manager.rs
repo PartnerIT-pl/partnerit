@@ -37,7 +37,7 @@ use partnerit_desktop_tools::guard::{written, ANY_SHELL};
 use partnerit_secrets::IncidentSink;
 use partnerit_tool_common::command::{asks_for_password, refused, Sent};
 use partnerit_web::{
-    origin_and_path, origin_of, Activation, ElementInfo, KeyPress, LaunchOptions, Navigated, OptionChoice, SessionEvent, SessionOptions, SweepReport, UserInput,
+    origin_and_path, origin_of, Activation, ElementInfo, EndReason, KeyPress, LaunchOptions, Navigated, OptionChoice, SessionEvent, SessionOptions, SweepReport, UserInput,
     WebError, WebSession,
 };
 use serde_json::{json, Value};
@@ -240,8 +240,8 @@ pub struct Session {
     /// Downloads that finished before the user answered, by id: kept or removed when the answer comes.
     finished_downloads: Mutex<HashMap<String, PathBuf>>,
     cleaned: AtomicBool,
-    /// Why the application ends the session, set before it closes the browser (the end watcher writes it).
-    end_note: Mutex<Option<String>>,
+    /// The application ends the session: an end of its tunnel is then a consequence, not the reason.
+    ending: AtomicBool,
     /// Set when the session ends because its tunnel ended on its own (`tunnelled.rs`).
     tunnel_end: OnceLock<crate::tunnel::TunnelEnd>,
     /// The URL and title of the page it was on then: the browser's tabs are gone before the row is kept.
@@ -1401,7 +1401,7 @@ impl WebManager {
     }
 
     async fn end_unjudged(&self, s: &Arc<Session>, why: &str) {
-        self.end_session(s, why).await;
+        self.end_session(s, EndReason::Application { code: "host_refused", text: why.to_string() }).await;
     }
 
     /// Who a session belongs to, for the gate: `address` is the origin it was opened with.
@@ -1497,7 +1497,7 @@ impl WebManager {
             download_decisions: Mutex::new(HashMap::new()),
             finished_downloads: Mutex::new(HashMap::new()),
             cleaned: AtomicBool::new(false),
-            end_note: Mutex::new(None),
+            ending: AtomicBool::new(false),
             tunnel_end: OnceLock::new(),
             last_page: OnceLock::new(),
             tasks: Mutex::new(Vec::new()),
@@ -2081,10 +2081,10 @@ impl WebManager {
             let reason = WebManager::wait_session_end(&s2).await;
             // The profile is removed by the library's close; it is safe to call twice.
             let _ = s2.web.close().await;
-            let note = s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            WebManager::close_tunnel(&s2, note.as_deref().unwrap_or("the web session ended")).await;
+            let why = reason.message();
+            WebManager::close_tunnel(&s2, &why).await;
             if let Some(m) = weak.upgrade() {
-                m.cleanup(&s2, reason.code(), &note.unwrap_or_else(|| reason.message()));
+                m.cleanup(&s2, reason.code(), &why);
             }
         });
         let mut w = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
@@ -2131,13 +2131,14 @@ impl WebManager {
     }
 
     /// Ends a session: the browser closed and its profile removed, then the cleanup.
-    async fn end_session(&self, s: &Arc<Session>, reason: &str) {
-        s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| reason.to_string());
-        let _ = s.web.close().await;
+    async fn end_session(&self, s: &Arc<Session>, reason: EndReason) {
+        s.ending.store(true, Ordering::SeqCst);
+        let _ = s.web.close_as(reason.clone()).await;
+        // Another end may have come first; the records name that one.
+        let reason = s.web.end_reason().unwrap_or(reason);
         // The tunnel goes before the session is reported gone, so a caller that ends every session finds none left.
-        Self::close_tunnel(s, reason).await;
-        let code = s.web.end_reason().map(|r| r.code()).unwrap_or("client_disconnected");
-        self.cleanup(s, code, reason);
+        Self::close_tunnel(s, &reason.message()).await;
+        self.cleanup(s, reason.code(), &reason.message());
     }
 
     // ---- the approval gate
@@ -3175,18 +3176,18 @@ impl WebManager {
         }
         let n = s.name();
         record_with(&self.audit, &s.ctx.context_for(who), &n, "web_disconnect", json!({"by": "agent"}));
-        self.end_session(&s, "closed by the agent").await;
+        self.end_session(&s, EndReason::AgentDisconnect).await;
         Ok(json!({"session": n, "state": "CLOSED", "message": "The browser is closed and its profile removed: the login to the page is gone with it."}))
     }
 
-    /// Ends every session (logout, window close): browsers closed, profiles removed, `web_ended` with `reason`.
-    /// Returns how many were open.
-    pub async fn end_all(&self, reason: &str) -> usize {
+    /// Ends every session (logout, window close): browsers closed, profiles removed, `web_ended` with `code` (a stable one of
+    /// `desktop_view.rs`) and `reason`. Returns how many were open.
+    pub async fn end_all(&self, code: &'static str, reason: &str) -> usize {
         // First the opens that still wait for their tunnel: one that lists its session after this ends it itself.
         self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|o| o.cancel());
         let all = self.all();
         for s in &all {
-            self.end_session(s, reason).await;
+            self.end_session(s, EndReason::Application { code, text: reason.to_string() }).await;
         }
         self.lost.lock().unwrap_or_else(|p| p.into_inner()).clear();
         let watchers: Vec<_> = std::mem::take(&mut *self.watchers.lock().unwrap_or_else(|p| p.into_inner()));
@@ -3421,7 +3422,7 @@ impl WebManager {
         }
         let Some(s) = self.by_name(name) else { return self.forget_lost(name) };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_disconnect", json!({"by": "user", "user": by}));
-        self.end_session(&s, "closed by the user").await;
+        self.end_session(&s, EndReason::ClientDisconnect).await;
         true
     }
 }

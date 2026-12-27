@@ -2649,6 +2649,7 @@
       "network_lost": "Połączenie z serwerem zostało zerwane.",
       "connection_closed": "Połączenie się zamknęło: po stronie serwera albo sieci.",
       "failed": "Połączenie się nie powiodło.",
+      "forward_closed": "Połączenie ze stroną przez klaster lub chmurę zostało zamknięte, a sesja zakończyła się razem z nim.",
       "view_message_invalid": "Rdzeń wysłał komunikat, którego PartnerIT nie mógł odczytać. Sesja może nadal działać: sprawdź to w panelu Sesje i agenci.",
       "ended": "Sesja się zakończyła, bez zapisanego powodu.",
       "browser_ended": "Przeglądarka zakończyła się sama."

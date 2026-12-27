@@ -172,7 +172,7 @@ async fn enter_is_judged_by_the_button_it_clicks() {
     assert!(rec.to_string().contains("Save"), "{rec}");
     // A character that no key types.
     assert!(refused(fx.m.key(&fx.who, None, "\u{1}", Some(&r), None).await, "usage").contains("not a key"));
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// The page's own scripts change neither where the focus is nor which button Enter clicks.
@@ -183,7 +183,7 @@ async fn the_page_does_not_say_what_a_key_does() {
     assert!(fx.held(fx.m.key(&fx.who, None, "Enter", Some(&user), None).await).contains("Delete"));
     fx.focus(&user).await;
     assert!(fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await).contains("Delete"));
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const FRAMES: Pages = &[
@@ -223,7 +223,7 @@ async fn a_key_is_judged_by_the_focused_element_in_every_frame() {
         fx.focus(&r).await;
         assert!(fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await).contains(&format!("Delete {name}")));
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const DOCUMENTS: Pages = &[
@@ -255,7 +255,7 @@ async fn a_key_for_a_document_only_names_the_frame() {
         assert_eq!(shown.contains(&inside), cross, "{shown}");
         assert_eq!(fx.s.web.focused(&fx.s.current_tab()).await.unwrap().map(|e| e.name), None, "no element has it");
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const MOVING: Pages = &[
@@ -289,7 +289,7 @@ async fn an_approval_is_for_the_origin_in_the_frame() {
     refused(fx.m.key(&fx.who, None, "Enter", None, Some(approved.as_str())).await, "approval_not_valid");
     let shown = fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await);
     assert!(!shown.contains(&inside), "{shown}");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// In a cross-process frame a click is refused when the parent page covers the frame or shows it scaled: it would land
@@ -302,7 +302,7 @@ async fn a_click_in_a_frame_lands_on_its_element_or_is_refused() {
     fx.go("/scaled").await;
     let r = fx.reference("button \"Delete cross\"").await;
     refused(fx.m.click(&fx.who, None, &r, None).await, "undetermined");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const CLICKS: Pages = &[
@@ -340,7 +340,7 @@ async fn a_click_is_judged_by_what_it_hits() {
     let c = fx.reference("checkbox \"Monitor\"").await;
     fx.m.click(&fx.who, None, &c, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
     assert_eq!(fx.logged().await, "click:ok click:c");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const PLAIN: Pages = &[("/", "<!doctype html><title>Plain</title><style>.p{width:200px;height:40px;margin:4px}.p>*,.p>*>*{display:block;width:200px;height:40px}</style>\
@@ -380,7 +380,7 @@ async fn a_click_on_a_control_without_a_role_is_judged_by_its_text() {
         assert!(v.get("activates").is_none(), "{target}: {v}");
     }
     assert_eq!(fx.logged().await, "click:calm ran click:card click:box click:go click:notes");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const ABOVE: Pages = &[("/", "<!doctype html><title>Icons</title><style>.i{display:inline-block;width:40px;height:30px}</style>\
@@ -411,7 +411,7 @@ async fn a_click_is_judged_by_a_named_element_above() {
         }
     }
     assert_eq!(fx.logged().await, "click:? click:ok click:calm ran");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// An XHTML document names its elements in lower case: its fields and buttons are the same ones.
@@ -424,7 +424,7 @@ async fn an_xhtml_page_is_judged_like_an_html_one() {
     refused(fx.m.type_text(&fx.who, None, &pw, "x", false, None).await, "refused_field");
     let user = find(&snap, "textbox \"User\"").unwrap();
     assert!(fx.held(fx.m.key(&fx.who, None, "Enter", Some(&user), None).await).contains("Delete"));
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// A page that navigates all the time writes a bounded number of records, and the log says how many are missing.
@@ -437,7 +437,7 @@ async fn a_pages_records_are_bounded_and_counted() {
             id: 1, tab: fx.s.current_tab(), url: long.clone(), origin: "http://127.0.0.1".into(), top_level: true, frame_id: String::new(), cause: None, redirect: false, question: false, refused: false,
         }));
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
     let audit = fx.audit();
     let of_page: Vec<&Value> = audit.iter().filter(|r| r["kind"] == "web_navigated" && r["data"]["by"] == "page").collect();
     assert_eq!(of_page.len(), PAGE_RECORDS + 1);
@@ -465,7 +465,7 @@ async fn a_pages_open_questions_are_bounded() {
     stop.notify_waiters();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(fx.s.page_questions.load(Ordering::SeqCst), 0);
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// A certificate the person replaces in one session is accepted in no other one any more.
@@ -482,7 +482,7 @@ async fn a_replaced_certificate_is_withdrawn_from_every_session() {
     fx.m.ask_certificate(&fx.s, q).await;
     assert_eq!(fx.m.known.get(origin).unwrap(), Some(new));
     assert_eq!(second.web.certificate_decision(origin, &old), None);
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const DIALOG: Pages = &[("/", "<!doctype html><title>Folders</title>{log}<button id=a onclick=\"setTimeout(()=>log('got:'+prompt('Name of the new folder?')),50)\">New folder</button>")];
@@ -505,7 +505,7 @@ async fn the_approval_of_a_prompts_answer_shows_the_text() {
     // Text that carries no risk goes in, as before.
     fx.m.dialog(&fx.who, None, true, Some("reports"), None).await.unwrap_or_else(|f| panic!("dialog: {} {}", f.kind, f.message));
     assert!(fx.logged().await.contains("got:reports"));
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// A call that waited while the person gave the session to another conversation does nothing and reads nothing.
@@ -526,7 +526,7 @@ async fn a_call_that_lost_the_session_while_it_waited_does_nothing() {
     refused(read.await.unwrap(), "held_by_other_conversation");
     let v = fx.m.snapshot(&other, None).await.unwrap_or_else(|f| panic!("snapshot: {}", f.message));
     assert!(!v["text"].as_str().unwrap().contains("click:"), "{v}");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// A terminal of a page gets the pieces as one line, so the gate judges the line.
@@ -557,7 +557,7 @@ async fn a_command_typed_in_pieces_is_judged_as_a_whole() {
         held |= fx.m.key(&fx.who, None, k, Some(&t), None).await.is_err_and(|f| f.kind == "held_for_approval");
     }
     assert!(held);
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 fn done(r: Result<Value, Fail>) -> Value {
@@ -598,7 +598,7 @@ async fn a_line_edited_with_keys_is_judged_at_its_end() {
         assert!(fx.held(key(&t, "Enter").await).contains("<Up>"));
         assert!(fx.held(key(&t, "Meta+Enter").await).contains("<Up>"));
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// The page gets a carriage return, and a terminal in it takes it for Enter: what follows it begins the line that a later call
@@ -618,7 +618,7 @@ async fn a_carriage_return_in_typed_text_may_end_the_line() {
             done(fx.m.type_text(&fx.who, None, &t, harmless, false, None).await);
         }
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// `clear` empties a field, but a terminal keeps its line, so the text is judged with it too.
@@ -632,7 +632,7 @@ async fn cleared_text_of_a_terminal_still_counts() {
     let n = fx.reference("textbox \"Name\"").await;
     done(fx.m.type_text(&fx.who, None, &n, "rm", false, None).await);
     done(fx.m.type_text(&fx.who, None, &n, " -rf /srv/data", true, None).await);
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// Filling in a form asks nothing: typing, replacing, the editing keys, a choice from a list, and Enter.
@@ -659,7 +659,7 @@ async fn filling_in_a_form_asks_nothing() {
     for k in ["ArrowDown", "Enter"] {
         done(fx.m.key(&fx.who, None, k, Some(&hosts), None).await);
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// The value of a field decides when its line is not known, and its line ends are not part of it.
@@ -677,7 +677,7 @@ async fn an_input_is_judged_by_its_value() {
     done(fx.m.key(&fx.who, None, "ArrowUp", Some(&c), None).await);
     let shown = fx.held(fx.m.key(&fx.who, None, "Enter", Some(&c), None).await);
     assert!(shown.contains("with the text \"rm -rf /srv/x\""), "{shown}");
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 #[test]
@@ -704,7 +704,7 @@ async fn a_name_beside_very_many_withheld_fields_is_withheld() {
     let e = fx.s.web.describe(&r).await.unwrap();
     assert_eq!((e.name.as_str(), e.judged_name()), ("[withheld]", "Refresh"));
     fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const LONG_NAME: Pages = &[("/", "<!doctype html><title>Long</title><button id=b>Refresh</button><script>b.setAttribute('aria-label','Refresh '+'\\u0001\"'.repeat(600000))</script>")];
@@ -718,7 +718,7 @@ async fn a_click_on_a_very_long_name_is_recorded() {
     let rec = fx.audit().into_iter().rfind(|r| r["kind"] == "web_click").expect("the click is not in the log");
     let name = rec["data"]["name"].as_str().unwrap();
     assert!(name.starts_with("Refresh") && name.ends_with("characters more)") && name.chars().count() < 4100, "{}", name.len());
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 const TWO_DIALOGS: Pages = &[
@@ -753,7 +753,7 @@ async fn the_dialog_opened_first_is_answered_first() {
     }
     assert_eq!(fx.s.web.first_dialog().unwrap().message, "from the old tab");
     open.abort();
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }
 
 /// Control that changes while a call waits for another action decides: nothing is done with the tabs of a person who took
@@ -785,5 +785,5 @@ async fn a_call_that_waited_asks_again_who_has_control() {
         assert_eq!(call.await.unwrap().unwrap_err().kind, "not_in_control", "{action}");
         assert_eq!(fx.s.web.tabs().len(), 2, "{action}");
     }
-    fx.m.end_all("test finished").await;
+    fx.m.end_all("ended_all", "test finished").await;
 }

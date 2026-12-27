@@ -358,7 +358,7 @@ impl Fx {
     }
 
     async fn finish(self) {
-        self.m.end_all("test finished").await;
+        self.m.end_all("ended_all", "test finished").await;
         self.verify_audit();
     }
 }
@@ -700,6 +700,9 @@ async fn certificate_asked_with_fingerprint_accepted_and_remembered_for_its_orig
     assert_eq!(std::fs::read_to_string(fx.dir.path().join("known-web-certificates")).unwrap(), known);
     // A new session to the remembered origin: not asked.
     fx.ok(fx.m.close(&a, None).await);
+    // The record says who ended it (job-oppf).
+    let ended = fx.of_kind("web_ended");
+    assert_eq!(ended.last().unwrap()["data"]["code"], "agent_disconnected", "{ended:?}");
     // Job-mltw: closing the session that has already ended is a success; a name never known stays an error.
     let v = fx.ok(fx.m.close(&a, Some("ai-web-tls")).await);
     assert!(v["already_closed"] == true && v["state"] == "CLOSED", "{v}");
@@ -813,7 +816,7 @@ async fn end_all_closes_the_browser_and_removes_the_profile() {
     let pid = s.web().browser().pid();
     assert!(profile.exists());
     drop(s);
-    assert_eq!(fx.m.end_all("logout").await, 1);
+    assert_eq!(fx.m.end_all("login_ended", "logout").await, 1);
     assert!(!profile.exists(), "the profile is removed");
     // The browser's process group is gone.
     let until = Instant::now() + Duration::from_secs(10);
@@ -824,7 +827,7 @@ async fn end_all_closes_the_browser_and_removes_the_profile() {
     assert!(fx.m.list().is_empty());
     let ended = fx.of_kind("web_ended");
     assert_eq!(ended.len(), 1);
-    assert_eq!((ended[0]["data"]["code"].as_str(), ended[0]["data"]["reason"].as_str()), (Some("client_disconnected"), Some("logout")));
+    assert_eq!((ended[0]["data"]["code"].as_str(), ended[0]["data"]["reason"].as_str()), (Some("login_ended"), Some("logout")));
     let f = fx.err(fx.m.snapshot(&a, Some(&name)).await);
     assert!(f.message.contains("ended"), "{}", f.message);
     fx.finish().await;
@@ -880,7 +883,7 @@ async fn the_two_workspace_questions_of_an_open() {
     assert!(fx.snapshot(&agent).await.contains("vm-001"));
     fx.err(fx.m.navigate(&agent, None, &format!("{}/table", fx.c.cross_origin())).await);
     assert_eq!(fx.script.asked.lock().unwrap().origins.last().unwrap().conversation.as_ref(), Some(&agent));
-    fx.m.end_all("test").await;
+    fx.m.end_all("ended_all", "test").await;
 
     // An agent in no workspace: the gate is not asked.
     gate.answers(None, None);

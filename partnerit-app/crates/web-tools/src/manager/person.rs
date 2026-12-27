@@ -642,6 +642,7 @@ mod tests {
         let rec = records(dir.path());
         let ended = rec.iter().rev().find(|r| r.0 == "web_ended").unwrap();
         assert_eq!((ended.1["opened_by"].as_str(), ended.2.as_deref()), (Some("user"), None));
+        assert_eq!((ended.1["code"].as_str(), ended.1["reason"].as_str()), (Some("client_disconnected"), Some("closed by the user")));
         assert!(PersonSessions::person_session(&*m, &name).is_none());
     }
 
@@ -681,7 +682,7 @@ mod tests {
         assert!(!h.notes[0].contains("edited"), "{:?}", h.notes);
         let v = m.snapshot(&a, Some(&name)).await.unwrap_or_else(|f| panic!("snapshot: {} {}", f.kind, f.message));
         assert!(v.to_string().contains("1500") && !v.to_string().contains("edited-by-user"), "{v}");
-        m.end_all("test finished").await;
+        m.end_all("ended_all", "test finished").await;
     }
 
     #[test]

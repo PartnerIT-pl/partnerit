@@ -124,10 +124,10 @@ impl WebLayer {
     }
 
     /// The end of the login or of the window. Returns the number of sessions that were running.
-    pub async fn end(&self, reason: &str) -> usize {
+    pub async fn end(&self, code: &'static str, reason: &str) -> usize {
         self.prompts.cancel_all();
         self.views.close_all();
-        let n = self.mgr.end_all(reason).await;
+        let n = self.mgr.end_all(code, reason).await;
         self.view_states.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.files.clear();
         let _ = std::fs::remove_dir_all(&self.root);
@@ -137,10 +137,10 @@ impl WebLayer {
     /// "End all": every session (and its profile) ends while the layer stays usable, so the question queue stays open
     /// and the runtime directory, which the manager makes only once, stays. Returns the number of sessions that were
     /// running.
-    pub async fn end_sessions(&self, reason: &str) -> usize {
+    pub async fn end_sessions(&self, code: &'static str, reason: &str) -> usize {
         self.prompts.cancel_open();
         self.views.close_all();
-        let n = self.mgr.end_all(reason).await;
+        let n = self.mgr.end_all(code, reason).await;
         self.view_states.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.files.clear();
         n
@@ -854,7 +854,7 @@ mod tests {
         };
         let _ = view3;
         assert_eq!(layer.views.count(), 1);
-        assert_eq!(layer.end("the user logged out").await, 1, "one session was running");
+        assert_eq!(layer.end("login_ended", "the user logged out").await, 1, "one session was running");
         assert!(layer.mgr.list().is_empty() && web_rows_with(&layer.mgr, other).is_empty());
         assert_eq!(layer.views.count(), 0);
         assert!(!runtime.join("web").exists(), "the profiles and downloads are gone");
@@ -1107,7 +1107,7 @@ mod tests {
             }
         }
 
-        layer.end("test over").await;
+        layer.end("login_ended", "test over").await;
         page.abort();
     }
 
