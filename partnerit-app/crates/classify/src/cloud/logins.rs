@@ -52,6 +52,15 @@ pub fn login_launch(words: &[&str]) -> Option<String> {
     let runs = |verbs: &[&str], command: &[&str]| verbs.first() != Some(&"help") && verbs.windows(command.len()).any(|w| w == command);
     // Whether an option is given, also by the beginning of its name (from `at_least` on).
     let given = |p: &Parsed, name: &str, at_least: usize| p.options.iter().any(|(n, _)| n.len() >= at_least && name.starts_with(n.as_str()));
+    // Whether the relay carries the login. The last of the two forms counts, and a value may switch it off.
+    let iap = |p: &Parsed| {
+        let one = |(n, v): &(String, Option<&str>)| match n.as_str() {
+            n if n.len() >= 2 && "tunnel-through-iap".starts_with(n) => Some(!v.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "n" | "f" | "0"))),
+            n if n.len() >= 5 && "no-tunnel-through-iap".starts_with(n) => Some(false),
+            _ => None,
+        };
+        p.options.iter().rev().find_map(one).unwrap_or(false)
+    };
     let label = match tool {
         CloudTool::Kubectl => {
             let values: Vec<&str> = KUBECTL_VALUES.iter().copied().chain(["port", "address", "api-prefix", "unix-socket", "www", "www-prefix", "accept-hosts", "accept-paths", "reject-methods", "reject-paths", "keepalive"]).collect();
@@ -62,7 +71,7 @@ pub fn login_launch(words: &[&str]) -> Option<String> {
         CloudTool::Gcloud => {
             let p = Parsed::new(&args, &[], &[('h', "help", false)]);
             let verbs = verbs(&p);
-            if p.help() || p.on("dry-run") || given(&p, "tunnel-through-iap", 2) {
+            if p.help() || p.on("dry-run") || iap(&p) {
                 return None;
             }
             let commands: [(&[&str], usize); 6] = [
@@ -106,6 +115,9 @@ mod tests {
             ("gcloud --project shop alpha compute ssh vm-1 -- -L 8080:localhost:80", LOGINS[0]),
             ("gcloud compute ssh vm-1 --internal-ip", LOGINS[0]),
             ("gcloud compute ssh vm-1 --no-tunnel-through-iap", LOGINS[0]),
+            ("gcloud compute ssh vm-1 --tunnel-through-iap=false", LOGINS[0]),
+            ("gcloud compute ssh vm-1 --tunnel-through-iap=False", LOGINS[0]),
+            ("gcloud compute ssh vm-1 --tunnel-through-iap --no-tunnel-through-iap", LOGINS[0]),
             ("bash -c 'gcloud compute ssh vm-1'", LOGINS[0]),
             ("gcloud compute scp ./x vm-1:/tmp/x", LOGINS[1]),
             ("CLOUDSDK_CORE_PROJECT=shop gcloud beta compute scp --recurse vm-1:/etc .", LOGINS[1]),
@@ -137,6 +149,7 @@ mod tests {
             // Only the provider's relay reaches the machine: the application has no way of its own.
             "gcloud compute ssh vm-1 --tunnel-through-iap",
             "gcloud compute scp x vm-1:/tmp --tunnel-through-iap",
+            "gcloud compute ssh vm-1 --tunnel-through-iap=true",
             "az network bastion ssh --name b -g rg --target-resource-id x --auth-type password --username op",
             "az network bastion rdp --name b -g rg --target-resource-id x",
             "az ssh vm --resource-type Microsoft.HybridCompute/machines -g rg -n arc-1",
