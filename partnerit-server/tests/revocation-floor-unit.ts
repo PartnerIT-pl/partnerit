@@ -142,6 +142,29 @@ try {
   }
   check(userinfo?.statusCode === 401 && userinfo?.body?.error === 'invalid_token' && /issued before/.test(String(userinfo?.body?.error_description)),
     'the user-info route refuses a ticket issued before the reset', JSON.stringify(userinfo?.body))
+  // The library decodes a signature with white space inside, so a ticket written that way must not get past the check of the floor.
+  const signed = async (iat: number) => (await auth.api.signJWT({ body: { payload: { sub: created.id, iss: env.baseUrl, aud: [RESOURCE_ID, `${issuer}/oauth2/userinfo`], azp: DEVICE, client_id: DEVICE, scope: 'openid', iat, exp: iat + 3600 } } })).token
+  const ask = async (init: { header?: string; body?: string }) => {
+    const res = await auth.handler(new Request(`${issuer}/oauth2/userinfo`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...(init.header ? { authorization: init.header } : {}) },
+      body: init.body === undefined ? undefined : new URLSearchParams({ access_token: init.body }),
+    }))
+    return { status: res.status, text: await res.text() }
+  }
+  await sleep(1100)
+  const fresh = await signed(nowS())
+  const good = await ask({ header: `Bearer ${fresh}` })
+  check(good.status === 200, 'a ticket issued after the reset reads the user info', `${good.status} ${good.text}`)
+  const old = await signed(nowS() - 600)
+  const broken = (fill: string) => `${old.slice(0, -10)}${fill}${old.slice(-10)}`
+  for (const [name, init] of [
+    ['as it is', { header: `Bearer ${old}` }], ['with a space in its signature', { header: `Bearer ${broken(' ')}` }], ['with a tab in its signature', { header: `DPoP ${broken('\t')}` }],
+    ['without a scheme', { header: old }], ['in the body', { body: old }], ['in the body, made longer with white space', { body: broken(' '.repeat(9000)) }], ['in the body with its scheme', { body: `Bearer ${old}` }],
+  ] as const) {
+    const x = await ask(init)
+    check(x.status === 401 && !x.text.includes(created.id), `the user-info route refuses an old ticket sent ${name}`, `${x.status} ${x.text}`)
+  }
 } finally {
   await db.delete(windowKey).where(eq(windowKey.userId, (await db.select({ id: user.id }).from(user).where(eq(user.email, EMAIL)))[0]?.id ?? ''))
   const [row] = await db.select({ id: user.id }).from(user).where(eq(user.email, EMAIL))

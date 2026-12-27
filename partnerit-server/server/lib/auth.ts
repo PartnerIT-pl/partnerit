@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api'
+import { parseAccessTokenAuthorization } from 'better-auth/oauth2'
 import { admin, jwt, twoFactor } from 'better-auth/plugins'
 import { getOAuthProviderApi, oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
 import { z } from 'zod'
@@ -260,14 +261,15 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
   // The library's user-info route also accepts a signed access token (by its signature and expiry alone). A ticket issued before
   // an administrator ended the user's sessions or reset the account is refused here as it is by the application's API
   // (server/lib/resource-auth.ts); the claims are read without verifying them, which can only add a refusal: the library
-  // still verifies the signature of a token this lets through.
+  // still verifies the signature of a token this lets through. The header is read with the library's own parser: it also takes a
+  // token without a scheme, and one with white space inside its signature, which its decoder skips.
   const voidedTickets = {
     matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/userinfo',
     handler: createAuthMiddleware(async (ctx) => {
-      const header = /^(?:Bearer|DPoP)\s+(\S+)$/i.exec(ctx.headers?.get('authorization') ?? '')?.[1]
+      const header = parseAccessTokenAuthorization(ctx.headers?.get('authorization'))?.token
       const bodyToken = (ctx.body as { access_token?: unknown } | undefined)?.access_token
       const token = header ?? (typeof bodyToken === 'string' ? bodyToken : undefined)
-      if (!token || token.length > 8192) return
+      if (!token) return // the size of a request is limited by the route
       let claims: { sub?: unknown; iat?: unknown }
       try {
         claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'))
