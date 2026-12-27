@@ -102,7 +102,7 @@ pub fn held(session: &str, st: &ApprovalStatus) -> Fail {
 }
 
 /// No executor: GUI items are not measured.
-struct NoExecutors;
+pub struct NoExecutors;
 
 impl Executors for NoExecutors {
     fn local(&self) -> Option<&dyn PosixExecutor> {

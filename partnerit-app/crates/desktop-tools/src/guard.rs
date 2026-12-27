@@ -63,6 +63,11 @@ impl Block {
                      application's view of the display session; a password of a program is typed by the user, never \
                      through tmux_display_type or tmux_display_run. Ask the user."
                 ),
+                Transport::Console => format!(
+                    "BLOCKED (secret, rule {rule}): nothing was {what}. A password of a device is typed only by the user: \
+                     when the device asks for one, the application asks the user and sends the answer straight to the device. \
+                     Never send it with tmux_console_send or tmux_console_keys."
+                ),
                 // The web tools' own text (their manager refuses a typed secret itself; this arm keeps the match whole).
                 Transport::Web => format!(
                     "BLOCKED (secret, rule {rule}): nothing was {what}. Credentials are entered only by the user: type into \

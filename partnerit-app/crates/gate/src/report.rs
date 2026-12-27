@@ -556,6 +556,8 @@ pub enum Note {
     LastScreenshot { path: Option<String>, age_secs: Option<u64> },
     GuiLabel { label: String },
     GuiUnmeasured,
+    /// A command for a device's console, which has no shell to measure with.
+    ConsoleUnmeasured,
     /// A held web action (`partnerit-web-tools`): no read-only measurement of a web page exists. Its own kind since
     /// job-jmb; the web tools used `CommandError` with this text before.
     WebUnmeasured,
@@ -628,6 +630,7 @@ impl Note {
             Note::LastScreenshot { path: None, .. } => "No screenshot.".into(),
             Note::GuiLabel { label } => format!("Label: {label}."),
             Note::GuiUnmeasured => "Not measured: the effect depends on what is on the screen; look at the last screenshot.".into(),
+            Note::ConsoleUnmeasured => "Not measured: a device's console has no way to try a command. The approval is for this command, once, on this device.".into(),
             Note::CloudScope { scope, value } => {
                 let name = match scope.as_str() {
                     "resource_group" => "resource group",

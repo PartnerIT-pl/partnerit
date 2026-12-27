@@ -23,6 +23,9 @@ pub enum Transport {
     /// A web session of the web tools (`partnerit-web-tools`): not a remote desktop, but the same session context,
     /// leases and redaction (job-jmb).
     Web,
+    /// A device's console over Telnet or a serial port (`partnerit-console`): a terminal, with the context, the leases and
+    /// the approval gate of the desktops, because it has no shell to measure anything with.
+    Console,
 }
 
 impl Transport {
@@ -33,6 +36,7 @@ impl Transport {
             Transport::Vnc => "vnc",
             Transport::Display => "display",
             Transport::Web => "web",
+            Transport::Console => "console",
         }
     }
 
@@ -43,6 +47,7 @@ impl Transport {
             Transport::Vnc => "VNC",
             Transport::Display => "display",
             Transport::Web => "web",
+            Transport::Console => "console",
         }
     }
 

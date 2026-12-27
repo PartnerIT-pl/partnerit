@@ -4461,6 +4461,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-console"
+version = "0.3.1"
+dependencies = [
+ "libc",
+ "partnerit-approvals",
+ "partnerit-audit",
+ "partnerit-classify",
+ "partnerit-core-client",
+ "partnerit-credentials",
+ "partnerit-desktop-tools",
+ "partnerit-gate",
+ "partnerit-identity",
+ "partnerit-lease",
+ "partnerit-mcp",
+ "partnerit-pty",
+ "partnerit-secrets",
+ "partnerit-term-proto",
+ "partnerit-tool-common",
+ "regex",
+ "serde",
+ "serde_json",
+ "serial2-tokio",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "partnerit-core"
 version = "0.3.1"
 dependencies = [
@@ -4870,6 +4898,7 @@ dependencies = [
  "partnerit-audit",
  "partnerit-auth",
  "partnerit-beads",
+ "partnerit-console",
  "partnerit-core-client",
  "partnerit-credentials",
  "partnerit-desktop-tools",
@@ -6589,6 +6618,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "serial2"
+version = "0.2.41"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "900b0c1a23bdcf0d1e202621b1306c6e1dffa723b372b161376ffaeeb49d2db5"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "serial2-tokio"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa47699701f37e06ac96c33e20e25f7b789339c414f0df88b547b260f944528c"
+dependencies = [
+ "libc",
+ "serial2",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "serialize-to-javascript"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7442,7 +7494,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{watch, OnceCell};
 
+pub use crate::terminal::Stream;
+
 /// The version of PartnerIT: the release version stamped through `PARTNERIT_VERSION` (see `partnerit_link::VERSION`, the
 /// same rule), else this crate's version.
 pub const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
@@ -514,16 +516,35 @@ impl Core {
             let from = full_env.clone();
             argv.push(crate::pty::default_shell(&from));
         }
+        let program = argv[0].clone();
+        let spec = Spec { address: String::new(), argv, cwd, env: full_env, size: (cols, rows), labels, name };
+        self.add(spec, |spec| Term::start(spec, self.events.clone()).map_err(|e| RpcError::spawn_failed(format!("cannot start {program:?}: {e}"))))
+    }
+
+    /// A terminal whose far end is a byte stream of this process instead of a program ([`Stream`]). Only for the program
+    /// the library runs in: the protocol has no call for it. `labels` are the client's (the `owner` label included).
+    /// `shown` is what the record has as the command line. The result is the terminal's address.
+    pub fn run_stream(&self, shown: Vec<String>, labels: BTreeMap<String, String>, size: (u16, u16), stream: Stream) -> Result<String, String> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("the core is stopping".into());
+        }
+        let spec = Spec { address: String::new(), argv: shown, cwd: PathBuf::new(), env: Vec::new(), size, labels, name: None };
+        let record = self.add(spec, |spec| Ok(Term::start_stream(spec, stream, self.events.clone()))).map_err(|e| e.message)?;
+        Ok(record["address"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Numbers and starts a terminal, and tells the event subscribers about it.
+    fn add(&self, mut spec: Spec, start: impl FnOnce(Spec) -> Result<Arc<Term>, RpcError>) -> Result<Value, RpcError> {
         // Under the map's lock: the name check and the insert are one step.
         let mut terms = self.terms.lock().unwrap();
-        if let Some(n) = &name {
+        if let Some(n) = &spec.name {
             if terms.values().any(|t| t.is_live() && t.name().as_deref() == Some(n.as_str())) {
                 return Err(RpcError::name_taken(n));
             }
         }
         let num = self.next_term.fetch_add(1, Ordering::SeqCst);
-        let spec = Spec { address: format!("t{num}"), argv: argv.clone(), cwd, env: full_env, size: (cols, rows), labels, name };
-        let term = Term::start(spec, self.events.clone()).map_err(|e| RpcError::spawn_failed(format!("cannot start {:?}: {e}", argv[0])))?;
+        spec.address = format!("t{num}");
+        let term = start(spec)?;
         terms.insert(num, term.clone());
         drop(terms);
         self.write_record();

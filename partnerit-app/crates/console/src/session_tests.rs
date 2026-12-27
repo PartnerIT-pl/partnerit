@@ -1,0 +1,419 @@
+//! Whole sessions against a scripted switch ([`crate::testing`]): over Telnet on 127.0.0.1 and over a pseudo-terminal pair
+//! that stands for a serial cable.
+
+use crate::manager::*;
+use crate::serial::LineRequest;
+use crate::testing::{pair, serial_switch, telnet_switch, Seen, FAKE_PASSWORD};
+use partnerit_approvals::{ApprovalId, Approvals, Config, Panel, PanelDecision};
+use partnerit_audit::{SystemClock, Writer, WriterConfig};
+use partnerit_core_client::{Client, ClientOptions, InProcessTransport};
+use partnerit_credentials::Secret;
+use partnerit_desktop_tools::Fail;
+use partnerit_identity::ConversationId;
+use partnerit_pty::server::Core;
+use partnerit_tool_common::person::{HandOverError, PersonSessions};
+use serde_json::Value;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The person in the window: gives these answers in turn, then cancels.
+#[derive(Default)]
+struct Person {
+    answers: Mutex<Vec<&'static str>>,
+    asked: Mutex<Vec<PasswordRequest>>,
+    wait: Mutex<Duration>,
+}
+
+impl ConsoleResponder for Person {
+    fn password(&self, req: PasswordRequest) -> PasswordFuture {
+        self.asked.lock().unwrap().push(req);
+        let mut a = self.answers.lock().unwrap();
+        let next = (!a.is_empty()).then(|| a.remove(0));
+        let wait = *self.wait.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(wait).await;
+            next.map_or(PasswordAnswer::Cancel, |p| PasswordAnswer::Password(Secret::new(p)))
+        })
+    }
+}
+
+struct Fx {
+    dir: tempfile::TempDir,
+    m: Arc<ConsoleManager>,
+    panel: Panel,
+    person: Arc<Person>,
+    client: Client,
+    who: ConversationId,
+}
+
+async fn fx() -> Fx {
+    let pty = Core::with_environment(Vec::new(), "/".into());
+    let p = pty.clone();
+    let transport = InProcessTransport::new(move |d| {
+        tokio::spawn(p.clone().serve_connection(d.read, d.write));
+    });
+    let client = Client::connect(Arc::new(transport), "partnerit-core", ClientOptions::default()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+    let (approvals, panel) = Approvals::new(audit.clone(), Config::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
+    let person = Arc::new(Person::default());
+    let settings = ConsoleSettings { any_device: true, silence: Duration::from_millis(1200), ..Default::default() };
+    let m = ConsoleManager::new(pty, client.clone(), audit, person.clone(), settings);
+    m.set_approvals(approvals);
+    Fx { dir, m, panel, person, client, who: ConversationId::external("conversation-console").unwrap() }
+}
+
+fn ok(r: Result<Value, Fail>) -> Value {
+    r.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message))
+}
+
+fn telnet(port: u16) -> Destination {
+    Destination::telnet("127.0.0.1", Some(port.into())).unwrap()
+}
+
+impl Fx {
+    async fn open(&self, to: Destination) -> Value {
+        ok(self.m.connect(&self.who, to, None, None, Wanted::default()).await)
+    }
+    async fn send(&self, text: &str) -> Value {
+        ok(self.m.send(&self.who, None, text, None, Wanted::default()).await)
+    }
+    async fn keys(&self, k: &[&str]) -> Result<Value, Fail> {
+        self.m.keys(&self.who, None, &k.iter().map(|k| k.to_string()).collect::<Vec<_>>(), None, Wanted::default()).await
+    }
+    fn held(&self, r: Result<Value, Fail>) -> String {
+        let f = r.expect_err("held");
+        assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+        f.data["approval"].as_str().unwrap().to_string()
+    }
+    fn audit(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("audit.jsonl")).unwrap()
+    }
+}
+
+fn out(v: &Value) -> &str {
+    v["output"].as_str().unwrap()
+}
+
+async fn until(seen: &Seen, what: &str) {
+    for _ in 0..200 {
+        if seen.has(what) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the device did not get {what:?}: {:?}", seen.all());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn telnet_login_commands_pages_and_the_end() {
+    let (port, seen) = telnet_switch(true, false);
+    let fx = fx().await;
+    fx.person.answers.lock().unwrap().extend(["fake-wrong", FAKE_PASSWORD]);
+    let v = ok(fx.m.connect(&fx.who, telnet(port), Some("fake-admin"), None, Wanted::default()).await);
+    assert_eq!((v["ended_by"].as_str(), v["password"].as_str(), v["current_line"].as_str()), (Some("prompt"), Some("provided"), Some("sw-fake#")), "{v:#}");
+    assert_eq!((v["encrypted"].as_bool(), &v["exit_code"]), (Some(false), &Value::Null));
+    assert!(out(&v).contains("User Access Verification") && v["notes"].to_string().contains("NOT encrypted"), "{v:#}");
+    assert!(seen.has("user fake-admin") && seen.has("password wrong") && seen.has("password ok"), "{:?}", seen.all());
+    // ECHO and SGA agreed (DO), TTYPE and NAWS offered, the size sent, the rest refused.
+    for o in ["option 253 1", "option 253 3", "option 251 24", "option 251 31", "sub [31, 0, 160, 0, 50]", "option 252 39", "option 254 86"] {
+        assert!(seen.has(o), "{o}: {:?}", seen.all());
+    }
+    let asked = fx.person.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert_eq!((asked[0].prompt.as_str(), asked[0].interface, asked[0].account.as_deref()), ("Password:", Interface::Telnet, Some("fake-admin")));
+
+    let v = fx.send("show version").await;
+    assert_eq!(out(&v), "sw-fake#show version\nFake IOS, Version 1.0\nuptime is 5 weeks\nsw-fake#");
+    assert_eq!((v["ended_by"].as_str(), v["end_is_certain"].as_bool()), (Some("prompt"), Some(true)));
+
+    let v = fx.send("show run").await;
+    let lines: Vec<String> = (0..15).map(|i| format!("line {i} of the configuration")).collect();
+    assert!(out(&v).contains(&lines.join("\n")) && !out(&v).contains("More"), "{v:#}");
+    // Page by page, and out of the pager.
+    let v = ok(fx.m.send(&fx.who, None, "show run", None, Wanted { pages: Some(0), ..Default::default() }).await);
+    assert_eq!(v["ended_by"], "pager");
+    let v = ok(fx.m.read(&fx.who, None, Wanted { pages: Some(1), ..Default::default() }).await);
+    assert!(v["ended_by"] == "pager" && out(&v).contains("line 9 ") && !out(&v).contains("line 0 "), "{v:#}");
+    assert_eq!(ok(fx.keys(&["q"]).await)["ended_by"], "prompt");
+
+    // A silence is no certain end; the rest comes with the next read.
+    let v = fx.send("show slow").await;
+    assert_eq!((v["ended_by"].as_str(), v["end_is_certain"].as_bool()), (Some("silence"), Some(false)), "{v:#}");
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let v = ok(fx.m.read(&fx.who, None, Wanted::default()).await);
+    assert!(out(&v).contains("!!!!!\ndone") && v["ended_by"] == "prompt", "{v:#}");
+
+    // The mode changes, the name stays: a certain end.
+    let v = fx.send("configure terminal\nshutdown\nend").await;
+    assert!(v["end_is_certain"] == true && v["current_line"] == "sw-fake#" && v["notes"].to_string().contains("take an interface"), "{v:#}");
+
+    let v = fx.send("show ?").await;
+    assert!(out(&v).contains("cold restart") && v["current_line"] == "sw-fake#show", "{v:#}");
+    ok(fx.keys(&["C-c"]).await);
+
+    let v = fx.send("exit").await;
+    assert_eq!(v["ended_by"], "closed", "{v:#}");
+    let f = fx.m.send(&fx.who, None, "show version", None, Wanted::default()).await.expect_err("the session has ended");
+    assert_eq!(f.kind, "no_session");
+    let log = fx.audit();
+    assert!(log.contains("console_connected") && log.contains("closed_by_device") && log.contains("console_password_prompt"));
+    assert!(!log.contains(FAKE_PASSWORD) && !log.contains("fake-wrong"));
+    assert!(fx.client.list_owned(true).await.unwrap().is_empty(), "the terminal is gone with its session");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_dangers_are_held_as_whole_lines_and_an_approval_counts_once() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    fx.open(telnet(port)).await;
+
+    // In pieces: nothing is held before Enter, and then the whole line.
+    ok(fx.keys(&["rel"]).await);
+    ok(fx.keys(&["oad"]).await);
+    let id = fx.held(fx.keys(&["Enter"]).await);
+    let shown = format!("{:?}", fx.panel.pending());
+    assert!(shown.contains("reload") && shown.contains("127.0.0.1") && shown.contains("ConsoleUnmeasured") && shown.contains("device-reload"), "{shown}");
+    fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Cancel).unwrap();
+    ok(fx.keys(&["C-c"]).await);
+    // With the help between the pieces.
+    ok(fx.keys(&["rel?"]).await);
+    fx.held(fx.keys(&["oad", "Enter"]).await);
+    ok(fx.keys(&["C-c"]).await);
+    // `C-z` runs the line too.
+    fx.held(fx.keys(&["do wr er", "C-z"]).await);
+    // One line of a paste holds the whole paste.
+    fx.held(fx.m.send(&fx.who, None, "conf t\nhostname fake\nend\nwr er", None, Wanted::default()).await);
+    assert!(!seen.all().iter().any(|l| l.contains("hostname")), "nothing of it was sent: {:?}", seen.all());
+
+    let id = fx.held(fx.m.send(&fx.who, None, "reload", None, Wanted::default()).await);
+    fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+    let v = ok(fx.m.send(&fx.who, None, "reload", Some(&id), Wanted::default()).await);
+    assert_eq!((v["ended_by"].as_str(), v["current_line"].as_str()), (Some("question"), Some("Proceed with reload? [confirm]")), "{v:#}");
+    // The answer belongs to the approval.
+    ok(fx.keys(&["Enter"]).await);
+    until(&seen, "reloading").await;
+    let f = fx.m.send(&fx.who, None, "reload", Some(&id), Wanted::default()).await.expect_err("used");
+    assert_ne!(f.kind, "held_for_approval");
+    assert_eq!(seen.all().iter().filter(|l| *l == "reload").count(), 1);
+
+    // A dangerous question of a command nobody knew: the yes is held, the no is not.
+    fx.send("old prompt").await;
+    fx.held(fx.keys(&["y"]).await);
+    fx.held(fx.m.send(&fx.who, None, "", None, Wanted::default()).await);
+    ok(fx.keys(&["n"]).await);
+    assert!(seen.has("erase refused") && !seen.has("erased"));
+    // A harmless question is answered.
+    assert_eq!(fx.send("copy run start").await["ended_by"], "question");
+    assert_eq!(fx.send("").await["ended_by"], "prompt");
+    assert!(seen.has("filename ''"));
+
+    fx.held(fx.keys(&["Break"]).await);
+    let f = fx.keys(&["Break", "Enter"]).await.expect_err("alone");
+    assert_eq!(f.kind, "usage");
+    // At a shell behind the console the shell's rules apply.
+    fx.send("linux").await;
+    fx.held(fx.m.send(&fx.who, None, "rm -rf /srv/fake", None, Wanted::default()).await);
+    ok(fx.m.send(&fx.who, None, "ls -l /srv", None, Wanted::default()).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_password_is_the_persons_and_nothing_else_goes_in_meanwhile() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    fx.open(telnet(port)).await;
+    fx.person.answers.lock().unwrap().push(FAKE_PASSWORD);
+    *fx.person.wait.lock().unwrap() = Duration::from_millis(1500);
+    let (m, who) = (fx.m.clone(), fx.who.clone());
+    let asking = tokio::spawn(async move { m.send(&who, None, "enable", None, Wanted::default()).await });
+    while fx.person.asked.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for r in [fx.keys(&["x"]).await, fx.m.send(&fx.who, None, "fake", None, Wanted::default()).await, fx.m.read(&fx.who, None, Wanted::default()).await] {
+        assert_eq!(r.expect_err("the person is answering").kind, "password_question_open");
+    }
+    let v = ok(asking.await.unwrap());
+    assert_eq!((v["password"].as_str(), v["ended_by"].as_str()), (Some("provided"), Some("prompt")), "{v:#}");
+    assert!(seen.has("enable ok"), "{:?}", seen.all());
+
+    // The person does not answer: the question stays, and only leaving it is possible.
+    *fx.person.wait.lock().unwrap() = Duration::ZERO;
+    let v = fx.send("enable").await;
+    assert_eq!((v["password"].as_str(), v["ended_by"].as_str()), (Some("cancelled"), Some("password")), "{v:#}");
+    assert_eq!(out(&v).matches("Password:").count(), 1, "{v:#}");
+    let asked = fx.person.asked.lock().unwrap().len();
+    assert_eq!(ok(fx.m.read(&fx.who, None, Wanted::default()).await)["ended_by"], "password");
+    assert_eq!(fx.person.asked.lock().unwrap().len(), asked, "one question is asked once");
+    assert_eq!(fx.m.send(&fx.who, None, "fake-guess", None, Wanted::default()).await.unwrap_err().kind, "password_prompt");
+    assert_eq!(fx.keys(&["fake", "Enter"]).await.unwrap_err().kind, "password_prompt");
+    assert_eq!(ok(fx.keys(&["C-c"]).await)["ended_by"], "prompt");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_echoed_password_reaches_nobody() {
+    let (port, _seen) = telnet_switch(true, true);
+    let fx = fx().await;
+    fx.person.answers.lock().unwrap().push(FAKE_PASSWORD);
+    let v = ok(fx.m.connect(&fx.who, telnet(port), Some("fake-admin"), None, Wanted::default()).await);
+    assert_eq!(v["ended_by"], "prompt", "{v:#}");
+    assert!(!v.to_string().contains(FAKE_PASSWORD), "{v:#}");
+    let v = ok(fx.m.read(&fx.who, None, Wanted { lines: Some(200), ..Default::default() }).await);
+    assert!(!v.to_string().contains(FAKE_PASSWORD), "{v:#}");
+    assert!(!fx.audit().contains(FAKE_PASSWORD));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_serial_console_and_its_unplugging() {
+    let (path, seen, device) = serial_switch();
+    let fx = fx().await;
+    let to = Destination::serial(path.to_str().unwrap(), &LineRequest { baud: Some(115_200), ..Default::default() }).unwrap();
+    let v = fx.open(to.clone()).await;
+    assert_eq!((v["interface"].as_str(), v["line_settings"].as_str(), v["encrypted"].as_bool(), v["current_line"].as_str()), (Some("serial"), Some("115200 8N1"), Some(true), Some("sw-fake#")), "{v:#}");
+    let v = fx.send("show version").await;
+    assert!(out(&v).contains("uptime is 5 weeks") && v["end_is_certain"] == true, "{v:#}");
+    let f = fx.m.connect(&fx.who, to, None, None, Wanted::default()).await.expect_err("one at a time");
+    assert_eq!(f.kind, "already_connected");
+    // The adapter is unplugged: the pseudo-terminal's other end closes.
+    fx.m.send(&fx.who, None, "exit", None, Wanted::default()).await.unwrap();
+    device.join().unwrap();
+    assert!(seen.has("exit"));
+    for _ in 0..100 {
+        if fx.m.list().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(fx.m.list().is_empty());
+    let log = fx.audit();
+    assert!(log.contains("port_gone") || log.contains("connection_lost"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_persons_console_is_theirs_until_they_hand_it_over() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    let o = fx.m.open_person(PersonOpen { to: telnet(port), account: None, by: "user-test".into(), host_id: None, label: Some("core-sw.example.test".into()), size: (100, 30), attempt: Default::default() }).await.unwrap_or_else(|f| panic!("{}", f.message));
+    assert_eq!((o.session.as_str(), o.encrypted), (format!("user-core-sw-telnet-{port}").as_str(), false));
+    until(&seen, "sub [31, 0, 100, 0, 30]").await;
+    fx.m.window_resize(o.id, 90, 25).unwrap();
+    until(&seen, "sub [31, 0, 90, 0, 25]").await;
+    fx.m.window_input(o.id, b"show version\r", 512).unwrap();
+    until(&seen, "show version").await;
+
+    let (m, who) = (&fx.m, &fx.who);
+    assert_eq!(m.connect(who, telnet(port), None, None, Wanted::default()).await.unwrap_err().kind, "person_session_open");
+    assert_eq!(m.read(who, Some(&o.session), Wanted::default()).await.unwrap_err().kind, "person_session_open");
+    assert_eq!(m.list_for(who)["sessions"][0]["state"], "HELD_BY_PERSON");
+
+    m.request(&o.session, who).unwrap();
+    m.window_input(o.id, b"half", 512).unwrap();
+    assert!(matches!(m.hand_over(&o.session, who, 0).await, Err(HandOverError::NotReady(_))), "a half-typed line");
+    m.window_input(o.id, b"\x03", 512).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    m.request(&o.session, who).unwrap();
+    m.hand_over(&o.session, who, 0).await.unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(m.window_input(o.id, b"x", 512).unwrap_err().code(), "session_handed_over");
+    let v = ok(m.read(who, None, Wanted { lines: Some(100), ..Default::default() }).await);
+    assert!(!out(&v).contains("uptime"), "nothing from before the hand-over: {v:#}");
+    let v = ok(m.send(who, None, "show version", None, Wanted::default()).await);
+    assert!(out(&v).contains("uptime"), "{v:#}");
+    assert_eq!(m.disconnect(who, None).await.unwrap_err().kind, "person_session");
+
+    m.take_back(&o.session, "user-test").unwrap();
+    assert_eq!(m.send(who, Some(&o.session), "show version", None, Wanted::default()).await.unwrap_err().kind, "person_session_open");
+    // The person's own hand: a BREAK is not held.
+    m.break_by_user(&o.session).await.unwrap_or_else(|f| panic!("{}", f.message));
+    until(&seen, "BRK").await;
+    assert!(m.disconnect_by_user(&o.session, "user-test").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pause_stops_the_agent_and_lets_the_person_type() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    let v = fx.open(telnet(port)).await;
+    let name = v["session"].as_str().unwrap().to_string();
+    let id = fx.m.list()[0].id;
+    assert_eq!(fx.m.window_input_allowed(id).unwrap_err().code(), "session_not_paused");
+    let (m, who) = (fx.m.clone(), fx.who.clone());
+    let slow = tokio::spawn(async move { m.send(&who, None, "show slow\nshow version", None, Wanted::default()).await });
+    until(&seen, "show slow").await;
+    assert!(fx.m.pause_by_user(&name, "user-test"));
+    let _ = slow.await.unwrap();
+    assert!(!seen.has("show version"), "the next line of the agent did not follow");
+    assert_eq!(fx.m.send(&fx.who, None, "show version", None, Wanted::default()).await.unwrap_err().kind, "paused");
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    // The person leaves a line; the agent's Enter is judged by what the screen shows.
+    fx.m.window_input(id, b"reload", 512).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(fx.m.resume_by_user(&name));
+    fx.held(fx.keys(&["Enter"]).await);
+    // Another conversation: not its session, and a takeover is the person's.
+    let other = ConversationId::external("conversation-other").unwrap();
+    assert_eq!(fx.m.read(&other, Some(&name), Wanted::default()).await.unwrap_err().kind, "held_by_other_conversation");
+    assert_eq!(fx.m.end_all("the core stops").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hostile_and_dead_servers() {
+    let fx = fx().await;
+    // Options without end, and nobody reads the answers.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        let ask: Vec<u8> = (0..200u8).flat_map(|o| [255, 253, 31, 255, 254, 31, 255, 250, o, 255, 240]).collect();
+        while c.write_all(&ask).is_ok() {}
+    });
+    let started = std::time::Instant::now();
+    let r = fx.m.connect(&fx.who, telnet(port), None, Some("ai-flood"), Wanted { wait: Some(5), ..Default::default() }).await;
+    assert!(started.elapsed() < Duration::from_secs(30), "{r:?}");
+    // Nothing listens.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let f = fx.m.connect(&fx.who, telnet(free), None, None, Wanted::default()).await.expect_err("refused");
+    assert_eq!(f.kind, "connect_failed");
+    // A silent port: said so, and no end is claimed.
+    let (_device, path) = pair();
+    let v = ok(fx.m.connect(&fx.who, Destination::serial(path.to_str().unwrap(), &LineRequest::default()).unwrap(), None, None, Wanted::default()).await);
+    assert!(v["end_is_certain"] == false && v["notes"].to_string().contains("only after Enter"), "{v:#}");
+    fx.m.end_all("the test ends").await;
+}
+
+/// Removes the container of the test, however it ends.
+struct Container(String);
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker").args(["rm", "-fv", &self.0]).output();
+    }
+}
+
+/// A real server (busybox telnetd with a login, `tests/console-telnetd`) on 127.0.0.1. Without docker the test prints SKIP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_real_telnet_server_from_the_login_to_the_logout() {
+    const PASSWORD: &str = "test-only-fake-telnet-pw";
+    let docker = |args: &[&str]| std::process::Command::new("docker").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    if docker(&["version", "--format", "{{.Server.Version}}"]).is_none() {
+        println!("SKIP: docker is not available");
+        return;
+    }
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/console-telnetd");
+    docker(&["build", "-q", "-t", "partnerit-console-telnetd:test", dir]).expect("the image");
+    let c = Container(format!("partnerit-console-telnetd-{}", std::process::id()));
+    docker(&["run", "-d", "--name", &c.0, "-p", "127.0.0.1::23", "partnerit-console-telnetd:test"]).expect("the container");
+    let port: u16 = docker(&["port", &c.0, "23/tcp"]).unwrap().lines().find_map(|l| l.strip_prefix("127.0.0.1:")?.parse().ok()).expect("its port");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let fx = fx().await;
+    fx.person.answers.lock().unwrap().push(PASSWORD);
+    let v = ok(fx.m.connect(&fx.who, telnet(port), Some("tester"), None, Wanted::default()).await);
+    assert_eq!((v["password"].as_str(), v["ended_by"].as_str()), (Some("provided"), Some("prompt")), "{v:#}");
+    let v = fx.send("echo $((40 + 2)); stty size").await;
+    assert!(out(&v).contains("\n42\n") && out(&v).contains("50 160") && v["ended_by"] == "prompt", "the size reached the server: {v:#}");
+    // A shell's own rules at a shell's prompt.
+    fx.held(fx.m.send(&fx.who, None, "rm -rf /home/tester/*", None, Wanted::default()).await);
+    let v = fx.send("exit").await;
+    assert_eq!(v["ended_by"], "closed", "{v:#}");
+    assert!(!fx.audit().contains(PASSWORD));
+}

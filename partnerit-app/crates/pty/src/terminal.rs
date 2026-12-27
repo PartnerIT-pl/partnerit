@@ -11,6 +11,9 @@
 //! 200x120. This is the previous core's behaviour, observed on 2026-12-09. An `observe` attach never changes the
 //! size and its input is dropped.
 //!
+//! A terminal may also belong to a byte stream instead of a program ([`Stream`]): a device's console over Telnet or a
+//! serial port. Everything above holds for it; it has no process, no signals and no exit code.
+//!
 //! Lock order: the core's terminal map, then a terminal's `state`, then a channel's flow, then the event hub.
 
 use crate::events::EventHub;
@@ -143,6 +146,45 @@ impl Input {
     }
 }
 
+/// The far end of a terminal that is a byte stream (a device's console over Telnet or a serial port) instead of a program
+/// on a pseudo-terminal. Whoever owns the stream serves the other ends of these channels.
+pub struct Stream {
+    /// What the far end sends. The terminal ends when the sender is dropped.
+    pub output: mpsc::Receiver<Vec<u8>>,
+    /// What is typed. A full channel holds the input back, as a program that does not read does.
+    pub input: mpsc::Sender<Vec<u8>>,
+    /// The terminal's size, at the start and after every change.
+    pub size: watch::Sender<(u16, u16)>,
+    /// Ends the stream; the owner then drops the sender of `output`.
+    pub stop: Box<dyn Fn() + Send + Sync>,
+}
+
+/// What a terminal's screen belongs to.
+enum Far {
+    Program(Arc<Master>),
+    Stream { size: watch::Sender<(u16, u16)>, stop: Box<dyn Fn() + Send + Sync> },
+}
+
+impl Far {
+    fn resize(&self, cols: u16, rows: u16) {
+        match self {
+            Far::Program(m) => {
+                let _ = m.resize(cols, rows);
+            }
+            Far::Stream { size, .. } => {
+                size.send_replace((cols, rows));
+            }
+        }
+    }
+
+    fn master(&self) -> Option<&Arc<Master>> {
+        match self {
+            Far::Program(m) => Some(m),
+            Far::Stream { .. } => None,
+        }
+    }
+}
+
 struct State {
     model: Model,
     labels: BTreeMap<String, String>,
@@ -151,7 +193,7 @@ struct State {
     claims: Vec<Claim>,
     tick: u64,
     finish: Option<Finish>,
-    master: Option<Arc<Master>>,
+    far: Option<Far>,
     input: Option<Input>,
 }
 
@@ -187,12 +229,34 @@ impl Term {
         let spawned = pty::spawn(&spec.argv, &spec.cwd, &spec.env, cols, rows)?;
         let master = Arc::new(spawned.master);
         let (input, input_rx) = Input::queue();
-        let term = Arc::new(Term {
+        // The leader is this process's unreaped child here, so the process with its number is the leader.
+        let anchors = pty::Ident::of(spawned.pid as i32).into_iter().collect();
+        let term = Term::make(spec, (cols, rows), Far::Program(master.clone()), input, spawned.pid, anchors, events);
+        tokio::spawn(write_input(master.clone(), input_rx));
+        tokio::spawn(pump(term.clone(), master, spawned.child));
+        Ok(term)
+    }
+
+    /// A terminal of a byte stream ([`Stream`]): no program, so its process number is 0 and it has no foreground process
+    /// and no exit code. `argv` of the specification is only what the record shows.
+    pub fn start_stream(spec: Spec, stream: Stream, events: Arc<Mutex<EventHub>>) -> Arc<Term> {
+        let (cols, rows) = screen::clamp_size(spec.size.0, spec.size.1);
+        let (input, input_rx) = Input::queue();
+        let Stream { output, input: to_far, size, stop } = stream;
+        size.send_replace((cols, rows));
+        let term = Term::make(spec, (cols, rows), Far::Stream { size, stop }, input, 0, Vec::new(), events);
+        tokio::spawn(write_stream(to_far, input_rx));
+        tokio::spawn(pump_stream(term.clone(), output));
+        term
+    }
+
+    fn make(spec: Spec, (cols, rows): (u16, u16), far: Far, input: Input, pid: u32, anchors: Vec<pty::Ident>, events: Arc<Mutex<EventHub>>) -> Arc<Term> {
+        Arc::new(Term {
             address: spec.address,
             argv: spec.argv,
             cwd: spec.cwd.to_string_lossy().into_owned(),
             created_ms: now_ms(),
-            pid: spawned.pid,
+            pid,
             state: Mutex::new(State {
                 model: Model::new(cols, rows),
                 labels: spec.labels,
@@ -201,18 +265,14 @@ impl Term {
                 claims: Vec::new(),
                 tick: 0,
                 finish: None,
-                master: Some(master.clone()),
+                far: Some(far),
                 input: Some(input),
             }),
             ended_by: AtomicU8::new(RUNNING),
-            // The leader is this process's unreaped child here, so the process with its number is the leader.
-            anchors: Mutex::new(pty::Ident::of(spawned.pid as i32).into_iter().collect()),
+            anchors: Mutex::new(anchors),
             done: watch::Sender::new(false),
             events,
-        });
-        tokio::spawn(write_input(master.clone(), input_rx));
-        tokio::spawn(pump(term.clone(), master, spawned.child));
-        Ok(term)
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -268,7 +328,7 @@ impl Term {
             "turn": 0,
         });
         if foreground && f.is_none() {
-            if let Some(fg) = st.master.as_ref().and_then(|m| m.foreground_group()).and_then(pty::foreground_info) {
+            if let Some(fg) = st.far.as_ref().and_then(Far::master).and_then(|m| m.foreground_group()).and_then(pty::foreground_info) {
                 v["foreground"] = json!(fg);
             }
         }
@@ -323,8 +383,8 @@ impl Term {
         if want == st.model.size() || st.finish.is_some() {
             return;
         }
-        if let Some(m) = &st.master {
-            let _ = m.resize(want.0, want.1);
+        if let Some(f) = &st.far {
+            f.resize(want.0, want.1);
         }
         st.model.resize(want.0, want.1);
         self.emit(st, "size", json!({"cols": want.0, "rows": want.1}));
@@ -483,7 +543,7 @@ impl Term {
         }
         st.claims.clear();
         st.input = None;
-        st.master = None;
+        st.far = None;
         let data = f.json();
         st.finish = Some(f);
         self.emit(&st, "finished", data);
@@ -495,14 +555,34 @@ impl Term {
     /// (`pty/windows.rs`).
     #[cfg(windows)]
     fn signal(&self, stop: Stop) {
-        if let Some(m) = self.lock().master.clone() {
+        if self.stop_stream() {
+            return;
+        }
+        let master = self.lock().far.as_ref().and_then(Far::master).cloned();
+        if let Some(m) = master {
             m.stop(stop);
+        }
+    }
+
+    /// Ends the stream of a terminal without a program; false for a program, which gets the signals. A stream's terminal
+    /// has no process number, and a signal to 0 would go to this process's own group.
+    fn stop_stream(&self) -> bool {
+        match &self.lock().far {
+            Some(Far::Stream { stop, .. }) => {
+                stop();
+                true
+            }
+            Some(Far::Program(_)) => false,
+            None => self.pid == 0,
         }
     }
 
     #[cfg(unix)]
     fn signal(&self, stop: Stop) {
-        let fg = self.lock().master.as_ref().and_then(|m| m.foreground_group());
+        if self.stop_stream() {
+            return;
+        }
+        let fg = self.lock().far.as_ref().and_then(Far::master).and_then(|m| m.foreground_group());
         let leader = self.pid as i32;
         pty::signal_group(leader, stop);
         if let Some(g) = fg.filter(|g| *g != leader) {
@@ -519,6 +599,9 @@ impl Term {
     /// rejoin a session, so they prove nothing any more). `None` when nothing of the session is left.
     #[cfg(target_os = "linux")]
     pub fn session_line(&self) -> Option<String> {
+        if self.pid == 0 {
+            return None;
+        }
         let sid = self.pid as i32;
         let live = self.is_live();
         let mut anchors = self.anchors.lock().unwrap_or_else(|e| e.into_inner());
@@ -539,6 +622,10 @@ impl Term {
     /// Kills what is left in the program's session, as far as it is provably the program's (see
     /// [`pty::kill_session`]). The only way the core sweeps a session.
     pub fn sweep_session(&self) {
+        // A stream has no session; number 0 would name this process's own.
+        if self.pid == 0 {
+            return;
+        }
         let anchors = self.anchors.lock().unwrap_or_else(|e| e.into_inner()).clone();
         pty::kill_session(self.pid as i32, &anchors);
     }
@@ -579,6 +666,25 @@ async fn write_input(master: Arc<Master>, mut input: InputQueue) {
             return;
         }
     }
+}
+
+async fn write_stream(far: mpsc::Sender<Vec<u8>>, mut input: InputQueue) {
+    while let Some((bytes, reply)) = input.rx.recv().await {
+        let n = bytes.len();
+        let sent = far.send(bytes).await;
+        input.taken(n, reply);
+        if sent.is_err() {
+            return;
+        }
+    }
+}
+
+/// Shows what a stream sends until its owner drops the sender, then finishes the terminal.
+async fn pump_stream(term: Arc<Term>, mut output: mpsc::Receiver<Vec<u8>>) {
+    while let Some(bytes) = output.recv().await {
+        term.on_output(&bytes).await;
+    }
+    term.finish(None);
 }
 
 /// Reads the program's output until it ends, then finishes the terminal.

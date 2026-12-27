@@ -1,0 +1,39 @@
+[package]
+name = "partnerit-console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Device consoles over Telnet and serial ports: the sessions, the guard for the commands of network devices and the tmux_console_* MCP tools"
+
+[dependencies]
+partnerit-approvals = { path = "../approvals" }
+partnerit-audit = { path = "../audit" }
+partnerit-classify = { path = "../classify" }
+partnerit-core-client = { path = "../core-client" }
+partnerit-credentials = { path = "../credentials" }
+partnerit-desktop-tools = { path = "../desktop-tools" }
+partnerit-gate = { path = "../gate" }
+partnerit-identity = { path = "../identity" }
+partnerit-lease = { path = "../lease" }
+partnerit-mcp = { path = "../mcp" }
+partnerit-pty = { path = "../pty" }
+partnerit-secrets = { path = "../secrets" }
+partnerit-term-proto = { path = "../term-proto" }
+partnerit-tool-common = { path = "../tool-common" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Serial ports on Linux and Windows without a native library (no libudev): see `src/serial.rs`.
+serial2-tokio = { version = "0.1.28", features = ["unix"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
