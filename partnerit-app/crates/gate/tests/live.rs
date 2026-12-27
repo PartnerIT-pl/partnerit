@@ -573,6 +573,8 @@ async fn a_dry_run_deletes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     git(home, home, &["init", "-q", "-b", "main"]);
+    // The commit's background maintenance would leave its lock file in one of the snapshots.
+    git(home, home, &["config", "maintenance.auto", "false"]);
     write(&home.join("first"), 1);
     git(home, home, &["add", "first"]);
     git(home, home, &["commit", "-q", "-m", "first"]);
