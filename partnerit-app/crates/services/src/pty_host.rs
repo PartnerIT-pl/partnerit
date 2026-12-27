@@ -21,6 +21,8 @@ pub const OWNER: &str = "partnerit-core";
 /// The client of the pseudo-terminals and the terminals a window has open on it.
 pub struct Terminals {
     pub client: Client,
+    /// The library itself: a device's console is a terminal without a program, which no request of a client can open.
+    pub pty: Arc<PtyCore>,
     terms: Mutex<HashMap<String, Arc<Term>>>,
 }
 
@@ -81,7 +83,7 @@ impl Manager {
         });
         match Client::connect(Arc::new(transport), OWNER, ClientOptions::default()).await {
             Ok(client) => {
-                let t = Arc::new(Terminals { client, terms: Mutex::new(HashMap::new()) });
+                let t = Arc::new(Terminals { client, pty: self.pty.clone(), terms: Mutex::new(HashMap::new()) });
                 self.phase.send_replace(Phase::Ready(t.clone()));
                 Ok(t)
             }

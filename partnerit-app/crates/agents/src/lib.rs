@@ -1843,6 +1843,8 @@ mod tests {
             "tmux_rdp_exec", "tmux_rdp_screenshot", "grid", "Never type a password", "tmux_rdp_pause",
             // The VNC section of work package 3.2.
             "tmux_vnc_connect", "tmux_vnc_screenshot", "`via`", "loopback", "tmux_vnc_pause", "tmux_ssh_connect` is the better way",
+            // The consoles of devices.
+            "tmux_console_list", "A console is no shell", "`end_is_certain`", "known to be dangerous", "stays logged in otherwise",
             // The knowledge-base section of work package 4.2.
             "kb_system", "kb_search", "kb_collect", "kb_note", "`knowledge` field", "exist only when your tool list has them", "Never put a secret in a note",
             // A host in several systems (job-1tm.2).

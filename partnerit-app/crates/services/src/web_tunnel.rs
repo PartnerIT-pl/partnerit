@@ -246,7 +246,7 @@ mod tests {
         assert_eq!((way.url.as_deref(), way.via.as_deref()), (Some(format!("https://{PANEL}:8443").as_str()), Some(ssh_end.as_str())));
 
         // The workspace gate sees the SSH host by the key `ssh` accepted, as for an SSH session through it (job-qmik).
-        let open = crate::workspace_gate::OpenSessions { ssh: Arc::downgrade(&ssh.mgr), rdp: std::sync::Weak::new(), vnc: std::sync::Weak::new(), web: Arc::downgrade(&layer.mgr) };
+        let open = crate::workspace_gate::OpenSessions { ssh: Arc::downgrade(&ssh.mgr), rdp: std::sync::Weak::new(), vnc: std::sync::Weak::new(), web: Arc::downgrade(&layer.mgr), console: std::sync::Weak::new() };
         let through = crate::workspace_gate::SessionFacts::facts(&open, "web", "ai-panel").and_then(|f| f.through).expect("the tunnel's SSH host");
         assert_eq!(through.address, ssh_end);
         let seen = through.evidence.expect("its host key");

@@ -14,7 +14,7 @@
 //!   cancelled, its views closed, its browser closed, its profile removed; the web depends on nothing of the SSH
 //!   layer); every VNC session ends (its open question cancelled, its
 //!   views closed, its tunnel closed: `vnc.rs`), before the SSH sessions, because the tunnels are `ssh` processes of the
-//!   SSH layer; every SSH session ends; every RDP session ends (its open questions cancelled, its views closed, its
+//!   SSH layer; every SSH session ends; every console of a device ends (`console.rs`); every RDP session ends (its open questions cancelled, its views closed, its
 //!   drive directory removed: `rdp.rs`); the sockets' directories are removed and the host with its tools, the registry and the Beads handle are dropped;
 //! - created again at the next login.
 //!
@@ -95,7 +95,7 @@ const REGISTRY_RELEASE: Duration = Duration::from_secs(3);
 /// The tool whose success makes the registry observe the session's host evidence.
 const CONNECT_TOOL: &str = "tmux_ssh_connect";
 /// The tools whose success means a session logged in: after one of them the knowledge layer records the way in.
-const LOGIN_TOOLS: [&str; 4] = ["tmux_ssh_connect", "tmux_rdp_connect", "tmux_vnc_connect", "tmux_web_open"];
+const LOGIN_TOOLS: [&str; 5] = ["tmux_ssh_connect", "tmux_rdp_connect", "tmux_vnc_connect", "tmux_web_open", "tmux_console_connect"];
 /// The audit record of "end all" on this core ([`Services::end_all_work`]).
 pub const CORE_ENDED_ALL: &str = "core_ended_all";
 /// The audit record kind of a change of the work mode.
@@ -120,6 +120,8 @@ pub struct Running {
     pub rdp: Arc<crate::rdp::RdpLayer>,
     /// The VNC layer (`vnc.rs`): the manager of the agents' VNC sessions, the window's question and the views.
     pub vnc: Arc<crate::vnc::VncLayer>,
+    /// The consoles of devices over Telnet and serial ports (`console.rs`).
+    pub console: Arc<crate::console::ConsoleLayer>,
     /// The web layer (`web.rs`): the manager of the agents' web sessions, the window's questions and the views.
     pub web: Arc<crate::web::WebLayer>,
     /// The display sessions (`display.rs`): the desktops of programs with a graphical interface when the window is
@@ -930,6 +932,7 @@ impl Services {
                 running.holds.emit(&*self.ui);
                 ui::questions(&*self.ui, QuestionQueue::Rdp, running.rdp.prompts.view());
                 ui::questions(&*self.ui, QuestionQueue::Vnc, running.vnc.prompts.view());
+                ui::questions(&*self.ui, QuestionQueue::Console, running.console.prompts.view());
                 ui::questions(&*self.ui, QuestionQueue::Web, running.web.prompts.view());
                 crate::sessions::emit(&self.ui, crate::sessions::rows_of(&running));
                 ui::emit(&*self.ui, crate::display::EVENT, running.display.list());
@@ -1085,6 +1088,18 @@ impl Services {
         handover.add_family(Arc::downgrade(&vnc_persons));
         partnerit_vnc_tools::register_tools(host.registry(), &vnc.mgr).map_err(|e| format!("the VNC tools: {e:?}"))?;
 
+        // The consoles of devices (`console.rs`): terminals of the core's own server, as the SSH sessions are.
+        let console = {
+            let ui = self.ui.clone();
+            let settings = crate::console::settings(user.clone());
+            Arc::new(crate::console::ConsoleLayer::new(core.pty.clone(), core.client.clone(), audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Console, view)))
+        };
+        console.prompts.set_operator(self.operator.clone());
+        console.mgr.set_approvals(approvals.clone());
+        let console_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = console.mgr.clone();
+        handover.add_family(Arc::downgrade(&console_persons));
+        partnerit_console::tools::register_tools(host.registry(), &console.mgr).map_err(|e| format!("the console tools: {e:?}"))?;
+
         // The display sessions (`display.rs`), in the private runtime directory; the sweep removes what a killed core
         // left. The agent launches take their conversation's display from it, and the `tmux_display_*` tools of the
         // agents (`partnerit-display-tools`) work on it with the same approvals as the other tools; the incident sink
@@ -1153,6 +1168,7 @@ impl Services {
         ssh.set_incident_sink(sink.clone());
         rdp.mgr.set_incident_sink(sink.clone());
         vnc.mgr.set_incident_sink(sink.clone());
+        console.mgr.set_incident_sink(sink.clone());
         display_tools.set_incident_sink(sink.clone());
         web.mgr.set_incident_sink(sink.clone());
         // After the sink, so that the incident of a refused secret reaches the server too (job-pxv3). The feeder reads the
@@ -1195,7 +1211,7 @@ impl Services {
                         layer.on_new_system(Arc::new(move |system| crate::registry::announce_new_system(&me, &system)));
                         // The RDP, VNC and web sessions: the tools find their hosts too, and the Windows collectors run
                         // through an RDP session's worker.
-                        crate::kb_sources::attach(&layer, &rdp.mgr, &vnc.mgr, &web.mgr);
+                        crate::kb_sources::attach(&layer, &rdp.mgr, &vnc.mgr, &web.mgr, &console.mgr);
                         // A panel reachable only inside a cluster (`kubernetes`, job-kps7): the layer runs the port-forward
                         // with the linked context, under the cluster rules of an agent's kubectl command.
                         // The rows of their sessions show the forwards' restarts and failures (job-kti1).
@@ -1226,7 +1242,7 @@ impl Services {
         // The workspace gate: the question before an agent of one workspace works on a host of another. The managers hold it,
         // so it holds them weakly. Set before the MCP socket is there, so before any agent can call a tool.
         {
-            let sessions = crate::workspace_gate::OpenSessions { ssh: Arc::downgrade(&ssh), rdp: Arc::downgrade(&rdp.mgr), vnc: Arc::downgrade(&vnc.mgr), web: Arc::downgrade(&web.mgr) };
+            let sessions = crate::workspace_gate::OpenSessions { ssh: Arc::downgrade(&ssh), rdp: Arc::downgrade(&rdp.mgr), vnc: Arc::downgrade(&vnc.mgr), web: Arc::downgrade(&web.mgr), console: Arc::downgrade(&console.mgr) };
             let (me, registry, reached) = (self.me.clone(), systems.as_ref().map(Arc::downgrade), core_ref(&self.core));
             let recorded = Box::new(move |h: &partnerit_systems::Host| {
                 if let Some(registry) = registry.as_ref().and_then(Weak::upgrade) {
@@ -1239,6 +1255,7 @@ impl Services {
             rdp.mgr.set_workspace_gate(gate.clone());
             vnc.mgr.set_workspace_gate(gate.clone());
             web.mgr.set_workspace_gate(gate.clone());
+            console.mgr.set_workspace_gate(gate.clone());
             if let Some(layer) = &knowledge {
                 layer.set_workspace_gate(gate.clone());
             }
@@ -1303,6 +1320,7 @@ impl Services {
             Arc::downgrade(&rdp_persons),
             Arc::downgrade(&vnc_persons),
             Arc::downgrade(&web_persons),
+            Arc::downgrade(&console_persons),
         ]);
         {
             // The question names the asking conversation as the sessions rows name a holder: its CLI and its tab.
@@ -1312,12 +1330,13 @@ impl Services {
 
         // The held commands as the page sees them: each names its agent the same way (`holds.rs`, job-7qhx.15).
         let holds = {
-            let (ssh, rdp, vnc, web) = (Arc::downgrade(&ssh), Arc::downgrade(&rdp), Arc::downgrade(&vnc), Arc::downgrade(&web));
+            let (ssh, rdp, vnc, web, console) = (Arc::downgrade(&ssh), Arc::downgrade(&rdp), Arc::downgrade(&vnc), Arc::downgrade(&web), Arc::downgrade(&console));
             let lists = move || SessionLists {
                 ssh: ssh.upgrade().map(|m| m.list()).unwrap_or_default(),
                 rdp: rdp.upgrade().map(|l| l.mgr.list()).unwrap_or_default(),
                 vnc: vnc.upgrade().map(|l| l.mgr.list()).unwrap_or_default(),
                 web: web.upgrade().map(|l| l.mgr.list()).unwrap_or_default(),
+                console: console.upgrade().map(|l| l.mgr.list()).unwrap_or_default(),
             };
             let agents = Arc::downgrade(&agents);
             Arc::new(HoldViews::new(panel.clone(), Box::new(lists), Arc::new(move |c| agents.upgrade().map(|a| crate::sessions::holder_view(&a, c)))))
@@ -1343,7 +1362,7 @@ impl Services {
                 }
             })
         };
-        let sessions_watcher = crate::sessions::watch(self.ui.clone(), &host, &ssh, &rdp, &vnc, &web, &agents, systems.as_ref());
+        let sessions_watcher = crate::sessions::watch(self.ui.clone(), &host, &ssh, &rdp, &vnc, &web, &console.mgr, &agents, systems.as_ref());
         let sync_watcher = {
             let ui = self.ui.clone();
             let sync = sync.clone();
@@ -1369,6 +1388,7 @@ impl Services {
             handover,
             rdp,
             vnc,
+            console,
             web,
             display,
             display_tools,
@@ -1448,6 +1468,7 @@ impl Services {
             r.prompts.cancel_all();
             r.rdp.prompts.cancel_all();
             r.vnc.prompts.cancel_all();
+            r.console.prompts.cancel_all();
             r.web.prompts.cancel_all();
             let withdrawn = r.panel.cancel_all_pending();
             // The agents first, before the SSH sessions: the socket stops (its open connections are cut), then every
@@ -1473,6 +1494,9 @@ impl Services {
             }
             if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the SSH sessions timed out");
+            }
+            if tokio::time::timeout(END_LIMIT, r.console.end(reason)).await.is_err() {
+                eprintln!("[PartnerIT] ending the device consoles timed out");
             }
             if tokio::time::timeout(END_LIMIT, r.rdp.end(code, reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the RDP sessions timed out");
@@ -1550,6 +1574,7 @@ impl Services {
             emit_prompts(ui, PromptsView::default());
             ui::questions(ui, QuestionQueue::Rdp, crate::rdp_prompts::RdpPromptsView::default());
             ui::questions(ui, QuestionQueue::Vnc, crate::vnc_prompts::VncPromptsView::default());
+            ui::questions(ui, QuestionQueue::Console, crate::console_prompts::ConsolePromptsView::default());
             ui::questions(ui, QuestionQueue::Web, crate::web_prompts::WebPromptsView::default());
             ui::emit(ui, crate::holds::ENDED_EVENT, Vec::<EndedHoldView>::new());
             ui::approvals(ui, Vec::<HoldView>::new());
@@ -1587,6 +1612,7 @@ impl Services {
         r.prompts.refuse_open();
         r.rdp.prompts.refuse_open();
         r.vnc.prompts.refuse_open();
+        r.console.prompts.refuse_open();
         r.web.prompts.refuse_open();
         r.handover.refuse_open();
         let cancelled = r.panel.cancel_pending_without_window();
@@ -1595,7 +1621,7 @@ impl Services {
         }
     }
 
-    /// "End all" on this core: ends every SSH, RDP, VNC, web and display session (with the programs on it) and every agent
+    /// "End all" on this core: ends every SSH, RDP, VNC, web, console and display session (with the programs on it) and every agent
     /// launch, cancels the pending holds, and writes `core_ended_all`. Unlike the end of the login, the services stay: the login, the MCP socket,
     /// the synchronisation and the audit log go on, and new work may start at once. `window` names the window that
     /// asked (its key and transport), for the record. Returns how many of each ended.
@@ -1618,7 +1644,8 @@ impl Services {
             eprintln!("[PartnerIT] ending the SSH sessions timed out");
         }
         let rdp = tokio::time::timeout(END_LIMIT, r.rdp.end_sessions("ended_all", reason)).await.unwrap_or(0);
-        let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "display": display.displays, "programs": display.programs, "holds": holds });
+        let console = tokio::time::timeout(END_LIMIT, r.console.end_sessions(reason)).await.unwrap_or(0);
+        let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "console": console, "display": display.displays, "programs": display.programs, "holds": holds });
         let ctx = Context { user_id: r.login_user.clone(), ..Context::default() };
         let data = json!({ "ended": ended, "window": window });
         if let Err(e) = r.audit.append(&ctx, Event::Unknown { kind: CORE_ENDED_ALL.into(), data }) {
@@ -1776,6 +1803,8 @@ pub enum OriginView {
     Rdp { session: String, target: Option<String> },
     /// A VNC session (`kind == "vnc"`): its name and target (`host:port`), when it still exists.
     Vnc { session: String, target: Option<String> },
+    /// A device's console (`kind == "console"`): its name and target (`host:port` or the serial port), when it still exists.
+    Console { session: String, target: Option<String> },
     /// A web session (`kind == "web"`): its name and the origin of its current page, when it still exists. The hold's
     /// element has a picture: the command `approval_picture` (`web.rs`).
     Web { session: String, origin: Option<String> },
@@ -1832,6 +1861,7 @@ pub fn hold_view(
     rdp: &[partnerit_rdp_tools::SessionInfo],
     vnc: &[partnerit_vnc_tools::SessionInfo],
     web: &[partnerit_web_tools::SessionInfo],
+    console: &[partnerit_console::SessionInfo],
 ) -> HoldView {
     let incident = origin.as_ref().and_then(|o| o.incident.clone());
     let origin = match (&s.session, origin) {
@@ -1845,6 +1875,12 @@ pub fn hold_view(
             match vnc.iter().find(|i| i.key == *key) {
                 Some(i) => OriginView::Vnc { session: i.name.clone(), target: Some(i.target.clone()) },
                 None => OriginView::Vnc { session: key.clone(), target: None },
+            }
+        }
+        (Some(key), _) if key.starts_with("console-") => {
+            match console.iter().find(|i| i.key == *key) {
+                Some(i) => OriginView::Console { session: i.name.clone(), target: Some(i.target.clone()) },
+                None => OriginView::Console { session: key.clone(), target: None },
             }
         }
         (Some(key), _) if key.starts_with("rdp-") => {
@@ -2097,7 +2133,7 @@ mod tests {
 
     #[test]
     fn a_hold_shows_its_origin_measurement_and_time_left() {
-        let v = hold_view(&status(Some("ssh-3")), None, &[session(3)], &[], &[], &[]);
+        let v = hold_view(&status(Some("ssh-3")), None, &[session(3)], &[], &[], &[], &[]);
         assert_eq!(v.origin, OriginView::Ssh { session: "ai-127-0-0-1".into(), target: Some("tester@127.0.0.1:2222".into()) });
         assert_eq!(v.remaining_ms, 90_000);
         let s = &v.sections[0];
@@ -2106,9 +2142,9 @@ mod tests {
         assert_eq!(s.notes[0]["kind"], "timed_out");
         assert!(s.notes[0]["text"].as_str().unwrap().contains("5 s"));
 
-        let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)], &[], &[], &[]);
+        let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)], &[], &[], &[], &[]);
         assert_eq!(gone.origin, OriginView::Ssh { session: "ssh-9".into(), target: None });
-        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()), incident: Some("inc-1".into()) }), &[], &[], &[], &[]);
+        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()), incident: Some("inc-1".into()) }), &[], &[], &[], &[], &[]);
         assert_eq!(local.origin, OriginView::Local { directory: Some("/w".into()) });
         assert_eq!((local.incident.as_deref(), gone.incident), (Some("inc-1"), None));
     }
@@ -2164,9 +2200,9 @@ mod tests {
             via: None,
             person: None,
         };
-        let v = hold_view(&status(Some("vnc-4")), None, &[], &[], &[vnc], &[]);
+        let v = hold_view(&status(Some("vnc-4")), None, &[], &[], &[vnc], &[], &[]);
         assert_eq!(v.origin, OriginView::Vnc { session: "ai-127-0-0-1-vnc-5901".into(), target: Some("127.0.0.1:5901".into()) });
-        let gone = hold_view(&status(Some("vnc-9")), None, &[], &[], &[], &[]);
+        let gone = hold_view(&status(Some("vnc-9")), None, &[], &[], &[], &[], &[]);
         assert_eq!(gone.origin, OriginView::Vnc { session: "vnc-9".into(), target: None });
     }
 
@@ -2192,11 +2228,11 @@ mod tests {
             person: None,
             tunnel: None,
         };
-        let v = hold_view(&status(Some("web-2")), None, &[], &[], &[], &[web]);
+        let v = hold_view(&status(Some("web-2")), None, &[], &[], &[], &[web], &[]);
         assert_eq!(v.origin, OriginView::Web { session: "ai-web-panel".into(), origin: Some("https://panel.example.test".into()) });
         let json = serde_json::to_value(&v.origin).unwrap();
         assert_eq!(json, json!({"kind": "web", "session": "ai-web-panel", "origin": "https://panel.example.test"}));
-        let gone = hold_view(&status(Some("web-9")), None, &[], &[], &[], &[]);
+        let gone = hold_view(&status(Some("web-9")), None, &[], &[], &[], &[], &[]);
         assert_eq!(gone.origin, OriginView::Web { session: "web-9".into(), origin: None });
     }
 

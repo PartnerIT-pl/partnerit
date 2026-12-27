@@ -827,7 +827,7 @@ mod tests {
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert!(layer.held_picture("no-such-hold").is_none());
         let info = layer.mgr.list();
-        let hold = crate::services::hold_view(&pending[0], panel.origin(&pending[0].id), &[], &[], &[], &info);
+        let hold = crate::services::hold_view(&pending[0], panel.origin(&pending[0].id), &[], &[], &[], &info, &[]);
         assert_eq!(hold.origin, crate::services::OriginView::Web { session: name.clone(), origin: Some(info[0].origin.clone()) });
         assert!(hold.command.contains("Delete") || hold.summary.contains("Delete") || hold.command.contains("click"), "{}", hold.command);
 

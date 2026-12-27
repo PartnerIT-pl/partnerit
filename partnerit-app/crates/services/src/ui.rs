@@ -4,7 +4,7 @@
 //! What goes through the port is what the page already gets today, unchanged:
 //! - **events**: today's event names (`sessions`, `agents`, `sync`, `kb_changed`, ...) with their JSON payloads;
 //! - **questions**: the open questions of one kind as the page shows them (`ssh-prompts`, `rdp-prompts`, `vnc-prompts`,
-//!   `web-prompts`, `sessions-prompts`). The person's answer comes back through the services' answer functions (`prompt_answer`,
+//!   `console-prompts`, `web-prompts`, `sessions-prompts`). The person's answer comes back through the services' answer functions (`prompt_answer`,
 //!   `rdp_prompt_answer`, ...), deserialised straight into their secret types; a typed value never travels in an event;
 //! - **approvals**: the pending holds of the approval gate (`approvals`); the decision comes back through
 //!   `approval_decide`. How a hold ended is the event `approvals-ended` (`holds.rs`).
@@ -27,6 +27,8 @@ pub enum QuestionQueue {
     Rdp,
     /// VNC passwords: `vnc-prompts`.
     Vnc,
+    /// The passwords the devices behind Telnet and serial consoles ask for: `console-prompts`.
+    Console,
     /// The questions of the web sessions: `web-prompts`.
     Web,
     /// The agents' requests for the person's own sessions (`session_request`, `handover.rs`): `sessions-prompts`.
@@ -39,6 +41,7 @@ impl QuestionQueue {
             QuestionQueue::Ssh => crate::prompts::EVENT,
             QuestionQueue::Rdp => crate::rdp_prompts::EVENT,
             QuestionQueue::Vnc => crate::vnc_prompts::EVENT,
+            QuestionQueue::Console => crate::console_prompts::EVENT,
             QuestionQueue::Web => crate::web_prompts::EVENT,
             QuestionQueue::Sessions => crate::handover::EVENT,
         }
@@ -176,6 +179,7 @@ mod tests {
     fn the_question_queues_keep_their_event_names() {
         assert_eq!(QuestionQueue::Ssh.event(), "ssh-prompts");
         assert_eq!(QuestionQueue::Vnc.event(), "vnc-prompts");
+        assert_eq!(QuestionQueue::Console.event(), "console-prompts");
         assert_eq!(QuestionQueue::Web.event(), "web-prompts");
         assert_eq!(QuestionQueue::Sessions.event(), "sessions-prompts");
     }

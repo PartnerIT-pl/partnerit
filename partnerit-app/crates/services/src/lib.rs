@@ -64,6 +64,8 @@ mod tool_reach_tests;
 pub mod tools_status;
 pub mod tunnel_watch;
 pub mod ui;
+pub mod console;
+pub mod console_prompts;
 pub mod vnc;
 pub mod vnc_prompts;
 pub mod vnc_view;

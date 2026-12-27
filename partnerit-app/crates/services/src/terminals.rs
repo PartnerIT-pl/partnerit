@@ -59,15 +59,18 @@ struct PageSub {
     _cancel: watch::Sender<()>,
 }
 
+/// The session a terminal is the view of. Its layer's custody (job-w646.3) decides about the window's input and size.
+enum ViewOf {
+    Ssh(u64, std::sync::Weak<partnerit_ssh::SshManager>),
+    Console(u64, std::sync::Weak<partnerit_console::ConsoleManager>),
+}
+
 pub struct Term {
     attached: AttachedTerminal,
-    /// Set for the view of an SSH session (work package 1.9): the session's id. The terminal belongs to the SSH layer
+    /// Set for the view of an SSH session (work package 1.9) or a device's console. The terminal belongs to that layer
     /// and an agent may be using it, so the page's input reaches it only while the user has paused the session, its
     /// size is not changed from the page, and closing the tab only forgets the view.
-    view_of: Option<u64>,
-    /// The SSH layer the session belongs to (job-w646.3): the custody of a person session decides about the window's
-    /// input and size there.
-    ssh: std::sync::Weak<partnerit_ssh::SshManager>,
+    view_of: Option<ViewOf>,
     /// The first subscription carries the first paint; the first `terminal_subscribe` takes it.
     first: Mutex<Option<Subscription>>,
     page: Mutex<Option<PageSub>>,
@@ -77,7 +80,16 @@ pub struct Term {
 impl Term {
     /// The page's view of an SSH session's terminal, on the attach the SSH layer already holds.
     pub fn session_view(attached: AttachedTerminal, session_id: u64, ssh: &Arc<partnerit_ssh::SshManager>) -> Term {
-        Term { attached, view_of: Some(session_id), ssh: Arc::downgrade(ssh), first: Mutex::new(None), page: Mutex::new(None), next_generation: Mutex::new(0) }
+        Term::view(attached, ViewOf::Ssh(session_id, Arc::downgrade(ssh)))
+    }
+
+    /// The page's view of a device's console, on the attach the console layer already holds.
+    pub fn console_view(attached: AttachedTerminal, session_id: u64, consoles: &Arc<partnerit_console::ConsoleManager>) -> Term {
+        Term::view(attached, ViewOf::Console(session_id, Arc::downgrade(consoles)))
+    }
+
+    fn view(attached: AttachedTerminal, of: ViewOf) -> Term {
+        Term { attached, view_of: Some(of), first: Mutex::new(None), page: Mutex::new(None), next_generation: Mutex::new(0) }
     }
 
     /// The SSH layer's answer for the window's input or size, as the window's error.
@@ -88,15 +100,18 @@ impl Term {
         }
     }
 
+    /// The same for a console; the codes are SSH's.
+    fn console_error(e: partnerit_console::InputError) -> ApiError {
+        match e {
+            partnerit_console::InputError::Ended(ref why) => ApiError::with(e.code(), serde_json::json!({ "detail": why })),
+            other => ApiError::new(other.code()),
+        }
+    }
+
     /// The shared attach handle: more subscribers (the end of an agent's program, later the guard's screen model) are
     /// made from it.
     pub fn attached(&self) -> &AttachedTerminal {
         &self.attached
-    }
-
-    /// The SSH session this terminal is the view of, if it is one.
-    pub fn view_of(&self) -> Option<u64> {
-        self.view_of
     }
 
     /// A subscription for a byte stream of the link: the first one carries the terminal's first paint, a later one gets
@@ -114,19 +129,22 @@ impl Term {
     /// session while the person holds it, or has paused the agent it was handed to (job-w646.3,
     /// `SshManager::window_input_allowed`).
     pub fn input_allowed(&self, _services: &crate::services::Services) -> Result<(), ApiError> {
-        if let Some(session) = self.view_of {
-            let ssh = self.ssh.upgrade().ok_or_else(|| ApiError::new("session_ended"))?;
-            ssh.window_input_allowed(session).map_err(Self::ssh_error)?;
+        let ended = || ApiError::new("session_ended");
+        match &self.view_of {
+            None => Ok(()),
+            Some(ViewOf::Ssh(id, m)) => m.upgrade().ok_or_else(ended)?.window_input_allowed(*id).map_err(Self::ssh_error),
+            Some(ViewOf::Console(id, m)) => m.upgrade().ok_or_else(ended)?.window_input_allowed(*id).map_err(Self::console_error),
         }
-        Ok(())
     }
 
     /// The window's typed input, when [`Term::input_allowed`] lets it through, in frames the core takes. For an SSH
     /// session the check and the send are one step of the SSH layer, so a hand-over that starts in between stops it.
     pub fn input(&self, _services: &crate::services::Services, data: &[u8]) -> Result<(), ApiError> {
-        if let Some(session) = self.view_of {
-            let ssh = self.ssh.upgrade().ok_or_else(|| ApiError::new("session_ended"))?;
-            return ssh.window_input(session, data, INPUT_FRAME).map_err(Self::ssh_error);
+        let ended = || ApiError::new("session_ended");
+        match &self.view_of {
+            None => {}
+            Some(ViewOf::Ssh(id, m)) => return m.upgrade().ok_or_else(ended)?.window_input(*id, data, INPUT_FRAME).map_err(Self::ssh_error),
+            Some(ViewOf::Console(id, m)) => return m.upgrade().ok_or_else(ended)?.window_input(*id, data, INPUT_FRAME).map_err(Self::console_error),
         }
         for piece in pieces(data, INPUT_FRAME) {
             self.attached.send_input(piece)?;
@@ -137,14 +155,12 @@ impl Term {
     /// The window's size for the terminal. The view of an agent's SSH session keeps the size the SSH layer gave it (the
     /// agent's screen model depends on it); the person's own session follows the tab while the person holds it.
     pub fn resize_from_window(&self, cols: u16, rows: u16) -> Result<(), ApiError> {
-        if let Some(session) = self.view_of {
-            let (cols, rows) = clamp_size(cols, rows);
-            if let Some(ssh) = self.ssh.upgrade() {
-                ssh.window_resize(session, cols, rows).map_err(Self::ssh_error)?;
-            }
-            return Ok(());
-        }
         let (cols, rows) = clamp_size(cols, rows);
+        match &self.view_of {
+            None => {}
+            Some(ViewOf::Ssh(id, m)) => return m.upgrade().map_or(Ok(()), |m| m.window_resize(*id, cols, rows).map(drop).map_err(Self::ssh_error)),
+            Some(ViewOf::Console(id, m)) => return m.upgrade().map_or(Ok(()), |m| m.window_resize(*id, cols, rows).map(drop).map_err(Self::console_error)),
+        }
         self.attached.resize(cols, rows)?;
         Ok(())
     }
@@ -426,7 +442,6 @@ pub async fn open_spec_reporting_exit(manager: &Manager, gate: &Gate, spec: RunS
             let term = Term {
                 attached,
                 view_of: None,
-                ssh: std::sync::Weak::new(),
                 first: Mutex::new(Some(first)),
                 page: Mutex::new(None),
                 next_generation: Mutex::new(0),

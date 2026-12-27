@@ -1597,7 +1597,7 @@ r.mainloop()
                 assert_eq!((held.kind, held.code), ("held_for_approval", partnerit_display_tools::manager::exit_code::BLOCKED), "{}", held.message);
                 let pending = panel.pending();
                 assert_eq!(pending.len(), 1, "one hold");
-                let origin = crate::services::hold_view(&pending[0], panel.origin(&pending[0].id), &[], &[], &[], &[]).origin;
+                let origin = crate::services::hold_view(&pending[0], panel.origin(&pending[0].id), &[], &[], &[], &[], &[]).origin;
                 assert_eq!(origin, crate::services::OriginView::Other { origin: "display session".into() });
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 assert!(!out.join("deleted").exists(), "a held click was sent");

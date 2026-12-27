@@ -103,6 +103,7 @@ use crate::error::ApiError;
 use crate::services::{Running, Services};
 use crate::terminals::Term;
 use crate::rdp::RdpLayer;
+use partnerit_console::ConsoleManager;
 use partnerit_identity::ConversationId;
 use crate::vnc::VncLayer;
 use partnerit_rdp_tools::{RdpManager, SessionInfo as RdpSessionInfo};
@@ -410,7 +411,7 @@ fn person_view_of(
 /// One session as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionRow {
-    /// `ssh`, `rdp`, `vnc`, `web` or `tunnel`.
+    /// `ssh`, `rdp`, `vnc`, `web`, `console` or `tunnel`.
     pub kind: &'static str,
     pub name: String,
     /// `user@host:port` as typed.
@@ -426,7 +427,7 @@ pub struct SessionRow {
     pub account: String,
     /// `connecting`, `ready` or `closed`.
     pub phase: &'static str,
-    /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP, VNC and web: `READY`, `PAUSED`,
+    /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP, VNC, web and consoles: `READY`, `PAUSED`,
     /// `ENDED`; a tunnel: `OPEN` or `CONNECTING`.
     pub state: &'static str,
     pub holder: Option<HolderView>,
@@ -441,6 +442,8 @@ pub struct SessionRow {
     pub vnc: Option<VncView>,
     /// Web only: the page.
     pub web: Option<WebPageView>,
+    /// Consoles only: the way to the device.
+    pub console: Option<ConsoleView>,
     /// Tunnel rows only: the two ends.
     pub tunnel: Option<TunnelView>,
     /// The person's own sessions only (SSH, RDP and VNC): the custody.
@@ -562,6 +565,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                 desktop: None,
                 vnc: None,
                 web: None,
+                console: None,
                 tunnel: None,
                 person: i.person.as_ref().map(|p| person_view(agents, p)),
                 powershell: None,
@@ -605,6 +609,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         desktop: Some(DesktopView { width: i.desktop.0, height: i.desktop.1 }),
         vnc: None,
         web: None,
+        console: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, true)),
         powershell: Some(crate::rdp_powershell::view(&i.powershell, holder)),
@@ -643,6 +648,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         desktop: Some(DesktopView { width: i.desktop.0, height: i.desktop.1 }),
         vnc: Some(VncView { tunnelled: i.via.is_some(), via: i.via, security: i.security }),
         web: None,
+        console: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
         powershell: None,
@@ -741,6 +747,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
             azure_bastion: i.tunnel.as_ref().filter(|t| t.kind == "azure_bastion").map(|t| t.via.clone()),
             azure_bastion_forward: i.tunnel.filter(|t| t.kind == "azure_bastion").map(|t| t.remote),
         }),
+        console: None,
         tunnel: None,
         workspaces: Vec::new(),
         name: i.name,
@@ -773,6 +780,7 @@ fn tunnel_row(f: ForwardInfo, opening: impl Fn(&str) -> bool) -> SessionRow {
         desktop: None,
         vnc: None,
         web: None,
+        console: None,
         tunnel: Some(TunnelView { kind: "ssh", local: f.local, remote: f.remote, session_opening: opening(&f.name) }),
         person: None,
         powershell: None,
@@ -822,6 +830,7 @@ pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
             desktop: None,
             vnc: None,
             web: None,
+            console: None,
             tunnel: Some(TunnelView { kind: t.kind, local: t.local, remote: t.remote, session_opening: state == "CONNECTING" }),
             person: None,
             powershell: None,
@@ -833,12 +842,63 @@ pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
     open.into_iter().map(row("ready", "OPEN")).chain(opening.into_iter().map(row("connecting", "CONNECTING"))).collect()
 }
 
-/// Every row of every kind: SSH, RDP, VNC, web, then the tunnels.
+/// How a device's console is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsoleView {
+    /// `telnet` or `serial`.
+    pub interface: &'static str,
+    /// The device file a serial port's name led to when it was opened.
+    pub device: Option<String>,
+    /// The line settings of a serial port, as `9600 8N1`.
+    pub line: Option<String>,
+    /// False for Telnet: everything typed travels readable over the network.
+    pub encrypted: bool,
+}
+
+/// The rows of the devices' consoles. `target` is `host:port` or the serial port's name.
+pub fn console_rows(consoles: &ConsoleManager, agents: &Agents) -> Vec<SessionRow> {
+    console_rows_with(consoles, |c| holder_view(agents, c))
+}
+
+pub fn console_rows_with(consoles: &ConsoleManager, holder: impl Fn(&ConversationId) -> HolderView) -> Vec<SessionRow> {
+    let ttl = consoles.settings().lease_ttl.as_secs();
+    consoles.list().into_iter().map(|i| console_row(i, ttl, &holder)).collect()
+}
+
+fn console_row(i: partnerit_console::SessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
+    SessionRow {
+        kind: "console",
+        host: if i.interface == "serial" { i.target.rsplit(['/', '\\']).next().unwrap_or(&i.target).to_string() } else { target_host_part(&i.target) },
+        systems: Vec::new(),
+        system_assigned: false,
+        account: i.account.unwrap_or_default(),
+        phase: if i.state == "ENDED" { "closed" } else { "ready" },
+        state: i.state,
+        lease_left_secs: i.holder.as_ref().map(|_| ttl.saturating_sub(i.idle_secs)),
+        holder: i.holder.as_ref().map(holder),
+        paused: i.paused_by.zip(i.paused_since_ms).map(|(by, since_ms)| PausedView { by, since_ms }),
+        jobs: Vec::new(),
+        last_command: None,
+        desktop: None,
+        vnc: None,
+        web: None,
+        console: Some(ConsoleView { interface: i.interface, device: i.device, line: i.line, encrypted: i.encrypted }),
+        tunnel: None,
+        person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
+        powershell: None,
+        workspaces: Vec::new(),
+        name: i.name,
+        target: i.target,
+    }
+}
+
+/// Every row of every kind: SSH, RDP, VNC, web, consoles, then the tunnels.
 pub fn rows_of(r: &Running) -> Vec<SessionRow> {
     let mut rows = rows(&r.ssh, &r.agents, r.systems.as_deref());
     rows.extend(rdp_rows(&r.rdp.mgr, &r.agents));
     rows.extend(vnc_rows(&r.vnc.mgr, &r.agents));
     rows.extend(web_rows(&r.web.mgr, &r.agents));
+    rows.extend(console_rows(&r.console.mgr, &r.agents));
     rows.extend(tunnel_rows(&r.ssh, |n| r.web.mgr.is_opening(n)));
     rows.extend(kube_tunnel_rows(&r.web.mgr));
     if let Some(registry) = r.systems.as_deref() {
@@ -863,7 +923,7 @@ pub(crate) fn target_host_part(target: &str) -> String {
 /// Gives the RDP, VNC and web rows the workspaces of the registry host with the address they connect to. These sessions have
 /// no host evidence, so the address is all there is; a row whose address the registry does not hold keeps none.
 fn fill_workspaces_by_address(rows: &mut [SessionRow], registry: &Registry) {
-    let wanted: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r.kind, "rdp" | "vnc" | "web") && r.workspaces.is_empty()).map(|(i, _)| i).collect();
+    let wanted: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| (matches!(r.kind, "rdp" | "vnc" | "web") || r.console.as_ref().is_some_and(|c| c.interface == "telnet")) && r.workspaces.is_empty()).map(|(i, _)| i).collect();
     if wanted.is_empty() {
         return;
     }
@@ -936,7 +996,7 @@ impl LastRows {
 /// handles, so it never keeps the services alive.
 // Each argument is a different layer of the services; a parameter struct would only move the list (job-g26).
 #[allow(clippy::too_many_arguments)]
-pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, web: &Arc<WebLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tokio::task::JoinHandle<()> {
+pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, web: &Arc<WebLayer>, console: &Arc<ConsoleManager>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tokio::task::JoinHandle<()> {
     let mut events = host.subscribe();
     // The web manager counts every change of its sessions; the page behind it opens and switches tabs by itself.
     let mut web_changes = web.mgr.subscribe();
@@ -950,6 +1010,7 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
     let rdp: Weak<RdpLayer> = Arc::downgrade(rdp);
     let vnc: Weak<VncLayer> = Arc::downgrade(vnc);
     let web: Weak<WebLayer> = Arc::downgrade(web);
+    let console = Arc::downgrade(console);
     crate::rt::spawn(async move {
         let mut last = LastRows::default();
         let mut tick = tokio::time::interval(TICK);
@@ -978,13 +1039,14 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
                     }
                 }
             }
-            let (Some(ssh), Some(rdp), Some(vnc), Some(web), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade(), agents.upgrade()) else { return };
+            let (Some(ssh), Some(rdp), Some(vnc), Some(web), Some(console), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade(), console.upgrade(), agents.upgrade()) else { return };
             crate::rdp_powershell::emit_changes(&ui, &rdp.mgr, &mut ps_seen);
             let systems = systems.as_ref().and_then(Weak::upgrade);
             let mut now = rows(&ssh, &agents, systems.as_deref());
             now.extend(rdp_rows(&rdp.mgr, &agents));
             now.extend(vnc_rows(&vnc.mgr, &agents));
             now.extend(web_rows(&web.mgr, &agents));
+            now.extend(console_rows(&console, &agents));
             now.extend(tunnel_rows(&ssh, |n| web.mgr.is_opening(n)));
             now.extend(kube_tunnel_rows(&web.mgr));
             if last.differ(&now, web_addresses(&web.mgr)) {
@@ -1276,6 +1338,7 @@ mod tests {
             desktop: None,
             vnc: None,
             web: None,
+            console: None,
             tunnel: None,
             person: None,
             powershell: None,

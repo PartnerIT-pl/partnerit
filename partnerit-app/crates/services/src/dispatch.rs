@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_powershell, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
+use crate::{access, access_probe, agents, audit_view, console, display, handover, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_powershell, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,7 @@ pub const COMMANDS: &[&str] = &[
     "user_ssh_open",
     "user_rdp_open",
     "user_vnc_open",
+    "user_console_open",
     "user_web_open",
     "user_open_cancel",
     "web_open_external",
@@ -82,6 +83,15 @@ pub const COMMANDS: &[&str] = &[
     "rdp_view_ack",
     "rdp_view_close",
     "rdp_view_input",
+    "console_prompts_pending",
+    "console_prompt_answer",
+    "console_session_view",
+    "console_session_pause",
+    "console_session_resume",
+    "console_session_takeover",
+    "console_session_disconnect",
+    "console_session_break",
+    "serial_ports",
     "vnc_prompts_pending",
     "vnc_prompt_answer",
     "vnc_session_pause",
@@ -455,6 +465,7 @@ impl Commands {
             }
             "user_ssh_open" => done(ssh_person::user_ssh_open(s, m, args::<ssh_person::UserSshOpen>(raw)?).await),
             "user_rdp_open" => done(crate::desktop_person::user_rdp_open(s, args::<crate::desktop_person::UserRdpOpen>(raw)?).await),
+            "user_console_open" => done(console::user_console_open(s, m, args::<console::UserConsoleOpen>(raw)?).await),
             "user_vnc_open" => done(crate::desktop_person::user_vnc_open(s, args::<crate::desktop_person::UserVncOpen>(raw)?).await),
             "user_web_open" => done(crate::web_person::user_web_open(s, link, args::<crate::web_person::UserWebOpen>(raw)?).await),
             "user_open_cancel" => done(crate::attempts::user_open_cancel(s, m, args::<crate::attempts::UserOpenCancel>(raw)?).await),
@@ -533,6 +544,30 @@ impl Commands {
                 let a: Events<rdp_view::UserInput> = args(raw)?;
                 done(rdp_view::rdp_view_input(s, a.name, a.events).await)
             }
+
+            // ---- consoles of devices
+            "console_prompts_pending" => ok(console::console_prompts_pending(s)),
+            "console_prompt_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    choice: crate::console_prompts::ConsoleChoice,
+                    #[serde(default)]
+                    value: Option<crate::console_prompts::Password>,
+                }
+                let a: A = args(raw)?;
+                done(console::console_prompt_answer(s, a.id, a.choice, a.value))
+            }
+            "console_session_view" => done(console::console_session_view(s, m, args::<Name>(raw)?.name)),
+            "console_session_pause" => done(console::console_session_pause(s, args::<Name>(raw)?.name)),
+            "console_session_resume" => done(console::console_session_resume(s, args::<Name>(raw)?.name)),
+            "console_session_takeover" => {
+                let a: Takeover = args(raw)?;
+                done(console::console_session_takeover(s, a.name, a.conversation))
+            }
+            "console_session_disconnect" => done(console::console_session_disconnect(s, m, args::<Name>(raw)?.name).await),
+            "console_session_break" => done(console::console_session_break(s, args::<Name>(raw)?.name).await),
+            "serial_ports" => done(console::serial_ports(s).await),
 
             // ---- VNC
             "vnc_prompts_pending" => ok(vnc::vnc_prompts_pending(s)),
@@ -1179,9 +1214,11 @@ impl Commands {
                     url: Option<String>,
                     #[serde(default)]
                     via_tunnel: bool,
+                    #[serde(default)]
+                    serial_port: Option<String>,
                 }
                 let a: A = args(raw)?;
-                done(access_probe::access_check_target(s, a.protocol, a.address, a.port, a.display, a.url, a.via_tunnel).await)
+                done(access_probe::access_check_target(s, a.protocol, a.address, a.port, a.display, a.url, a.via_tunnel, a.serial_port).await)
             }
             "access_probe_target" => {
                 #[derive(Deserialize)]
@@ -1302,7 +1339,7 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 181);
+        assert_eq!(COMMANDS.len(), 191);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
         assert_eq!(unique.len(), 181);
         crate::rt::block_on(async {

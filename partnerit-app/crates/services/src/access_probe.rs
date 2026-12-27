@@ -16,8 +16,12 @@
 //!   "HTTP 200, title: Cockpit, certificate: CN=host"); `date` is UTC RFC 3339; `core` is `<account>@<computer>
 //!   (<instance>)`. The result is stored per core in `<data dir>/access-probe.json` and returned by `host_access` as
 //!   `last_check` of the entry (while its target is unchanged). A VNC or web entry with a tunnel is not checked from
-//!   here: `checked: false`, `last_check: null`. Errors: `kb_unknown_host`, `kb_access_unknown_entry`,
-//!   `access_check_unsupported` (a protocol other than ssh, rdp, vnc, web), `access_check_no_target` (no address, or
+//!   here: `checked: false`, `last_check: null`. A Telnet entry is checked by a TCP connection to its port (23 by default):
+//!   `answers` when the server negotiates an option or shows a login or a prompt; `other` when it stays silent, which a
+//!   console server does while its device is quiet; the server's option requests are not answered. A serial entry is not opened (opening a port can reset a
+//!   board): `answers` says that the port is in this core's list, with what the system says of the adapter; a port of
+//!   another core's computer is not checked from here (`checked: false`). `target` is the port. Errors: `kb_unknown_host`, `kb_access_unknown_entry`,
+//!   `access_check_unsupported` (a protocol other than ssh, rdp, vnc, web, telnet, serial), `access_check_no_target` (no address, or
 //!   a web entry without a URL), `kb_invalid`.
 //! - `access_probe_defaults {hostId, protocols?, auto?}` → `{host_id, core, auto, skipped, probe, probed_at,
 //!   results:[{address, port, protocol, status, detail}], suggestions:[Suggestion]}`. Reads the greeting on ports
@@ -43,7 +47,7 @@
 //! Host ids belong to one core's registry, so `access_check` and `access_probe_defaults` run only on the core that
 //! lists the host. To check or probe from another core (design section 5: the person chose it for the connection), the
 //! window sends that core the address and not the host id, and brings the findings back to the core that lists the host:
-//! - `access_check_target {protocol, address?, port?, display?, url?, viaTunnel?}` → `{protocol, target, checked,
+//! - `access_check_target {protocol, address?, port?, display?, url?, viaTunnel?, serialPort?}` → `{protocol, target, checked,
 //!   last_check}`: the check of `access_check`, from the core it is sent to, for what the entry says. It reads no
 //!   registry and stores nothing; the window shows `last_check` with the entry.
 //! - `access_probe_target {addresses, protocols?}` → `{core, results}`: the probe of the default ports for at most 8
@@ -144,6 +148,10 @@ pub enum Reply {
     Ssh { banner: String },
     Rdp { security: RdpSecurity },
     Rfb { version: String },
+    /// A Telnet server: it negotiated options, or showed text that looks like a login or a prompt.
+    Telnet { shown: String },
+    /// The serial port is there.
+    SerialPort { adapter: String },
     Http { status: u16, title: Option<String>, certificate: Option<String> },
     /// Connected, but the greeting is not the protocol asked for (or there was none).
     Other { note: String },
@@ -159,6 +167,8 @@ impl Reply {
             Reply::Rdp { .. } => Some("rdp"),
             Reply::Rfb { .. } => Some("vnc"),
             Reply::Http { .. } => Some("web"),
+            Reply::Telnet { .. } => Some("telnet"),
+            Reply::SerialPort { .. } => Some("serial"),
             Reply::Other { .. } | Reply::NoAnswer { .. } => None,
         }
     }
@@ -178,6 +188,9 @@ impl Reply {
                 }
                 s
             }
+            Reply::Telnet { shown } if shown.is_empty() => "Telnet".into(),
+            Reply::Telnet { shown } => format!("Telnet: {shown}"),
+            Reply::SerialPort { adapter } => adapter.clone(),
             Reply::Other { note } => note.clone(),
             Reply::NoAnswer { reason } => reason.clone(),
         }
@@ -329,6 +342,26 @@ async fn greet_rfb(mut s: TcpStream, t: Timeouts) -> Reply {
         Some(version) => Reply::Rfb { version },
         None => other_than("vnc", &got),
     }
+}
+
+/// A Telnet server asks for its options, or shows its login, without being asked. Its requests are not answered: the check
+/// sends nothing.
+async fn greet_telnet(mut s: TcpStream, t: Timeouts) -> Reply {
+    let got = read_until(&mut s, 2048, t.read, |b| b.ends_with(b": ") || b.ends_with(b"> ") || b.ends_with(b"# ")).await;
+    match parse_telnet(&got) {
+        Some(shown) => Reply::Telnet { shown },
+        None => other_than("telnet", &got),
+    }
+}
+
+/// What a Telnet server showed, in one line and without its commands; `None` when these bytes are no Telnet server's.
+pub fn parse_telnet(bytes: &[u8]) -> Option<String> {
+    let negotiates = bytes.windows(2).any(|w| w[0] == 255 && (250..=254).contains(&w[1]));
+    let text = partnerit_console::telnet::Telnet::new((80, 24)).receive(bytes).output;
+    let text = String::from_utf8_lossy(&text);
+    let last = text.trim_end().rsplit(['\r', '\n']).next().unwrap_or("").trim();
+    let asks = last.len() <= 80 && (last.to_ascii_lowercase().ends_with("login:") || last.ends_with(['>', '#', ':', '$']));
+    (negotiates || asks).then(|| clean(&text))
 }
 
 async fn greet_rdp(mut s: TcpStream, t: Timeouts) -> Reply {
@@ -489,6 +522,8 @@ async fn greet_web(tcp: TcpStream, url: &WebUrl, t: Timeouts) -> Reply {
 pub enum Target {
     Tcp { protocol: &'static str, address: String, port: u16 },
     Web(WebUrl, String),
+    /// A serial port of this core's computer.
+    Serial(String),
 }
 
 impl Target {
@@ -498,6 +533,7 @@ impl Target {
             Target::Tcp { address, port, .. } if address.contains(':') => format!("[{address}]:{port}"),
             Target::Tcp { address, port, .. } => format!("{address}:{port}"),
             Target::Web(url, _) => url.text(),
+            Target::Serial(port) => port.clone(),
         }
     }
 }
@@ -507,6 +543,7 @@ pub async fn greet(target: &Target, timeouts: Timeouts) -> Reply {
     let (address, port) = match target {
         Target::Tcp { address, port, .. } => (address.as_str(), *port),
         Target::Web(url, _) => (url.host.as_str(), url.port),
+        Target::Serial(port) => return find_port(port).await,
     };
     let stream = match open(address, port, timeouts).await {
         Ok(s) => s,
@@ -515,8 +552,29 @@ pub async fn greet(target: &Target, timeouts: Timeouts) -> Reply {
     match target {
         Target::Tcp { protocol: "ssh", .. } => greet_ssh(stream, timeouts).await,
         Target::Tcp { protocol: "rdp", .. } => greet_rdp(stream, timeouts).await,
+        Target::Tcp { protocol: "telnet", .. } => greet_telnet(stream, timeouts).await,
         Target::Tcp { .. } => greet_rfb(stream, timeouts).await,
+        Target::Serial(_) => unreachable!("answered above"),
         Target::Web(url, _) => greet_web(stream, url, timeouts).await,
+    }
+}
+
+/// Whether the port is there now. It is not opened: that raises the ready lines, which resets some boards.
+async fn find_port(name: &str) -> Reply {
+    let wanted = name.to_string();
+    let found = rt::spawn_blocking(move || partnerit_console::serial::present(&wanted)).await.ok().flatten();
+    match found {
+        None => Reply::NoAnswer { reason: "the serial port is not there (the adapter may be unplugged)".into() },
+        Some(p) => {
+            let mut s = format!("the port is there: {}", p.device);
+            if let Some(what) = p.usb.as_ref().and_then(|u| u.product.clone()) {
+                s.push_str(&format!(", {what}"));
+            }
+            if !p.allowed {
+                s.push_str(", but the core's account may not open it");
+            }
+            Reply::SerialPort { adapter: clean(&s) }
+        }
     }
 }
 
@@ -620,7 +678,11 @@ impl ProbeState {
 
 /// The target of an entry as `host_access` shows `last_check`.
 pub fn entry_target(entry: &AccessEntry, host: &Host) -> Option<Target> {
-    target_of(entry, host).ok().flatten()
+    match (entry.protocol.as_str(), &entry.serial_port) {
+        // Whatever core has it: only this core's checks are asked for.
+        ("serial", Some(p)) => Some(Target::Serial(p.clone())),
+        _ => target_of(entry, host, "").ok().flatten(),
+    }
 }
 
 // ---- the check of an entry
@@ -669,8 +731,9 @@ fn tcp_target(protocol: &'static str, address: String, port: Option<i64>, displa
     Ok(Target::Tcp { protocol, address, port })
 }
 
-/// What to connect to for an entry. `Ok(None)`: an entry that is not checked from here (VNC or a web page through a tunnel).
-fn target_of(entry: &AccessEntry, host: &Host) -> Result<Option<Target>, ApiError> {
+/// What to connect to for an entry. `Ok(None)`: an entry that is not checked from here (VNC or a web page through a tunnel, a serial port
+/// of another computer than `core`'s).
+fn target_of(entry: &AccessEntry, host: &Host, core: &str) -> Result<Option<Target>, ApiError> {
     let no_target = |why: &str| detail("access_check_no_target", why.to_string());
     let tcp = |protocol: &'static str, default: u16| -> Result<Option<Target>, ApiError> {
         let address = address_of(entry, host).ok_or_else(|| no_target("the entry has no address and the host has none recorded"))?;
@@ -688,6 +751,12 @@ fn target_of(entry: &AccessEntry, host: &Host) -> Result<Option<Target>, ApiErro
             let url = WebUrl::parse(text).ok_or_else(|| no_target("the entry's url is not an http or https address"))?;
             let shown = url.text();
             Ok(Some(Target::Web(url, shown)))
+        }
+        "telnet" => tcp("telnet", 23),
+        "serial" => {
+            let port = entry.serial_port.clone().ok_or_else(|| no_target("the entry names no serial port"))?;
+            let here = entry.core.as_deref().is_none_or(|c| crate::console::instance(c) == crate::console::instance(core));
+            Ok(here.then_some(Target::Serial(port)))
         }
         _ => Err(ApiError::new("access_check_unsupported")),
     }
@@ -735,7 +804,7 @@ pub async fn check_entry(registry: &Registry, kb: &Kb, state: &ProbeState, core:
     let host = host_of(registry, host_id)?;
     let protocol = protocol.trim().to_ascii_lowercase();
     let entry = find(kb, &host, &protocol, id).ok_or_else(|| ApiError::new("kb_access_unknown_entry"))?;
-    let Some(target) = target_of(&entry, &host)? else {
+    let Some(target) = target_of(&entry, &host, core)? else {
         return Ok(Checked { host_id: host.id, protocol, entry: entry.id, target: None, checked: false, last_check: None });
     };
     let reply = greet(&target, timeouts).await;
@@ -768,15 +837,16 @@ fn plain_address(address: &str) -> Result<String, ApiError> {
 /// registry, so a check through another core than the one that lists the host carries what the entry says (address and
 /// port, display or URL) and not the host's id: nothing here reads or writes a registry, a fact or the per-core state.
 /// `via_tunnel` (a VNC or web entry with a tunnel) is not checked from here, as `access_check` does not.
-pub async fn check_target(core: &str, protocol: &str, address: Option<&str>, port: Option<i64>, display: Option<i64>, url: Option<&str>, via_tunnel: bool, timeouts: Timeouts) -> Result<CheckedTarget, ApiError> {
+pub async fn check_target(core: &str, protocol: &str, address: Option<&str>, port: Option<i64>, display: Option<i64>, url: Option<&str>, via_tunnel: bool, serial_port: Option<&str>, timeouts: Timeouts) -> Result<CheckedTarget, ApiError> {
     let protocol = protocol.trim().to_ascii_lowercase();
     let target = match protocol.as_str() {
         "vnc" | "web" if via_tunnel => None,
-        "ssh" | "rdp" | "vnc" => {
+        "ssh" | "rdp" | "vnc" | "telnet" => {
             let address = plain_address(address.ok_or_else(|| detail("access_check_no_target", "the entry has no address".to_string()))?)?;
             let (name, default): (&'static str, u16) = match protocol.as_str() {
                 "ssh" => ("ssh", 22),
                 "rdp" => ("rdp", 3389),
+                "telnet" => ("telnet", 23),
                 _ => ("vnc", 5900),
             };
             Some(tcp_target(name, address, port, display, default)?)
@@ -787,6 +857,7 @@ pub async fn check_target(core: &str, protocol: &str, address: Option<&str>, por
             let shown = url.text();
             Some(Target::Web(url, shown))
         }
+        "serial" => Some(Target::Serial(serial_port.map(str::trim).filter(|p| !p.is_empty()).ok_or_else(|| detail("access_check_no_target", "the entry names no serial port".to_string()))?.to_string())),
         _ => return Err(ApiError::new("access_check_unsupported")),
     };
     let Some(target) = target else {
@@ -1079,10 +1150,10 @@ pub async fn access_probe_defaults(services: &Arc<Services>, host_id: String, pr
 
 /// `access_check_target`: a check of an address from this core, for a host of another core's registry.
 #[allow(clippy::too_many_arguments)]
-pub async fn access_check_target(services: &Arc<Services>, protocol: String, address: Option<String>, port: Option<i64>, display: Option<i64>, url: Option<String>, via_tunnel: bool) -> Result<CheckedTarget, ApiError> {
+pub async fn access_check_target(services: &Arc<Services>, protocol: String, address: Option<String>, port: Option<i64>, display: Option<i64>, url: Option<String>, via_tunnel: bool, serial_port: Option<String>) -> Result<CheckedTarget, ApiError> {
     services.require_login()?;
     let core = core_of(services);
-    let r = check_target(&core, &protocol, address.as_deref(), port, display, url.as_deref(), via_tunnel, Timeouts::default()).await?;
+    let r = check_target(&core, &protocol, address.as_deref(), port, display, url.as_deref(), via_tunnel, serial_port.as_deref(), Timeouts::default()).await?;
     if let Some(c) = &r.last_check {
         audit_without_host(services, CHECKED, json!({ "core": core, "protocol": r.protocol, "entry": null, "target": c.target, "status": c.status, "detail": c.detail }));
     }
@@ -1206,6 +1277,15 @@ mod tests {
         assert_eq!(parse_http(b"HTTP/2 401\r\n\r\n<title></title>"), Some((401, None)));
         assert_eq!(parse_http(b"SSH-2.0-OpenSSH_9.2\r\n"), None);
         assert_eq!(parse_http(b"HTTP/1.1 999 Odd\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn a_telnet_server_is_told_by_its_options_or_its_question() {
+        assert_eq!(parse_telnet(b"\xff\xfd\x18").as_deref(), Some(""), "a server that waits for an answer first");
+        assert_eq!(parse_telnet(b"\r\nsw-fake>").as_deref(), Some("sw-fake>"));
+        for other in [&b""[..], SSH_LINE, b"220 mail.example.test ESMTP\r\n", b"HTTP/1.1 400 Bad Request\r\n\r\n", b"RFB 003.008\n"] {
+            assert_eq!(parse_telnet(other), None, "{other:?}");
+        }
     }
 
     #[test]
@@ -1486,23 +1566,31 @@ mod tests {
             let ssh = serve(Some(SSH_LINE), None).await;
             let http = serve(None, Some(HTTP_COCKPIT)).await;
             let core = "bob@other-example (core-bbbb)";
-            let r = check_target(core, "ssh", Some("127.0.0.1"), Some(i64::from(ssh)), None, None, false, fast()).await.unwrap();
+            let r = check_target(core, "ssh", Some("127.0.0.1"), Some(i64::from(ssh)), None, None, false, None, fast()).await.unwrap();
             let c = r.last_check.clone().unwrap();
             assert!(r.checked && c.status == "answers" && c.core == core && c.target == format!("127.0.0.1:{ssh}"), "{r:?}");
-            let r = check_target(core, "web", None, None, None, Some(&format!("http://127.0.0.1:{http}/")), false, fast()).await.unwrap();
+            let telnet = serve(Some(b"\xff\xfb\x01\xff\xfb\x03\r\nUser Access Verification\r\n\r\nUsername: "), None).await;
+            let r = check_target(core, "telnet", Some("127.0.0.1"), Some(i64::from(telnet)), None, None, false, None, fast()).await.unwrap().last_check.unwrap();
+            assert_eq!((r.status.as_str(), r.detail.as_str()), ("answers", "Telnet: User Access Verification Username:"));
+            let r = check_target(core, "telnet", Some("127.0.0.1"), Some(i64::from(ssh)), None, None, false, None, fast()).await.unwrap().last_check.unwrap();
+            assert_eq!(r.status, "other", "an SSH server: {}", r.detail);
+            let r = check_target(core, "serial", None, None, None, None, false, Some("/dev/serial/by-id/usb-Fake_none-if00"), fast()).await.unwrap().last_check.unwrap();
+            assert_eq!((r.status.as_str(), r.target.as_str()), ("no_answer", "/dev/serial/by-id/usb-Fake_none-if00"));
+            assert_eq!(check_target(core, "serial", None, None, None, None, false, None, fast()).await.unwrap_err().code, "access_check_no_target");
+            let r = check_target(core, "web", None, None, None, Some(&format!("http://127.0.0.1:{http}/")), false, None, fast()).await.unwrap();
             assert_eq!(r.last_check.unwrap().detail, "HTTP 200, title: Cockpit - web01");
             // An RDP check of an SSH port: something answers, not as RDP.
-            let r = check_target(core, "rdp", Some("127.0.0.1"), Some(i64::from(ssh)), None, None, false, fast()).await.unwrap();
+            let r = check_target(core, "rdp", Some("127.0.0.1"), Some(i64::from(ssh)), None, None, false, None, fast()).await.unwrap();
             assert_eq!(r.last_check.unwrap().status, "other");
             // A tunnelled VNC entry is not checked from here; the display gives the port otherwise.
-            let r = check_target(core, "vnc", Some("127.0.0.1"), None, Some(1), None, true, fast()).await.unwrap();
+            let r = check_target(core, "vnc", Some("127.0.0.1"), None, Some(1), None, true, None, fast()).await.unwrap();
             assert!(!r.checked && r.last_check.is_none());
-            let r = check_target(core, "vnc", Some("127.0.0.1"), None, Some(1), None, false, fast()).await.unwrap();
+            let r = check_target(core, "vnc", Some("127.0.0.1"), None, Some(1), None, false, None, fast()).await.unwrap();
             assert_eq!(r.target.as_deref(), Some("127.0.0.1:5901"));
-            assert_eq!(check_target(core, "ssh", None, None, None, None, false, fast()).await.unwrap_err().code, "access_check_no_target");
-            assert_eq!(check_target(core, "telnet", Some("127.0.0.1"), None, None, None, false, fast()).await.unwrap_err().code, "access_check_unsupported");
+            assert_eq!(check_target(core, "ssh", None, None, None, None, false, None, fast()).await.unwrap_err().code, "access_check_no_target");
+            assert_eq!(check_target(core, "tftp", Some("127.0.0.1"), None, None, None, false, None, fast()).await.unwrap_err().code, "access_check_unsupported");
             for bad in ["", "ssh://host", "a b", "host/path", "host?x=1"] {
-                assert_eq!(check_target(core, "ssh", Some(bad), None, None, None, false, fast()).await.unwrap_err().code, "kb_invalid", "{bad:?}");
+                assert_eq!(check_target(core, "ssh", Some(bad), None, None, None, false, None, fast()).await.unwrap_err().code, "kb_invalid", "{bad:?}");
             }
             // The default ports of given addresses (a closed loopback port answers nothing).
             let results = probe_ports(&["127.0.0.1".to_string()], Some(&["ssh".to_string()]), fast(), &None).await.unwrap();
@@ -1535,7 +1623,7 @@ mod tests {
         set_entry(&f, &host, "ssh", "2222", &[("port", Value::Int(2222))], None);
         let entry = f.kb.access_entries(&host.id, &host.systems, false).remove(0);
         assert_eq!(address_of(&entry, &host).as_deref(), Some("web01.example.test"));
-        let t = target_of(&entry, &host).unwrap().unwrap();
+        let t = target_of(&entry, &host, "").unwrap().unwrap();
         assert_eq!(t.text(), "web01.example.test:2222");
     }
 }

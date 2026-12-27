@@ -56,7 +56,7 @@ impl OperatorWindow {
 /// One refused step, as the window lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedStep {
-    /// `ssh_password`, `su_password`, `host_key`, `rdp_certificate`, `rdp_password`, `vnc_password`, `web_<kind>`,
+    /// `ssh_password`, `su_password`, `host_key`, `rdp_certificate`, `rdp_password`, `vnc_password`, `console_password`, `web_<kind>`,
     /// `approval`.
     pub kind: String,
     pub session: Option<String>,

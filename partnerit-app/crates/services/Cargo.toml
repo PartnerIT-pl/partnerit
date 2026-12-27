@@ -16,6 +16,7 @@ partnerit-approvals = { path = "../approvals" }
 partnerit-audit = { path = "../audit" }
 partnerit-auth = { path = "../auth" }
 partnerit-beads = { path = "../beads" }
+partnerit-console = { path = "../console" }
 partnerit-core-client = { path = "../core-client" }
 partnerit-credentials = { path = "../credentials" }
 partnerit-desktop-tools = { path = "../desktop-tools" }

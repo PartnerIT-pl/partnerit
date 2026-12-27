@@ -561,6 +561,7 @@ pub(crate) const CORE_EVENTS: &[&str] = &[
     "agents",
     "approvals",
     "approvals-ended",
+    "console-prompts",
     "display_sessions",
     "incidents",
     "issues_changed",
@@ -1647,6 +1648,7 @@ pub fn queue_of(kind: &str) -> Option<&'static str> {
         "ssh_notice" => Some("ssh_notice"),
         "rdp_certificate" | "rdp_password" => Some("rdp"),
         "vnc_password" => Some("vnc"),
+        "console_password" => Some("console"),
         "approval" => Some("approvals"),
         "session_handover" | "workspace_connect" => Some("sessions"),
         k if k.starts_with("web_") => Some("web"),
@@ -1820,7 +1822,7 @@ mod tests {
 
     #[test]
     fn link_questions_belong_to_the_queues_the_page_answers() {
-        for (kind, queue) in [("ssh_password", Some("ssh")), ("host_key", Some("ssh")), ("su_password", Some("ssh")), ("ssh_notice", Some("ssh_notice")), ("rdp_certificate", Some("rdp")), ("vnc_password", Some("vnc")), ("web_sign_in", Some("web")), ("approval", Some("approvals")), ("session_handover", Some("sessions")), ("workspace_connect", Some("sessions")), ("pairing", None), ("refresh_token", None)] {
+        for (kind, queue) in [("ssh_password", Some("ssh")), ("host_key", Some("ssh")), ("su_password", Some("ssh")), ("ssh_notice", Some("ssh_notice")), ("rdp_certificate", Some("rdp")), ("vnc_password", Some("vnc")), ("console_password", Some("console")), ("web_sign_in", Some("web")), ("approval", Some("approvals")), ("session_handover", Some("sessions")), ("workspace_connect", Some("sessions")), ("pairing", None), ("refresh_token", None)] {
             assert_eq!(queue_of(kind), queue, "{kind}");
         }
     }

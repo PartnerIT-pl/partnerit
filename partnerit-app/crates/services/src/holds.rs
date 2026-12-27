@@ -60,6 +60,7 @@ pub struct SessionLists {
     pub rdp: Vec<partnerit_rdp_tools::SessionInfo>,
     pub vnc: Vec<partnerit_vnc_tools::SessionInfo>,
     pub web: Vec<partnerit_web_tools::SessionInfo>,
+    pub console: Vec<partnerit_console::SessionInfo>,
 }
 
 /// What is remembered about a hold's names.
@@ -87,7 +88,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The session of the origin is still in its list (or the origin is no session).
 fn located(o: &OriginView) -> bool {
     match o {
-        OriginView::Ssh { target, .. } | OriginView::Rdp { target, .. } | OriginView::Vnc { target, .. } => target.is_some(),
+        OriginView::Ssh { target, .. } | OriginView::Rdp { target, .. } | OriginView::Vnc { target, .. } | OriginView::Console { target, .. } => target.is_some(),
         OriginView::Web { origin, .. } => origin.is_some(),
         OriginView::Local { .. } | OriginView::Other { .. } => true,
     }
@@ -99,7 +100,7 @@ impl HoldViews {
     }
 
     fn view(&self, s: &Status, lists: &SessionLists) -> HoldView {
-        let mut v = hold_view(s, self.panel.origin(&s.id), &lists.ssh, &lists.rdp, &lists.vnc, &lists.web);
+        let mut v = hold_view(s, self.panel.origin(&s.id), &lists.ssh, &lists.rdp, &lists.vnc, &lists.web, &lists.console);
         let who = ConversationId::native(&s.conversation).ok();
         let now = who.as_ref().and_then(|c| (self.asker)(c));
         let mut names = lock(&self.names);
@@ -282,6 +283,25 @@ mod tests {
                 person: None,
                 tunnel: None,
             }],
+            console: vec![partnerit_console::SessionInfo {
+                name: "ai-sw01-telnet".into(),
+                id: 6,
+                key: "console-6".into(),
+                interface: "telnet",
+                target: "sw01.example.test:23".into(),
+                device: None,
+                line: None,
+                address: "t6".into(),
+                state: "READY",
+                encrypted: false,
+                holder: None,
+                idle_secs: 0,
+                created_ms: 0,
+                paused_by: None,
+                paused_since_ms: None,
+                account: None,
+                person: None,
+            }],
             ..SessionLists::default()
         }
     }
@@ -316,6 +336,7 @@ mod tests {
             ("rdp exec", Some("rdp-2"), json!({"kind": "rdp", "session": "rdp-2", "target": null})),
             ("vnc click", Some("vnc-3"), json!({"kind": "vnc", "session": "ai-host-vnc-5901", "target": "127.0.0.1:5901"})),
             ("web click", Some("web-4"), json!({"kind": "web", "session": "ai-web-panel", "origin": "https://panel.example.test"})),
+            ("console line", Some("console-6"), json!({"kind": "console", "session": "ai-sw01-telnet", "target": "sw01.example.test:23"})),
             ("display click", Some("display-5"), json!({"kind": "other", "origin": "display session"})),
         ];
         for (origin, session, _) in &ways {

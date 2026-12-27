@@ -30,7 +30,7 @@
 //! ends. Several calls of one agent for the same hosts share one question. There is no outcome event: the person sees the
 //! result in the agent's tab.
 //!
-//! [`ConnectQuestionView`] fields: `id`; `kind` `workspace_connect`; `stage`; `protocol` (`ssh`, `rdp`, `vnc`, `web`, or what
+//! [`ConnectQuestionView`] fields: `id`; `kind` `workspace_connect`; `stage`; `protocol` (`ssh`, `rdp`, `vnc`, `web`, `console`, or what
 //! the knowledge tools name, such as `kubernetes`); `address` (`host:port`, an origin; two joined with ` + ` when a VNC screen
 //! or a web page and the SSH host before it are both outside); `account` (absent when there is none); `conversation` (the full identifier);
 //! `agent` (as `asker` of a hand-over); `agent_workspace` [`WorkspaceRef`] `{id, name, path}`; `hosts` [`OutsideHost`]
@@ -155,6 +155,7 @@ pub struct OpenSessions {
     pub rdp: Weak<partnerit_rdp_tools::RdpManager>,
     pub vnc: Weak<partnerit_vnc_tools::VncManager>,
     pub web: Weak<partnerit_web_tools::WebManager>,
+    pub console: Weak<partnerit_console::ConsoleManager>,
 }
 
 impl SessionFacts for OpenSessions {
@@ -186,6 +187,9 @@ impl SessionFacts for OpenSessions {
                 let tunnel = m.session(session)?.tunnel_view();
                 Some(Facts { standing: m.standing(session)?, evidence: None, also: now, through: tunnel.as_ref().and_then(through), record: tunnel.and_then(|t| t.record) })
             }
+            // The managers' word, and the two ways of the knowledge layer's sources. Nothing a console shows identifies its
+            // device: only the address says something.
+            "console" | "telnet" | "serial" => Some(Facts { standing: self.console.upgrade()?.standing(session)?, ..Facts::default() }),
             _ => None,
         }
     }

@@ -11,20 +11,24 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use partnerit_identity::ConversationId;
-use partnerit_kb_tools::sources::{rdp_far_end, vnc_direct_far_end, vnc_far_end, web_far_end_via, BoxFuture};
+use partnerit_console::{ConsoleManager, Destination, Interface};
+use partnerit_kb_tools::sources::{rdp_far_end, telnet_far_end, vnc_direct_far_end, vnc_far_end, web_far_end_via, BoxFuture};
 use partnerit_kb_tools::{Connection, FarEnd, KnowledgeLayer, PsOutput, SessionSource, SourceFail};
 use partnerit_rdp_tools::RdpManager;
 use partnerit_vnc_tools::VncManager;
 use partnerit_web_tools::WebManager;
 
-/// Attaches the three sources to the knowledge layer.
+/// Attaches the sources to the knowledge layer.
 ///
 /// The sources hold the managers weakly: the layer's tools live in the MCP host, which the managers reach, so a strong
 /// reference would make a cycle that keeps the services (and their audit log's lock) alive after the core stops.
-pub fn attach(layer: &KnowledgeLayer, rdp: &Arc<RdpManager>, vnc: &Arc<VncManager>, web: &Arc<WebManager>) {
+pub fn attach(layer: &KnowledgeLayer, rdp: &Arc<RdpManager>, vnc: &Arc<VncManager>, web: &Arc<WebManager>, console: &Arc<ConsoleManager>) {
     layer.add_session_source(Arc::new(RdpSource(Arc::downgrade(rdp))));
     layer.add_session_source(Arc::new(VncSource(Arc::downgrade(vnc))));
     layer.add_session_source(Arc::new(WebSource(Arc::downgrade(web))));
+    for way in [Interface::Telnet, Interface::Serial] {
+        layer.add_session_source(Arc::new(ConsoleSource(Arc::downgrade(console), way)));
+    }
 }
 
 const ENDED: &str = "ENDED";
@@ -170,6 +174,71 @@ impl SessionSource for VncSource {
     fn session_key(&self, session: &str) -> Option<String> {
         let Some(m) = self.0.upgrade() else { return None };
         m.list().into_iter().find(|s| s.name == session).map(|s| s.key)
+    }
+}
+
+/// The consoles of one way in: the knowledge base keeps Telnet and serial entries apart, one manager holds both.
+pub struct ConsoleSource(pub Weak<ConsoleManager>, pub Interface);
+
+impl ConsoleSource {
+    fn open(&self) -> Vec<partnerit_console::SessionInfo> {
+        let Some(m) = self.0.upgrade() else { return Vec::new() };
+        m.list().into_iter().filter(|s| s.state != ENDED && s.interface == self.1.as_str()).collect()
+    }
+
+    fn one(&self, session: &str) -> Option<partnerit_console::SessionInfo> {
+        self.open().into_iter().find(|s| s.name == session)
+    }
+}
+
+impl SessionSource for ConsoleSource {
+    fn protocol(&self) -> &'static str {
+        self.1.as_str()
+    }
+
+    fn sessions(&self) -> Vec<String> {
+        self.open().into_iter().map(|s| s.name).collect()
+    }
+
+    fn held_by(&self, who: &ConversationId) -> Vec<String> {
+        self.open().into_iter().filter(|s| s.holder.as_ref() == Some(who)).map(|s| s.name).collect()
+    }
+
+    fn holder(&self, session: &str) -> Option<ConversationId> {
+        self.one(session)?.holder
+    }
+
+    fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
+        self.one(session)?.person.map(|p| p.delegate)
+    }
+
+    fn far_end(&self, session: &str) -> Option<FarEnd> {
+        self.one(session)?;
+        let m = self.0.upgrade()?;
+        if !m.standing(session)?.passed {
+            return Some(not_judged());
+        }
+        Some(match &m.session(session)?.to {
+            Destination::Telnet { host, port } => telnet_far_end(host, *port),
+            Destination::Serial { port, .. } => FarEnd::Unknown { reason: format!("nothing says which device is behind the serial port {port}: only the user knows") },
+        })
+    }
+
+    fn chosen_host(&self, session: &str) -> Option<String> {
+        self.one(session)?.person?.host_id
+    }
+
+    fn connection(&self, session: &str) -> Option<Connection> {
+        let i = self.one(session)?;
+        let s = self.0.upgrade()?.session(session)?;
+        Some(match &s.to {
+            Destination::Telnet { host, port } => Connection { address: Some(host.clone()), port: Some(*port), account: i.account, ..Connection::default() },
+            Destination::Serial { port, line } => Connection { serial_port: Some(port.clone()), line: Some(line.to_string()), account: i.account, ..Connection::default() },
+        })
+    }
+
+    fn session_key(&self, session: &str) -> Option<String> {
+        self.0.upgrade()?.list().into_iter().find(|s| s.name == session).map(|s| s.key)
     }
 }
 

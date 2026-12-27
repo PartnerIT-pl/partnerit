@@ -10,7 +10,7 @@
 //!   `terminal_ack`, `terminals.rs`), a desktop view a frame stream (`<kind>_view_open`, `_ack`, `_input`, `_close`,
 //!   `views.rs`).
 //! - The answers to the core's questions (`prompt_answer`, `prompt_notice_dismiss`, `rdp_prompt_answer`,
-//!   `vnc_prompt_answer`, `web_prompt_answer`, `sessions_prompt_answer`, `approval_decide`) become the answers of the
+//!   `vnc_prompt_answer`, `console_prompt_answer`, `web_prompt_answer`, `sessions_prompt_answer`, `approval_decide`) become the answers of the
 //!   link questions they belong to ([`crate::core_link::CoreLink::answer_queue`]), so a typed value travels only in the
 //!   link's zeroed answer frame. A web answer that also changes the account, and a hand-over grant that shares earlier
 //!   terminal lines (`shareLines` above 0), go as the command itself, since the link's answer has no field for the
@@ -128,6 +128,7 @@ fn answer_of(command: &str, args: &Value) -> Option<(&'static str, String)> {
         "prompt_notice_dismiss" => Some(("ssh_notice", "dismiss".into())),
         "rdp_prompt_answer" => Some(("rdp", choice()?)),
         "vnc_prompt_answer" => Some(("vnc", choice()?)),
+        "console_prompt_answer" => Some(("console", choice()?)),
         "web_prompt_answer" if args.get("account").is_none_or(Value::is_null) => Some(("web", choice()?)),
         "sessions_prompt_answer" if args.get("shareLines").is_none_or(|n| n.is_null() || n.as_u64() == Some(0)) => Some(("sessions", choice()?)),
         "approval_decide" => Some(("approvals", args.get("decision").and_then(Value::as_str)?.to_string())),

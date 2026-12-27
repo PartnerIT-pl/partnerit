@@ -50,7 +50,7 @@
 //!   `not_ready` (fixed English text from the protocol's readiness check, such as "text on the command line (typed
 //!   since the last Enter): ..."), which the window shows so the person can fix the terminal.
 //!
-//! [`HandoverQuestionView`] fields: `id`; `kind` `session_handover`; `protocol` (`ssh`, `rdp`, `vnc`, `web`);
+//! [`HandoverQuestionView`] fields: `id`; `kind` `session_handover`; `protocol` (`ssh`, `rdp`, `vnc`, `web`, `console`);
 //! `session` (`user-<host>`); `target` (as the family labels it: `account@host:port` for SSH); `host_id` (the registry
 //! host it was opened from, or absent); `conversation` (the asking conversation's full identifier); `asker`
 //! (`{kind, id, cli, terminal}` as the sessions rows' holders: `agent` with the CLI and the tab of a launch of this
@@ -122,7 +122,7 @@ const MAX_PURPOSE: usize = 600;
 const WATCH_EVERY: Duration = Duration::from_millis(500);
 
 /// The protocols the tool knows (a family may not be registered yet).
-const PROTOCOLS: [&str; 4] = ["ssh", "rdp", "vnc", "web"];
+const PROTOCOLS: [&str; 5] = ["ssh", "rdp", "vnc", "web", "console"];
 
 // The exit codes of the SSH tools (`partnerit_term_proto::exit_code`), so a refusal reads the same in every tool.
 const NO_TERMINAL: i32 = 3;
@@ -477,7 +477,7 @@ impl HandOver {
     pub async fn request(self: &Arc<Self>, who: &ConversationId, a: RequestArgs) -> Result<Value, Refusal> {
         // ---- 1. what needs no person
         let Some(protocol) = PROTOCOLS.iter().copied().find(|p| *p == a.protocol) else {
-            return Err(Refusal::new("invalid_argument", USAGE, format!("`protocol` is {:?}, but the accepted values are ssh, rdp, vnc and web: the person's sessions exist only in these four kinds. Nothing was asked of the person. Call again with one of them.", a.protocol)));
+            return Err(Refusal::new("invalid_argument", USAGE, format!("`protocol` is {:?}, but the accepted values are ssh, rdp, vnc, web and console (Telnet and serial ports): the person's sessions exist only in these five kinds. Nothing was asked of the person. Call again with one of them.", a.protocol)));
         };
         let name = a.session.trim().to_string();
         if name.is_empty() {
@@ -766,7 +766,7 @@ pub fn register_tool(registry: &Registry, handover: &Arc<HandOver>) -> Result<()
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "protocol": {"type": "string", "enum": PROTOCOLS, "description": "ssh, rdp, vnc or web: the family of the session (an SSH and an RDP session may share a name)"},
+                    "protocol": {"type": "string", "enum": PROTOCOLS, "description": "ssh, rdp, vnc, web or console: the family of the session (an SSH and an RDP session may share a name)"},
                     "session": {"type": "string", "description": "The person's session as the *_sessions tool lists it, for example user-web01"},
                     "purpose": {"type": "string", "description": "What you need the session for, in one or two sentences; the person reads it"},
                     "share_lines": {"type": "integer", "description": "SSH: ask to also see this many terminal lines from before the hand-over (the person decides; none by default)"},
@@ -1156,7 +1156,7 @@ mod tests {
         let e = f.h.request(&c1, RequestArgs { protocol: "telnet".into(), ..args("x") }).await.unwrap_err();
         assert_eq!((e.kind, e.code), ("invalid_argument", 7));
         // Owner's request, 2026-12-17: the value that came, what is accepted, why, and that the person was not asked.
-        assert!(e.message.contains("\"telnet\"") && e.message.contains("ssh, rdp, vnc and web") && e.message.contains("only in these four kinds") && e.message.contains("Nothing was asked of the person"), "{}", e.message);
+        assert!(e.message.contains("\"telnet\"") && e.message.contains("ssh, rdp, vnc, web and console") && e.message.contains("only in these five kinds") && e.message.contains("Nothing was asked of the person"), "{}", e.message);
         let e = f.h.request(&c1, RequestArgs { wait: Some(Duration::from_secs(5000)), ..args("x") }).await.unwrap_err();
         assert!(e.message.contains("`timeout_s` is 5000 seconds") && e.message.contains("1 to 900 seconds") && e.message.contains("hold the conversation up") && e.message.contains("Nothing was asked"), "{}", e.message);
         let e = f.h.request(&c1, args("   ")).await.unwrap_err();
