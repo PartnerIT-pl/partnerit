@@ -14,7 +14,8 @@
 //!     answering `{code, expires_in}`; `auth.complete_delegated {code, user?}` (the target) redeems the code with its
 //!     verifier and answers the status; a code for another person than `user` is refused. The window signs every delegation with its window key; this core has none and cannot
 //!     sign one;
-//!   - `auth.logout` revokes the core's refresh token and ends everything the core runs; answers `{server_revoked}`;
+//!   - `auth.logout` ends everything the core runs and revokes its refresh token; answers `{server_revoked}`. With a valid
+//!     ticket the work ends first, so that the logout record is uploaded while the server still takes it ([`Login::logout`]);
 //!   - `auth.refresh_token` answers `{device_id, rotation, refresh_token}` to the window that keeps the copy (only when
 //!     the core keeps its refresh token in memory, see below).
 //!
@@ -182,6 +183,9 @@ pub struct Login {
     login_waiting: AtomicBool,
     /// [`Status::login_code`], kept from the last `auth.begin`.
     login_code: Mutex<Option<String>>,
+    /// The person's logout is ending the work of this core: nothing starts the services again meanwhile.
+    logging_out: AtomicBool,
+    gate: Weak<Gate>,
     /// A delegated login is being completed: its `LoggedIn` is not an interactive login.
     delegated_login: AtomicBool,
     /// [`Status::ended`].
@@ -251,6 +255,8 @@ impl Login {
             rotation: AtomicU64::new(0),
             login_waiting: AtomicBool::new(false),
             login_code: Mutex::new(None),
+            logging_out: AtomicBool::new(false),
+            gate: Arc::downgrade(gate),
             delegated_login: AtomicBool::new(false),
             ended: Mutex::new(None),
             renewal_failed: Mutex::new(None),
@@ -423,6 +429,24 @@ impl Login {
         }
     }
 
+    /// The person's logout (job-sdw). The services write the logout record and upload what waits before they stop, for
+    /// a short time and only while the server answers (`partnerit_services::sync`), and they need the ticket for it: so
+    /// they end first, and then the tokens are revoked and dropped. Before, the record waited for the next login. An end
+    /// of the login that is not the person's (access revoked) comes as an event with the tokens already gone, and a ticket
+    /// that is no longer valid uploads nothing: there the order stays. The work ends within the same limits either way.
+    fn logout(&self) -> Result<partnerit_auth::LogoutOutcome, partnerit_auth::AuthError> {
+        if self.auth.may_start_work().is_ok() {
+            if let Some(gate) = self.gate.upgrade() {
+                self.logging_out.store(true, Ordering::SeqCst);
+                self.set_ended(Some("logout"));
+                gate.end_all(EndReason::Logout);
+            }
+        }
+        let outcome = self.auth.logout();
+        self.logging_out.store(false, Ordering::SeqCst);
+        outcome
+    }
+
     fn announce(&self) {
         partnerit_services::ui::emit(&*self.ui as &dyn UiPort, EVENT, self.status());
     }
@@ -499,7 +523,8 @@ struct Copies {
 fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Services>, event: AuthEvent) {
     match &event {
         AuthEvent::LoggedIn { .. } | AuthEvent::Renewed { .. } => {
-            if let Some(services) = services.upgrade() {
+            // A renewal in the middle of the logout starts nothing.
+            if let Some(services) = services.upgrade().filter(|_| !login.is_some_and(|l| l.logging_out.load(Ordering::SeqCst))) {
                 // The services' login record says how the login came about: typed, delegated or restored.
                 let delegated = login.is_some_and(|l| l.delegated_login.load(Ordering::SeqCst));
                 if matches!(event, AuthEvent::LoggedIn { .. }) {
@@ -636,8 +661,7 @@ pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) ->
             Ok(raw(&login.status()))
         }
         "auth.logout" => {
-            let auth = login.auth.clone();
-            let outcome = blocking(move || auth.logout()).await?.map_err(|e| ApiError::new(e.code()))?;
+            let outcome = blocking(move || login.logout()).await?.map_err(|e| ApiError::new(e.code()))?;
             Ok(raw(&json!({ "server_revoked": outcome.server_revoked })))
         }
         "auth.refresh_token" => {

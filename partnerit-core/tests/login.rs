@@ -354,6 +354,52 @@ fn a_revoked_window_s_copy_of_the_login_is_useless() {
     core.stop();
 }
 
+/// The logout record reaches the server before the logout drops the tokens (job-sdw): the last batch of the audit stream
+/// comes before the revocation. A server that is away does not hold the logout up.
+#[test]
+fn the_logout_record_is_uploaded_before_the_tokens_go() {
+    use partnerit_auth::{Clock, ManualClock, SystemClock};
+    let clock = std::sync::Arc::new(ManualClock::new(SystemClock.now()));
+    let fake = fake::Fake::start(clock);
+    let mut settings = LoginSettings::new(fake.url.clone(), RefreshTokenPlace::Window);
+    settings.tick = Duration::from_millis(200);
+    let core = Core::start_server(settings);
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    let position = |what: &dyn Fn(&(String, String, String)) -> bool| fake.state.lock().unwrap().requests.iter().rposition(what);
+    let is_batch = |r: &(String, String, String)| r.1 == "/api/sync/batch";
+    rt::block_on(async {
+        let (_, window, _q) = link(&socket, &key).await.unwrap();
+        // The code of the waiting login: the one the server's page computes from the same request.
+        let begun = call(&window, "auth.begin", json!({})).await;
+        let status = call(&window, "auth.status", json!({})).await;
+        let expected = partnerit_auth::login_code(&url::Url::parse(begun["url"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!((status["login_waiting"].as_bool(), status["login_code"].as_str()), (Some(true), Some(expected.as_str())));
+
+        log_in(&window, &fake).await;
+        assert!(call(&window, "auth.status", json!({})).await.get("login_code").is_none(), "no login waits any more");
+        until("the first records are uploaded", || position(&is_batch).is_some()).await;
+        let out = call(&window, "auth.logout", json!({})).await;
+        assert_eq!(out["server_revoked"], true);
+        let status = call(&window, "auth.status", json!({})).await;
+        assert_eq!((status["state"].as_str(), status["ended"].as_str()), (Some("logged_out"), Some("logout")));
+        let logout = position(&|r| is_batch(r) && r.2.contains("\"kind\":\"logout\"")).expect("the logout record was uploaded");
+        let revoked = position(&|r| r.1 == "/api/auth/oauth2/revoke").expect("the token was revoked");
+        assert!(logout < revoked, "the record first ({logout}), then the token ({revoked})");
+
+        // The server goes away: the logout still ends, within the limits of the synchronisation.
+        log_in(&window, &fake).await;
+        until("the services run again", || position(&|r| is_batch(r) && r.2.contains("\"kind\":\"login\"")) > Some(revoked)).await;
+        fake.set_online(false);
+        let t = std::time::Instant::now();
+        assert_eq!(call(&window, "auth.logout", json!({})).await["server_revoked"], false);
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+        assert_eq!(call(&window, "auth.status", json!({})).await["state"], "logged_out");
+    });
+    core.stop();
+}
+
 /// An interactive login of the core at the other end of `window`.
 async fn log_in(window: &partnerit_link::WindowEnd, fake: &fake::Fake) {
     let begun = call(window, "auth.begin", json!({})).await;

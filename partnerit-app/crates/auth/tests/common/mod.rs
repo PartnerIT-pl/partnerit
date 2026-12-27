@@ -402,6 +402,14 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
             }
             (200, json!({"device_id": id, "redirect_uris": ["http://127.0.0.1/callback", "http://[::1]/callback"]}).to_string())
         }
+        // The synchronisation: every item is stored.
+        ("POST", "/api/sync/batch") => {
+            let body: Value = serde_json::from_str(body).unwrap_or_default();
+            let numbers: Vec<u64> = body["items"].as_array().map(|items| items.iter().filter_map(|i| i["number"].as_u64()).collect()).unwrap_or_default();
+            let results: Vec<Value> = numbers.iter().map(|n| json!({"number": n, "status": "stored"})).collect();
+            (200, json!({"acked": numbers.last().copied().unwrap_or(0), "results": results}).to_string())
+        }
+        ("GET", "/api/sync/state") => (200, json!({"streams": {}}).to_string()),
         ("GET", "/api/auth/jwks") => (200, jwks_json(&state.lock().unwrap().keys)),
         ("GET", "/.well-known/oauth-authorization-server") => {
             let s = state.lock().unwrap();
