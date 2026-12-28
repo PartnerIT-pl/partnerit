@@ -49,6 +49,10 @@
 //! the input of `encrypt_message`, which in CredSSP is the plaintext TSCredentials, the password included (seen
 //! against Windows 11 on 2026-12-11, job-yd4.3). The application installs no tracing subscriber.
 //!
+//! A sign-in with a Microsoft Entra account ([`connect_entra`], module [`entra`]) has no password. Its access token is a
+//! [`Secret`] bound to a key made for that sign-in; the connector builds one freed, not zeroed copy of the signed assertion
+//! while it encodes it, and this crate zeroes the write buffer after it was sent.
+//!
 //! # Platforms
 //!
 //! Linux, Windows and macOS. Only Linux was built and tested here (the Windows and macOS targets are not installed on
@@ -59,6 +63,7 @@ mod clipboard;
 mod connect;
 mod credentials;
 mod drive;
+pub mod entra;
 mod error;
 mod input;
 mod limits;
@@ -71,7 +76,7 @@ mod tls;
 mod trust;
 
 pub use clipboard::DEFAULT_CLIPBOARD_LIMIT;
-pub use connect::{connect, ConnectInfo, ConnectOptions, Security};
+pub use connect::{connect, connect_entra, ConnectInfo, ConnectOptions, Security};
 pub use credentials::{CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials};
 pub use drive::{DriveOptions, DriveStatus, DEFAULT_DRIVE_NAME};
 pub use error::{AccountProblem, AuthEvidence, ConnectError, EndReason, LogonNotice, SessionError, Stage};

@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::connect::{connect_with, ConnectInfo, ConnectOptions};
+use crate::connect::{connect_with, ConnectInfo, ConnectOptions, SignIn};
 use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource};
 use crate::drive::DriveStatus;
+use crate::entra::{EntraAnswer, EntraRequest, EntraTarget};
 use crate::error::{ConnectError, EndReason};
 use crate::session::Session;
 use crate::target::Target;
@@ -78,7 +79,23 @@ impl Manager {
         credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
         trust: &dyn TrustDecision,
     ) -> Result<Arc<Session>, ConnectError> {
-        let session = Arc::new(connect_with(target, options, credentials, trust, Arc::clone(&self.observer)).await?);
+        self.keep(target, options, SignIn::Password(credentials), trust).await
+    }
+
+    /// [`crate::connect_entra`] with this manager's observer, as [`Manager::connect`].
+    pub async fn connect_entra(
+        &self,
+        target: &Target,
+        options: &ConnectOptions,
+        entra: &EntraTarget,
+        source: &dyn CredentialSource<EntraRequest, EntraAnswer>,
+        trust: &dyn TrustDecision,
+    ) -> Result<Arc<Session>, ConnectError> {
+        self.keep(target, options, SignIn::Entra(entra, source), trust).await
+    }
+
+    async fn keep(&self, target: &Target, options: &ConnectOptions, sign_in: SignIn<'_>, trust: &dyn TrustDecision) -> Result<Arc<Session>, ConnectError> {
+        let session = Arc::new(connect_with(target, options, sign_in, trust, Arc::clone(&self.observer)).await?);
         let mut map = self.map();
         map.retain(|_, s| s.end_reason().is_none());
         map.insert(session.id(), Arc::clone(&session));

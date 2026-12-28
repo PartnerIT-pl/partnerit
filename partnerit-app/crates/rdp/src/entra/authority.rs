@@ -1,0 +1,328 @@
+//! The window's side of an Entra sign-in: OAuth 2.0 authorization code with PKCE at Microsoft's sign-in authority
+//! ([MS-RDPBCGR] 4.11.3 and 4.11.4), without any user interface.
+//!
+//! ```text
+//! let sign_in = SignIn::new(&Client::default(), device, account, key_id)?;
+//! // an empty (incognito) web view opens sign_in.url(); on every navigation:
+//! match sign_in.navigation(url) {
+//!     Navigation::Allow => let it go on,
+//!     Navigation::Block => stop it,
+//!     Navigation::Finished(code) => stop it, close the view, sign_in.finish(code).await,
+//! }
+//! ```
+//!
+//! # The client id and the redirect
+//!
+//! - The default client is Microsoft's own public client [`CLIENT_ID`], the one FreeRDP uses (`aad.c`, `client/common`).
+//!   It needs no registration of ours and no secret. The person sees Microsoft's name on the page, not PartnerIT's, and
+//!   Microsoft gives no promise that other programs may go on using it. That is why an organisation can use its own
+//!   registration ([`Client::registered`]).
+//! - The redirect is Microsoft's `nativeclient` address, meant for an embedded web view
+//!   (learn.microsoft.com/entra/identity-platform/msal-client-application-configuration). The view stops at it before it loads:
+//!   Tauri's `on_navigation` runs before the request, for a server's redirect too (wry: `decide_policy` of WebKitGTK,
+//!   `NavigationStarting` of WebView2). No local port is opened, so no other program can take the code.
+//! - Messages: [MS-RDPBCGR] 5.4.5.4, 2.2.18, 4.11
+//!   (learn.microsoft.com/openspecs/windows_protocols/ms-rdpbcgr/dc43f040-d75d-49a9-90c6-0c9999281136). The approval of a client by
+//!   the tenant: learn.microsoft.com/graph/api/resources/remotedesktopsecurityconfiguration.
+//!
+//! Requests go to one host only ([`AUTHORITY`]). The web view goes further: an organisation may keep its sign-in page at its
+//! own provider (ADFS, Okta) or a second factor elsewhere, so every `https` page may be shown.
+
+use std::time::Duration;
+
+use base64::Engine as _;
+use partnerit_credentials::Secret;
+use rustls_platform_verifier::BuilderVerifierExt as _;
+use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
+use tokio_rustls::rustls::ClientConfig;
+use url::Url;
+
+use super::{Device, EntraAnswer, EntraError, SignedIn, B64};
+
+/// Microsoft's sign-in authority of the public cloud: the one host this module sends requests to.
+pub const AUTHORITY: &str = "https://login.microsoftonline.com";
+/// Microsoft's own public client for remote desktops, the one FreeRDP uses. Organisations know it already, and it is
+/// allowed to ask for the token of a device.
+pub const CLIENT_ID: &str = "a85cf173-4192-42f8-81fa-777a763e6e2c";
+/// Any organisation: the account decides.
+pub const TENANT: &str = "common";
+/// Microsoft's redirect for applications with an embedded web view. The page behind it is never loaded.
+const REDIRECT_PATH: &str = "/common/oauth2/nativeclient";
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_ANSWER: usize = 256 * 1024;
+
+/// The application that asks for the sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    authority: String,
+    id: String,
+    tenant: String,
+}
+
+impl Default for Client {
+    fn default() -> Client {
+        Client { authority: AUTHORITY.into(), id: CLIENT_ID.into(), tenant: TENANT.into() }
+    }
+}
+
+impl Client {
+    /// An organisation's own app registration (a GUID) and tenant (a GUID or a domain). The registration needs the
+    /// platform "Mobile and desktop applications" with the redirect `…/common/oauth2/nativeclient`, and has to be among the
+    /// approved client apps of the tenant's remote desktop configuration.
+    pub fn registered(id: &str, tenant: &str) -> Option<Client> {
+        let tenant_ok = !tenant.is_empty() && tenant.len() <= 253 && tenant.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)) && !tenant.contains("..") && !tenant.starts_with('.');
+        (super::is_guid(id) && tenant_ok).then(|| Client { authority: AUTHORITY.into(), id: id.to_ascii_lowercase(), tenant: tenant.into() })
+    }
+
+    /// A fake authority at this computer, for tests: `http://127.0.0.1:<port>` only.
+    #[cfg(any(test, feature = "test-authority"))]
+    pub fn at_loopback(port: u16) -> Client {
+        Client { authority: format!("http://127.0.0.1:{port}"), ..Client::default() }
+    }
+}
+
+/// What to do with a navigation of the web view.
+#[derive(Debug)]
+pub enum Navigation {
+    Allow,
+    Block,
+    /// The redirect came: stop the navigation, close the view and pass the code to [`SignIn::finish`].
+    Finished(Result<Secret, EntraError>),
+}
+
+/// One sign-in. `state` and the PKCE verifier stay here; dropping it makes a late redirect useless.
+pub struct SignIn {
+    client: Client,
+    scope: String,
+    key_id: String,
+    state: Secret,
+    verifier: Secret,
+    url: Url,
+}
+
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignIn").field("scope", &self.scope).finish_non_exhaustive()
+    }
+}
+
+fn random() -> Result<Secret, EntraError> {
+    let mut b = [0u8; 32];
+    aws_lc_rs::rand::fill(&mut b).map_err(|_| EntraError::BadAnswer)?;
+    Ok(Secret::new(B64.encode(b)))
+}
+
+/// `req_cnf`: base64url of an object with a `kid` only.
+fn valid_key_id(s: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Kid {
+        kid: String,
+    }
+    B64.decode(s).ok().and_then(|b| serde_json::from_slice::<Kid>(&b).ok()).is_some_and(|k| B64.decode(k.kid).is_ok_and(|t| t.len() == 32))
+}
+
+impl SignIn {
+    /// `device`, `account` and `key_id` as the question of the RDP client gives them. They come from the core, so the
+    /// window has to show the device to the person: the token opens that computer.
+    pub fn new(client: &Client, device: &Device, account: &str, key_id: &str) -> Result<SignIn, EntraError> {
+        if !valid_key_id(key_id) {
+            return Err(EntraError::BadAnswer);
+        }
+        let (state, verifier) = (random()?, random()?);
+        let scope = format!("{}/user_impersonation", device.resource());
+        let mut url = Url::parse(&format!("{}/{}/oauth2/v2.0/authorize", client.authority, client.tenant)).map_err(|_| EntraError::BadAnswer)?;
+        url.query_pairs_mut()
+            .append_pair("client_id", &client.id)
+            .append_pair("response_type", "code")
+            .append_pair("response_mode", "query")
+            .append_pair("redirect_uri", &redirect_uri(client))
+            // No `offline_access`: no refresh token. No `openid`: nothing about the person.
+            .append_pair("scope", &scope)
+            .append_pair("state", state.expose())
+            .append_pair("code_challenge", &B64.encode(Sha256::digest(verifier.expose())))
+            .append_pair("code_challenge_method", "S256");
+        if account.contains('@') {
+            url.query_pairs_mut().append_pair("login_hint", account);
+        }
+        Ok(SignIn { client: client.clone(), scope, key_id: key_id.to_owned(), state, verifier, url })
+    }
+
+    /// The page to open.
+    pub fn url(&self) -> &str {
+        self.url.as_str()
+    }
+
+    /// The address at which the web view stops.
+    pub fn redirect_uri(&self) -> String {
+        redirect_uri(&self.client)
+    }
+
+    /// Decides on a navigation of the web view (a server's redirect included; frames too, where the web view reports them).
+    /// Also reads a redirect address the person copied from another browser.
+    pub fn navigation(&self, url: &str) -> Navigation {
+        if matches!(url, "about:blank" | "about:srcdoc") {
+            return Navigation::Allow;
+        }
+        let (Ok(u), Ok(redirect)) = (Url::parse(url), Url::parse(&self.redirect_uri())) else { return Navigation::Block };
+        if u.origin() == redirect.origin() && u.path() == redirect.path() {
+            return Navigation::Finished(self.code(&u));
+        }
+        if u.scheme() == "https" || u.origin() == redirect.origin() {
+            Navigation::Allow
+        } else {
+            Navigation::Block
+        }
+    }
+
+    fn code(&self, u: &Url) -> Result<Secret, EntraError> {
+        // A parameter given twice is nobody's honest answer.
+        let one = |name: &str| {
+            let mut all = u.query_pairs().filter(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+            let first = all.next();
+            if all.next().is_some() { Err(EntraError::BadRedirect) } else { Ok(first) }
+        };
+        // `state` first: nothing of a foreign answer is used, its error neither.
+        if one("state")?.map(Secret::new).is_none_or(|s| s.expose() != self.state.expose()) {
+            return Err(EntraError::BadRedirect);
+        }
+        if let Some(error) = one("error")? {
+            let aadsts = one("error_description")?.and_then(|d| aadsts_in(&d));
+            return Err(if error == "access_denied" && aadsts.is_none() { EntraError::Declined } else { EntraError::from_aadsts(aadsts) });
+        }
+        one("code")?.filter(|c| !c.is_empty()).map(Secret::new).ok_or(EntraError::BadRedirect)
+    }
+
+    /// Exchanges the code for the token and gets the authority's nonce. The result is the answer to the client's question.
+    pub async fn finish(self, code: Result<Secret, EntraError>) -> EntraAnswer {
+        match self.exchange(code).await {
+            Ok(s) => EntraAnswer::SignedIn(s),
+            Err(e) => EntraAnswer::Failed(e),
+        }
+    }
+
+    async fn exchange(self, code: Result<Secret, EntraError>) -> Result<SignedIn, EntraError> {
+        #[derive(Deserialize)]
+        struct Token {
+            token_type: String,
+            access_token: String,
+            expires_in: u64,
+        }
+        #[derive(Deserialize)]
+        struct Nonce {
+            #[serde(rename = "Nonce")]
+            nonce: String,
+        }
+        let code = code?;
+        let http = http_client(self.client.authority.starts_with("https://"))?;
+        let redirect = self.redirect_uri();
+        let form = [
+            ("client_id", self.client.id.as_str()),
+            ("grant_type", "authorization_code"),
+            ("code", code.expose()),
+            ("redirect_uri", &redirect),
+            ("scope", &self.scope),
+            ("code_verifier", self.verifier.expose()),
+            ("req_cnf", &self.key_id),
+        ];
+        let (body, _) = post(&http, &format!("{}/{}/oauth2/v2.0/token", self.client.authority, self.client.tenant), &form).await?;
+        let token: Token = serde_json::from_str(body.expose()).map_err(|_| EntraError::BadAnswer)?;
+        let access_token = Secret::new(token.access_token);
+        // A bearer token would open the computer for whoever has it: it is not sent anywhere.
+        if !token.token_type.eq_ignore_ascii_case("pop") {
+            return Err(EntraError::BadAnswer);
+        }
+        // Last, so that it is fresh: every handshake needs a new one.
+        let (body, time) = post(&http, &format!("{}/common/oauth2/token", self.client.authority), &[("grant_type", "srv_challenge")]).await?;
+        let nonce: Nonce = serde_json::from_str(body.expose()).map_err(|_| EntraError::BadAnswer)?;
+        SignedIn::new(access_token, Secret::new(nonce.nonce), token.expires_in, time).ok_or(EntraError::BadAnswer)
+    }
+}
+
+fn redirect_uri(client: &Client) -> String {
+    format!("{}{REDIRECT_PATH}", client.authority)
+}
+
+/// The number in `AADSTS50105: …`.
+fn aadsts_in(description: &str) -> Option<u32> {
+    let digits: String = description.split_once("AADSTS")?.1.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+fn http_client(https_only: bool) -> Result<reqwest::Client, EntraError> {
+    // The crate's own provider, not the process default (see `tls.rs`), and the operating system's roots.
+    let tls = ClientConfig::builder_with_provider(crate::tls::provider())
+        .with_safe_default_protocol_versions()
+        .and_then(|b| b.with_platform_verifier())
+        .map_err(|_| EntraError::Unreachable)?
+        .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .https_only(https_only)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|_| EntraError::Unreachable)
+}
+
+/// Sends a form; returns the body and the authority's time. reqwest's errors are dropped: they name the address, and none
+/// of their text is needed. Its own buffers of the body are freed, not zeroed.
+async fn post(http: &reqwest::Client, url: &str, form: &[(&str, &str)]) -> Result<(Secret, Option<u64>), EntraError> {
+    #[derive(Deserialize)]
+    struct Refusal {
+        #[serde(default)]
+        error_codes: Vec<u32>,
+        #[serde(default)]
+        error_description: String,
+    }
+    let mut response = http.post(url).form(form).send().await.map_err(|_| EntraError::Unreachable)?;
+    let status = response.status();
+    let time = response.headers().get(reqwest::header::DATE).and_then(|d| d.to_str().ok()).and_then(http_date);
+    let mut body = Vec::with_capacity(16 * 1024);
+    while let Some(chunk) = response.chunk().await.map_err(|_| EntraError::Unreachable)? {
+        if body.len() + chunk.len() > MAX_ANSWER {
+            return Err(EntraError::BadAnswer);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let body = Secret::new(String::from_utf8(body).map_err(|_| EntraError::BadAnswer)?);
+    if status.is_success() {
+        return Ok((body, time));
+    }
+    if status.is_server_error() {
+        return Err(EntraError::Unreachable);
+    }
+    let aadsts = serde_json::from_str::<Refusal>(body.expose()).ok().and_then(|r| r.error_codes.first().copied().or_else(|| aadsts_in(&r.error_description)));
+    Err(EntraError::from_aadsts(aadsts))
+}
+
+/// `Mon, 28 Dec 2026 10:15:00 GMT` as seconds since the epoch.
+fn http_date(s: &str) -> Option<u64> {
+    let f: Vec<&str> = s.split([' ', ':']).collect();
+    let [_, day, month, year, h, m, sec, "GMT"] = f[..] else { return None };
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|n| *n == month)? as u8 + 1;
+    let t = x509_cert::der::DateTime::new(year.parse().ok()?, month, day.parse().ok()?, h.parse().ok()?, m.parse().ok()?, sec.parse().ok()?).ok()?;
+    Some(t.unix_duration().as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_authority_s_date_is_read() {
+        assert_eq!(http_date("Thu, 01 Jan 1970 00:01:05 GMT"), Some(65));
+        assert_eq!(http_date("Mon, 28 Dec 2026 00:00:00 GMT"), Some(1_798_416_000));
+        assert_eq!(http_date("yesterday"), None);
+    }
+
+    #[test]
+    fn an_own_registration_is_a_guid_in_a_tenant() {
+        assert!(Client::registered("00000000-aaaa-bbbb-cccc-000000000001", "example.test").is_some());
+        for (id, tenant) in [("app", "example.test"), ("00000000-aaaa-bbbb-cccc-000000000001", "a/b"), ("00000000-aaaa-bbbb-cccc-000000000001", "..")] {
+            assert!(Client::registered(id, tenant).is_none(), "{id} {tenant}");
+        }
+    }
+}

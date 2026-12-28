@@ -8,6 +8,7 @@ use std::time::Duration;
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_session::GracefulDisconnectReason;
 
+use crate::entra::EntraError;
 use crate::tls::Fingerprint;
 
 /// The phase of the connection sequence a timeout hit.
@@ -44,6 +45,8 @@ pub enum AuthEvidence {
     /// "user logged on" message on the drive channel) and reports this when none came within the given time. Inferred,
     /// not stated by the server.
     NoLogonWithin(Duration),
+    /// The sign-in with a Microsoft Entra account failed.
+    Entra(EntraError),
 }
 
 /// What the server said about the account (CredSSP status or logon notification).
@@ -138,6 +141,10 @@ impl fmt::Display for LogonNotice {
     }
 }
 
+/// The text of [`ConnectError::NlaRequired`] when the server takes only Microsoft Entra accounts and the connection was
+/// started with a password ([`ConnectError::is_entra_required`]).
+pub(crate) const ENTRA_REQUIRED: &str = "Microsoft Entra authentication (this server takes no password: connect with a Microsoft Entra account)";
+
 /// Why a connection attempt failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectError {
@@ -209,6 +216,7 @@ impl ConnectError {
                  instead of an error; wrong user name or password is the usual cause)",
                 d.as_secs()
             ),
+            ConnectError::AuthenticationFailed { evidence: AuthEvidence::Entra(e) } => format!("Microsoft Entra sign-in failed: {}", e.message()),
             ConnectError::AccountRestricted(p) => format!("logon refused: {}", p.message()),
             ConnectError::LogonHeld { notice, after } => format!("no logon after {} s: {}", after.as_secs(), notice.message()),
             ConnectError::Cancelled => "cancelled by the user".into(),
@@ -218,6 +226,11 @@ impl ConnectError {
             ConnectError::ServerEnded(r) => format!("the server ended the connection during the connection sequence: {}", r.message()),
             ConnectError::Protocol(m) => format!("protocol error: {m}"),
         }
+    }
+
+    /// The server takes only Microsoft Entra accounts, and the connection was started with a password.
+    pub fn is_entra_required(&self) -> bool {
+        matches!(self, ConnectError::NlaRequired(m) if m == ENTRA_REQUIRED)
     }
 
     /// Whether a later attempt may succeed without a change: a refused logon or a changed certificate is final.

@@ -86,13 +86,15 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
     reg(
         "tmux_rdp_connect",
         Reach::Connects,
-        "Open a remote desktop (RDP) session to a Windows server with the PartnerIT application's own RDP client, visible to the user in the application. Ask the user for the host (DNS name or IP), the RDP port and the account name (and the domain for a domain account) first; NEVER ask for a password. The user accepts the server's certificate and types the password in the application's window; you never see them. On success the PowerShell worker for tmux_rdp_exec is started (Win+R). Returns the session name, the computer name, the desktop size, the certificate fingerprint and whether the worker runs.",
+        "Open a remote desktop (RDP) session to a Windows server with the PartnerIT application's own RDP client, visible to the user in the application. Ask the user for the host (DNS name or IP), the RDP port and the account name (and the domain for a domain account) first; NEVER ask for a password. The user accepts the server's certificate and types the password in the application's window; you never see them. For a Windows server in Azure (or any computer joined to Microsoft Entra) that takes Entra accounts, give sign_in \"entra\": the user then signs in on Microsoft's page in the window. On success the PowerShell worker for tmux_rdp_exec is started (Win+R). Returns the session name, the computer name, the desktop size, the certificate fingerprint and whether the worker runs.",
         schema(
             json!({
                 "host": {"type": "string", "description": "DNS name or IP address of the server"},
                 "port": {"type": "integer", "description": "RDP port, default 3389"},
                 "account": {"type": "string", "description": "Account name (no password)"},
                 "domain": {"type": "string", "description": "Windows domain of the account, if any"},
+                "sign_in": {"type": "string", "enum": ["password", "entra"], "description": "default password; entra: the user signs in with a Microsoft Entra account (the account is then user@example.com, without a domain)"},
+                "device_name": {"type": "string", "description": "Only with sign_in entra: the computer's host name in Microsoft Entra, needed when `host` is an IP address, a tunnel's local address or another name"},
                 "name": {"type": "string", "description": "Optional session name ai-<host-or-task>"},
             }),
             &["host", "account"],
@@ -100,7 +102,14 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
         handler(mgr, |m, c, a| async move {
             let host = need(&a, "host")?.to_string();
             let account = need(&a, "account")?.to_string();
-            m.connect(&c.conversation, &host, int_arg(&a, "port"), &account, str_arg(&a, "domain"), str_arg(&a, "name")).await
+            let (port, domain, device, name) = (int_arg(&a, "port"), str_arg(&a, "domain"), str_arg(&a, "device_name"), str_arg(&a, "name"));
+            match str_arg(&a, "sign_in").unwrap_or("password") {
+                "password" if device.is_none() => m.connect(&c.conversation, &host, port, &account, domain, name).await,
+                "entra" if domain.is_none() => m.connect_entra(&c.conversation, &host, port, &account, device, name).await,
+                "password" => Err(Fail::usage("`device_name` goes only with sign_in \"entra\". Nothing was done.")),
+                "entra" => Err(Fail::usage("A Microsoft Entra account has no `domain`: it is user@example.com. Nothing was done.")),
+                _ => Err(Fail::usage("`sign_in` is \"password\" or \"entra\". Nothing was done.")),
+            }
         }),
     )?;
 

@@ -33,6 +33,10 @@ pub struct PersonOpen {
     pub port: Option<i64>,
     pub account: String,
     pub domain: Option<String>,
+    /// Sign in with a Microsoft Entra account in the window instead of a password.
+    pub entra: bool,
+    /// With `entra`: the computer's name in Microsoft Entra; without it the host is.
+    pub device_name: Option<String>,
     /// The window's signed-in user: the person who holds the session.
     pub by: String,
     /// The registry host the session was opened from, when it was.
@@ -116,6 +120,7 @@ impl RdpManager {
     /// `no_operator_window`, ...); nothing is left then.
     pub async fn open_person(&self, o: PersonOpen) -> Result<PersonOpened, Fail> {
         let target = Self::checked_target(&o.host, o.port, &o.account, o.domain.as_deref())?;
+        let entra = if o.entra { Some(entra_target(&target, &o.account, o.domain.as_deref(), o.device_name.as_deref())?) } else { None };
         let _one = tokio::select! {
             biased;
             _ = o.attempt.cancelled() => return Err(cancelled(&target)),
@@ -138,9 +143,10 @@ impl RdpManager {
         if let Some(h) = &o.host_id {
             opened["host_id"] = json!(h);
         }
+        name_entra(&mut opened, entra.as_ref());
         record(&self.audit, &ctx, "rdp_connect", opened);
         o.attempt.named(&name);
-        let (session, dir) = self.client_connect(&ctx, &target, &o.account, o.domain.as_deref(), &o.attempt).await?;
+        let (session, dir) = self.client_connect(&ctx, &target, &o.account, o.domain.as_deref(), entra.as_ref(), &o.attempt).await?;
         let info = session.info();
         let hex = info.fingerprint.hex();
         let host_differs = !o.expect.is_empty() && !o.expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(&hex)));

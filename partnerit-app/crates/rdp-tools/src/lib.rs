@@ -24,7 +24,7 @@ pub mod worker;
 
 pub use partnerit_desktop_tools::grid;
 pub use manager::{
-    code, CertificateRequest, Fail, LabelledExec, PasswordAnswer, PasswordFuture, PasswordRequest, PersonInfo, PersonOpen, PersonOpened, RdpManager, RdpResponder, RdpSession,
+    code, CertificateRequest, EntraFuture, EntraSignInRequest, Fail, LabelledExec, PasswordAnswer, PasswordFuture, PasswordRequest, PersonInfo, PersonOpen, PersonOpened, RdpManager, RdpResponder, RdpSession,
     RdpSettings, SessionInfo,
 };
 pub use tools::{register_tools, TOOL_NAMES};

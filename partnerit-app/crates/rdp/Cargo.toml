@@ -11,6 +11,10 @@ description = "The RDP client compiled into the application (IronRDP): connectio
 # accept" verifier skips the handshake signature checks and it installs a TLS key log (pitfalls 16 and 17), so the TLS
 # upgrade is the crate's own (`src/tls.rs`) on `tokio-rustls`.
 
+[features]
+# A fake sign-in authority at 127.0.0.1 (`entra::authority::Client::at_loopback`), for the tests of other crates. Never in a release build.
+test-authority = []
+
 [dependencies]
 ironrdp-connector = "=0.12.0"
 ironrdp-session = "=0.13.0"
@@ -35,6 +39,15 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws
 rustls-platform-verifier = "=0.7.1"
 x509-cert = { version = "=0.3.1", default-features = false, features = ["std"] }
 sha2 = "=0.10.9"
+# The sign-in with a Microsoft Entra account (`src/entra.rs`), all of it in the workspace's lock file already: the RSA key
+# that signs the assertion from the cryptography rustls uses, and the requests to Microsoft's sign-in authority with the HTTP
+# client of the login.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.23"
+reqwest = { version = "0.13", default-features = false, features = ["form", "rustls-no-provider"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
 socket2 = { version = "=0.6.5", features = ["all"] }
 partnerit-credentials = { path = "../credentials" }
 tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "net", "macros", "io-util"] }

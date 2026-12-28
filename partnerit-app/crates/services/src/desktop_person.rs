@@ -10,7 +10,7 @@
 //!
 //! # `user_rdp_open`
 //!
-//! Arguments (camelCase): `{hostId?, entry?, shown?, address?, port?, account?, domain?, expectFingerprints?, label?, attempt?}`.
+//! Arguments (camelCase): `{hostId?, entry?, shown?, address?, port?, account?, domain?, entra?, deviceName?, expectFingerprints?, label?, attempt?}`.
 //! - `hostId` + `entry`: the target comes from that `rdp` access entry of the host (its address, else the host's
 //!   newest recorded address; its port, else 3389; its account and domain); `address`, `port`, `account` and `domain`
 //!   given as well override the entry's. `shown` is the entry as the dialog showed it: another one now is refused
@@ -20,6 +20,11 @@
 //!   server should present; without them a `hostId` of this core's registry gives that host's RDP certificates. Another
 //!   certificate is a warning (`hostDiffers`), never a refusal.
 //! - `label`: the name part of `user-<label>`; default: the registry's machine name of `hostId`, else the address.
+//! - `entra: true`: the person signs in with a Microsoft Entra account in the window (the `entra` question of
+//!   `rdp_prompts.rs`) instead of a password. `account` is then `user@example.com` and `domain` has to be absent; an
+//!   entry's domain is ignored. `deviceName` is the computer's host name (or device id) in Microsoft Entra; without it the
+//!   address is used, which an IP address or a tunnel's local address cannot be (`entra_device_name_needed`).
+//!   `deviceName` without `entra` is refused.
 //!
 //! - `attempt`: names the attempt for `user_open_cancel` (`attempts.rs`).
 //!
@@ -27,7 +32,8 @@
 //! `{session, target, serverName, width, height, certificateFingerprint, hostDiffers, notes}`; then the page opens the
 //! view with `rdp_view_open({name: session})`, which starts with `control: "user"`. Errors: `user_rdp_open_failed`
 //! with `{kind, detail}`; `kind` is `no_address`, `no_account`, `no_entry`, `entry_changed`, `needs_confirmation`, `usage`, or the connection's own kind
-//! (`connect_failed`, `connect_timed_out`, `cancelled`, `no_operator_window`, `drive_failed`).
+//! (`connect_failed`, `connect_timed_out`, `cancelled`, `no_operator_window`, `drive_failed`, `entra_required`: the server takes only Entra accounts, and
+//! the codes of `partnerit_rdp::entra::EntraError`, all beginning with `entra_`).
 //!
 //! # `user_vnc_open`
 //!
@@ -76,6 +82,11 @@ pub struct UserRdpOpen {
     pub port: Option<u16>,
     pub account: Option<String>,
     pub domain: Option<String>,
+    /// Sign in with a Microsoft Entra account.
+    #[serde(default)]
+    pub entra: bool,
+    /// The computer's name in Microsoft Entra.
+    pub device_name: Option<String>,
     #[serde(default)]
     pub expect_fingerprints: Vec<String>,
     pub label: Option<String>,
@@ -184,7 +195,11 @@ fn rdp_open(a: &UserRdpOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
         .ok_or_else(|| failed(C, "no_address", "No address: name one, or choose an access entry that has one."))?;
     let account = given(&a.account).or_else(|| entry.and_then(|e| e.account.clone())).ok_or_else(|| failed(C, "no_account", "No account: name the account to sign in with."))?;
     // The dialog shows the entry's domain and sends the field as the person left it: empty is no domain.
-    let domain = given(&a.domain).or_else(|| entry.filter(|_| a.shown.is_none()).and_then(|e| e.domain.clone()));
+    let domain = given(&a.domain).or_else(|| entry.filter(|_| a.shown.is_none() && !a.entra).and_then(|e| e.domain.clone()));
+    let device_name = given(&a.device_name);
+    if device_name.is_some() && !a.entra {
+        return Err(failed(C, "usage", "A device name goes only with a Microsoft Entra sign-in."));
+    }
     // The registry's recorded port is SSH's: never a default for RDP.
     let port = a.port.map(i64::from).or_else(|| entry.and_then(|e| e.port));
     let expect = if a.expect_fingerprints.is_empty() {
@@ -193,7 +208,7 @@ fn rdp_open(a: &UserRdpOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
         a.expect_fingerprints.clone()
     };
     let label = given(&a.label).or_else(|| host.and_then(|h| h.shown_name().map(str::to_string)));
-    Ok(RdpPersonOpen { host: address, port, account, domain, by, host_id: host.map(|h| h.id.clone()), label, expect, attempt: Default::default() })
+    Ok(RdpPersonOpen { host: address, port, account, domain, entra: a.entra, device_name, by, host_id: host.map(|h| h.id.clone()), label, expect, attempt: Default::default() })
 }
 
 /// `account@host[:port]` as a tunnel's SSH end.
@@ -326,6 +341,12 @@ mod tests {
         let a = UserRdpOpen { port: Some(3389), account: Some("other".into()), expect_fingerprints: vec!["SHA256:ab".into()], ..Default::default() };
         let o = rdp_open(&a, None, Some(&entry), String::new()).unwrap();
         assert_eq!((o.port, o.account.as_str(), o.expect.clone()), (Some(3389), "other", vec!["SHA256:ab".to_string()]), "the person's values win");
+        assert!(!o.entra && o.device_name.is_none());
+        let a: UserRdpOpen = serde_json::from_str(r#"{"account":"tester@example.test","entra":true,"deviceName":" srv01 "}"#).unwrap();
+        let o = rdp_open(&a, None, Some(&entry), String::new()).unwrap();
+        assert_eq!((o.entra, o.device_name.as_deref(), o.domain), (true, Some("srv01"), None), "an Entra account has no Windows domain");
+        let a = UserRdpOpen { entra: false, ..a };
+        assert_eq!(rdp_open(&a, None, Some(&entry), String::new()).unwrap_err().data["kind"], "usage");
     }
 
     #[test]

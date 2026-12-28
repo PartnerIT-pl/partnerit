@@ -14,14 +14,19 @@
 //!     file); for a changed certificate it replaces the one that was known. The page should make `reject` the default
 //!     of a changed certificate and say plainly that it changed.
 //!   - `text` with `value` (a string): the password of a `password` question. An empty string is a valid password.
-//!   - `cancel`: either kind; the connection attempt ends ("cancelled", the agent is told the user closed the window).
+//!   - `text` with `value`: the result of an `entra` question, the string of
+//!     `partnerit_rdp::entra::EntraAnswer::to_value`: the access token, or the code of a failure. The window's Rust side
+//!     sends it, never the page's script: the page only shows the question. Any other value is `prompt_answer_kind` and the
+//!     question stays open.
+//!   - `cancel`: every kind; the connection attempt ends ("cancelled", the agent is told the user closed the window).
 //!
 //!   Errors (`ApiError` codes): `prompt_not_found` (already answered, or the attempt ended), `prompt_answer_kind`
 //!   (`accept`/`reject` for a password, `text` for a certificate, `text` without `value`), `services_not_running`.
 //!
 //! [`RdpQuestionView`] fields:
 //! - `id`; `kind`: `certificate_unknown` (the host is not known), `certificate_changed` (the host is known with another
-//!   certificate: possibly another machine, or an attack), `password`;
+//!   certificate: possibly another machine, or an attack), `password`, `entra` (sign in to Microsoft for this computer: the window makes a
+//!   `partnerit_rdp::entra::authority::SignIn` from `device_name`, `account` and `req_cnf` and opens its page);
 //! - `session` (`ai-...`, or `user-...` for the person's own connection), `opened_by` (`user` or `agent`: who connects,
 //!   from the session's name; absent for a session of the window's own, and in cores older than this field), `purpose` (for example `RDP tester@127.0.0.1:3389`), `target` (`host:port`);
 //! - `fingerprint`: for a certificate question the certificate the server presented, for a password question the
@@ -32,7 +37,11 @@
 //!   but another one was trusted for this host before (job-yd4.5 (5)); `false` for every other question;
 //! - `account`, `domain`: the account the agent named (only `password`; `domain` absent for a local account). The page
 //!   shows the account but the user types only the password: the account is not editable, as in the original
-//!   `rdp.sh connect`, where the agent names the account and the human types the password in the askpass window.
+//!   `rdp.sh connect`, where the agent names the account and the human types the password in the askpass window. An `entra` question has `account` too: it fills in Microsoft's
+//!   page, where the person may still choose another account;
+//! - `device_name`, `req_cnf` (only `entra`): the computer's name or device id in Microsoft Entra, and the thumbprint of the
+//!   RDP client's key the token is bound to. The view has to show `device_name`: the token opens that computer. The
+//!   fingerprint is that of the trusted certificate, as for a password.
 //!
 //! # Where the password goes
 //!
@@ -44,12 +53,13 @@
 //! # Lifetime of a question
 //!
 //! A question waits until the page answers it, its connection attempt ends first (the client's question time limit,
-//! [`ASK_TIMEOUT`], or a failure: the future is dropped and the question leaves the queue), or the login ends
+//! [`ASK_TIMEOUT`], for `entra` [`SIGN_IN_TIMEOUT`], or a failure: the future is dropped and the question leaves the queue), or the login ends
 //! ([`WindowRdpPrompts::cancel_all`]: every open question is answered with a cancel and every later one is cancelled
 //! at once).
 
+use partnerit_rdp::entra::{EntraAnswer, EntraFuture, SIGN_IN_TIMEOUT};
 use partnerit_rdp::{Secret, TrustAnswer, TrustFuture};
-use partnerit_rdp_tools::{CertificateRequest, PasswordAnswer, PasswordFuture, PasswordRequest, RdpResponder};
+use partnerit_rdp_tools::{CertificateRequest, EntraSignInRequest, PasswordAnswer, PasswordFuture, PasswordRequest, RdpResponder};
 use serde::{Deserialize, Deserializer, Serialize};
 use crate::operator::OperatorSlot;
 use partnerit_approvals::Operator;
@@ -66,7 +76,7 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RdpQuestionView {
     pub id: u64,
-    /// `certificate_unknown`, `certificate_changed` or `password`.
+    /// `certificate_unknown`, `certificate_changed`, `password` or `entra`.
     pub kind: &'static str,
     pub session: String,
     /// Who connects: `user` (the person, a direct connection) or `agent`; absent when neither is true.
@@ -82,7 +92,13 @@ pub struct RdpQuestionView {
     pub chain_valid: bool,
     pub account: Option<String>,
     pub domain: Option<String>,
-    /// Milliseconds left before the connection attempt gives up on the question ([`ASK_TIMEOUT`]) when this was sent;
+    /// Only `entra`: the computer in Microsoft Entra (its name, or its device id).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// Only `entra`: the `req_cnf` of the token request (public: a key's thumbprint).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub req_cnf: Option<String>,
+    /// Milliseconds left before the connection attempt gives up on the question ([`ASK_TIMEOUT`], [`SIGN_IN_TIMEOUT`]) when this was sent;
     /// the window counts down from its receipt.
     #[serde(rename = "answerWithinMs")]
     pub answer_within_ms: Option<u64>,
@@ -100,7 +116,7 @@ pub struct RdpPromptsView {
 pub enum RdpChoice {
     Accept,
     Reject,
-    /// The password in the `value` argument.
+    /// The password, or the result of an Entra sign-in, in the `value` argument.
     Text,
     Cancel,
 }
@@ -147,6 +163,26 @@ impl AnswerError {
 enum Reply {
     Certificate(oneshot::Sender<TrustAnswer>),
     Password(oneshot::Sender<PasswordAnswer>),
+    Entra(oneshot::Sender<EntraAnswer>),
+}
+
+impl Reply {
+    /// The receiver is gone when the attempt ended at the same moment; nothing to do then.
+    fn cancel(self) {
+        match self {
+            Reply::Certificate(tx) => drop(tx.send(TrustAnswer::Cancel)),
+            Reply::Password(tx) => drop(tx.send(PasswordAnswer::Cancel)),
+            Reply::Entra(tx) => drop(tx.send(EntraAnswer::Cancel)),
+        }
+    }
+
+    /// The client's own time limit for the question.
+    fn time_limit(&self) -> Duration {
+        match self {
+            Reply::Entra(_) => SIGN_IN_TIMEOUT,
+            _ => ASK_TIMEOUT,
+        }
+    }
 }
 
 struct Waiting {
@@ -198,7 +234,11 @@ impl WindowRdpPrompts {
     }
 
     fn refuse(&self, view: &RdpQuestionView) {
-        let kind = if view.kind == "password" { "rdp_password" } else { "rdp_certificate" };
+        let kind = match view.kind {
+            "password" => "rdp_password",
+            "entra" => "rdp_entra",
+            _ => "rdp_certificate",
+        };
         self.operator.refuse(kind, &view.session, None, &format!("{} ({})", view.purpose, view.kind));
     }
 
@@ -211,10 +251,7 @@ impl WindowRdpPrompts {
         }
         for w in open {
             self.refuse(&w.view);
-            match w.reply {
-                Reply::Certificate(tx) => drop(tx.send(TrustAnswer::Cancel)),
-                Reply::Password(tx) => drop(tx.send(PasswordAnswer::Cancel)),
-            }
+            w.reply.cancel();
         }
         self.changed();
     }
@@ -245,7 +282,8 @@ impl WindowRdpPrompts {
             view.id = inner.next_id;
             inner.next_id += 1;
             let id = view.id;
-            inner.waiting.push(Waiting { view, reply, deadline: crate::answer::deadline_in(ASK_TIMEOUT) });
+            let deadline = crate::answer::deadline_in(reply.time_limit());
+            inner.waiting.push(Waiting { view, reply, deadline });
             drop(inner);
             self.changed();
             Some(Asked { id, owner: self.me.clone() })
@@ -272,12 +310,17 @@ impl WindowRdpPrompts {
             let ok = matches!(
                 (&inner.waiting[i].reply, choice, &value),
                 (Reply::Certificate(_), RdpChoice::Accept | RdpChoice::Reject | RdpChoice::Cancel, None)
-                    | (Reply::Password(_), RdpChoice::Cancel, None)
-                    | (Reply::Password(_), RdpChoice::Text, Some(_))
+                    | (Reply::Password(_) | Reply::Entra(_), RdpChoice::Cancel, None)
+                    | (Reply::Password(_) | Reply::Entra(_), RdpChoice::Text, Some(_))
             );
             if !ok {
                 return Err(AnswerError::WrongKind);
             }
+            // Read before the question leaves the queue: something else than a sign-in's result does not end it.
+            let signed_in = match (&inner.waiting[i].reply, &value) {
+                (Reply::Entra(_), Some(v)) => Some(EntraAnswer::from_value(v.secret()).ok_or(AnswerError::WrongKind)?),
+                _ => None,
+            };
             // The receiver is gone when the attempt ended at the same moment; nothing to do then.
             match inner.waiting.remove(i).reply {
                 Reply::Certificate(tx) => {
@@ -292,6 +335,9 @@ impl WindowRdpPrompts {
                         Some(Password(secret)) => PasswordAnswer::Password(secret),
                         None => PasswordAnswer::Cancel,
                     });
+                }
+                Reply::Entra(tx) => {
+                    let _ = tx.send(signed_in.unwrap_or(EntraAnswer::Cancel));
                 }
             }
         }
@@ -314,10 +360,7 @@ impl WindowRdpPrompts {
             let mut inner = self.lock();
             inner.closed |= close;
             for w in inner.waiting.drain(..) {
-                match w.reply {
-                    Reply::Certificate(tx) => drop(tx.send(TrustAnswer::Cancel)),
-                    Reply::Password(tx) => drop(tx.send(PasswordAnswer::Cancel)),
-                }
+                w.reply.cancel();
             }
         }
         self.changed();
@@ -344,6 +387,8 @@ impl RdpResponder for WindowRdpPrompts {
             chain_valid: q.chain_valid,
             account: None,
             domain: None,
+            device_name: None,
+            req_cnf: None,
             answer_within_ms: None,
         };
         let (tx, rx) = oneshot::channel();
@@ -368,6 +413,8 @@ impl RdpResponder for WindowRdpPrompts {
             chain_valid: false,
             account: Some(req.account),
             domain: req.domain,
+            device_name: None,
+            req_cnf: None,
             answer_within_ms: None,
         };
         let (tx, rx) = oneshot::channel();
@@ -375,6 +422,33 @@ impl RdpResponder for WindowRdpPrompts {
         Box::pin(async move {
             let _asked = asked;
             rx.await.unwrap_or(PasswordAnswer::Cancel)
+        })
+    }
+
+    fn entra(&self, req: EntraSignInRequest) -> EntraFuture {
+        let r = req.request;
+        let view = RdpQuestionView {
+            id: 0,
+            kind: "entra",
+            opened_by: partnerit_desktop_tools::opened_by(&req.session),
+            session: req.session,
+            purpose: req.purpose,
+            target: r.target.label(),
+            fingerprint: r.fingerprint.hex(),
+            known_fingerprint: None,
+            server_name: r.server_name,
+            chain_valid: false,
+            account: Some(r.account),
+            domain: None,
+            device_name: Some(r.device.as_str().to_string()),
+            req_cnf: Some(r.key_id),
+            answer_within_ms: None,
+        };
+        let (tx, rx) = oneshot::channel();
+        let Some(asked) = self.push(view, Reply::Entra(tx)) else { return Box::pin(async { EntraAnswer::Cancel }) };
+        Box::pin(async move {
+            let _asked = asked;
+            rx.await.unwrap_or(EntraAnswer::Cancel)
         })
     }
 }
@@ -452,6 +526,46 @@ mod tests {
         let events = serde_json::to_string(&*seen.lock().unwrap()).unwrap();
         assert!(!events.contains("fake-rdp-password-0001"), "no answer is in what the page is told");
         assert!(events.contains("certificate_unknown") && events.contains("\"password\""));
+    }
+
+    #[tokio::test]
+    async fn the_entra_sign_in_is_asked_with_public_data_and_only_its_result_answers_it() {
+        use partnerit_rdp::entra::{Device, EntraError, EntraRequest};
+        let (p, seen) = prompts();
+        let ask = || {
+            p.entra(EntraSignInRequest {
+                session: "ai-srv01".into(),
+                purpose: "RDP tester@example.test@127.0.0.1:33890".into(),
+                request: EntraRequest {
+                    target: Target::new("127.0.0.1", 33890).unwrap(),
+                    device: Device::parse("srv01").unwrap(),
+                    account: "tester@example.test".into(),
+                    key_id: "FAKE-KEY-ID".into(),
+                    fingerprint: fp(1),
+                    server_name: None,
+                },
+            })
+        };
+        let signing = ask();
+        let q = p.view().questions[0].clone();
+        assert_eq!((q.kind, q.target.as_str(), q.account.as_deref(), q.device_name.as_deref(), q.req_cnf.as_deref()), ("entra", "127.0.0.1:33890", Some("tester@example.test"), Some("srv01"), Some("FAKE-KEY-ID")));
+        assert!(q.answer_within_ms.unwrap() > ASK_TIMEOUT.as_millis() as u64, "a sign-in has more time than a password");
+        assert_eq!(p.answer(q.id, RdpChoice::Accept, None).unwrap_err(), AnswerError::WrongKind);
+        assert_eq!(p.answer(q.id, RdpChoice::Text, typed("fake-rdp-password-0001")).unwrap_err(), AnswerError::WrongKind, "a password is not a sign-in");
+        assert_eq!(p.view().questions.len(), 1, "and the question stays");
+        p.answer(q.id, RdpChoice::Text, typed(r#"{"access_token":"FAKE-ACCESS-TOKEN","aad_nonce":"FAKE-AAD-NONCE","expires_in":60}"#)).unwrap();
+        assert!(matches!(signing.await, EntraAnswer::SignedIn(_)));
+
+        let failing = ask();
+        p.answer(p.view().questions[0].id, RdpChoice::Text, typed(r#"{"error":"entra_conditional_access","aadsts":53003}"#)).unwrap();
+        assert!(matches!(failing.await, EntraAnswer::Failed(EntraError::ConditionalAccess { aadsts: Some(53003) })));
+        let closed = ask();
+        p.answer(p.view().questions[0].id, RdpChoice::Cancel, None).unwrap();
+        assert!(matches!(closed.await, EntraAnswer::Cancel));
+        let ended = ask();
+        p.cancel_all();
+        assert!(matches!(ended.await, EntraAnswer::Cancel));
+        assert!(!serde_json::to_string(&*seen.lock().unwrap()).unwrap().contains("FAKE-ACCESS-TOKEN"));
     }
 
     /// C03: both kinds of question say who connects, from the session's name.

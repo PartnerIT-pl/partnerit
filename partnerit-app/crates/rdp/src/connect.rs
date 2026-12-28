@@ -42,8 +42,9 @@ use tokio::sync::mpsc;
 use crate::clipboard::{ClipBackend, ClipShared, DEFAULT_CLIPBOARD_LIMIT};
 use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource, Credentials};
 use crate::drive::{DriveBackend, DriveOptions, DriveShared};
+use crate::entra::{self, EntraAnswer, EntraError, EntraRequest, EntraTarget, PopKey, SignedIn, SIGN_IN_TIMEOUT};
 use crate::limits::{new_image, Limits};
-use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, Stage};
+use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, Stage, ENTRA_REQUIRED};
 use crate::manager::{Event, NoObserver, SessionObserver};
 use partnerit_credentials::{zero_bytes, zero_string};
 use crate::session::{Liveness, Session, Shared, TaskParts};
@@ -150,6 +151,8 @@ pub struct ConnectInfo {
     pub target: Target,
     /// `true`: CredSSP (NLA) authenticated the account; `false`: TLS only, the password went in the Client Info PDU.
     pub nla: bool,
+    /// The account signed in with Microsoft Entra (RDS AAD Auth); `nla` is `false` then.
+    pub entra: bool,
     pub tls_version: String,
     pub tls_cipher: String,
     pub fingerprint: Fingerprint,
@@ -174,13 +177,33 @@ pub async fn connect(
     credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
     trust: &dyn TrustDecision,
 ) -> Result<Session, ConnectError> {
-    connect_with(target, options, credentials, trust, Arc::new(NoObserver)).await
+    connect_with(target, options, SignIn::Password(credentials), trust, Arc::new(NoObserver)).await
+}
+
+/// As [`connect`], with a Microsoft Entra account instead of a password (see [`crate::entra`]). The server has to offer
+/// RDS AAD Auth: nothing else is offered to it, and no password is ever asked for. `source` is asked once, after the
+/// certificate is trusted, and has [`SIGN_IN_TIMEOUT`]. [`ConnectOptions::security`] does not apply.
+pub async fn connect_entra(
+    target: &Target,
+    options: &ConnectOptions,
+    entra: &EntraTarget,
+    source: &dyn CredentialSource<EntraRequest, EntraAnswer>,
+    trust: &dyn TrustDecision,
+) -> Result<Session, ConnectError> {
+    connect_with(target, options, SignIn::Entra(entra, source), trust, Arc::new(NoObserver)).await
+}
+
+/// How the connection signs in.
+#[derive(Clone, Copy)]
+pub(crate) enum SignIn<'a> {
+    Password(&'a dyn CredentialSource<CredentialRequest, CredentialAnswer>),
+    Entra(&'a EntraTarget, &'a dyn CredentialSource<EntraRequest, EntraAnswer>),
 }
 
 pub(crate) async fn connect_with(
     target: &Target,
     options: &ConnectOptions,
-    credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
+    sign_in: SignIn<'_>,
     trust: &dyn TrustDecision,
     observer: Arc<dyn SessionObserver>,
 ) -> Result<Session, ConnectError> {
@@ -189,14 +212,16 @@ pub(crate) async fn connect_with(
     let mut state = AttemptState::default();
     let mut retries = Vec::new();
     loop {
-        match attempt(target, options, credentials, trust, &mut state, &observer, started).await {
-            Ok(session) => {
+        match attempt(target, options, sign_in, trust, &mut state, &observer, started).await {
+            // The person signed in with Entra: the connection that asked was closed, and this one carries the answer.
+            Ok(None) => {}
+            Ok(Some(session)) => {
                 session.shared.info.lock().unwrap_or_else(|p| p.into_inner()).retries = retries;
                 return Ok(session);
             }
             Err(e) => {
                 let retry = retries.is_empty()
-                    && state.credentials.is_some()
+                    && (state.credentials.is_some() || (state.entra.is_some() && !state.assertion_sent))
                     && (matches!(e, ConnectError::TlsRecordError) || (state.long_prompt && matches!(e, ConnectError::ServerEnded(_))));
                 if !retry {
                     return Err(e);
@@ -215,6 +240,9 @@ pub(crate) async fn connect_with(
 struct AttemptState {
     accepted: Option<(Fingerprint, TrustOutcome)>,
     credentials: Option<Credentials>,
+    entra: Option<(PopKey, SignedIn)>,
+    /// The assertion went out. Its nonces are for one handshake, so nothing is tried again after it.
+    assertion_sent: bool,
     /// The human took long enough for the server to drop the waiting connection.
     long_prompt: bool,
 }
@@ -416,11 +444,12 @@ fn classify(stage: Stage, e: &ConnectorError) -> ConnectError {
                 FailureCode::SSL_NOT_ALLOWED_BY_SERVER => "standard RDP security (not supported by this client)".to_owned(),
                 FailureCode::HYBRID_REQUIRED_BY_SERVER => "NLA (CredSSP)".to_owned(),
                 FailureCode::SSL_WITH_USER_AUTH_REQUIRED_BY_SERVER => "TLS with a client certificate".to_owned(),
-                FailureCode::ENTRA_AUTH_REQUIRED_BY_SERVER => "Microsoft Entra authentication".to_owned(),
+                FailureCode::ENTRA_AUTH_REQUIRED_BY_SERVER => ENTRA_REQUIRED.to_owned(),
                 other => format!("negotiation failure {other:?}"),
             };
             ConnectError::NlaRequired(what)
         }
+        ConnectorErrorKind::EntraAuth(hresult) => entra::result_error(*hresult),
         ConnectorErrorKind::AccessDenied => ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused },
         _ => {
             if stage == Stage::Finalization && is_tls_record_error(e) {
@@ -439,7 +468,31 @@ fn classify(stage: Stage, e: &ConnectorError) -> ConnectError {
     }
 }
 
+/// Maps an error of the negotiation that offered RDS AAD Auth only: a failure code, and an answer that selects another
+/// protocol (the connector's `Reason`), both say that the server does not do it.
+fn classify_entra_negotiation(e: &ConnectorError) -> ConnectError {
+    match e.kind() {
+        ConnectorErrorKind::Negotiation(_) | ConnectorErrorKind::Reason(_) => EntraError::NotOffered.into(),
+        _ => classify(Stage::Negotiation, e),
+    }
+}
+
 type Framed = crate::session::Framed;
+
+/// Answers the server's nonce with the signed assertion, and zeroes the buffer it was sent from.
+async fn send_assertion(connector: &mut ClientConnector, framed: &mut Framed, buf: &mut WriteBuf, assertion: &str) -> Result<(), ConnectError> {
+    buf.clear();
+    let written = connector.submit_entra_assertion(assertion, buf).map_err(|e| classify(Stage::Finalization, &e));
+    let sent = match written {
+        Ok(_) => ironrdp_tokio::FramedWrite::write_all(framed, buf.filled())
+            .await
+            .map_err(|e| ConnectError::ServerEnded(EndReason::ConnectionLost(format!("during {}: {e}", Stage::Finalization.as_str())))),
+        Err(e) => Err(e),
+    };
+    zero_bytes(buf.filled_mut());
+    buf.clear();
+    sent
+}
 
 /// The rest of the connection sequence after the TLS upgrade, as `ironrdp_async::connect_finalize`, with the password
 /// zeroed in the connector and in the write buffer as soon as it has been sent.
@@ -448,6 +501,7 @@ async fn finalize(
     framed: &mut Framed,
     host: &str,
     public_key: Vec<u8>,
+    entra: Option<(&EntraTarget, &PopKey, &SignedIn, &mut bool)>,
 ) -> Result<ironrdp_connector::ConnectionResult, ConnectError> {
     let mut buf = WriteBuf::new();
     if connector.should_perform_credssp() {
@@ -468,7 +522,16 @@ async fn finalize(
         r.map_err(|e| classify(Stage::Finalization, &e))?;
         connector.mark_credssp_as_done();
     }
+    let mut entra = entra;
     let outcome = loop {
+        if let Some(nonce) = connector.entra_server_nonce() {
+            let Some((to, key, signed, sent)) = entra.take() else {
+                return Err(ConnectError::Protocol("the server asked for an Entra sign-in twice".into()));
+            };
+            let assertion = key.assertion(signed, &to.device, nonce)?;
+            *sent = true;
+            send_assertion(connector, framed, &mut buf, assertion.expose()).await?;
+        }
         if connector.should_perform_multitransport() {
             // As `connect_finalize`: UDP transports are not offered, so the server's request is refused.
             ironrdp_tokio::complete_multitransport(connector, framed, MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT))
@@ -507,12 +570,12 @@ fn no_clear_text(leftover: &[u8]) -> Result<(), ConnectError> {
 async fn attempt(
     target: &Target,
     options: &ConnectOptions,
-    source: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
+    sign_in: SignIn<'_>,
     trust: &dyn TrustDecision,
     state: &mut AttemptState,
     observer: &Arc<dyn SessionObserver>,
     started: Instant,
-) -> Result<Session, ConnectError> {
+) -> Result<Option<Session>, ConnectError> {
     let limit = options.connect_timeout;
     let tcp = staged(Stage::Tcp, limit, tcp_connect(target, options)).await??;
     let client_addr = tcp.local_addr().map_err(|e| ConnectError::Protocol(format!("local address: {e}")))?;
@@ -521,7 +584,11 @@ async fn attempt(
     let clip = ClipShared::new(options.clipboard_limit);
     let drive = DriveShared::new(options.drive.is_some());
 
+    let entra = matches!(sign_in, SignIn::Entra(..));
     let mut connector = ClientConnector::new(rdp_config(options)?, client_addr);
+    if entra {
+        connector = connector.with_entra_auth();
+    }
     let mut drdynvc = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     if options.graphics_pipeline {
         drdynvc = drdynvc.with_dynamic_channel(ironrdp_egfx::client::GraphicsPipelineClient::new(Box::new(NoGfxObserver), None));
@@ -551,12 +618,12 @@ async fn attempt(
     let mut framed = TokioFramed::new(tcp);
     let should_upgrade = staged(Stage::Negotiation, limit, ironrdp_tokio::connect_begin(&mut framed, &mut connector))
         .await?
-        .map_err(|e| classify(Stage::Negotiation, &e))?;
+        .map_err(|e| if entra { classify_entra_negotiation(&e) } else { classify(Stage::Negotiation, &e) })?;
     let ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } = connector.state else {
         return Err(ConnectError::Protocol(format!("unexpected state after negotiation: {}", connector.state.name())));
     };
     let nla = selected_protocol.intersects(SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX);
-    if !nla && options.security == Security::NlaRequired {
+    if !nla && !entra && options.security == Security::NlaRequired {
         return Err(ConnectError::NlaNotOffered { selected: format!("{selected_protocol:?}") });
     }
     let (stream, leftover) = framed.into_inner();
@@ -591,31 +658,63 @@ async fn attempt(
     };
     tracing::info!(target: "partnerit_rdp", "{}: certificate {} trusted ({:?}), {} {}", target, fingerprint, trusted, upgraded.version, upgraded.cipher);
 
-    // The credentials, from the caller's source.
-    if state.credentials.is_none() {
-        let t = Instant::now();
-        let request = CredentialRequest { target: target.clone(), fingerprint, server_name: cert.common_name.clone() };
-        let answer = tokio::time::timeout(options.prompt_timeout, source.credentials(request))
-            .await
-            .unwrap_or(CredentialAnswer::Cancel);
-        state.long_prompt |= t.elapsed() >= LONG_PROMPT;
-        match answer {
-            CredentialAnswer::Cancel => return Err(ConnectError::Cancelled),
-            CredentialAnswer::Provided(c) => {
-                state.credentials = Some(c.normalized().map_err(ConnectError::InvalidOptions)?);
+    match sign_in {
+        // The credentials, from the caller's source.
+        SignIn::Password(source) => {
+            if state.credentials.is_none() {
+                let t = Instant::now();
+                let request = CredentialRequest { target: target.clone(), fingerprint, server_name: cert.common_name.clone() };
+                let answer = tokio::time::timeout(options.prompt_timeout, source.credentials(request))
+                    .await
+                    .unwrap_or(CredentialAnswer::Cancel);
+                state.long_prompt |= t.elapsed() >= LONG_PROMPT;
+                match answer {
+                    CredentialAnswer::Cancel => return Err(ConnectError::Cancelled),
+                    CredentialAnswer::Provided(c) => {
+                        state.credentials = Some(c.normalized().map_err(ConnectError::InvalidOptions)?);
+                    }
+                }
             }
+            let Some(creds) = state.credentials.as_ref() else {
+                return Err(ConnectError::Cancelled);
+            };
+            connector.config.credentials =
+                RdpCredentials::UsernamePassword { username: creds.username.clone(), password: creds.password.expose().to_owned() };
+            connector.config.domain = creds.domain.clone();
+        }
+        SignIn::Entra(to, source) => {
+            if state.entra.is_none() {
+                // No server waits while the person signs in (see `entra`, "The order").
+                drop(upgraded);
+                let key = tokio::task::spawn_blocking(PopKey::generate).await.map_err(|e| ConnectError::Protocol(format!("the key of the Entra sign-in: {e}")))??;
+                let request = EntraRequest {
+                    target: target.clone(),
+                    device: to.device.clone(),
+                    account: to.account.clone(),
+                    key_id: key.id().to_owned(),
+                    fingerprint,
+                    server_name: cert.common_name,
+                };
+                let signed = match tokio::time::timeout(SIGN_IN_TIMEOUT, source.credentials(request)).await.unwrap_or(EntraAnswer::Cancel) {
+                    EntraAnswer::SignedIn(s) => s,
+                    EntraAnswer::Failed(e) => return Err(e.into()),
+                    EntraAnswer::Cancel => return Err(ConnectError::Cancelled),
+                };
+                state.entra = Some((key, signed));
+                return Ok(None);
+            }
+            // The Client Info PDU names the account; there is no password.
+            connector.config.credentials = RdpCredentials::UsernamePassword { username: to.account.clone(), password: String::new() };
         }
     }
-    let Some(creds) = state.credentials.as_ref() else {
-        return Err(ConnectError::Cancelled);
-    };
-    connector.config.credentials =
-        RdpCredentials::UsernamePassword { username: creds.username.clone(), password: creds.password.expose().to_owned() };
-    connector.config.domain = creds.domain.clone();
 
     let _upgraded_marker = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = TokioFramed::new(upgraded.stream);
-    let result = staged(Stage::Finalization, limit, finalize(&mut connector, &mut framed, &target.host, cert.public_key)).await;
+    let signed = match (sign_in, &state.entra) {
+        (SignIn::Entra(to, _), Some((key, signed))) => Some((to, key, signed, &mut state.assertion_sent)),
+        _ => None,
+    };
+    let result = staged(Stage::Finalization, limit, finalize(&mut connector, &mut framed, &target.host, cert.public_key, signed)).await;
     // Every path, also an error or a timeout: the connector's copy of the password is zeroed.
     scrub(&mut connector);
     drop(connector);
@@ -632,6 +731,7 @@ async fn attempt(
     let info = ConnectInfo {
         target: target.clone(),
         nla,
+        entra,
         tls_version: upgraded.version,
         tls_cipher: upgraded.cipher,
         fingerprint,
@@ -661,7 +761,7 @@ async fn attempt(
         options.clipboard,
         drive,
         Arc::clone(observer),
-        nla,
+        nla || entra,
     );
     let parts = TaskParts {
         framed,
@@ -678,7 +778,7 @@ async fn attempt(
     };
     let session = Session::start(shared, parts);
 
-    if !nla {
+    if !nla && !entra {
         if let Err(e) = wait_logon(&session, options.logon_timeout).await {
             session.end(EndReason::ClientDisconnect).await;
             return Err(e);
@@ -690,13 +790,13 @@ async fn attempt(
         info.clone()
     };
     session.shared.reported.store(true, Ordering::SeqCst);
-    tracing::info!(target: "partnerit_rdp", session = id, "{}: connected in {} ms ({}x{}, NLA {})", target, info.connected_after.as_millis(), desktop.0, desktop.1, nla);
+    tracing::info!(target: "partnerit_rdp", session = id, "{}: connected in {} ms ({}x{}, NLA {}, Entra {})", target, info.connected_after.as_millis(), desktop.0, desktop.1, nla, entra);
     observer.event(id, &Event::Connected { info });
     if let Some(e) = session.shared.ended() {
         // Ended between the logon and the report: tell the observer too.
         observer.event(id, &Event::Disconnected { reason: e.reason, after: e.after });
     }
-    Ok(session)
+    Ok(Some(session))
 }
 
 /// Waits for the evidence of a logon on a server without NLA (see [`ConnectOptions::logon_timeout`]).

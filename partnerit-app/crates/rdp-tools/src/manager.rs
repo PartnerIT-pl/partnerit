@@ -48,8 +48,9 @@ use partnerit_gate::exec::BoxFuture;
 use partnerit_gate::{DesktopState, ExecError, ExecOutput, Executors, HoldItem, PosixExecutor, PowerShellExecutor};
 use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
+use partnerit_rdp::entra::{Device, EntraAnswer, EntraError, EntraRequest, EntraTarget};
 use partnerit_rdp::{
-    ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions,
+    AuthEvidence, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions,
     DriveStatus, Fingerprint, KnownHostsFile, MouseButton, Secret, Session, SessionError, Target, TextMode, TrustAnswer, TrustDecision, TrustFuture,
     TrustQuestion,
 };
@@ -135,6 +136,17 @@ pub type PasswordAnswer = partnerit_desktop_tools::PasswordAnswer<Secret>;
 
 pub type PasswordFuture = partnerit_desktop_tools::PasswordFuture<Secret>;
 
+/// The question to sign in with a Microsoft Entra account, for the window (`partnerit_rdp::entra`): instead of the
+/// password question, and like it only for the person. Neither the agent nor a tool can answer it or see the answer.
+#[derive(Debug, Clone)]
+pub struct EntraSignInRequest {
+    pub session: String,
+    pub purpose: String,
+    pub request: EntraRequest,
+}
+
+pub type EntraFuture = partnerit_rdp::entra::EntraFuture;
+
 /// Whoever answers the connection's questions: the application's window, or the test driver's script. Shaped like
 /// `partnerit-ssh`'s `PromptResponder`.
 pub trait RdpResponder: Send + Sync {
@@ -142,6 +154,10 @@ pub trait RdpResponder: Send + Sync {
     fn certificate(&self, req: CertificateRequest) -> TrustFuture;
     /// The account's password.
     fn password(&self, req: PasswordRequest) -> PasswordFuture;
+    /// The sign-in with a Microsoft Entra account. A responder that cannot show Microsoft's page cancels it.
+    fn entra(&self, _req: EntraSignInRequest) -> EntraFuture {
+        Box::pin(async { EntraAnswer::Cancel })
+    }
     /// Whether an operator window is attached. Without one the responder answers every question at once with a cancel
     /// and records the refused step; the connect then fails with `no_operator_window`, not as the human's cancel.
     fn operator_attached(&self) -> bool {
@@ -479,7 +495,7 @@ impl RdpManager {
     // ---- choosing a session
 
     fn setup_instructions() -> &'static str {
-        "Ask the user for the target: the host (DNS name or IP), the RDP port (3389 by default), the account name and, for a domain account, the domain. NEVER ask for the password. Then call tmux_rdp_connect. The user answers the certificate question and types the password in the application's window; you do not see them."
+        "Ask the user for the target: the host (DNS name or IP), the RDP port (3389 by default), the account name and, for a domain account, the domain; whether they sign in with a password or with a Microsoft Entra account. NEVER ask for the password. Then call tmux_rdp_connect. The user answers the certificate question and types the password in the application's window; you do not see them."
     }
 
     /// Port of `pick_existing`: the named session; without a name, the one this conversation holds, or the only one.
@@ -615,7 +631,17 @@ impl RdpManager {
     /// and the password in the window; the agent never sees them. Then waits for a usable session and starts the
     /// PowerShell worker (the original: `sleep 6`, `worker_start 20`, once more after 6 s).
     pub async fn connect(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, domain: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
-        let r = self.connect_raw(who, host, port, account, domain, name).await;
+        self.connect_as(who, host, port, account, SignIn::Password { domain }, name).await
+    }
+
+    /// As [`RdpManager::connect`], and the human signs in with a Microsoft Entra account in the window instead of typing a
+    /// password. `device` is the computer's name in Entra; without it the host is.
+    pub async fn connect_entra(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, device: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+        self.connect_as(who, host, port, account, SignIn::Entra { device }, name).await
+    }
+
+    async fn connect_as(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, sign_in: SignIn<'_>, name: Option<&str>) -> Result<Value, Fail> {
+        let r = self.connect_raw(who, host, port, account, sign_in, name).await;
         let named = match &r {
             Ok(v) => v["session"].as_str().map(str::to_string),
             Err(f) => f.data["session"].as_str().map(str::to_string),
@@ -669,8 +695,16 @@ impl RdpManager {
         Ok(target)
     }
 
-    async fn connect_raw(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, domain: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+    async fn connect_raw(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, sign_in: SignIn<'_>, name: Option<&str>) -> Result<Value, Fail> {
+        let domain = match sign_in {
+            SignIn::Password { domain } => domain,
+            SignIn::Entra { .. } => None,
+        };
         let target = Self::checked_target(host, port, account, domain)?;
+        let entra = match sign_in {
+            SignIn::Password { .. } => None,
+            SignIn::Entra { device } => Some(entra_target(&target, account, None, device)?),
+        };
         let name = match name {
             Some(n) if valid_session_name(n) => n.to_string(),
             Some(n) => return Err(Fail::usage(format!(
@@ -712,8 +746,10 @@ impl RdpManager {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ctx = Arc::new(RdpCtx::new(Transport::Rdp, id, &name, self.settings.user_id.clone(), &target.host));
         ctx.set_actor(who);
-        record(&self.audit, &ctx, "rdp_connect", json!({"target": target.label(), "account": account, "domain": domain}));
-        let (session, dir) = self.client_connect(&ctx, &target, account, domain, &Attempt::default()).await?;
+        let mut data = json!({"target": target.label(), "account": account, "domain": domain});
+        name_entra(&mut data, entra.as_ref());
+        record(&self.audit, &ctx, "rdp_connect", data);
+        let (session, dir) = self.client_connect(&ctx, &target, account, domain, entra.as_ref(), &Attempt::default()).await?;
         let s = self.add_session(ctx, &target, account, domain, session.clone(), dir, None, Passage::opened_by(who, &self.workspace_gate));
         if let Some(gate) = &gated {
             // No lock is held while the person decides.
@@ -766,6 +802,7 @@ impl RdpManager {
             "nla": info.nla, "drive": format!("{drive:?}"), "share": worker::SHARE,
             "worker": worker_state.running(), "worker_state": worker_state.describe(),
         });
+        name_entra(&mut v, entra.as_ref());
         if let Some(n) = held {
             v["logon_notice"] = json!(n.message());
         }
@@ -842,7 +879,7 @@ impl RdpManager {
     /// The connection itself (the drive directory, the certificate question and the password in the window), for the
     /// agent's connect and the person's: the records name `ctx`'s actor (none for the person). On failure the drive
     /// directory is removed and `rdp_connect_failed` recorded, as when the person cancels `attempt`.
-    async fn client_connect(&self, ctx: &Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>, attempt: &Attempt) -> Result<(Arc<Session>, PathBuf), Fail> {
+    async fn client_connect(&self, ctx: &Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>, entra: Option<&EntraTarget>, attempt: &Attempt) -> Result<(Arc<Session>, PathBuf), Fail> {
         let dir = self.make_drive_dir(ctx.id).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The drive directory could not be created: {e}")))?;
         let mut options = self.settings.connect.clone();
         options.drive = Some(DriveOptions::new(dir.clone()));
@@ -858,12 +895,18 @@ impl RdpManager {
             account: account.to_string(),
             domain: domain.map(str::to_string),
         };
+        let entra_source = EntraSource { no_operator: no_operator.clone(), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose: purpose.clone() };
         let trust = Trust { store: KnownHostsFile::new(&self.settings.known_hosts), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose, no_operator: no_operator.clone() };
         // The connection is a part of this future: dropping it closes the socket and its open question.
         let connected = tokio::select! {
             biased;
             _ = attempt.cancelled() => Err(ConnectError::Cancelled),
-            r = self.rdp.connect(target, &options, &creds, &trust) => r,
+            r = async {
+                match entra {
+                    None => self.rdp.connect(target, &options, &creds, &trust).await,
+                    Some(e) => self.rdp.connect_entra(target, &options, e, &entra_source, &trust).await,
+                }
+            } => r,
         };
         match connected {
             Ok(s) => Ok((s, dir)),
@@ -877,7 +920,7 @@ impl RdpManager {
                         format!(
                             "RDP connection to {} failed. {}",
                             target.label(),
-                            refusal_text("The connection needs the person (the account's password, or a decision about the server's certificate), so the question was refused and the connection ended.")
+                            refusal_text("The connection needs the person (the account's password or its sign-in, or a decision about the server's certificate), so the question was refused and the connection ended.")
                         ),
                     )
                     .with("target", json!(target.label()))
@@ -888,10 +931,14 @@ impl RdpManager {
                     ConnectError::Cancelled => (code::BUSY, "cancelled"),
                     ConnectError::TimedOut { .. } => (code::TIMEOUT, "connect_timed_out"),
                     ConnectError::InvalidTarget(_) | ConnectError::InvalidOptions(_) => (code::USAGE, "usage"),
+                    ConnectError::AuthenticationFailed { evidence: AuthEvidence::Entra(e) } => (code::BUSY, e.code()),
+                    e if e.is_entra_required() => (code::BUSY, "entra_required"),
                     _ => (code::BUSY, "connect_failed"),
                 };
                 let advice = match &e {
                     ConnectError::Cancelled => "The user cancelled the window; do not connect again unless they ask.",
+                    ConnectError::AuthenticationFailed { evidence: AuthEvidence::Entra(_) } => "Tell the user what failed; never ask for a password, a code or an address of the sign-in page.",
+                    e if e.is_entra_required() => "Ask the user whether to sign in with a Microsoft Entra account; then call tmux_rdp_connect with sign_in \"entra\".",
                     ConnectError::AuthenticationFailed { .. } => "Ask the user to check the account name and try again; never ask for the password.",
                     ConnectError::CertificateChanged { .. } => "The server's certificate changed. Tell the user; only they can accept the change.",
                     ConnectError::LogonHeld { .. } => "Tell the user; connect again only when they say the other account has signed out or may be signed out.",
@@ -2287,6 +2334,68 @@ impl CredentialSource<CredentialRequest, CredentialAnswer> for Creds {
     }
 }
 
+/// How a connect of an agent signs in.
+#[derive(Clone, Copy)]
+enum SignIn<'a> {
+    Password { domain: Option<&'a str> },
+    Entra { device: Option<&'a str> },
+}
+
+/// The Entra side of a connect: the device name given, or else the host. Checked before anything is connected.
+fn entra_target(target: &Target, account: &str, domain: Option<&str>, device: Option<&str>) -> Result<EntraTarget, Fail> {
+    let refused = |e: EntraError| Fail::new(code::USAGE, e.code(), format!("{}. Nothing was done.", e.message()));
+    let upn = account.split_once('@').is_some_and(|(user, org)| !user.is_empty() && !org.is_empty() && !org.contains('@'));
+    if !upn || domain.is_some() {
+        return Err(refused(EntraError::AccountNeeded));
+    }
+    let device = Device::parse(device.unwrap_or(&target.host)).map_err(refused)?;
+    Ok(EntraTarget { device, account: account.to_string() })
+}
+
+/// The fields of a record or a result that say a connect signs in with Entra. A password connection has none.
+fn name_entra(data: &mut Value, entra: Option<&EntraTarget>) {
+    if let Some(e) = entra {
+        data["sign_in"] = json!("entra");
+        data["device_name"] = json!(e.device.as_str());
+    }
+}
+
+/// The source of the Entra sign-in of one connect: the responder's.
+struct EntraSource {
+    no_operator: Arc<AtomicBool>,
+    responder: Arc<dyn RdpResponder>,
+    audit: Arc<Writer>,
+    ctx: Arc<RdpCtx>,
+    purpose: String,
+}
+
+impl CredentialSource<EntraRequest, EntraAnswer> for EntraSource {
+    fn credentials(&self, request: EntraRequest) -> EntraFuture {
+        let mut data = json!({"fingerprint": request.fingerprint.hex(), "device_name": request.device.as_str()});
+        let fut = self.responder.entra(EntraSignInRequest { session: self.ctx.name(), purpose: self.purpose.clone(), request });
+        let (audit, ctx, responder, no_operator) = (self.audit.clone(), self.ctx.clone(), self.responder.clone(), self.no_operator.clone());
+        Box::pin(async move {
+            let answer = fut.await;
+            data["outcome"] = json!(match &answer {
+                EntraAnswer::SignedIn(_) => "signed_in",
+                EntraAnswer::Failed(e) => {
+                    data["error"] = json!(e.code());
+                    data["aadsts"] = json!(e.aadsts());
+                    "failed"
+                }
+                // Without a window the cancel is the responder's refusal, not the human's choice.
+                EntraAnswer::Cancel if !responder.operator_attached() => {
+                    no_operator.store(true, Ordering::SeqCst);
+                    NO_OPERATOR_WINDOW
+                }
+                EntraAnswer::Cancel => "cancelled",
+            });
+            record(&audit, &ctx, "rdp_entra_prompt", data);
+            answer
+        })
+    }
+}
+
 /// The trust decision of one connect: the known-certificates file, and the responder for a new or changed one.
 struct Trust {
     store: KnownHostsFile,
@@ -2348,6 +2457,8 @@ fn logon_held_note(n: partnerit_rdp::LogonNotice) -> String {
     )
 }
 
+#[cfg(test)]
+mod entra_tests;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]

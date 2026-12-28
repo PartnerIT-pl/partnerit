@@ -3,8 +3,9 @@
 //!
 //! | kind | the original's label | data |
 //! |---|---|---|
-//! | `rdp_connect` | `POŁĄCZENIE` | session, target, account, domain |
+//! | `rdp_connect` | `POŁĄCZENIE` | session, target, account, domain; with a Microsoft Entra sign-in also `sign_in: "entra"` and the device name |
 //! | `rdp_certificate_prompt`, `rdp_password_prompt` | — | session, fingerprint, changed, chain_valid, outcome (never the password) |
+//! | `rdp_entra_prompt` | — | session, fingerprint, device name, outcome, the error's code and `AADSTS` number (never a token or a code) |
 //! | `rdp_connected` | `WYNIK połączono` | session, target, server name, certificate fingerprint, NLA, TLS, desktop; for the person's own session also `opened_by: "user"`, by, host id, host_differs |
 //! | `rdp_connect_failed` | `WYNIK połączenie nieudane` | session, target, reason |
 //! | `session_opened` / `session_closed` | `EKRAN-START` / `ROZŁĄCZONO`, `EKRAN-STOP` | transport `rdp`, reason |
@@ -86,6 +87,9 @@ impl AuditObserver {
                     "nla": info.nla, "tls": info.tls_version, "desktop": format!("{}x{}", info.desktop.0, info.desktop.1),
                     "trust": format!("{:?}", info.trust), "retries": info.retries.len(),
                 });
+                if info.entra {
+                    data["sign_in"] = json!("entra");
+                }
                 let extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).remove(&rdp_id);
                 if let (Some(d), Some(serde_json::Value::Object(x))) = (data.as_object_mut(), extra) {
                     d.extend(x);
