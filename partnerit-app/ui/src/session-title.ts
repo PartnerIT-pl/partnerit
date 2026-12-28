@@ -65,6 +65,63 @@ export function cleanProgramTitle(raw: string): string {
   return cut(oneLine(raw).replace(/^[\p{So}\p{Sk}\p{Co} ]+/u, ''), TITLE_MAX)
 }
 
+/** The longest title taken from a program as it wrote it: its state can stand at the end of a long one. */
+const RAW_MAX = 400
+/** A program's title on one line and otherwise as it wrote it, for `withoutAgentState`. */
+export const rawProgramTitle = (raw: string): string => cut(oneLine(raw), RAW_MAX)
+
+/** The frames of the spinner of Codex and Grok. */
+const FRAMES = '\u280B\u2819\u2839\u2838\u283C\u2834\u2826\u2827\u2807\u280F'
+/** The part of a title that is its CLI's word for its state, whole: a task called "Working on login" is none. */
+const CODEX_STATE = /^(?:\[ [!.] \] Action Required|Starting|Ready|Working|Waiting|Thinking)$/
+const GROK_STATE = new RegExp(
+  '^(?:' +
+    [
+      '\u26A0 Action Required',
+      `[${FRAMES}]`,
+      '\\d+s',
+      'Waiting(?: for response\u2026| on task output\u2026| on tasks\u2026| for the agent to accept the prompt\u2026)?',
+      'Thinking|Responding|Compacting|Running tool|Sleeping\u2026',
+      'Running: .+',
+      'Running (?:\\d+ )?\\S+ hooks?\u2026',
+      '(?:.+ \\| )?Retrying \\(\\d+/\\d+\\)',
+      '(?:Writing (?:subagent prompt|file|edit|command|workflow|feedback draft|image prompt|video prompt)|Updating todo list|(?:Preparing|Searching) .+?)(?: \\(\\d+\\))?\u2026',
+    ].join('|') +
+    ')$',
+  'u',
+)
+
+/**
+ * An agent's title without what its CLI says there of its state, since the tab has PartnerIT's own mark for it. Only the forms
+ * the CLI is known to write go (read in their sources in December 2026), and only as a whole part between its separators.
+ *
+ * - Codex (`codex-rs/tui`, `status_surfaces.rs`): a spinner's frame between spaces, "[ ! ] Action Required" that blinks as "[ . ]", and one
+ *   of five words, in parts joined with " | ".
+ * - Grok (`xai-grok-pager`, `notifications/title.rs`): "\u26A0 Action Required" that blinks, a spinner's frame, what it is doing and for
+ *   how long, in parts joined with " - ". What it runs may be described in free text with "\u2026" at the end; that part always comes
+ *   straight after the spinner.
+ * - Claude Code's sign before its title goes in `cleanProgramTitle`, for every program.
+ * - Copilot CLI writes the title and what it is about to do ("Fix the login - Exploring the code - GitHub Copilot"): words about the
+ *   work, not a state. OpenCode, Pi and Antigravity CLI write no state unless a person's own script or setting does; they stay.
+ */
+export function withoutAgentState(cli: string, title: string): string {
+  if (cli === 'codex') {
+    // The spinner, or the dot of a microphone that listens, stands between spaces in place of the separator.
+    const parts = title.replace(new RegExp(`(?:^| )(?:\\u25CF|(?:\\u25CF )?[${FRAMES}])(?: |$)`, 'gu'), ' | ').split(' | ')
+    return parts.map((part) => part.trim()).filter((part) => part && !CODEX_STATE.test(part)).join(' | ')
+  }
+  if (cli === 'grok') {
+    const parts = title.split(' - ')
+    return parts
+      .filter((part, i) => {
+        const afterSpinner = i > 0 && new RegExp(`^[${FRAMES}]$`, 'u').test(parts[i - 1])
+        return !GROK_STATE.test(part) && !(afterSpinner && part.endsWith('\u2026'))
+      })
+      .join(' - ')
+  }
+  return title
+}
+
 /** One line of plain text: control, format and bidirectional characters removed, whitespace collapsed. */
 const oneLine = (raw: string) =>
   raw
@@ -90,6 +147,10 @@ export function typedTabName(raw: string, before: string, automatic: string): st
   const name = cleanTabName(raw)
   return name === automatic ? '' : name
 }
+
+/** What an agent's tab takes from its program's title (`rawProgramTitle`): without the CLI's words for its state when PartnerIT
+ *  shows a state of its own (`known`), else as it is, or the person would not learn of it at all. */
+export const agentTitleText = (cli: string, raw: string, known: boolean): string => cleanProgramTitle(known ? withoutAgentState(cli, raw) : raw)
 
 /** The program's title as the agent's name, or null when it has none or it says no more than the CLI's own name. */
 export function agentProgramTitle(t: T, cli: string, title: string | null | undefined): string | null {

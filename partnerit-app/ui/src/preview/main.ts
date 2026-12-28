@@ -73,7 +73,7 @@
 //   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
 //   pair=2,last           two tabs shown together, by their places in the order they were opened; layout=rows one above the
 //                         other; share=0.6 the first one's part; work=second the keyboard in the second; then=3 a third tab selected
-//   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; find=error the search in the terminal, findsteps=3 so many matches earlier, findcase=1 by case, findalt=1 in a program on the whole screen; splitmenu=1
+//   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; news=1 an agent finished and terminals wrote behind the shown tab; team=claude:working,codex:done agents and what they do; find=error the search in the terminal, findsteps=3 so many matches earlier, findcase=1 by case, findalt=1 in a program on the whole screen; splitmenu=1
 //                         the menu beside the "+"
 //   window=tab, away=…, drag=…  tabs in windows of their own: tab-windows-mock.ts lists them
 //   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
@@ -293,7 +293,7 @@ import { tabWindowsPreview } from './tab-windows-mock'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { audit, openAudit, outcomeOf } from '../audit'
-import type { AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, EndedHoldView, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentActivity, AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, EndedHoldView, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
@@ -528,9 +528,13 @@ const heldMessagesMock = heldMessagesPreview(q)
 incidents = [...heldMessagesMock.incidents, ...incidents]
 if (more) incidents = incidents.map((i, k) => (k === 1 ? { ...i, more_secrets: more, occurrences: more, excerpt: undefined, excerpt_missing: 'too_many' } : i))
 const agentParam = new Set((q.get('agent') ?? '').split(','))
+/** team=claude:working,codex:done: one agent of each CLI, after a terminal and before another one, with what it does and the title it gives. */
+const team = (q.get('team') ?? '').split(',').filter(Boolean).map((x) => x.split(':') as [AgentCli, AgentActivity['state']])
 let agents: AgentView[] = empty
   ? []
-  : F.agents.map((a) => {
+  : team.length
+    ? team.map(([cli]) => ({ ...F.agents[0], cli, terminal: `term-team-${cli}`, conversation: `conv-team-${cli}`, directory: F.TEAM[cli].directory, current_directory: F.TEAM[cli].directory }))
+    : F.agents.map((a) => {
       if (a.cli === 'copilot' && thirdCli !== 'copilot') a = { ...a, cli: thirdCli, prompts: thirdCli !== 'antigravity' }
       if (a.terminal === 'term-agent-2' && agentParam.has('newwarnings')) a = { ...a, launch_warnings: [...(F.NEW_CLI_WARNINGS[thirdCli] ?? [])] }
       if (a.terminal === 'term-agent-2' && agentParam.has('projectwarnings')) a = { ...a, launch_warnings: [...(F.PROJECT_WARNINGS[thirdCli] ?? [])] }
@@ -860,6 +864,11 @@ let terminals = 0
 
 const counts = () => ({ open: incidents.filter((i) => i.state.state === 'open').length, total: incidents.length, revision: incidents.length })
 
+/** What an agent does, as the core tells it: `minutes` ago it began. */
+function activity(terminal: string, state: AgentActivity['state'], minutes = 0): Promise<void> {
+  agents = agents.map((a) => (a.terminal === terminal ? { ...a, activity: { state, since: Date.now() - minutes * 60_000 } } : a))
+  return emit('agents', agents)
+}
 function auditPage(filter: AuditFilter, before: number | null, limit: number, after: number | null) {
   const rows = (empty ? [] : F.auditRecords).filter(
     (r) =>
@@ -1802,8 +1811,13 @@ async function workspaceScenario(): Promise<void> {
     if (only === 'audit' || only === 'incidents') showView(only)
     return
   }
-  const tabset = q.get('tabset')?.split(',')
+  const tabset = team.length ? ['own', ...team.map(([cli]) => `team-${cli}`), 'own'] : q.get('tabset')?.split(',')
   for (const kind of tabset ?? []) {
+    if (kind.startsWith('team-')) {
+      const cli = kind.slice(5) as AgentCli
+      openAgentTab(cli, F.TEAM[cli].directory)
+      continue
+    }
     if (kind === 'claude') openAgentTab('claude', '~/projects/demo-site')
     else if (kind === 'claude-long') openAgentTab('claude', '~/projects/customer-portal-backend')
     else if (kind === 'copilot') openAgentTab(thirdCli, '~/projects/demo-infra')
@@ -2501,6 +2515,16 @@ async function pairScenario(): Promise<void> {
     const box = own.element!.getBoundingClientRect()
     own.element!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: box.left + 180, clientY: box.top + 60 }))
   }
+  // What the agents do behind the shown tab, and the terminals wrote something (team=, news=1).
+  if (team.length || q.get('news') === '1') {
+    const does = team.length ? team.map(([cli, state], i) => [`term-team-${cli}`, state, 4 + 17 * i] as const) : [['term-agent-1', 'done', 0] as const]
+    for (const tab of workspace.tabs) if (tab.agent && team.length) tab.session.term.write(`\x1b]0;${F.TEAM[tab.agent].title}\x07`)
+    for (const [terminal] of does) await activity(terminal, 'working', 30)
+    await new Promise((r) => setTimeout(r, 1300))
+    for (const [terminal, state, minutes] of does) await activity(terminal, state, minutes)
+    if (q.get('news') === '1') for (const tab of workspace.tabs) if (tab.key !== workspace.activeKey && !tab.agent) tab.session.term.write('\r\nBackup finished: 12 files\r\n')
+    await new Promise((r) => setTimeout(r, 400))
+  }
   // The search in the terminal worked in, over a log long enough to have a history (findalt=1: a program on the whole screen).
   if (q.has('find')) {
     const tab = workspace.tabs.find((x) => x.key === workspace.activeKey)!
@@ -2571,6 +2595,7 @@ async function scenario(): Promise<void> {
       void emit('sessions', sessions)
     },
     anotherPowerShell: (n: number) => powershellMock.another(n),
+    activity,
     calls,
     ready: true,
     hold: (n = 1) => {

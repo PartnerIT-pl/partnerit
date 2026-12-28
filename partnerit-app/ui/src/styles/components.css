@@ -414,6 +414,10 @@
 
 /* A tab that carries a state mark gives up width only as far as a tab without one, so the start of its title stays
    readable next to the mark. */
+.tab[data-slot='true'] {
+  min-inline-size: 6.5rem;
+}
+
 .tab[data-flagged='true'] {
   min-inline-size: 7rem;
 }
@@ -581,6 +585,82 @@
   flex: none;
   padding-inline: var(--space-1);
   font-size: var(--text-xs);
+}
+
+/* A mark that comes and goes: its icon alone in a place of a fixed size, without a badge's ground. */
+.tab-flag-slot {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1rem;
+  block-size: 1rem;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.badge.tab-flag-slot {
+  background: none;
+}
+
+.tab-flag-slot > .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+/* New output is a full dot. */
+.badge[data-mark='output'] > .icon {
+  fill: currentColor;
+}
+
+/* An agent at work (StateIcon.vue): three bars that rise and fall one after another. At rest they have different heights. */
+.working-bars {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  /* Three bars of 3 px and two gaps of 2 px, so that none falls between pixels. */
+  inline-size: 0.8125rem;
+  block-size: 0.75rem;
+}
+
+.working-bars > i {
+  inline-size: 0.1875rem;
+  block-size: 100%;
+  background: currentColor;
+  transform: scaleY(0.5);
+}
+
+.working-bars > i:nth-child(2) {
+  transform: none;
+}
+
+.working-bars > i:nth-child(3) {
+  transform: scaleY(0.7);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .working-bars > i {
+    animation: working-bar 2.4s ease-in-out infinite;
+  }
+
+  .working-bars > i:nth-child(2) {
+    animation-delay: 0.4s;
+  }
+
+  .working-bars > i:nth-child(3) {
+    animation-delay: 0.8s;
+  }
+}
+
+@keyframes working-bar {
+  0%,
+  100% {
+    transform: scaleY(0.4);
+  }
+
+  50% {
+    transform: none;
+  }
 }
 
 .tab:not([data-selected='true']) .tab-flag-label,
@@ -2271,6 +2351,11 @@ input[type='checkbox'] {
   .message,
   .entry {
     border-color: CanvasText;
+  }
+
+  /* A ground is taken away here, so the bars would be. */
+  .working-bars > i {
+    background: CanvasText;
   }
 
   /* The whole ring stays visible in the system's colours: its track in GrayText (Canvas was the page's own colour, so

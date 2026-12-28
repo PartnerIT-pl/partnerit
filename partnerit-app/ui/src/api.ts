@@ -842,6 +842,16 @@ export interface AgentCliState {
  */
 export type NotGuardedBecause = 'no_session_start' | 'tools_lost' | 'tools_not_connected' | 'prompts_not_checked'
 
+/**
+ * What an agent does now, as its CLI's hooks tell the core: `working` on an answer, `needs_person` waits for the person in its
+ * own terminal, `done` has finished its answer. `none`: no prompt yet, or the program gives no signal. `since` is when that state
+ * began, in milliseconds since the epoch; 0 with `none`. A command held for approval is `working`.
+ */
+export interface AgentActivity {
+  state: 'working' | 'needs_person' | 'done' | 'none'
+  since: number
+}
+
 /** One agent launch (src-tauri/src/agents.rs). Never a credential or text of the agent's conversation. */
 export interface AgentView {
   /** The core of the launch (set by the page, services.ts): terminal ids are each core's own. */
@@ -887,6 +897,8 @@ export interface AgentView {
   launch_warnings: string[]
   /** The workspace the agent works in; null: everywhere. Absent from a core without workspaces. */
   workspace?: { id: string; name: string } | null
+  /** Absent from an older core, which is `none`. */
+  activity?: AgentActivity | null
 }
 
 /**

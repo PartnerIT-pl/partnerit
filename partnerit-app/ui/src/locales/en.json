@@ -2024,6 +2024,21 @@
       "moved": "{name} is in another window now."
     }
   },
+  "tabNews": {
+    "working": "Working",
+    "workingTip": "The agent is working",
+    "workingFor": "The agent has been working for {time}",
+    "needs": "Waiting for you",
+    "needsTip": "The agent waits for your answer in its terminal",
+    "held": "For approval",
+    "heldTip": "A command of this agent waits for your approval",
+    "finished": "Answer ready",
+    "finishedTip": "The agent finished its answer",
+    "output": "New output",
+    "outputTip": "New output since you last looked here",
+    "minutes": "{m} min",
+    "hours": "{h} h {m} min"
+  },
   "termSearch": {
     "label": "Search in the terminal",
     "field": "Text to find",

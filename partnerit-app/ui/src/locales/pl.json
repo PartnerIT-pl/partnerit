@@ -2024,6 +2024,21 @@
       "moved": "Karta {name} jest teraz w innym oknie."
     }
   },
+  "tabNews": {
+    "working": "Pracuje",
+    "workingTip": "Agent pracuje",
+    "workingFor": "Agent pracuje od {time}",
+    "needs": "Czeka na Ciebie",
+    "needsTip": "Agent czeka na Twoją odpowiedź w swoim terminalu",
+    "held": "Do zatwierdzenia",
+    "heldTip": "Polecenie tego agenta czeka na Twoją zgodę",
+    "finished": "Odpowiedź gotowa",
+    "finishedTip": "Agent skończył odpowiedź",
+    "output": "Nowy tekst",
+    "outputTip": "Od Twojej ostatniej wizyty w tej karcie pojawił się nowy tekst",
+    "minutes": "{m} min",
+    "hours": "{h} h {m} min"
+  },
   "termSearch": {
     "label": "Szukanie w terminalu",
     "field": "Szukany tekst",

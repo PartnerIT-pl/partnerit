@@ -14,6 +14,7 @@ import type { AuditFailure, DisplayView,
   InstallRoute,
   InstallStep,
   InstallSystem,
+  AgentCli,
   AgentCliState,
   AgentEnded,
   AgentView,
@@ -73,6 +74,17 @@ export const agents: AgentView[] = [
   { terminal: 'term-agent-1', conversation: 'conv-demo-0001', cli: 'claude', directory: '~/projects/demo-site', current_directory: '~/projects/demo-site', guard: 'guarded', waiting_for_prompt: false, hooks: true, tools: true, prompts: true, ended: false, used: ['tmux_ssh_connect', 'tmux_ssh_run'], launch_warnings: [] },
   { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', not_guarded_because: ['no_session_start'], waiting_for_prompt: false, hooks: false, tools: true, prompts: true, ended: false, used: [], launch_warnings: [] },
 ]
+
+/** The folder and the title of the agent of each CLI in a strip of several (team=), as the programs write them. */
+export const TEAM: Record<AgentCli, { directory: string; title: string }> = {
+  claude: { directory: '~/projects/demo-site', title: '\u2802 Fix the login form' },
+  codex: { directory: '~/projects/demo-api', title: '\u2819 Working on login | demo-api' },
+  grok: { directory: '~/projects/demo-docs', title: '\u26A0 Action Required - \u2839 - Running: cargo test - Release notes - grok' },
+  copilot: { directory: '~/projects/demo-infra', title: 'Backup job - Reading the log - GitHub Copilot' },
+  opencode: { directory: '~/projects/demo-shop', title: 'OC | Shopping cart totals' },
+  pi: { directory: '~/projects/demo-billing', title: '\u03C0 - Invoice numbers - demo-billing' },
+  antigravity: { directory: '~/projects/demo-portal', title: '' },
+}
 
 /** An interactive Copilot CLI launch before the user's first prompt (job-ir5): the guard check has not started. */
 export const waitingCopilot: Partial<AgentView> = { guard: 'checking', waiting_for_prompt: true, hooks: false, tools: true }

@@ -62,6 +62,7 @@ import StartScreen from './StartScreen.vue'
 import LoadingState from './ui/LoadingState.vue'
 import MenuButton from './ui/MenuButton.vue'
 import CliMark from './ui/CliMark.vue'
+import StateIcon from './ui/StateIcon.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ToastRegion from './ui/ToastRegion.vue'
 // The systems and the knowledge base (a separate block, so the imports above stay as they were).
@@ -82,6 +83,8 @@ import { waitingKeys } from '../session-wait'
 import { agentTitleOf } from '../agent-name'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import { MENU_ID } from '../focus-return'
+import { activityOf, followTabs, newsOf } from '../tab-news'
+import { minutesSince } from '../tab-news-rules'
 import { tabsElsewhere } from '../tab-moves'
 import { askingElsewhere } from '../question-owner'
 import { tabDrag, useTabDrag } from '../tab-drag'
@@ -142,6 +145,23 @@ const waitingOf = (tab: AnyTab) => {
   return Boolean(a && a.guard === 'checking' && a.waiting_for_prompt)
 }
 /** How many warnings the launch's preparation reported (job-3o6); the bar above the terminal lists them. */
+/** What the tab's agent does now (tab-news.ts). */
+const activity = (tab: AnyTab) => (isDesktop(tab) ? 'none' : activityOf(tab).state)
+/** A command of the tab's agent is held: the approval panel has the question. */
+const heldOf = (tab: AnyTab) => {
+  const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
+  return Boolean(a && services.holds.some((h) => h.view.conversation === a.conversation && (h.view.core ?? null) === (a.core ?? null)))
+}
+/** How long the agent has been working: "12 min"; null in its first minute. */
+const minute = ref(Date.now())
+const minutes = window.setInterval(() => (minute.value = Date.now()), 30_000)
+onBeforeUnmount(() => window.clearInterval(minutes))
+watch(() => workspace.tabs.map((tab) => activity(tab)).join(), () => (minute.value = Date.now()), { flush: 'sync' })
+function workingFor(tab: AnyTab): string | null {
+  if (isDesktop(tab) || activity(tab) !== 'working') return null
+  const n = minutesSince(activityOf(tab).since, minute.value)
+  return n ? t(n < 60 ? 'tabNews.minutes' : 'tabNews.hours', { h: Math.floor(n / 60), m: n % 60 }) : null
+}
 const warningsOf = (tab: AnyTab) => (started(tab) ? (agentOf(tab.session.id, tab.session.core)?.launch_warnings.length ?? 0) : 0)
 const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
 /** A desktop, or the view of an agent's session, that the user controls: the agents are paused there, which the strip keeps in sight. */
@@ -173,21 +193,33 @@ const tabLinkDown = (tab: AnyTab) => {
 }
 /** A web tab whose browser runs on this computer (the opt-in local-browser mode): the tab says so in a word. */
 const localBrowser = (tab: AnyTab) => isDesktop(tab) && tab.kind === 'web' && sessionOf(tab.name, 'web', tab.desktop.core)?.web?.placement === 'local'
+/** The tab has the place of a mark that comes and goes: an agent's always, another terminal's while it is not the selected one. */
+const hasSlot = (tab: AnyTab) => !isDesktop(tab) && (Boolean(tab.agent) || tab.key !== workspace.activeKey)
+/** Something of its agent waits for the person: a held command, or the agent's own question in its terminal. */
+const wants = (tab: AnyTab) => heldOf(tab) || activity(tab) === 'needs_person'
 /** The one mark a tab shows, the first that applies: what waits for the person there (its ssh asks a question, an agent
- *  asks for the session), then what is wrong or different about it. The tooltip says all of them. */
-function markOf(tab: AnyTab): { id: string; icon: IconName; tone: string; label: string; asking?: string } | null {
+ *  asks for the session, a command waits for approval, the agent asks in its terminal), then what is wrong or different about it,
+ *  then what its agent does. The tooltip says all of them. `slot`: it comes and goes while the tab is worked in, so it is the
+ *  icon alone, in the selected tab too, in a place that is there without a mark as well: the tab's width never changes with it.
+ *  Its words are in the tooltip, the accessible name and the list of all tabs (the owner's decision, 2026-12-28). */
+function markOf(tab: AnyTab): { id: string; icon: IconName | 'working'; tone: string; label: string; asking?: string; slot?: boolean } | null {
   const asking = askingOf(tab)
   if (asking) return { id: 'asking', icon: asking === 'question' ? 'lock' : 'key', tone: 'info', label: t(asking === 'question' ? 'prompt.tab.short' : 'prompt.tab.noticeShort'), asking }
   if (personAsks(tab)) return { id: 'person-asks', icon: 'agent', tone: 'info', label: t('person.tab.asks') }
   if (connectAsks(tab)) return { id: 'connect-asks', icon: 'workspace', tone: 'info', label: t('person.tab.asks') }
+  if (heldOf(tab)) return { id: 'held', icon: 'shield', tone: 'info', label: t('tabNews.held'), slot: true }
+  if (activity(tab) === 'needs_person') return { id: 'needs', icon: 'message', tone: 'info', label: t('tabNews.needs'), slot: true }
   if (guardOf(tab) === 'not_guarded') return { id: 'unguarded', icon: 'shieldOff', tone: 'danger', label: t('agent.guard.notGuardedShort') }
   // What the tab shows is the last picture (CoreLinkBand.vue says more).
   if (tabLinkDown(tab) && !endedTab(tab)) return { id: 'link-down', icon: 'refresh', tone: 'warning', label: t('coreLink.tab') }
   if (endOf(tab)) return { id: 'ended', icon: 'alert', tone: 'warning', label: t('agent.ended.short') }
   if (personWith(tab)) return { id: 'person-with', icon: 'agent', tone: 'warning', label: t('person.tab.with') }
   if (controlled(tab)) return { id: 'control', icon: 'keyboard', tone: 'warning', label: t('rdp.view.userShort') }
-  if (warningsOf(tab)) return { id: 'warnings', icon: 'alert', tone: 'warning', label: t('agent.warnings.short') }
-  if (waitingOf(tab)) return { id: 'waiting', icon: 'message', tone: 'neutral', label: t('agent.guard.waitingShort') }
+  if (newsOf(tab.key) === 'finished') return { id: 'finished', icon: 'check', tone: 'success', label: t('tabNews.finished'), slot: true }
+  if (activity(tab) === 'working') return { id: 'working', icon: 'working', tone: 'neutral', label: t('tabNews.working'), slot: true }
+  if (warningsOf(tab)) return { id: 'warnings', icon: 'alert', tone: 'warning', label: t('agent.warnings.short'), slot: true }
+  if (waitingOf(tab)) return { id: 'waiting', icon: 'message', tone: 'neutral', label: t('agent.guard.waitingShort'), slot: true }
+  if (newsOf(tab.key) === 'output') return { id: 'output', icon: 'news', tone: 'neutral', label: t('tabNews.output'), slot: true }
   return null
 }
 /** The tab's core by its short name, when tabs name their core (cores.ts `coreTag`). */
@@ -204,9 +236,13 @@ function realTip(tab: AnyTab): string {
     (asking ? `\n${t(asking === 'question' ? 'prompt.tab.tip' : 'prompt.tab.noticeTip')}` : '') +
     (personAsks(tab) ? `\n${t('person.tab.asksTip')}` : '') +
     (connectAsks(tab) ? `\n${t('workspaces.ask.tabTip')}` : '') +
+    (heldOf(tab) ? `\n${t('tabNews.heldTip')}` : '') +
+    (activity(tab) === 'needs_person' ? `\n${t('tabNews.needsTip')}` : '') +
     (personWith(tab) ? `\n${t('person.tab.withTip')}` : '') +
     (guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : '') +
     (tabLinkDown(tab) && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
+    (activity(tab) === 'working' ? `\n${workingFor(tab) ? t('tabNews.workingFor', { time: workingFor(tab) }) : t('tabNews.workingTip')}` : '') +
+    (newsOf(tab.key) ? `\n${t(`tabNews.${newsOf(tab.key)}Tip`)}` : '') +
     (waitingOf(tab) ? `\n${t('agent.guard.waitingBadge')}` : '') +
     (n ? `\n${t('agent.warnings.show', { n })}` : '')
   const local = localBrowser(tab) ? `\n${t('web.local.tip')}` : ''
@@ -345,7 +381,7 @@ function markEdges(): void {
   const box = strip.getBoundingClientRect()
   hiddenAsks.value =
     overflowing.value &&
-    [...strip.querySelectorAll<HTMLElement>('.tab[data-asking], .tab[data-person-asks=true]')].some((el) => {
+    [...strip.querySelectorAll<HTMLElement>('.tab[data-asking], .tab[data-person-asks=true], .tab[data-wants=true]')].some((el) => {
       const b = el.getBoundingClientRect()
       return b.right < box.left + 8 || b.left > box.right - 8
     })
@@ -472,6 +508,8 @@ watch(() => strip.value.map(stripTitle).join('\n'), settleSoon)
 // And the mark of a tab whose ssh asks a question.
 watch(() => plainStrip.value.map((tab) => askingOf(tab)).join(), settleSoon)
 watch(() => plainStrip.value.map((tab) => `${Boolean(personAsks(tab))}${Boolean(connectAsks(tab))}${personWith(tab)}`).join(), settleSoon)
+
+watch(() => plainStrip.value.map((tab) => `${newsOf(tab.key)}${wants(tab)}`).join(), settleSoon)
 
 // ---- two tabs together (split.ts): the work area is measured, since what fits is asked of its size; a pane becomes the
 // one that is worked in when the keyboard or the pointer comes to it, and keeps the keyboard where it was put.
@@ -660,6 +698,8 @@ if (main) watchMessages(t)
 // end, whose record stays in the audit log; one that stays, with "Show the tab", for the other, until the tab is
 // looked at or closed). Nothing here takes the keyboard from where it is.
 const lookedAt = (tab: Tab) => isShown(tab.key) && view() === null
+// What happens in the other tabs is marked on them (tab-news.ts).
+watch(() => workspace.tabs.map((tab) => ({ tab, seen: lookedAt(tab), activity: started(tab) && agentOf(tab.session.id, tab.session.core) ? activityOf(tab) : null })), followTabs, { immediate: true, flush: 'sync' })
 const endToast = (terminal: string, core?: string | null) => `agent-ended-${itemKey(core, terminal)}`
 const settled = new Set<string>()
 
@@ -850,7 +890,9 @@ watch(
           :data-core="tabCore(tab) ?? undefined"
           :data-asking="askingOf(tab) ?? undefined"
           :data-person-asks="personAsks(tab) ? 'true' : undefined"
-          :data-flagged="Boolean(askingOf(tab)) || Boolean(personAsks(tab)) || Boolean(connectAsks(tab)) || personWith(tab) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
+          :data-wants="wants(tab) || undefined"
+          :data-slot="hasSlot(tab) || undefined"
+          :data-flagged="Boolean(askingOf(tab)) || Boolean(personAsks(tab)) || Boolean(connectAsks(tab)) || personWith(tab) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -890,11 +932,14 @@ watch(
             <span
               v-if="markOf(tab)"
               class="badge tab-flag"
-              :class="{ 'tab-flag-asking': markOf(tab)!.id === 'asking' || markOf(tab)!.id === 'person-asks', 'tab-flag-brief': markOf(tab)!.id === 'link-down' && tagOf(tab) }"
+              :class="{ 'tab-flag-asking': markOf(tab)!.id === 'asking' || markOf(tab)!.id === 'person-asks', 'tab-flag-slot': markOf(tab)!.slot, 'tab-flag-brief': markOf(tab)!.slot || (markOf(tab)!.id === 'link-down' && tagOf(tab)) }"
               :data-tone="markOf(tab)!.tone"
+              :data-mark="markOf(tab)!.id"
               :data-testid="`tab-${markOf(tab)!.id}-${tab.key}`"
               :data-asking="markOf(tab)!.asking"
-            ><Icon :name="markOf(tab)!.icon" /><span class="tab-flag-label">{{ markOf(tab)!.label }}</span></span>
+            ><StateIcon :name="markOf(tab)!.icon" /><span class="tab-flag-label">{{ markOf(tab)!.label }}</span></span>
+            <!-- The place of the mark of a tab that can get one, so nothing moves when it does. -->
+            <span v-else-if="hasSlot(tab)" class="tab-flag tab-flag-slot" aria-hidden="true" />
           </button>
           <!-- Pointer only: the keyboard closes the focused tab with Delete, or the shown one with Ctrl+Shift+W. -->
           <span
@@ -940,7 +985,7 @@ watch(
             <CliMark v-if="tabCli(tab)" :cli="tabCli(tab)!" />
             <Icon v-else :name="tabIcon(tab)" />
             <span class="tab-list-name">{{ title(tab) }}<span v-if="tabDetail(t, tab)" class="muted"> · {{ tabDetail(t, tab) }}</span><span v-if="tagOf(tab)" class="muted"> · {{ tagOf(tab) }}</span></span>
-            <span v-if="markOf(tab)" class="badge tab-list-mark" :data-tone="markOf(tab)!.tone"><Icon :name="markOf(tab)!.icon" />{{ markOf(tab)!.label }}</span>
+            <span v-if="markOf(tab)" class="badge tab-list-mark" :data-tone="markOf(tab)!.tone" :data-mark="markOf(tab)!.id"><StateIcon :name="markOf(tab)!.icon" />{{ markOf(tab)!.label }}{{ markOf(tab)!.id === 'working' && workingFor(tab) ? ` · ${workingFor(tab)}` : '' }}</span>
           </template>
         </button>
       </MenuButton>

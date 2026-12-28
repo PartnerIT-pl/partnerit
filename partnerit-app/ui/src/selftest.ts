@@ -554,6 +554,25 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `4 matches, the view held over 200 new lines`
     })
 
+    await step('new output behind the shown tab marks its tab until it is shown', async () => {
+      const mark = () => document.querySelector(`[data-testid=tab-output-${tab1.key}]`)
+      activate(tab1.key)
+      await waitFor('the first tab without a mark', () => !mark())
+      // A change of its size as it was shown: what the shell draws again for it is no new output.
+      await sleep(1200)
+      activate(tab2.key)
+      await sleep(600)
+      if (mark()) throw new Error('the tab has the mark before anything was written')
+      type(tab1.session, 'echo NEWS_$((6*6))\r')
+      await waitFor('the output', () => hasLine(tab1.session.term, 'NEWS_36'))
+      await waitFor('the mark of the first tab', mark)
+      if (document.querySelector(`[data-testid=tab-output-${tab2.key}]`)) throw new Error('the shown tab has the mark')
+      activate(tab1.key)
+      await waitFor('the mark to go', () => !mark())
+      activate(tab2.key)
+      return 'marked, and gone when shown'
+    })
+
     await step('a tab with a running program goes to a window of its own and back: the program runs on and no output is lost', async () => {
       const id = tab2.session.id!
       const keys = () => workspace.tabs.map((t) => t.key).join()
