@@ -46,7 +46,7 @@ pub fn fitted(outer: Rect, work: Rect) -> Rect {
 
 /// Moves and shrinks the window when it does not fit. A value that cannot be read leaves the window as it is.
 #[cfg(not(target_os = "linux"))]
-pub fn fit(window: &tauri::WebviewWindow) {
+pub fn fit<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let (Ok(Some(monitor)), Ok(at), Ok(outer), Ok(inner)) = (window.current_monitor(), window.outer_position(), window.outer_size(), window.inner_size()) else { return };
     let area = monitor.work_area();
     let work = Rect { x: area.position.x, y: area.position.y, w: area.size.width, h: area.size.height };

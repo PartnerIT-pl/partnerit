@@ -258,6 +258,8 @@ pub(crate) async fn cmd_rdp_person_cases(o: Opts) -> R<()> {
             label: Some("xrdp-e2e.example.test".into()),
             expect: vec![format!("SHA256:{}", "0".repeat(64))],
             domain: None,
+            entra: false,
+            device_name: None,
             attempt: Default::default(),
         })
         .await;
