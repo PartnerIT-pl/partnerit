@@ -279,6 +279,41 @@ async fn accepting_the_browsers_certificate_lifts_the_block() {
     let _ = ws.close().await;
 }
 
+/// job-5jmu: going back to a page whose certificate is refused answers at once, with the reason, not at the time limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn going_back_to_a_page_with_a_refused_certificate_answers_at_once() {
+    if let Err(e) = find_browser(None) {
+        eprintln!("SKIPPED: no Chromium-family browser: {e}");
+        return;
+    }
+    let Bound { checked, split, origin, ws, tab, log, _dirs, .. } = bound().await;
+    ws.decide_certificate(&origin, &checked.fingerprint, true);
+    split.store(true, Ordering::SeqCst);
+    let nav = {
+        let (ws, tab, url) = (ws.clone(), tab.clone(), format!("{origin}/back"));
+        tokio::spawn(async move { ws.navigate(&tab, &url, WAIT).await })
+    };
+    let q = log.certificate(0, "question about the browser's certificate").await;
+    let _ = nav.await;
+    ws.answer_certificate(q.id, false).unwrap();
+    let until = Instant::now() + WAIT;
+    while ws.page_without_certificate(&tab).is_none() {
+        assert!(Instant::now() < until, "the tab was not emptied: {:?}", ws.tabs());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    for back in [true, false] {
+        let asked = Instant::now();
+        let n = if back { ws.back(&tab, WAIT).await } else { ws.reload(&tab, WAIT).await }.expect("the navigation");
+        assert!(asked.elapsed() < WAIT / 2, "back {back}: {:?}", asked.elapsed());
+        if back {
+            assert_eq!(n.refused_certificate.as_deref(), Some(origin.as_str()), "{n:?}");
+        }
+        assert_ne!(n.title, "Bound page", "{n:?}");
+    }
+    let _ = ws.close().await;
+}
+
 /// job-owwt: the WebSocket of a page whose certificate was accepted reaches the server, and nobody is asked twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_websocket_uses_the_decision_on_its_pages_certificate() {

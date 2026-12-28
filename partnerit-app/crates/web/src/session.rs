@@ -960,13 +960,28 @@ impl WebSession {
         }
     }
 
+    /// Waits for the next commit after `nav0`, or for the session to refuse the document asked for (its origin, or its
+    /// certificate): nothing commits then, so the refusal is looked for.
+    async fn wait_commit_or_refusal(&self, tab: &str, nav0: u64, until: Instant) -> bool {
+        loop {
+            if self.wait_seq(tab, |t| &t.nav_seq, nav0, until.min(Instant::now() + CLOCK_TICK)).await {
+                return true;
+            }
+            // `refused_page`: the certificate error was of the document asked for, not of one before it.
+            let refused = self.inner.st().tabs.get(tab).is_none_or(|t| t.refused.is_some() || t.refused_certificate.is_some() && t.refused_page.is_some());
+            if refused || Instant::now() >= until {
+                return false;
+            }
+        }
+    }
+
     async fn history_move(&self, tab: &str, wait: Duration, act: impl std::future::Future<Output = Result<Value>>) -> Result<Navigated> {
         let until = Instant::now() + wait;
         let nav0 = *self.seq_rx(tab, |t| &t.nav_seq)?.borrow();
         self.clear_refusal(tab);
         self.ask_again();
         act.await?;
-        let committed = self.wait_seq(tab, |t| &t.nav_seq, nav0, until).await;
+        let committed = self.wait_commit_or_refusal(tab, nav0, until).await;
         if let Some(d) = self.dialog(tab) {
             let mut n = self.navigated(tab, false, None).await?;
             n.dialog = Some(d);
