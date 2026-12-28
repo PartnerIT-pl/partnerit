@@ -52,6 +52,15 @@ pub fn host_port(origin: &str) -> Option<(String, u16)> {
     }
 }
 
+/// The origin a certificate is decided for: a WebSocket's (`wss`) is the one of the pages at the same host and port, since
+/// the same TLS server answers there (job-owwt). A panel that keeps its data coming over a WebSocket needs one decision.
+pub(crate) fn certificate_origin(origin: String) -> String {
+    match origin.strip_prefix("wss://") {
+        Some(rest) => format!("https://{rest}"),
+        None => origin,
+    }
+}
+
 /// The host of an `http` or `https` origin, lower case, an IPv6 literal without its brackets.
 pub fn origin_host(origin: &str) -> Option<String> {
     let rest = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"))?;
@@ -115,6 +124,16 @@ mod tests {
         assert_eq!(host_port("https://example.org"), Some(("example.org".into(), 443)));
         assert_eq!(host_port("https://[::1]:9443"), Some(("::1".into(), 9443)));
         assert_eq!(host_port("http://example.org"), None);
+    }
+
+    #[test]
+    fn a_websocket_has_the_certificate_of_its_pages() {
+        let of = |url: &str| certificate_origin(origin_of(url).unwrap());
+        assert_eq!(of("wss://panel.test:8443/live?x=1"), "https://panel.test:8443");
+        assert_eq!(of("wss://panel.test/live"), of("https://panel.test:443/"));
+        assert_eq!(of("wss://[::1]:9443/"), "https://[::1]:9443");
+        assert_eq!(of("https://panel.test/"), "https://panel.test");
+        assert_ne!(of("wss://panel.test:8443/"), of("https://panel.test/"));
     }
 
     #[test]

@@ -49,6 +49,9 @@ impl ResolvesServerCert for Split {
     }
 }
 
+/// The first lines of the requests that arrived; each path belongs to one test.
+static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// Starts the server; returns its port.
 fn serve(resolver: Split) -> u16 {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -79,7 +82,8 @@ fn serve(resolver: Split) -> u16 {
                         Ok(n) => got.extend_from_slice(&buf[..n]),
                     }
                 }
-                let page = "<!doctype html><title>Bound page</title><h1>Virtual machines</h1>";
+                REQUESTS.lock().unwrap().push(String::from_utf8_lossy(&got).lines().next().unwrap_or_default().to_owned());
+                let page = "<!doctype html><title>Bound page</title><h1>Virtual machines</h1><script>if (location.pathname === '/live') new WebSocket(`wss://${location.host}/socket`)</script>";
                 let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
                 let _ = tls.write_all(reply.as_bytes());
                 tls.conn.send_close_notify();
@@ -262,5 +266,30 @@ async fn accepting_the_browsers_certificate_lifts_the_block() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(questions(&log.since(m)).len(), 1, "{:?}", log.since(m));
     assert!(ws.tabs().iter().any(|t| t.tab == tab && t.url.ends_with("/accepted")), "{:?}", ws.tabs());
+    let _ = ws.close().await;
+}
+
+/// job-owwt: the WebSocket of a page whose certificate was accepted reaches the server, and nobody is asked twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_uses_the_decision_on_its_pages_certificate() {
+    if let Err(e) = find_browser(None) {
+        eprintln!("SKIPPED: no Chromium-family browser: {e}");
+        return;
+    }
+    let Bound { checked, origin, ws, tab, log, _dirs, .. } = bound().await;
+    let nav = {
+        let (ws, tab, url) = (ws.clone(), tab.clone(), format!("{origin}/live"));
+        tokio::spawn(async move { ws.navigate(&tab, &url, WAIT).await })
+    };
+    let q = log.certificate(0, "question about the page's certificate").await;
+    assert_eq!(q.fingerprint.as_deref(), Some(checked.fingerprint.as_str()));
+    ws.answer_certificate(q.id, true).unwrap();
+    assert_eq!(nav.await.unwrap().expect("the navigation").title, "Bound page");
+    let until = Instant::now() + WAIT;
+    while !REQUESTS.lock().unwrap().iter().any(|r| r.starts_with("GET /socket ")) {
+        assert!(Instant::now() < until, "the WebSocket did not reach the server: {:?}", log.since(0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(questions(&log.since(0)).len(), 1, "{:?}", log.since(0));
     let _ = ws.close().await;
 }

@@ -1951,7 +1951,7 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
 }
 
 async fn certificate_error(ws: WebSession, event: i64, url: String, error: String) {
-    let origin = origin_of(&url).unwrap_or_default();
+    let origin = crate::origin::certificate_origin(origin_of(&url).unwrap_or_default());
     {
         let mut st = ws.inner.st();
         let readings = st.cert_reading.len();
