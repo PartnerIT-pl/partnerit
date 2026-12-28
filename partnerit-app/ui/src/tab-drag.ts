@@ -14,7 +14,6 @@ import { arrangement, inPair, partnerIn } from './split'
 import { moveTab, whyStuck } from './tab-moves'
 import { reordered } from './tab-window-rules'
 import { hearDrags } from './tab-windows'
-
 import { isTabWindow, windowLabel } from './window-kind'
 import { allTabs, companion, isViewTab, paneTab, putTab, showPair, split, twoShown, type StripTab } from './workspace'
 import { view } from './panels'
@@ -125,7 +124,8 @@ export function useTabDrag(tablist: Ref<HTMLElement | null>, deck: Ref<HTMLEleme
   async function up(e: PointerEvent): Promise<void> {
     if (!press || e.pointerId !== press.pointer) return
     const tab = dragged()
-    if (!tab) return end()
+    // A click, or the tab went while it was dragged: the other windows are to forget the drag.
+    if (!tab) return cancel()
     const over = placeAt(tab, e.clientX, e.clientY)
     const index = onStrip(e.clientX, e.clientY)
     // The release is no click on the tab.
