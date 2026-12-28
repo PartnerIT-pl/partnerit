@@ -16,6 +16,18 @@ export interface RovingOptions {
   onMove?: (el: HTMLElement) => void
 }
 
+/** A letter goes to the next item of a menu that starts with it. False when the key is no letter or no item has it. */
+export function toLetter(e: KeyboardEvent, all: HTMLElement[]): boolean {
+  if (e.key.length !== 1 || e.key === ' ' || e.ctrlKey || e.altKey || e.metaKey) return false
+  const at = all.indexOf(document.activeElement as HTMLElement)
+  const start = e.key.toLocaleLowerCase()
+  const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((el) => el.textContent?.trim().toLocaleLowerCase().startsWith(start))
+  if (!next) return false
+  e.preventDefault()
+  next.focus()
+  return true
+}
+
 export function useRoving(container: Ref<HTMLElement | null>, o: RovingOptions) {
   let native = false
   let bound: HTMLElement | null = null

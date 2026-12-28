@@ -26,6 +26,7 @@ import { userHasControl } from '../services'
 import { asApiError } from '../api'
 import { errorText } from '../text'
 import { keysOf, withKeys } from '../keyboard'
+import { mayTakeKeyboard } from '../pane-keyboard'
 import { useRoving } from '../roving'
 import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
@@ -39,11 +40,13 @@ import LinkState from './LinkState.vue'
 import PowerShellPanel from './PowerShellPanel.vue'
 import LoadingState from './ui/LoadingState.vue'
 
-const props = defineProps<{ tab: DesktopTab; active: boolean }>()
+/** `shown`: on screen, alone or beside another tab; `active`: the tab that is worked in. */
+const props = defineProps<{ tab: DesktopTab; shown: boolean; active: boolean }>()
 const { t, te } = useI18n()
 const desktop = props.tab.desktop
 const state = desktop.state
 const canvas = ref<HTMLCanvasElement | null>(null)
+const panel = ref<HTMLElement | null>(null)
 const stage = ref<HTMLElement | null>(null)
 const keysBar = ref<HTMLElement | null>(null)
 
@@ -85,15 +88,15 @@ const PARTS = [
 function showPart(ps: boolean): void {
   if (powershell) powershell.state.shown = ps
   // Also when it is shown already: the button leads to it.
-  shown()
+  takeKeyboard()
 }
 watch(
   psShown,
   (ps) => {
     desktop.instead = ps ? () => powershellPart.value?.focus() : null
     if (ps) desktop.releaseAll()
-    desktop.setVisible(props.active && !ps)
-    if (props.active) shown()
+    desktop.setVisible(props.shown && !ps)
+    if (props.active) takeKeyboard()
   },
 )
 
@@ -143,24 +146,24 @@ onMounted(() => {
   }
   if (canvas.value) void desktop.start(canvas.value)
   if (psShown.value) desktop.instead = () => powershellPart.value?.focus()
-  desktop.setVisible(props.active && !psShown.value)
-  if (props.active) shown()
+  desktop.setVisible(props.shown && !psShown.value)
+  if (props.active) takeKeyboard()
 })
 onBeforeUnmount(() => observer?.disconnect())
 
-// A tab that becomes visible draws again and takes the keyboard, unless the keyboard is choosing tabs in the strip or
-// a dialog or the approval panel has it (as a terminal tab does).
-function shown(): void {
+// A tab that becomes visible draws again; the tab that is worked in takes the keyboard (pane-keyboard.ts), as a terminal
+// tab does. `from`: the panel whose own controls keep it.
+function takeKeyboard(from: HTMLElement | null = null): void {
   requestAnimationFrame(() => {
     measure()
-    if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) desktop.focus()
+    if (props.active && mayTakeKeyboard(from)) desktop.focus()
   })
 }
 watch(
-  () => props.active,
-  (active) => {
-    desktop.setVisible(active && !psShown.value)
-    if (active) shown()
+  () => [props.shown, props.active] as const,
+  ([shown, active]) => {
+    desktop.setVisible(shown && !psShown.value)
+    if (active) takeKeyboard(panel.value)
   },
 )
 
@@ -191,7 +194,8 @@ function sendCombo(name: string): void {
 
 <template>
   <section
-    v-show="active"
+    v-show="shown"
+    ref="panel"
     v-more="psShown"
     class="term-panel desktop-panel"
     role="tabpanel"
@@ -200,6 +204,7 @@ function sendCombo(name: string): void {
     :data-testid="`panel-${tab.key}`"
     :data-control="control"
   >
+    <slot />
     <div class="term-bar" :data-tone="barTone" data-testid="desktop-bar" :data-control="control">
       <div v-if="powershell" class="segmented-buttons desktop-parts" role="group" :aria-label="t('powershell.part.label')" data-testid="desktop-parts">
         <button v-for="p in PARTS" :key="p.testid" type="button" class="btn btn-sm" :aria-pressed="psShown === p.shown" :data-testid="p.testid" @click="showPart(p.shown)"><Icon name="check" />{{ t(p.label) }}</button>
@@ -262,7 +267,7 @@ function sendCombo(name: string): void {
     <p v-if="row?.person?.host_differs && !ended && !away" class="term-bar" data-tone="danger" role="alert" data-testid="desktop-host-differs"><Icon name="alert" /><span class="term-bar-text">{{ t('person.hostDiffers') }}</span></p>
     <HandoverQuestion v-if="personAsked && !ended" :key="`${personAsked.core}:${personAsked.id}`" :q="personAsked" place="tab" />
     <p v-if="problemText" class="term-status" data-tone="danger" role="alert" data-testid="desktop-problem"><Icon name="alert" /><span>{{ problemText }}</span></p>
-    <PowerShellPanel v-if="powershell" v-show="psShown" ref="powershellPart" :tab="tab" :session="powershell" :active="active && psShown" :control="control" :ended="ended" :away="away" @desktop="showPart(false)" />
+    <PowerShellPanel v-if="powershell" v-show="psShown" ref="powershellPart" :tab="tab" :session="powershell" :shown="shown && psShown" :active="active && psShown" :control="control" :ended="ended" :away="away" @desktop="showPart(false)" />
     <div v-show="!psShown" ref="stage" class="desktop-stage" data-testid="desktop-stage">
       <div
         class="desktop-frame"

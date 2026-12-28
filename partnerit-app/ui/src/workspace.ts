@@ -1,7 +1,7 @@
 // The open terminals, desktop views and views of the window (Audit, Incidents, Issues, Systems) and which one is shown. Every tab keeps the core it was opened on
 // (`tabCore`), whichever core is active later: what it does goes to that core, and it matches only that core's agent
 // or session.
-import { markRaw, reactive } from 'vue'
+import { computed, markRaw, reactive, watch } from 'vue'
 import { rememberAgentChoice } from './agent-clis'
 import { api, asApiError, shownCore, type AgentCli, type AgentStartRequest, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
@@ -12,10 +12,11 @@ import { controlOf } from './session-control'
 import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen, type TerminalKind } from './person-sessions'
 import { app } from './state'
 import { endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
+import { arrangement, companionOf, inPair, partnerIn, shownOf, stripOrder, swapped, type Direction, type Pair, type Room } from './split'
+import { cleanTabName } from './session-title'
 
 export interface Tab {
   key: number
-  number: number
   session: TerminalSession
   /** Set for the tab of an agent launch: its CLI. */
   agent?: AgentCli
@@ -49,7 +50,6 @@ export interface PersonTab {
  */
 export interface DesktopTab {
   key: number
-  number: number
   desktop: DesktopSession
   /** The kind of the session: an RDP and a VNC session may share a name, and each kind has its own commands. */
   kind: DesktopKind
@@ -91,7 +91,6 @@ export type ViewName = 'audit' | 'incidents' | 'issues' | 'kb'
  */
 export interface ViewTab {
   key: number
-  number: number
   page: ViewName
 }
 
@@ -127,9 +126,126 @@ export function stripTabs(): AnyTab[] {
   return [...workspace.tabs, ...workspace.desktops].sort((a, b) => a.key - b.key)
 }
 
-/** Every tab the strip shows, the views' tabs too, in the order it was opened. */
+/** Every tab the strip shows, the views' tabs too, in its order: as opened, the two of a pair side by side. */
 export function allTabs(): StripTab[] {
-  return [...workspace.tabs, ...workspace.desktops, ...workspace.views].sort((a, b) => a.key - b.key)
+  return stripOrder([...workspace.tabs, ...workspace.desktops, ...workspace.views], split.pair)
+}
+
+// ---- two tabs shown together (split.ts has the rules)
+
+/** The pair and how it is laid out; only in this window and until it closes, as the tabs themselves. */
+export const split = reactive({
+  pair: null as Pair | null,
+  /** What the person chose; `splitLayout` says what there is room for. */
+  direction: 'columns' as Direction,
+  /** The share of the first pane, as the person set it. */
+  share: 0.5,
+  /** The size of the work area (TerminalWorkspace.vue measures it). */
+  room: null as Room | null,
+  /** Why two tabs were asked for and are not on screen; `at` tells one time from the next (TerminalWorkspace.vue says it). */
+  refused: null as { why: 'alone' | 'room'; at: number } | null,
+  /** The pair that ended last: the same two tabs come back as they were. */
+  last: null as (Pair & { share: number }) | null,
+})
+
+/** How the pair is laid out in the room there is; `one`: only the selected tab of it fits. */
+export const splitLayout = computed(() => arrangement(split.direction, split.room))
+/** The tabs on screen, in their order there: one, or the two of a pair. */
+export const shownKeys = computed(() => shownOf(split.pair, workspace.activeKey, splitLayout.value))
+export const isShown = (key: number): boolean => shownKeys.value.includes(key)
+/** Two panes are on screen. */
+export const twoShown = (): boolean => shownKeys.value.length === 2
+/** The other tab of the pair of `key`, whether it is on screen or not. */
+export const partnerOf = (key: number | null): AnyTab | undefined => stripTabs().find((t) => t.key === partnerIn(split.pair, key))
+
+/** The terminals and sessions in the order they were shown, the last one first. */
+const recent: number[] = []
+watch(
+  () => workspace.activeKey,
+  (key) => {
+    if (key === null || workspace.views.some((v) => v.key === key)) return
+    if (recent.includes(key)) recent.splice(recent.indexOf(key), 1)
+    recent.unshift(key)
+  },
+  { flush: 'sync' },
+)
+
+/** The terminal or session that another tab is put beside: the selected one, or, over a view, the one shown last. */
+export function paneTab(): AnyTab | undefined {
+  const tabs = stripTabs()
+  return tabs.find((t) => t.key === workspace.activeKey) ?? tabs.find((t) => t.key === recent.find((k) => tabs.some((x) => x.key === k)))
+}
+
+/** The tab that the shortcut would put beside the one shown. */
+export function companion(): AnyTab | undefined {
+  const tab = paneTab()
+  const tabs = stripTabs()
+  const key = tab ? companionOf(tab.key, recent, tabs.map((t) => t.key)) : null
+  return tabs.find((t) => t.key === key)
+}
+
+/** Shows `key` beside `base`, which keeps its place at the start and the keyboard: what is typed goes on where it went. */
+export function showBeside(key: number, base = paneTab()?.key): void {
+  if (base === undefined || base === key || ![base, key].every((k) => stripTabs().some((t) => t.key === k))) return
+  const back = split.last && inPair(split.last, key) && inPair(split.last, base) ? split.last : null
+  split.pair = back ? { first: back.first, second: back.second } : { first: base, second: key }
+  split.share = back?.share ?? 0.5
+  workspace.activeKey = base
+  if (splitLayout.value === 'one') refuse('room')
+}
+let refusals = 0
+const refuse = (why: 'alone' | 'room') => (split.refused = { why, at: ++refusals })
+
+/** The shortcut: two tabs together, or, when they are, the one that is worked in alone. A pair that waits comes back. */
+export function toggleSplit(): void {
+  const tab = paneTab()
+  if (inPair(split.pair, workspace.activeKey)) return leaveSplit()
+  if (tab && inPair(split.pair, tab.key)) return activate(tab.key)
+  const other = companion()
+  if (!tab || !other) return void refuse('alone')
+  showBeside(other.key, tab.key)
+}
+
+export function swapPanes(): void {
+  if (!split.pair) return
+  split.pair = swapped(split.pair)
+  split.share = 1 - split.share
+}
+
+/** Ends the pair: `key`, or the tab that is worked in, is shown alone; the other goes on in its tab. */
+export function leaveSplit(key?: number): void {
+  if (!split.pair) return
+  split.last = { ...split.pair, share: split.share }
+  if (key !== undefined && inPair(split.pair, key)) workspace.activeKey = key
+  // The other one was on screen until now: the shortcut brings it back.
+  const other = partnerIn(split.pair, recent[0])
+  if (other !== null) recent.splice(0, recent.length, recent[0], other, ...recent.slice(1).filter((k) => k !== other))
+  split.pair = null
+}
+
+/** A tab that is closed ends its pair. The tab that takes its place on screen: the other of the pair, or null. */
+function closeInPair(key: number): number | null {
+  const other = partnerIn(split.pair, key)
+  if (split.last && inPair(split.last, key)) split.last = null
+  if (other !== null) split.pair = null
+  return other
+}
+
+// ---- the names a person gives to tabs
+// Like the pair above, plain data by the tab's key, of this page alone: every window of the application is a page of its
+// own, so a tab that moves to another window takes its name along as a value.
+
+/** The tab whose name the person is changing now (TabNameField.vue). */
+export const naming = reactive({ key: null as number | null })
+/** By the tab's key. Only in this window: a name goes to no agent, no record and no server. */
+const names = reactive(new Map<number, string>())
+/** The name the person gave the tab, or null: the tab then has its automatic one (tab-name.ts). */
+export const nameOf = (tab: { key: number }): string | null => names.get(tab.key) ?? null
+/** Names a tab; an empty name takes it back to the automatic one. */
+export function nameTab(key: number, raw: string): void {
+  const name = cleanTabName(raw)
+  if (name && stripTabs().some((t) => t.key === key)) names.set(key, name)
+  else names.delete(key)
 }
 
 /** The tab of a view, if it is open. */
@@ -148,7 +264,7 @@ export function openViewTab(page: ViewName): ViewTab {
     return existing
   }
   const key = nextKey++
-  const tab: ViewTab = markRaw({ key, number: key, page })
+  const tab: ViewTab = markRaw({ key, page })
   workspace.views.push(tab)
   workspace.activeKey = key
   return tab
@@ -187,7 +303,7 @@ export function openDesktopTab(name: string, kind: DesktopKind = 'rdp', core: st
   const desktop = new DesktopSession(name, kind, core)
   // A display session takes the person's input at any time (the core applies the input of its own view).
   desktop.inputAllowed = kind === 'display' ? () => true : () => userHasControl(sessionOf(name, kind, core))
-  const tab: DesktopTab = markRaw({ key, number: key, desktop, kind, name, ...(kind === 'rdp' ? { powershell: new PowerShellSession(name, core) } : {}) })
+  const tab: DesktopTab = markRaw({ key, desktop, kind, name, ...(kind === 'rdp' ? { powershell: new PowerShellSession(name, core) } : {}) })
   workspace.desktops.push(tab)
   workspace.activeKey = key
   return tab
@@ -221,7 +337,7 @@ export function renewDesktop(tab: DesktopTab): DesktopTab {
   return renewed
 }
 
-/** The desktop tab that is shown, if any. */
+/** The desktop tab that is selected, if any: of two panes, the one that is worked in. */
 export function activeDesktop(): DesktopTab | undefined {
   return workspace.desktops.find((t) => t.key === workspace.activeKey)
 }
@@ -307,7 +423,7 @@ export function toggleDesktopControl(): void {
 
 export function openTab(request: Omit<OpenRequest, 'cols' | 'rows'> = {}): Tab {
   const key = nextKey++
-  const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(request) })
+  const tab: Tab = markRaw({ key, session: new TerminalSession(request) })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
@@ -319,7 +435,7 @@ export function openTab(request: Omit<OpenRequest, 'cols' | 'rows'> = {}): Tab {
  */
 export function openTabOn(core: string | null, opener: Opener): Tab {
   const key = nextKey++
-  const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(opener, core) })
+  const tab: Tab = markRaw({ key, session: new TerminalSession(opener, core) })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
@@ -343,7 +459,7 @@ export function openAgentTab(
     void rememberAgentChoice(core, cli, directory)
     return { id }
   }
-  const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(opener), agent: cli })
+  const tab: Tab = markRaw({ key, session: new TerminalSession(opener), agent: cli })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
@@ -356,7 +472,7 @@ export function openAgentTab(
  */
 export function openRunningAgentTab(cli: AgentCli, terminal: string, core: string | null, opener: (cols: number, rows: number) => Promise<{ id: string }>): Tab {
   const key = nextKey++
-  const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(opener, core), agent: cli, reopened: terminal })
+  const tab: Tab = markRaw({ key, session: new TerminalSession(opener, core), agent: cli, reopened: terminal })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
@@ -375,8 +491,10 @@ export async function dropTab(tab: Tab): Promise<void> {
   const at = workspace.tabs.indexOf(tab)
   if (at < 0) return
   const place = allTabs().indexOf(tab)
+  const other = closeInPair(tab.key)
   workspace.tabs.splice(at, 1)
-  if (workspace.activeKey === tab.key) workspace.activeKey = nextAfter(place)
+  names.delete(tab.key)
+  if (workspace.activeKey === tab.key) workspace.activeKey = other ?? nextAfter(place)
   await tab.session.detach()
 }
 
@@ -398,7 +516,7 @@ export function openSessionTab(name: string, kind: TerminalKind = 'ssh'): Tab {
     return { id: v.terminal, size: { cols: v.cols, rows: v.rows } }
   }
   const session = new TerminalSession(opener)
-  const tab: Tab = markRaw({ key, number: key, session, view: name, of: kind })
+  const tab: Tab = markRaw({ key, session, view: name, of: kind })
   // Typed text is sent only while the session is paused by the user.
   session.inputAllowed = () => Boolean(sessionOf(name, kind, core)?.paused)
   session.term.options.disableStdin = true
@@ -435,7 +553,7 @@ export function openPersonTerminal(open: SshOpen, host: string, core: string | n
     return !row || personTypes(row)
   }
   session.sizeFrozen = () => delegated(personRow('ssh', person.name, core))
-  const tab: Tab = markRaw({ key, number: key, session, person })
+  const tab: Tab = markRaw({ key, session, person })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
@@ -456,7 +574,7 @@ export function openPersonView(name: string, host: string, core: string | null, 
   const session = new TerminalSession(opener, core)
   session.inputAllowed = () => personTypes(personRow(kind, name, core))
   session.sizeFrozen = () => delegated(personRow(kind, name, core))
-  const tab: Tab = markRaw({ key, number: key, session, person, of: kind })
+  const tab: Tab = markRaw({ key, session, person, of: kind })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
@@ -474,13 +592,15 @@ export async function closeTab(key: number, opts: { moved?: boolean } = {}): Pro
   const closing = strip.find((t) => t.key === key)
   if (!closing) return
   const at = allTabs().indexOf(closing)
+  const other = closeInPair(key)
   // A display tab the person closed: the window forgets that the session is shown in a tab (`display_places`). A tab
   // closed because its session moved to a separate window says nothing: the window knows that already.
   if (isDesktop(closing) && closing.kind === 'display' && !opts.moved) void api.displayTabClosed(closing.name, closing.desktop.core).catch(() => {})
   if (isDesktop(closing)) workspace.desktops.splice(workspace.desktops.indexOf(closing), 1)
   else workspace.tabs.splice(workspace.tabs.indexOf(closing), 1)
   if (!isDesktop(closing) && closing.session.id) forgetEnded(closing.session.id, closing.session.core)
-  if (workspace.activeKey === key) workspace.activeKey = nextAfter(at)
+  names.delete(key)
+  if (workspace.activeKey === key) workspace.activeKey = other ?? nextAfter(at)
   if (isDesktop(closing)) closing.powershell?.dispose()
   await (isDesktop(closing) ? closing.desktop.dispose() : closing.session.dispose())
 }
@@ -499,7 +619,7 @@ export function startedTabOf(terminal: string, core: string | null): Tab | undef
   return workspace.tabs.find((t) => t.session.state.status !== 'starting' && t.session.id === terminal && t.session.core === core)
 }
 
-/** The tab that is shown, if any. */
+/** The terminal tab that is selected, if any: of two panes, the one that is worked in. */
 export function activeTab(): Tab | undefined {
   return workspace.tabs.find((t) => t.key === workspace.activeKey)
 }
@@ -551,6 +671,8 @@ export async function resetWorkspace(): Promise<void> {
   for (const d of desktops) d.powershell?.dispose()
   workspace.views.splice(0)
   workspace.activeKey = null
+  split.pair = split.last = split.refused = naming.key = null
+  names.clear()
   services.ended.splice(0)
   // Not the person's close: nothing of it is sent again after a gap in a core's link (undelivered-closes.ts).
   await Promise.all([...tabs.map((t) => t.session.dispose(false).catch(() => {})), ...desktops.map((d) => d.desktop.dispose().catch(() => {}))])

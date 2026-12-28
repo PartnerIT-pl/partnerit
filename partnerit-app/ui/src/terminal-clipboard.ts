@@ -119,6 +119,15 @@ export class LastWrite {
 
 const clipboard = new LastWrite((text) => invoke<void>('clipboard_write_text', { text }))
 
+/**
+ * Reads the text of this computer's clipboard for "Paste" in a terminal's menu, and for nothing else: only the person's click on
+ * that entry may lead here, never what a terminal prints (a query above stays unanswered). The WebViews do not let a page
+ * read the clipboard, so the window process does it; where it has no such command, the page's own way is tried.
+ */
+export function readClipboard(): Promise<string> {
+  return invoke<string>('clipboard_read_text').catch(() => navigator.clipboard.readText())
+}
+
 /** Writes the clipboard of this computer through the window process. */
 export function writeClipboard(text: string): Promise<void> {
   return clipboard.write(text)

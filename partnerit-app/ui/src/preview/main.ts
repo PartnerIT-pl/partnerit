@@ -69,6 +69,10 @@
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
 //   tabs=crowd            those and eight more terminals: more than fit at any width
 //   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
+//   pair=2,last           two tabs shown together, by their places in the order they were opened; layout=rows one above the
+//                         other; share=0.6 the first one's part; work=second the keyboard in the second; then=3 a third tab selected
+//   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; splitmenu=1
+//                         the menu beside the "+"
 //   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
 //                         with (claude-long, web: with a long name); a kind may come more than once
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
@@ -289,13 +293,14 @@ import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { trackInputModality } from '../input-modality'
 import { trackTyping } from '../typing'
+import { dropBrowserDefaults } from '../webview-defaults'
 import { turn } from '../question-turn'
 import { openAgentTab, openDesktopTab, openPersonView, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
 import DisplayWindow from '../components/DisplayWindow.vue'
 import { DISPLAY_PLACE_EVENT, type DisplayView } from '../api'
-import { openTab } from '../workspace'
+import { focusActiveTerminal, naming, nameTab, openTab, showBeside, split, stripTabs } from '../workspace'
 import { vTip } from '../tooltip'
 import '../style.css'
 import * as D from './desktop-mock'
@@ -1140,6 +1145,11 @@ mockIPC(
         if (pinned) throw { code: 'work_mode_from_environment' }
         if (q.get('modefail') === '1') throw { code: 'settings_not_saved', data: { detail: 'Permission denied (os error 13)' } }
         return null
+      case 'clipboard_read_text': {
+        const held = (window as unknown as { __preview: { clipboard?: string | null } }).__preview.clipboard
+        if (typeof held !== 'string') throw { code: 'clipboard_unavailable' }
+        return held
+      }
       case 'core_ready':
       case 'terminal_ack':
       case 'terminal_input':
@@ -2394,6 +2404,58 @@ async function coresScenario(): Promise<void> {
   }
 }
 
+async function pairScenario(): Promise<void> {
+  const keyAt = (at: string) => {
+    const keys = stripTabs().map((x) => x.key).sort((a, b) => a - b)
+    return at === 'last' ? keys[keys.length - 1] : keys[Number(at) - 1]
+  }
+  if (q.get('shells') === '1') {
+    const folders = ['~/projects/demo-site', '~/projects/demo-infra', '/var/log', '~', '/etc/nginx', '~/projects/demo-api', '/srv/backup', '~/notes', '/etc/systemd']
+    workspace.tabs.filter((x) => !x.agent && !x.view && !x.person).forEach((x, i) => x.session.term.write(`\x1b]0;fake-user@workstation: ${folders[i % folders.length]}\x07`))
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  for (const part of q.get('names')?.split('|') ?? []) nameTab(keyAt(part.slice(0, part.indexOf(':'))), part.slice(part.indexOf(':') + 1))
+  const pair = q.get('pair')?.split(',').map(keyAt)
+  if (pair) {
+    if (q.get('layout') === 'rows') split.direction = 'rows'
+    showBeside(pair[1], pair[0])
+    split.share = Number(q.get('share') ?? 0.5)
+    if (q.get('work') === 'second') activate(pair[1])
+    if (q.get('then')) activate(keyAt(q.get('then')!))
+    await new Promise((r) => setTimeout(r, 200))
+    focusActiveTerminal()
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  if (q.get('naming')) naming.key = keyAt(q.get('naming')!)
+  if (q.has('nametext')) {
+    await nextTick()
+    const field = document.querySelector<HTMLInputElement>('[data-testid=tab-name-field]')
+    if (field) {
+      field.value = q.get('nametext')!
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  }
+  if (q.get('copymenu') === '1') {
+    const title = document.getElementById(`${q.get('view')}-title`)!
+    getSelection()?.selectAllChildren(title)
+    const box = title.getBoundingClientRect()
+    title.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 24, clientY: box.bottom - 6 }))
+  }
+  if (q.get('termmenu') === '1') {
+    const own = workspace.tabs.find((x) => x.key === workspace.activeKey)!.session.term
+    own.select(0, 1, 40)
+    const box = own.element!.getBoundingClientRect()
+    own.element!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: box.left + 180, clientY: box.top + 60 }))
+  }
+  if (q.get('splitmenu') === '1') click('bar-split')
+  if (q.get('tabmenu')) {
+    const tab = document.getElementById(`tabbtn-${keyAt(q.get('tabmenu')!)}`)
+    const box = tab?.getBoundingClientRect()
+    tab?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: (box?.left ?? 0) + 30, clientY: (box?.top ?? 0) + 18 }))
+    await nextTick()
+  }
+}
+
 async function scenario(): Promise<void> {
   if (screen === 'workspace') await workspaceScenario()
   else if (screen.startsWith('login')) await until(() => document.querySelector('[data-testid=login-screen]'))
@@ -2410,6 +2472,7 @@ async function scenario(): Promise<void> {
   if (screen === 'workspace') for (const mock of access) await mock.scenario()
   // The update dialogs, from the status bar or from the screen of a failed link (updates-mock.ts).
   if (screen === 'workspace' || screen === 'core-failed') await updatesMock.scenario()
+  if (screen === 'workspace') await pairScenario()
   if (q.get('linknotice') === '1') {
     // The page subscribes while it starts (App.vue); the notice is sent once it listens, as the window would.
     await until(() => calls.some((c) => c.cmd === 'ssh_link_prompts_open'))
@@ -2535,6 +2598,10 @@ async function scenario(): Promise<void> {
       void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
     },
     /** One more question of ssh, beside the ones there are. */
+    /** What the terminal shown sends on, for one check: `into` gets it. */
+    listen: (into: string[]) => void workspace.tabs.find((x) => x.key === workspace.activeKey)?.session.term.onData((d) => into.push(d)),
+    /** What the terminal shown prints. */
+    print: (text: string) => workspace.tabs.find((x) => x.key === workspace.activeKey)?.session.term.write(text),
     askAlso: (kind: string, asker: string | null = null) => {
       const more = placed(F.prompts(kind), asker).questions.map((x) => ({ ...x, id: x.id + 1000 + calls.length * 100 }))
       prompts = { ...prompts, questions: [...prompts.questions, ...more] }
@@ -2566,6 +2633,7 @@ async function scenario(): Promise<void> {
 
 trackInputModality()
 trackTyping()
+dropBrowserDefaults()
 
 setupI18n().then(async (i18n) => {
   if (displayWindow) {

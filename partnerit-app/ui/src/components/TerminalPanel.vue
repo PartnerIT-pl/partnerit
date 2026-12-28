@@ -17,6 +17,8 @@ import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 import PathText from './ui/PathText.vue'
 import TabQuestion from './TabQuestion.vue'
+import { mayTakeKeyboard } from '../pane-keyboard'
+import { onTerminalContext } from '../webview-defaults'
 import { calmOn, questionOn } from '../question-turn'
 import { itemKey } from '../cores'
 import { cancelAttempt, isRunning, phaseOf } from '../connect-attempt'
@@ -28,9 +30,11 @@ import { workspaceOf } from '../workspace-text'
 import PersonBar from './PersonBar.vue'
 import ConsoleTools from './ConsoleTools.vue'
 
-const props = defineProps<{ tab: Tab; active: boolean }>()
+/** `shown`: on screen, alone or beside another tab; `active`: the tab that is worked in. */
+const props = defineProps<{ tab: Tab; shown: boolean; active: boolean }>()
 const { t, te } = useI18n()
 const host = ref<HTMLElement | null>(null)
+const panel = ref<HTMLElement | null>(null)
 const session = props.tab.session
 
 // The launch of an agent tab; read again when the session's state changes (its terminal id is set before it runs).
@@ -186,22 +190,24 @@ const consoleOver = computed(() => terminalKind(props.tab) === 'console' && sess
 const consoleTypes = computed(() => (props.tab.view ? paused.value : personTypes(personSession.value)))
 
 onMounted(() => {
-  session.setVisible(props.active)
+  session.mayFocus = () => props.active
+  session.setVisible(props.shown)
   if (host.value) void session.start(host.value)
 })
 
-// A tab that becomes visible has a size again: fit it and give it the keyboard, unless the keyboard is choosing tabs
-// in the tab strip or a dialog or the approval panel has it.
+// A tab that becomes visible has a size again: fit it. The tab that is worked in gets the keyboard (pane-keyboard.ts).
 watch(
-  () => props.active,
-  (active) => {
-    if (!active) return session.setVisible(false)
+  () => [props.shown, props.active] as const,
+  ([shown], [wasShown]) => {
+    if (!shown) return session.setVisible(false)
     requestAnimationFrame(() => {
       // Shown and hidden again within a frame.
-      if (!props.active) return
-      session.setVisible(true)
-      session.fitNow()
-      if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) session.focus()
+      if (!props.shown) return
+      if (!wasShown) {
+        session.setVisible(true)
+        session.fitNow()
+      }
+      if (props.active && mayTakeKeyboard(panel.value)) session.focus()
     })
   },
 )
@@ -209,13 +215,15 @@ watch(
 
 <template>
   <section
-    v-show="active"
+    v-show="shown"
+    ref="panel"
     class="term-panel"
     role="tabpanel"
     :aria-labelledby="`tabbtn-${tab.key}`"
     :data-testid="`panel-${tab.key}`"
     @mousedown="session.focus()"
   >
+    <slot />
     <div v-if="ended" class="term-bar" data-tone="warning" data-testid="agent-ended" :data-reason="ended.reason" :data-exit-code="ended.exit_code ?? undefined">
       <Icon name="alert" />
       <span class="term-bar-text"><span data-testid="agent-ended-text">{{ endedText }}</span> {{ t('agent.ended.kept') }}</span>
@@ -340,7 +348,7 @@ watch(
          terminal: the person may go on typing. -->
     <div class="term-stage">
       <div
-        ref="host"
+        ref="host" @contextmenu="onTerminalContext($event, session.term)"
         class="term-host"
         :class="{ fixed: keepsSize }"
         :inert="inert || undefined"

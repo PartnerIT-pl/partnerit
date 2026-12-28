@@ -277,7 +277,9 @@ const LINT = `(() => {
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
         if (hit && hit !== e && !e.contains(hit) && !hit.contains(e)) {
           const over = hit.closest(OVERLAY)
-          if (!over || over.contains(e)) out.push(name(e) + ' is covered by ' + name(hit.closest('button, [data-testid], [id]') ?? hit))
+          // The field of a tab's name lies over its tab, and over the next one when the tab is narrow; over nothing else.
+          const naming = hit.closest('.tab-name-field') && e.matches('[role=tab]')
+          if (!naming && (!over || over.contains(e))) out.push(name(e) + ' is covered by ' + name(hit.closest('button, [data-testid], [id]') ?? hit))
         }
       }
     }
@@ -686,6 +688,27 @@ const VIEWS = [
   ['rdp-cert-changed', 'dialog=rdp-changed'],
   ['rdp-password', 'dialog=rdp-password'],
   ['desktop-agent', 'desktop=agent'],
+  // Two tabs shown together, and names of the person's (GitHub issue 4).
+  ['pair-agent-ssh', 'pair=2,4&names=2:Login form fix'],
+  ['pair-agent-rdp', 'pair=2,last&desktop=user&share=0.42'],
+  ['pair-agent-rdp-watch', 'pair=2,last&desktop=agent&work=second'],
+  ['pair-rows', 'pair=2,4&layout=rows'],
+  ['pair-ssh-web', 'pair=1,last&desktop=web-agent&names=1:Build'],
+  ['pair-waits', 'pair=2,4&then=1'],
+  ['pair-side', 'pair=2,4&panel=sessions'],
+  ['pair-menu', 'pair=2,4&splitmenu=1'],
+  ['pair-menu-pick', 'tab=2&splitmenu=1'],
+  ['pair-tab-menu', 'tab=2&names=4:Production web&tabmenu=4'],
+  ['terminals-list', 'tab=2&tabs=many&shells=1&tablist=1&names=6:Backup logs'],
+  ['terminals-beside', 'tabset=shell,shell,shell,claude&tab=1&shells=1&splitmenu=1'],
+  ['terminals-pair', 'tabset=shell,shell&tab=1&shells=1&pair=1,2'],
+  ['pair-name-only', 'tabset=shell&tab=1&naming=1'],
+  ['pair-name-empty', 'tab=2&naming=4&names=4:Production web&nametext='],
+  ['pair-name-long', 'tab=1&tabs=mixed&agenttitle=long&naming=2'],
+  ['content-menu', 'view=audit&copymenu=1'],
+  ['terminal-menu', 'tab=1&termmenu=1'],
+  ['pair-name', 'tab=2&naming=4&names=4:Production web'],
+  ['pair-many', 'tabs=mixed&pair=2,5&names=2:Login form fix|5:App server'],
   ['desktop-user', 'desktop=user'],
   ['desktop-closed', 'desktop=closed'],
   ['ps-row', 'panel=sessions&scroll=rdp'],
@@ -1603,7 +1626,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts-person', 'rdplink-failed-ended', 'install-rdp-logon-ended', 'winsession-auth', 'con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two', 'gone-open', 'gone-kept', 'incidents-issues', 'install-shadowed', 'mc-tab-link-down'])
+const CRAMPED = new Set(['pair-agent-ssh', 'pair-menu', 'pair-menu-pick', 'pair-tab-menu', 'pair-many', 'kb-facts-person', 'rdplink-failed-ended', 'install-rdp-logon-ended', 'winsession-auth', 'con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two', 'gone-open', 'gone-kept', 'incidents-issues', 'install-shadowed', 'mc-tab-link-down'])
 
 // ---- the check of the deciding buttons: scripts/preview-decisions.mjs
 if (args.includes('--decisions')) {
@@ -1860,6 +1883,9 @@ const KEYS = {
   K: [75, 'KeyK', 'K'],
   O: [79, 'KeyO'],
   I: [73, 'KeyI', 'I'],
+  E: [69, 'KeyE', 'E'],
+  F2: [113, 'F2'], F5: [116, 'F5'],
+  F10: [121, 'F10'],
 }
 const key = async (k, mods = 0) => {
   const [code, codeName, text] = KEYS[k]
@@ -1992,7 +2018,7 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     // Beside the menu stands only what waits: not the sessions that merely exist, and nothing when nothing waits.
     await open(`tab=1&holds=1${extra}`)
-    ok((await beside()) === 'bar-approvals bar-new bar-incidents bar-menu', 'beside the menu: the held command, the "+" and the open incidents', await beside())
+    ok((await beside()) === 'bar-approvals bar-new bar-split bar-incidents bar-menu', 'beside the menu: the held command, the "+", the menu of the tab and the open incidents', await beside())
     ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '7', 'the sessions that merely exist are counted in the menu', '')
     await evaluate(`document.querySelector('[data-testid=bar-approvals]').focus()`)
     await key('ArrowRight')
@@ -2012,7 +2038,7 @@ async function keyChecks(mode, extra) {
     await sleep(300)
     ok(!(await shown('approvals-panel')) && (await active()) === 'bar-menu', 'after the last hold is decided the panel closes by itself and the menu has the keyboard', `${await shown('approvals-panel')} ${await active()}`)
     await open(`tab=1&empty=1&holds=0${extra}`)
-    ok((await beside()) === 'bar-new bar-menu', 'with nothing waiting only the "+" stands beside the menu', await beside())
+    ok((await beside()) === 'bar-new bar-split bar-menu', 'with nothing waiting only the "+" and the menu of the tab stand beside the menu', await beside())
     // Everything of the bar is in the window at each width.
     for (const width of [1920, 1440, 1280, 800]) {
       await setup({ width, height: 800 })
@@ -2250,6 +2276,295 @@ async function keyChecks(mode, extra) {
     const after = await evaluate(`document.querySelectorAll('[role=tab]').length`)
     ok(after === before - 1, 'Delete closes the focused tab', `${before} -> ${after} tabs`)
     ok(await evaluate(`document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.getAttribute('aria-selected') === 'true'`), 'after closing, the keyboard is on the tab that is now selected', await active())
+  })
+
+  // Two tabs shown together (GitHub issue 4): what is typed goes to a server, so each step looks where the keyboard is.
+  await group(mode, 'two tabs together', async (ok) => {
+    const panes = `[...document.querySelectorAll('.deck > [data-pane]')].filter((p) => p.getClientRects().length).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left || a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((p) => p.id.slice(6)).join()`
+    const onScreen = `[...document.querySelectorAll('.deck > .term-panel')].filter((p) => p.getClientRects().length).map((p) => p.id.slice(6)).join()`
+    const keyboard = `document.activeElement?.closest('.deck > .term-panel')?.id.slice(6) ?? document.activeElement?.closest('[data-region]')?.dataset.region ?? 'nowhere'`
+    const selected = `document.querySelector('[role=tab][aria-selected=true]').dataset.key`
+    const chips = `[...document.querySelectorAll('[data-testid=pane-keyboard]')].filter((e) => e.getClientRects().length).map((e) => e.closest('.term-panel').id.slice(6)).join()`
+    const tabs = `[...document.querySelectorAll('[role=tab]')].map((e) => e.dataset.key).join()`
+    const clickAt = async (sel, times = 1, button = 'left') => {
+      const [x, y] = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`)
+      for (let n = 1; n <= times; n++) for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x, y, button, clickCount: n })
+      await sleep(250)
+    }
+    await open(`tab=1${extra}`)
+    await clickAt('#tabbtn-2')
+    await clickAt('#tabbtn-4')
+    await key('E', CTRL | SHIFT)
+    ok((await evaluate(panes)) === '4,2' && (await evaluate(selected)) === '4', 'Ctrl+Shift+E shows the tab with the one shown before it, which stays selected', `${await evaluate(panes)}, selected ${await evaluate(selected)}`)
+    ok((await evaluate(keyboard)) === '4' && (await evaluate(chips)) === '4', 'the keyboard stays where it was, and only that pane says so', `${await evaluate(keyboard)}, said by ${await evaluate(chips)}`)
+    ok((await evaluate(tabs)) === '1,4,2,3', 'the two stand together in the strip', await evaluate(tabs))
+    await key('F6', CTRL)
+    ok((await evaluate(keyboard)) === '2' && (await evaluate(selected)) === '2' && (await evaluate(chips)) === '2', 'Ctrl+F6 goes from the first pane to the second', `${await evaluate(keyboard)}, selected ${await evaluate(selected)}`)
+    await key('F6', CTRL)
+    ok((await evaluate(keyboard)) === 'status', 'and from the second on to the next part of the window', await evaluate(keyboard))
+    await key('F6', CTRL | SHIFT)
+    await key('F6', CTRL | SHIFT)
+    ok((await evaluate(keyboard)) === '4', 'Ctrl+Shift+F6 goes back through both', await evaluate(keyboard))
+    await clickAt('#panel-2 .term-stage')
+    ok((await evaluate(keyboard)) === '2' && (await evaluate(selected)) === '2', 'a click in the other pane brings the keyboard there', `${await evaluate(keyboard)}, selected ${await evaluate(selected)}`)
+    await key('PageUp', CTRL)
+    await sleep(200)
+    ok((await evaluate(keyboard)) === '4' && (await evaluate(panes)) === '4,2', 'Ctrl+Page Up goes to its neighbour in the strip, the other pane', await evaluate(keyboard))
+    // A third tab, and back.
+    await clickAt('#tabbtn-1')
+    ok((await evaluate(onScreen)) === '1' && (await evaluate(keyboard)) === '1', 'a third tab is shown alone, with the keyboard', `${await evaluate(onScreen)}, ${await evaluate(keyboard)}`)
+    await clickAt('#tabbtn-2')
+    ok((await evaluate(panes)) === '4,2' && (await evaluate(keyboard)) === '2', 'either tab of the pair brings both back', `${await evaluate(panes)}, ${await evaluate(keyboard)}`)
+    // The view of the audit takes the whole work area.
+    await key('L', CTRL | SHIFT)
+    ok((await evaluate(onScreen)) === '', 'a view is shown alone', await evaluate(onScreen))
+    await key('L', CTRL | SHIFT)
+    ok((await evaluate(panes)) === '4,2', 'and the pair comes back after it', await evaluate(panes))
+    // The divider.
+    const share = `Number(document.querySelector('[data-testid=split-divider]').getAttribute('aria-valuenow'))`
+    const widths = `(() => { const w = [...document.querySelectorAll('.deck > [data-pane]')].map((p) => p.getBoundingClientRect().width); return Math.round(100 * document.querySelector('#panel-4').getBoundingClientRect().width / (w[0] + w[1])) })()`
+    // The view of a session keeps the session's size and scrolls in its pane; the terminal takes the size of the pane.
+    const cols = `[document.querySelector('#panel-2 .xterm-screen'), document.querySelector('#panel-4 .term-host')].map((e) => e.getBoundingClientRect().width <= e.closest('.term-panel').getBoundingClientRect().width && e.getBoundingClientRect().width > 0.8 * e.closest('.term-panel').getBoundingClientRect().width).join()`
+    await evaluate(`document.querySelector('[data-testid=split-divider]').focus()`)
+    await key('ArrowRight')
+    await key('ArrowRight')
+    ok((await evaluate(share)) === 54 && Math.abs((await evaluate(widths)) - 54) <= 1, 'the arrow keys move the divider, and the panes follow its value', `${await evaluate(share)} %, drawn ${await evaluate(widths)} %`)
+    await key('End')
+    const most = await evaluate(`Number(document.querySelector('[data-testid=split-divider]').getAttribute('aria-valuemax'))`)
+    ok((await evaluate(share)) === most && most < 100, 'End goes to its limit', `${await evaluate(share)} of ${most}`)
+    await key('Enter')
+    ok((await evaluate(share)) === 50, 'Enter goes to the middle', String(await evaluate(share)))
+    const words = await evaluate(`document.querySelector('[data-testid=split-divider]').getAttribute('aria-valuetext')`)
+    ok(words.includes('50 %') && words.includes('ssh-2'), 'its value names both panes', words)
+    await key('Escape')
+    ok((await evaluate(keyboard)) === '2', 'Escape gives the keyboard back to the pane', await evaluate(keyboard))
+    const [x, y] = await evaluate(`(() => { const r = document.querySelector('[data-testid=split-divider]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`)
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+    for (const dx of [40, 90, 128]) await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + dx, y, button: 'left', buttons: 1 })
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + 128, y, button: 'left', clickCount: 1 })
+    await sleep(300)
+    ok((await evaluate(share)) === 60 && (await evaluate(keyboard)) === '2', 'the mouse drags it, and the keyboard stays in its pane', `${await evaluate(share)} %, ${await evaluate(keyboard)}`)
+    ok((await evaluate(cols)) === 'true,true', 'each terminal has the size of its own pane', await evaluate(cols))
+    // The menu: swap, the other way round, alone.
+    const menuItem = async (id) => { await evaluate(`document.querySelector('[data-testid=bar-split]').click()`); await sleep(100); await evaluate(`document.querySelector('[data-testid=${id}]').click()`); await sleep(300) }
+    await menuItem('split-swap')
+    ok((await evaluate(panes)) === '2,4' && (await evaluate(share)) === 40 && (await evaluate(keyboard)) === '2', 'the panes change places with their sizes; the keyboard goes with its pane', `${await evaluate(panes)}, ${await evaluate(share)} %, ${await evaluate(keyboard)}`)
+    await menuItem('split-rows')
+    ok(await evaluate(`document.querySelector('.deck').dataset.split === 'rows' && document.querySelector('#panel-2').getBoundingClientRect().bottom <= document.querySelector('#panel-4').getBoundingClientRect().top`), 'one above the other', await evaluate(`document.querySelector('.deck').dataset.split`))
+    ok(await evaluate(`document.querySelector('[data-testid=split-divider]').getAttribute('aria-orientation') === 'horizontal'`), 'the divider then lies across', 'vertical')
+    await menuItem('split-columns')
+    // A window too small for two, and back.
+    await setup({ width: 800, height: 600, scale: 2 })
+    await sleep(500)
+    ok((await evaluate(onScreen)) === '2', 'with no room for two, the pane worked in is shown alone', await evaluate(onScreen))
+    await setup({})
+    await sleep(500)
+    ok((await evaluate(panes)) === '2,4', 'and both are back when there is room', await evaluate(panes))
+    await evaluate(`document.querySelector('#panel-2 [data-testid=pane-alone]').click()`)
+    await sleep(300)
+    ok((await evaluate(onScreen)) === '2' && (await evaluate(keyboard)) === '2', '"Show only" leaves that pane alone, with the keyboard', `${await evaluate(onScreen)}, ${await evaluate(keyboard)}`)
+    ok((await evaluate(tabs)) === '1,2,3,4,5', 'and the strip is in its old order', await evaluate(tabs))
+    // Closing one of the two.
+    await key('E', CTRL | SHIFT)
+    await key('W', CTRL | SHIFT)
+    await waitFor(`!document.querySelector('#panel-2')`, 3000).catch(() => {})
+    await sleep(300)
+    ok((await evaluate(onScreen)) === '4' && (await evaluate(keyboard)) === '4', 'closing the pane worked in leaves the other alone, with the keyboard', `${await evaluate(onScreen)}, ${await evaluate(keyboard)}`)
+    // One tab: nothing to show beside it.
+    await open(`tabset=shell${extra}`)
+    await key('E', CTRL | SHIFT)
+    ok(await shown('toast-split'), 'with one tab open the shortcut says why nothing happened', 'no notification')
+  })
+
+  // A pane that is not worked in goes on: its picture, its question, and the keys that act on the other one.
+  await group(mode, 'a session beside an agent', async (ok) => {
+    const keyboard = `document.activeElement?.closest('.deck > .term-panel')?.id.slice(6) ?? 'nowhere'`
+    await open(`desktop=agent&pair=2,last${extra}`)
+    const key5 = await evaluate(`document.querySelector('.desktop-panel').id.slice(6)`)
+    ok((await evaluate(keyboard)) === '2', 'the desktop beside the agent does not take the keyboard', await evaluate(keyboard))
+    ok(await evaluate(`(() => { const c = document.querySelector('.desktop-canvas').getBoundingClientRect(), p = document.querySelector('.desktop-panel').getBoundingClientRect(); return c.width > 100 && c.left >= p.left && c.right <= p.right && c.bottom <= p.bottom })()`), 'its picture is whole in its pane', 'cut')
+    const drawn = `document.querySelector('.desktop-canvas').getClientRects().length > 0`
+    ok(await evaluate(drawn), 'and it is drawn', 'hidden')
+    const paused = await count('rdp_pause')
+    await key('D', CTRL | SHIFT)
+    ok((await count('rdp_pause')) === paused, 'Ctrl+Shift+D in the agent does not take control of the desktop beside it', 'it did')
+    // A button in the other pane: the pane becomes the one worked in and the button keeps the keyboard.
+    await evaluate(`document.querySelector('.desktop-panel [data-testid=desktop-bar] button').focus()`)
+    await sleep(300)
+    ok((await evaluate(keyboard)) === key5 && (await evaluate(`document.activeElement.tagName`)) === 'BUTTON', 'a button of the other pane keeps the keyboard when it is reached', `${await evaluate(keyboard)} ${await active()}`)
+  })
+
+  // An ssh question of the pane beside the one worked in: it stands in its own pane and does not take the keys, which
+  // would type a password into it, or a command into a password field.
+  await group(mode, 'a question in the other pane', async (ok) => {
+    const where = `(() => { const a = document.activeElement; return (a?.closest('[data-testid=tab-question]') ? 'question in ' : '') + (a?.closest('.deck > .term-panel')?.id ?? 'nowhere') })()`
+    await open(`pair=1,2${extra}`)
+    await evaluate(`window.__preview.askAlso('password', 'agent')`)
+    await sleep(500)
+    const at = await evaluate(`document.querySelector('[data-testid=tab-question]')?.closest('.term-panel')?.id`)
+    ok(at === 'panel-2', 'the question stands in the pane of the terminal that asks', String(at))
+    ok(!(await evaluate(`Boolean(document.querySelector('dialog:modal'))`)), 'and no dialog covers the window', 'a dialog')
+    ok((await evaluate(where)) === 'panel-1', 'the keyboard stays in the pane worked in', await evaluate(where))
+    await key('F6', CTRL)
+    await sleep(400)
+    ok((await evaluate(where)) === 'question in panel-2', 'Ctrl+F6 goes to the other pane, on its question', await evaluate(where))
+    await key('F6', CTRL | SHIFT)
+    ok((await evaluate(where)) === 'panel-1', 'and back', await evaluate(where))
+  })
+
+  await group(mode, 'names of tabs', async (ok) => {
+    const title = (n) => `document.querySelector('#tabbtn-${n} [data-testid=tab-title]').textContent.trim()`
+    const write = async (text) => { await evaluate(`document.querySelector('[data-testid=tab-name-field]').select()`); if (text) await page('Input.insertText', { text }); else await key('Delete') }
+    const type = async (text) => { await write(text); await key('Enter'); await sleep(250) }
+    await open(`tab=2${extra}`)
+    const real = await evaluate(title(4))
+    await evaluate(`document.querySelector('#tabbtn-4').click()`)
+    await sleep(200)
+    await evaluate(`document.querySelector('#tabbtn-4').focus()`)
+    await key('F2')
+    ok((await active()) === 'tab-name-field', 'F2 on a tab opens its name, with the keyboard in the field', await active())
+    ok(await evaluate(`(() => { const f = document.activeElement; return f.value === ${JSON.stringify(real)} && f.selectionStart === 0 && f.selectionEnd === f.value.length && !document.querySelector('[role=tablist]').contains(f) })()`), 'the present name is in it, selected, and the field is outside the tablist', await evaluate(`document.activeElement.value`))
+    ok(await evaluate(`(() => { const f = document.activeElement.closest('.tab-name-field').getBoundingClientRect(), t = document.querySelector('[data-testid=tab-4]').getBoundingClientRect(); return Math.abs(f.top - t.top) < 1 && Math.abs(f.height - t.height) < 1 && f.left < t.right && f.right > t.left && f.right <= innerWidth })()`), 'the field lies over the tab, inside the window', 'elsewhere')
+    await key('Enter')
+    ok((await active()) === 'tabbtn-4' && !(await evaluate(`Boolean(document.querySelector('[data-testid=tab-real]'))`)), 'Enter without a change gives the tab no name of its own', await active())
+    await key('F2')
+    await write('Not this')
+    await key('Escape')
+    ok((await evaluate(title(4))) === real && (await active()) === 'tabbtn-4', 'Escape changes nothing, back to the tab', `${await evaluate(title(4))}, ${await active()}`)
+    await key('F2')
+    await type('  Production\u202E web ')
+    ok((await evaluate(title(4))) === 'Production web', 'Enter gives the tab the name, without hidden characters', await evaluate(title(4)))
+    ok((await active()) === 'tabbtn-4', 'the keyboard is back on the tab', await active())
+    ok(await evaluate(`document.querySelector('[data-testid=tab-4]').title.includes(${JSON.stringify(real)}) && document.querySelector('#tabbtn-4').textContent.includes(${JSON.stringify(real)})`), 'its tooltip and its accessible name still say the session', await evaluate(`document.querySelector('[data-testid=tab-4]').title`))
+    await key('F10', SHIFT)
+    ok(await shown('tab-menu'), 'Shift+F10 opens the menu of the tab', await active())
+    ok((await active()) === 'tab-menu-name', 'on its first entry', await active())
+    await key('ArrowDown')
+    await key('Enter')
+    await sleep(200)
+    ok((await evaluate(title(4))) === real && (await active()) === 'tabbtn-4', 'the menu takes the automatic name back', `${await evaluate(title(4))}, ${await active()}`)
+    await key('F10', SHIFT)
+    await key('Escape')
+    ok(!(await shown('tab-menu')) && (await active()) === 'tabbtn-4', 'Escape closes the menu, back to the tab', await active())
+    // A double click, and an agent that names its terminal after the person did.
+    const [x, y] = await evaluate(`(() => { const r = document.querySelector('#tabbtn-2').getBoundingClientRect(); return [r.left + 40, r.top + r.height / 2] })()`)
+    for (const n of [1, 2]) for (const t of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type: t, x, y, button: 'left', clickCount: n })
+    await sleep(400)
+    ok((await active()) === 'tab-name-field', 'a double click on a tab opens its name', await active())
+    await type('My agent')
+    ok(await evaluate(`Boolean(document.activeElement?.closest('#panel-2 .xterm'))`), 'then the keyboard is in its terminal, as after a click', await active())
+    // The icon and the letters stay where they are.
+    await evaluate(`document.querySelector('#tabbtn-2').focus()`)
+    await key('F2')
+    const off = await evaluate(`(() => { const f = document.activeElement, b = document.querySelector('#tabbtn-2'), left = (x) => x.getBoundingClientRect().left; return [left(f) - left(b.querySelector('.tab-name')), left(f.previousElementSibling) - left(b.firstElementChild)] })()`)
+    ok(off.every((x) => Math.abs(x) <= 1), 'the icon and the text of the field are where the tab has them', off.join(', '))
+    await key('Escape')
+    await open(`tab=2&agenttitle=1&names=2:My agent${extra}`)
+    await sleep(600)
+    ok((await evaluate(title(2))) === 'My agent', "the agent's own title does not replace the person's name", await evaluate(title(2)))
+    ok(await evaluate(`window.__preview.calls.every((c) => !JSON.stringify(c.args ?? c).includes('My agent'))`), 'and the name is in no call to the core', 'it is')
+    await evaluate(`document.querySelector('#tabbtn-2').focus()`)
+    await key('F2')
+    await write('')
+    ok((await evaluate(`document.activeElement.placeholder`)) !== 'My agent' && (await evaluate(`document.activeElement.value`)) === '', 'emptied, the field shows the automatic name', await evaluate(`document.activeElement.placeholder`))
+    await key('Enter')
+    await sleep(250)
+    ok((await evaluate(title(2))) !== 'My agent', 'an empty name takes it back to the automatic one', await evaluate(title(2)))
+    await key('F2')
+    await write('Kept by a click')
+    const [cx, cy] = await evaluate(`(() => { const r = document.querySelector('#panel-2 .xterm-screen').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`)
+    for (const t of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type: t, x: cx, y: cy, button: 'left', clickCount: 1 })
+    await sleep(250)
+    ok((await evaluate(title(2))) === 'Kept by a click' && (await evaluate(`Boolean(document.activeElement?.closest('#panel-2 .xterm'))`)), 'a click elsewhere keeps the name, and the keyboard goes where it clicked', `${await evaluate(title(2))}, ${await active()}`)
+  })
+
+  // Every new terminal is called just "Terminal": what its shell says of itself tells them apart, never a number.
+  await group(mode, 'new terminals have no number', async (ok) => {
+    await open(`tabset=shell,shell,shell&tab=1&shells=1${extra}`)
+    const names = `[...document.querySelectorAll('[role=tab] [data-testid=tab-title]')].map((x) => x.textContent.trim()).join('|')`
+    ok((await evaluate(names)) === 'Terminal|Terminal|Terminal', 'three terminals have the same name', await evaluate(names))
+    const said = await evaluate(`[...document.querySelectorAll('.tab')].flatMap((x) => [x.title, x.textContent, ...[...x.querySelectorAll('[title]')].map((y) => y.title)]).filter((x) => /[0-9]/.test(x)).join('|')`)
+    ok(said === '', 'no number in the strip, its tooltips and the close button', said)
+    const tips = await evaluate(`new Set([...document.querySelectorAll('.tab')].map((x) => x.title)).size`)
+    ok(tips === 3, 'the tooltips tell them apart by the title of the shell', `${tips} different`)
+    await evaluate(`document.querySelector('[data-testid=bar-split]').click()`)
+    await sleep(150)
+    const others = await evaluate(`[...document.querySelectorAll('[data-testid=split-beside]')].map((x) => x.textContent.trim()).join('|')`)
+    ok(others === 'Terminal · fake-user@workstation: ~/projects/demo-infra|Terminal · fake-user@workstation: /var/log', 'so does the menu of what to show beside', others)
+  })
+
+  // What the WebView would do as a browser (webview-defaults.ts): its menu with Back and Reload, and their keys.
+  await group(mode, "the WebView's own menu and keys", async (ok) => {
+    const menuAt = async (selector, onText = false, modifiers = 0) => {
+      await evaluate(`(window.__seen = null, window.__watch ??= (window.addEventListener('contextmenu', (e) => (window.__seen = e.defaultPrevented)), 1))`)
+      const [x, y] = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const range = document.createRange(); range.selectNodeContents(el); const r = ${onText} ? [...range.getClientRects()].pop() : el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`)
+      await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'right', clickCount: 1, modifiers })
+      await sleep(100)
+      // Beside the menu, as a hand does it: the button coming up does not close what its going down opened.
+      await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x - 6, y: y - 6, button: 'right', clickCount: 1, modifiers })
+      await sleep(150)
+      const seen = await evaluate(`window.__seen`)
+      return (await shown('content-menu')) ? 'ours' : seen === null ? 'no event' : seen ? 'none' : 'webview'
+    }
+    await open(`tab=1${extra}`)
+    for (const [what, at] of [['the status bar', '[data-region=status]'], ['the Menu button', '[data-testid=bar-menu]']]) {
+      const got = await menuAt(at)
+      ok(got === 'none', `${what} has no menu of the WebView`, got)
+    }
+const inTerm = '#panel-1 .xterm-screen'
+    const entries = `[...document.querySelectorAll('[data-testid=content-menu] [data-menu-item]')].map((x) => x.dataset.testid.replace('content-', '')).join()`
+    let own = await menuAt(inTerm)
+    ok(own === 'ours' && (await evaluate(entries)) === 'paste,select-all', 'a terminal has our menu: Paste and Select all', `${own}: ${await evaluate(entries)}`)
+    await evaluate(`(window.__preview.clipboard = 'echo from\\nthe clipboard', window.__preview.listen(window.__sent = []), 1)`)
+    await key('Enter')
+    await sleep(200)
+    ok((await evaluate(`window.__sent.join('')`)) === 'echo from\rthe clipboard', 'Enter pastes the clipboard into it, and only that', await evaluate(`JSON.stringify(window.__sent)`))
+    ok(await evaluate(`Boolean(document.activeElement?.closest('#panel-1 .xterm'))`), 'and the keyboard is back in the terminal', await active())
+    await menuAt(inTerm)
+    await evaluate(`document.querySelector('[data-testid=content-select-all]').click()`)
+    own = await menuAt(inTerm)
+    ok((await evaluate(entries)) === 'copy,paste,select-all', 'with selected text Copy comes first', `${own}: ${await evaluate(entries)}`)
+    await key('Escape')
+    await evaluate(`window.__preview.clipboard = null`)
+    await menuAt(inTerm)
+    await evaluate(`document.querySelector('[data-testid=content-paste]').click()`)
+    await sleep(200)
+    ok(await shown('toast-paste'), 'a clipboard that cannot be read says which keys paste', 'nothing')
+    await evaluate(`window.__preview.print('\\x1b[?1000h')`)
+    await sleep(100)
+    own = await menuAt(inTerm)
+    ok(own === 'none', 'a program that takes the mouse keeps the right click', own)
+    own = await menuAt(inTerm, false, SHIFT)
+    ok(own === 'ours', 'Shift with it opens the menu', own)
+    await key('Escape')
+    await evaluate(`document.querySelector('#panel-1 .xterm-helper-textarea').focus()`)
+    await evaluate(`(window.__keys = [], window.addEventListener('keydown', (e) => window.__keys.push([e.key, e.defaultPrevented]), true), 1)`)
+    for (const [k, mods] of [['F5', 0], ['ArrowLeft', 1], ['ArrowRight', 1]]) await key(k, mods)
+    const keys = await evaluate(`JSON.stringify(window.__keys)`)
+    ok(keys === JSON.stringify([['F5', true], ['ArrowLeft', true], ['ArrowRight', true]]), 'F5 and Alt with an arrow reach the page and are kept from the WebView', keys)
+    await open(`view=audit${extra}`)
+    await sleep(300)
+    const text = '#audit-title'
+    const bare = await menuAt(text)
+    ok(bare === 'none', 'a heading without a selection has no menu', bare)
+    const select = `(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector(${JSON.stringify(text)})); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return s.toString() })()`
+    const picked = await evaluate(select)
+    const chosen = await menuAt(text, true)
+    ok(chosen === 'ours' && (await active()) === 'content-copy', 'selected text has our menu with Copy, the keyboard on it', `${chosen}, ${await active()}`)
+    await key('Enter')
+    await sleep(150)
+    ok(await evaluate(`window.__preview.calls.some((c) => JSON.stringify(c).includes('clipboard_write_text') && JSON.stringify(c).includes(${JSON.stringify(picked)}))`), 'Enter copies the text through the window process', 'no call')
+    ok(!(await shown('content-menu')), 'and the menu is gone', 'it is there')
+    await evaluate(select)
+    const beside = await menuAt('[data-region=status]')
+    ok(beside === 'none', 'a click beside the selection has no menu', beside)
+    await open(`view=issues${extra}`)
+    await sleep(300)
+    const written = await menuAt('#issues-text')
+    ok(written === 'webview', 'a field keeps the menu that pastes', written)
+    await open(`display=window${extra}`)
+    const picture = await menuAt('.desktop-canvas')
+    ok(picture === 'none', 'nor has the separate window of a display one', picture)
   })
 
   // Whether the bar takes a second row must not depend on what the second row changes: it would flip for ever.

@@ -62,13 +62,33 @@ const TITLE_MAX = 80
  * `TITLE_MAX`. '' when nothing is left.
  */
 export function cleanProgramTitle(raw: string): string {
-  const text = raw
-    .replace(/[\p{Cf}]/gu, '')
+  return cut(oneLine(raw).replace(/^[\p{So}\p{Sk}\p{Co} ]+/u, ''), TITLE_MAX)
+}
+
+/** One line of plain text: control, format and bidirectional characters removed, whitespace collapsed. */
+const oneLine = (raw: string) =>
+  raw
+    .replace(/[\p{Cf}\p{Cs}]/gu, '')
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
-    .replace(/^[\p{So}\p{Sk}\p{Co} ]+/u, '')
     .trim()
+function cut(text: string, max: number): string {
   const chars = [...text]
-  return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX - 1).join('').trimEnd()}…` : text
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : text
+}
+
+/** The longest name a person may give a tab, in characters. */
+export const TAB_NAME_MAX = 60
+
+/** The name a person gives a tab, fit to be shown: as a program's title, but their own marks at its start stay. '' takes
+ *  the tab back to its automatic name. */
+export const cleanTabName = (raw: string): string => cut(oneLine(raw), TAB_NAME_MAX)
+
+/** What the person left in the field of a tab's name, which started with `before`: null changes nothing (an automatic name
+ *  that was only looked at stays automatic), '' takes the automatic name back. */
+export function typedTabName(raw: string, before: string, automatic: string): string | null {
+  if (raw === before) return null
+  const name = cleanTabName(raw)
+  return name === automatic ? '' : name
 }
 
 /** The program's title as the agent's name, or null when it has none or it says no more than the CLI's own name. */

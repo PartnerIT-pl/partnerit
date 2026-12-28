@@ -17,7 +17,7 @@
 // not cover the other work. The same holds for the security-key notices (ToastRegion.vue).
 import type { PromptNotice, Question } from './api'
 import { agentsFor, services, sessionOf } from './services'
-import { workspace, type AnyTab, type Tab } from './workspace'
+import { isShown, nameOf, workspace, type AnyTab, type Tab } from './workspace'
 import { view } from './panels'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -42,8 +42,9 @@ export function tabOfAsker(a: Asker): Tab | undefined {
   return workspace.tabs.find((t) => t.view === a.session && t.of !== 'console' && t.session.core === core)
 }
 
-/** The person is looking at the tab: it is the one shown and no view (audit, incidents, systems) covers it. */
-export const lookedAt = (tab: AnyTab): boolean => tab.key === workspace.activeKey && view() === null
+/** The person is looking at the tab: it is on screen, alone or beside another one, and no view (audit, incidents, systems)
+ *  covers it. */
+export const lookedAt = (tab: AnyTab): boolean => isShown(tab.key) && view() === null
 
 /** What the tab waits for: a question of its ssh, a touch of a security key, or nothing. */
 export function askingOf(tab: AnyTab): 'question' | 'notice' | null {
@@ -53,12 +54,15 @@ export function askingOf(tab: AnyTab): 'question' | 'notice' | null {
   return null
 }
 
-/** The name the person knows the asking tab by: the agent's CLI, the session's view, the terminal. */
+/** The name the person knows the asking tab by: their own for it, else the agent's CLI, the session's view, the terminal.
+ *  The session is always named beside it. */
 export function askerName(t: T, tab: Tab): string {
+  const own = nameOf(tab)
+  if (own) return own
   if (tab.agent) return t(`agent.cli.${tab.agent}`)
   if (tab.person) return tab.person.host
   if (tab.view) return t('sessions.view.title', { name: tab.view })
-  return t('terminal.tabTitle', { n: tab.number })
+  return t('terminal.tabTitle')
 }
 
 /** The short form of a conversation's identifier, as the sessions panel shows its holders. */

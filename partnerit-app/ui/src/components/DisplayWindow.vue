@@ -20,6 +20,7 @@ import { heldShortcut } from '../held-shortcut'
 import { errorText } from '../text'
 import { services } from '../services'
 import { windowsSession, windowsSessionOffered } from '../windows-session'
+import ContentMenu from './ContentMenu.vue'
 import DisplayStage from './DisplayStage.vue'
 import RdpPromptDialog from './RdpPromptDialog.vue'
 import Icon from './ui/Icon.vue'
@@ -152,6 +153,7 @@ function reopen(): void {
       ref="stage"
       :desktop="desktop"
       place="window"
+      :shown="true"
       :active="true"
       :label="label"
       :core-name="coreName"
@@ -163,5 +165,6 @@ function reopen(): void {
       @reopen="reopen()"
     />
     <RdpPromptDialog v-if="shown" />
+    <ContentMenu />
   </main>
 </template>

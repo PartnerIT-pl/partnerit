@@ -10,6 +10,7 @@
 //   across the whole window, the tools under it (views.css); no tool is cut.
 //   Work area: the start screen while no terminal or desktop tab is open (StartScreen.vue); the terminals, or the view
 //   (audit, incidents, issues, systems) whose tab is selected (job-x3ac), with one side panel at its end.
+//   Two terminals or sessions can be shown together, side by side or one above the other (split.ts has the rules).
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the core in use, the synchronisation indicator, the work mode, the shortcut list.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
@@ -17,7 +18,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { vMore } from '../scroll-ends'
-import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
+import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, partnerOf, shownKeys, split, splitLayout, twoShown, type AnyTab, type StripTab, type Tab, type ViewTab } from '../workspace'
+import { clampShare, inPair } from '../split'
+import { automaticTitle, shellTitle, tabCli, tabDetail, tabIcon, tabTitle, VIEW_ENTRY } from '../tab-name'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app, isStandalone } from '../state'
 import { api } from '../api'
@@ -32,11 +35,15 @@ import { installShortcuts, keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import AccountHead from './AccountHead.vue'
 import NewTabMenu from './NewTabMenu.vue'
+import PaneHead from './PaneHead.vue'
+import SplitDivider from './SplitDivider.vue'
+import SplitMenu from './SplitMenu.vue'
+import TabMenu from './TabMenu.vue'
+import TabNameField from './TabNameField.vue'
 import AgentStart from './AgentStart.vue'
 import ApprovalPanel from './ApprovalPanel.vue'
 import DesktopPanel from './DesktopPanel.vue'
 import DisplayPanel from './DisplayPanel.vue'
-import { displayLabel } from '../display'
 import WebPanel from './WebPanel.vue'
 import AuditView from './AuditView.vue'
 import IncidentsView from './IncidentsView.vue'
@@ -68,8 +75,7 @@ import { workspaceOf } from '../workspace-text'
 import { askingOf } from '../ssh-questions'
 import { connectUi } from '../access'
 import { waitingKeys } from '../session-wait'
-import { namedWithAddress } from '../session-title'
-import { agentTabName, agentTitleOf } from '../agent-name'
+import { agentTitleOf } from '../agent-name'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import { MENU_ID } from '../focus-return'
 import { closeTabByPerson, closing } from '../agent-programs'
@@ -93,13 +99,7 @@ onBeforeUnmount(() => uninstall?.())
 // The terminal tabs, the desktop tabs and the tabs of the views, in the order they were opened.
 const strip = computed(() => allTabs())
 const plainStrip = computed(() => stripTabs())
-/** The tab of a view: its name and icon are those of its entry in the Menu, with the workspace its filter stands at. */
-const VIEW_ENTRY: Record<ViewName, { label: string; icon: IconName }> = {
-  audit: { label: 'audit.entry', icon: 'list' },
-  incidents: { label: 'incidents.entry', icon: 'alertOctagon' },
-  issues: { label: 'issues.entry', icon: 'issues' },
-  kb: { label: 'kb.entry', icon: 'layers' },
-}
+/** The tab of a view: its name, with the workspace its filter stands at. */
 const viewTitle = (tab: ViewTab) => t(VIEW_ENTRY[tab.page].label)
 const viewScope = (tab: ViewTab) => {
   const w = workspaceChosen[tab.page].value
@@ -109,24 +109,9 @@ const viewScope = (tab: ViewTab) => {
 const stripTitle = (tab: StripTab) => (isViewTab(tab) ? `${viewTitle(tab)} ${viewScope(tab)}` : title(tab))
 /** The agent's CLI by its name; for the sentences about the agent itself. */
 const cliName = (tab: AnyTab) => (isDesktop(tab) || !tab.agent ? '' : t(`agent.cli.${tab.agent}`))
-/** An agent's tab is named with the title the agent gives its terminal, a few words about its work; until it gives one,
- *  after the folder it was started in, then the CLI (agent-name.ts). The folder is the one of the start, so the name
- *  stays while the agent works in others (the tooltip says where). */
-const agentTabTitle = (tab: Tab): string => agentTabName(t, tab)
-const title = (tab: AnyTab): string =>
-  isDesktop(tab)
-    ? tab.kind === 'display'
-      ? displayLabel(t, displaySeen(tab.name, tab.desktop.core))
-      : t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.kind === 'web' ? tab.name : named(tab.kind, tab.name, tab.desktop.core) })
-    : tab.person
-      ? (tab.person.name ? named(terminalKind(tab), tab.person.name, tab.session.core) : tab.person.host)
-      : tab.view
-        ? t('sessions.view.title', { name: named(terminalKind(tab), tab.view, tab.session.core) })
-        : tab.agent
-          ? agentTabTitle(tab)
-          : t('terminal.tabTitle', { n: tab.number })
-/** A session's name, with its address where the Sessions panel shows it (session-title.ts). */
-const named = (kind: 'ssh' | 'console' | 'rdp' | 'vnc' | 'display', name: string, core: string | null) => namedWithAddress(name, sessionOf(name, kind, core), services.sessions)
+/** What the tab is called, and its automatic name, which has the real host or folder (tab-name.ts). */
+const title = (tab: AnyTab): string => tabTitle(t, tab)
+const real = (tab: AnyTab): string => automaticTitle(t, tab)
 /** A long title in two parts: the end is the last eight characters of the name with what the title adds in brackets. */
 function longTitle(tab: AnyTab): { start: string; end: string } | null {
   const whole = title(tab)
@@ -134,10 +119,6 @@ function longTitle(tab: AnyTab): { start: string; end: string } | null {
   const m = /^(.+?)(.{8}(?: \([^()]{1,16}\))?)$/u.exec(whole)
   return m ? { start: m[1], end: m[2] } : null
 }
-const iconOf = (tab: AnyTab): IconName =>
-  isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : tab.kind === 'display' ? 'appWindow' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal'
-/** The CLI of an agent's tab, whose mark stands in place of the agent icon (cli-marks.ts); the name says it as text. */
-const agentCliOf = (tab: AnyTab) => (isDesktop(tab) || tab.person || tab.view ? undefined : tab.agent)
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
 // both are asked only once the tab's state (which is reactive) says it has started.
 const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
@@ -200,8 +181,10 @@ function markOf(tab: AnyTab): { id: string; icon: IconName; tone: string; label:
 const tagOf = (tab: AnyTab) => coreTag(t, tabCore(tab))
 /** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. An inactive tab shows its
  *  mark as an icon alone, so the tooltip also carries the mark's words, each state on a line of its own: not guarded,
- *  waiting for the first message, the number of launch warnings (a tab shows one mark, the tooltip all of them). */
-function tip(tab: AnyTab): string {
+ *  waiting for the first message, the number of launch warnings (a tab shows one mark, the tooltip all of them). A name
+ *  the person gave stands on a line above the automatic one, so the real host or folder is always there. */
+const tip = (tab: AnyTab): string => (nameOf(tab) ? `${nameOf(tab)}\n${realTip(tab)}` : realTip(tab))
+function realTip(tab: AnyTab): string {
   const n = warningsOf(tab)
   const asking = askingOf(tab)
   const marks =
@@ -218,11 +201,11 @@ function tip(tab: AnyTab): string {
   const core = tag ? `\n${t('cores.tag.line', { core: tag })}` : ''
   const end = endOf(tab)
   if (end) return agentEndText(t, cliName(tab), end) + core + marks
-  if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}${core}${local}`
+  if (controlled(tab)) return `${real(tab)}: ${t('rdp.view.userTitle')}${core}${local}`
   const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
   // The agent's own title may be cut in the strip: the tooltip has it whole, above where the agent works.
   const own = !isDesktop(tab) ? agentTitleOf(t, tab) : null
-  return (a ? (own ? `${own}\n` : '') + t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : title(tab)) + (a?.workspace ? `\n${t('workspaces.inline', { names: workspaceOf(t, a.workspace) })}` : '') + core + local + marks
+  return (a ? (own ? `${own}\n` : '') + t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : real(tab) + (shellTitle(tab) ? `\n${t('terminal.programTitle', { title: shellTitle(tab) })}` : '')) + (a?.workspace ? `\n${t('workspaces.inline', { names: workspaceOf(t, a.workspace) })}` : '') + core + local + marks
 }
 const tabOf = (el: HTMLElement) => allTabs().find((x) => String(x.key) === el.dataset.key)
 
@@ -254,11 +237,42 @@ function chooseTab(tab: StripTab): void {
   select(tab)
 }
 
+// The menu of a tab (TabMenu.vue) and its name (TabNameField.vue): the right button, the Menu key or Shift+F10; F2 or a
+// double click.
+const tabActions = ref<InstanceType<typeof TabMenu> | null>(null)
+const named = computed(() => plainStrip.value.find((tab) => tab.key === naming.key))
+function onTabContext(e: MouseEvent, tab: StripTab): void {
+  e.preventDefault()
+  // The keyboard opened it already (some systems send this event after the key as well).
+  if (!tabActions.value?.isOpen()) void tabActions.value?.show(tab, e.clientX, e.clientY)
+}
+// The first click of the two may have moved the strip: only two clicks on one tab name it.
+let clicked: number[] = []
+function onTabClick(tab: StripTab): void {
+  clicked = [...clicked.slice(-1), tab.key]
+  select(tab)
+}
+function onTabDouble(tab: StripTab): void {
+  // After the click has given the keyboard to the terminal, so that it goes back there.
+  if (clicked.every((key) => key === tab.key)) requestAnimationFrame(() => (naming.key = tab.key))
+}
+
 function onTabKey(e: KeyboardEvent): void {
-  if (e.key !== 'Delete' || e.ctrlKey || e.altKey || e.metaKey) return
+  if (e.ctrlKey || e.altKey || e.metaKey) return
   const el = (e.target as HTMLElement).closest<HTMLElement>('[role=tab]')
   const tab = el && tabOf(el)
   if (!tab) return
+  if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+    e.preventDefault()
+    const box = el.getBoundingClientRect()
+    return void tabActions.value?.show(tab, box.left, box.bottom)
+  }
+  if (e.shiftKey) return
+  if (e.key === 'F2' && !isViewTab(tab)) {
+    e.preventDefault()
+    naming.key = tab.key
+  }
+  if (e.key !== 'Delete') return
   e.preventDefault()
   void closeTabByPerson(tab.key).then(() => {
     // A question about its programs has the keyboard now.
@@ -424,7 +438,7 @@ onBeforeUnmount(() => {
   bandsChildren?.disconnect()
 })
 // A mark that appears on a tab (its agent ended) widens it as well.
-watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, workspace.views.length, services.ended.length], settleSoon)
+watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, workspace.views.length, services.ended.length, split.pair], settleSoon)
 // So does the mark of a desktop the user takes control of.
 watch(() => plainStrip.value.map((tab) => controlled(tab)).join(), settleSoon)
 // An agent's tab gets its folder's name when the launch is known.
@@ -432,6 +446,69 @@ watch(() => strip.value.map(stripTitle).join('\n'), settleSoon)
 // And the mark of a tab whose ssh asks a question.
 watch(() => plainStrip.value.map((tab) => askingOf(tab)).join(), settleSoon)
 watch(() => plainStrip.value.map((tab) => `${Boolean(personAsks(tab))}${Boolean(connectAsks(tab))}${personWith(tab)}`).join(), settleSoon)
+
+// ---- two tabs together (split.ts): the work area is measured, since what fits is asked of its size; a pane becomes the
+// one that is worked in when the keyboard or the pointer comes to it, and keeps the keyboard where it was put.
+const deck = ref<HTMLElement | null>(null)
+let deckObserver: ResizeObserver | null = null
+function measureDeck(): void {
+  const el = deck.value
+  if (el?.clientWidth) split.room = { width: el.clientWidth, height: el.clientHeight, rem: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16 }
+}
+onMounted(() => {
+  measureDeck()
+  if (typeof ResizeObserver !== 'function' || !deck.value) return
+  deckObserver = new ResizeObserver(measureDeck)
+  deckObserver.observe(deck.value)
+})
+onBeforeUnmount(() => deckObserver?.disconnect())
+function toPane(e: Event): void {
+  if (!twoShown()) return
+  const key = Number((e.target as HTMLElement).closest('.term-panel')?.id.replace('panel-', ''))
+  if (key && key !== workspace.activeKey && isShown(key)) activate(key)
+}
+/** The panel of each kind of session that is a picture. */
+const PANELS = { web: WebPanel, display: DisplayPanel, rdp: DesktopPanel, vnc: DesktopPanel }
+const layout = computed(() => (twoShown() && splitLayout.value !== 'one' ? splitLayout.value : null))
+/** The two tracks and the divider's; set by script, because the share is the person's. */
+const tracks = computed(() => {
+  if (!layout.value) return undefined
+  const share = clampShare(split.share, layout.value, split.room)
+  const line = `minmax(0, ${share}fr) auto minmax(0, ${1 - share}fr)`
+  return layout.value === 'columns' ? { gridTemplateColumns: line } : { gridTemplateRows: line }
+})
+/** What each panel is given: whether it is on screen, whether it is worked in, and its place of the two. */
+const pane = <T extends AnyTab>(tab: T) => ({ id: `panel-${tab.key}`, tab, shown: isShown(tab.key), active: tab.key === workspace.activeKey, 'data-pane': layout.value && isShown(tab.key) ? (split.pair?.first === tab.key ? 'first' : 'second') : undefined, 'data-active': layout.value && tab.key === workspace.activeKey ? 'true' : undefined })
+/** The tab that this one is kept together with, for the strip. */
+const withOther = (tab: AnyTab) => {
+  const other = partnerOf(tab.key)
+  return other ? t('split.withOther', { name: title(other) }) : ''
+}
+
+const nameAt = (key: number | null) => {
+  const tab = plainStrip.value.find((x) => x.key === key)
+  return tab ? title(tab) : ''
+}
+watch(
+  () => split.pair,
+  (pair, before) => {
+    // Shown another way round: the person sees it, and the panes keep their names.
+    if (pair && before && inPair(before, pair.first) && inPair(before, pair.second)) return
+    if (pair && twoShown()) announce(t('split.said.on', { first: nameAt(pair.first), second: nameAt(pair.second), active: nameAt(workspace.activeKey) }))
+    // Not after one of the two was closed: the other is simply the one shown.
+    const other = before && !pair ? [before.first, before.second].find((key) => key !== workspace.activeKey) : undefined
+    if (other !== undefined && nameAt(other) && nameAt(workspace.activeKey)) announce(t('split.said.off', { name: nameAt(workspace.activeKey), other: nameAt(other) }))
+  },
+)
+watch(
+  () => split.refused?.at,
+  () => {
+    const why = split.refused?.why
+    if (!why) return
+    const about = { first: nameAt(split.pair?.first ?? null), second: nameAt(split.pair?.second ?? null) }
+    notify({ key: 'split', tone: 'info', icon: 'columns', title: t(`split.${why}.title`), text: t(`split.${why}.text`, about), timeout: 10000, testid: 'toast-split' })
+  },
+)
 
 // A workspace that a view's filter stood at was deleted by someone else: the lists grew again, and the person is told why.
 watch(
@@ -551,7 +628,7 @@ watchHoldEnds(t, te)
 // notification says it (ui-components/persistent-toast-notifications: a short one that goes by itself for the clean
 // end, whose record stays in the audit log; one that stays, with "Show the tab", for the other, until the tab is
 // looked at or closed). Nothing here takes the keyboard from where it is.
-const lookedAt = (tab: Tab) => tab.key === workspace.activeKey && view() === null
+const lookedAt = (tab: Tab) => isShown(tab.key) && view() === null
 const endToast = (terminal: string, core?: string | null) => `agent-ended-${itemKey(core, terminal)}`
 const settled = new Set<string>()
 
@@ -621,7 +698,7 @@ watch(
 
 // The notification of an agent that did not end cleanly goes once its tab is looked at or closed.
 watch(
-  () => [workspace.activeKey, workspace.tabs.length, view()],
+  () => [shownKeys.value.join(), workspace.tabs.length, view()],
   () => {
     for (const e of services.ended) {
       const tab = tabOfTerminal(e.terminal, e.core ?? null)
@@ -704,6 +781,7 @@ watch(
           :data-testid="`tab-${tab.key}`"
           :title="viewScope(tab) ? `${viewTitle(tab)} · ${viewScope(tab)}` : viewTitle(tab)"
           @auxclick="onTabAux($event, tab)"
+          @contextmenu="onTabContext($event, tab)"
         >
           <button
             :id="`tabbtn-${tab.key}`"
@@ -734,6 +812,8 @@ watch(
           v-else
           class="tab"
           :data-selected="tab.key === workspace.activeKey"
+          :data-pair="inPair(split.pair, tab.key) ? (split.pair!.first === tab.key ? 'first' : 'second') : undefined"
+          :data-shown="twoShown() && isShown(tab.key) ? 'true' : undefined"
           :data-ended="endedTab(tab)"
           :data-link-down="tabLinkDown(tab) || undefined"
           :data-core="tabCore(tab) ?? undefined"
@@ -743,6 +823,7 @@ watch(
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
+          @contextmenu="onTabContext($event, tab)"
         >
           <button
             :id="`tabbtn-${tab.key}`"
@@ -751,11 +832,13 @@ watch(
             class="tab-button"
             :data-key="tab.key"
             :aria-selected="tab.key === workspace.activeKey"
-            aria-keyshortcuts="Delete"
-            @click="select(tab)"
+            :aria-controls="`panel-${tab.key}`"
+            aria-keyshortcuts="F2 Delete"
+            @click="onTabClick(tab)"
+            @dblclick="onTabDouble(tab)"
           >
-            <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
-            <Icon v-else :name="iconOf(tab)" />
+            <CliMark v-if="tabCli(tab)" :cli="tabCli(tab)!" />
+            <Icon v-else :name="tabIcon(tab)" />
             <span class="tab-name">
               <!-- A long title comes in two parts, so the selected tab can cut its middle (components.css); assistive
                    technology gets the whole name in one piece. -->
@@ -764,6 +847,9 @@ watch(
                 <span class="tab-title" aria-hidden="true" data-testid="tab-title"><span class="tab-title-start">{{ longTitle(tab)!.start }}</span><span class="tab-title-end">{{ longTitle(tab)!.end }}</span></span>
               </template>
               <span v-else class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
+              <!-- What the tab really is, or its program's title (tab-name.ts); and the tab it is kept together with. -->
+              <span v-if="tabDetail(t, tab)" class="visually-hidden" data-testid="tab-real">, {{ tabDetail(t, tab) }}</span>
+              <span v-if="withOther(tab)" class="visually-hidden" data-testid="tab-with">, {{ withOther(tab) }}</span>
               <!-- The tab's core, when tabs name their core (cores.ts `coreTag`): a quiet second part of the name. -->
               <span v-if="tagOf(tab)" class="tab-core" data-testid="tab-core"><span class="visually-hidden">, {{ t('cores.tag.line', { core: tagOf(tab) }) }}</span><span aria-hidden="true">{{ tagOf(tab) }}</span></span>
             </span>
@@ -790,6 +876,7 @@ watch(
         </div>
         </template>
       </div>
+      <TabNameField v-if="named" :key="named.key" :tab="named" />
       <!-- More tabs than fit: every tab by its whole name. Shown only then, so a few tabs have the whole strip. -->
       <MenuButton
         v-if="overflowing"
@@ -819,9 +906,9 @@ watch(
             <span class="tab-list-name">{{ viewTitle(tab) }}<span v-if="viewScope(tab)" class="muted"> · {{ viewScope(tab) }}</span></span>
           </template>
           <template v-else>
-            <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
-            <Icon v-else :name="iconOf(tab)" />
-            <span class="tab-list-name">{{ title(tab) }}<span v-if="tagOf(tab)" class="muted"> · {{ tagOf(tab) }}</span></span>
+            <CliMark v-if="tabCli(tab)" :cli="tabCli(tab)!" />
+            <Icon v-else :name="tabIcon(tab)" />
+            <span class="tab-list-name">{{ title(tab) }}<span v-if="tabDetail(t, tab)" class="muted"> · {{ tabDetail(t, tab) }}</span><span v-if="tagOf(tab)" class="muted"> · {{ tagOf(tab) }}</span></span>
             <span v-if="markOf(tab)" class="badge tab-list-mark" :data-tone="markOf(tab)!.tone"><Icon :name="markOf(tab)!.icon" />{{ markOf(tab)!.label }}</span>
           </template>
         </button>
@@ -864,6 +951,8 @@ watch(
         </button>
         <!-- A new tab: always here. -->
         <NewTabMenu />
+        <!-- The tab worked in: another one beside it, its name. -->
+        <SplitMenu />
         <button
           v-if="services.incidents.open"
           v-tip="withKeys(incidentsTip, 'incidents')"
@@ -939,13 +1028,14 @@ watch(
     </div>
 
     <div class="workarea">
-      <main class="deck" data-region="main" :data-view="view() ?? 'terminals'">
-        <TerminalPanel v-for="tab in workspace.tabs" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
-        <template v-for="tab in workspace.desktops" :key="tab.key">
-          <WebPanel v-if="tab.kind === 'web'" :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
-          <DisplayPanel v-else-if="tab.kind === 'display'" :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
-          <DesktopPanel v-else :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
-        </template>
+      <main ref="deck" class="deck" data-region="main" :data-view="view() ?? 'terminals'" :data-split="layout ?? undefined" :style="tracks" @focusin="toPane" @pointerdown.capture="toPane">
+        <TerminalPanel v-for="tab in workspace.tabs" :key="tab.key" v-bind="pane(tab)">
+          <PaneHead v-if="layout && isShown(tab.key)" :tab="tab" :tip="tip(tab)" :core="tagOf(tab)" />
+        </TerminalPanel>
+        <component :is="PANELS[tab.kind]" v-for="tab in workspace.desktops" :key="`${tab.key}:${tab.renewed ?? 0}`" v-bind="pane(tab)">
+          <PaneHead v-if="layout && isShown(tab.key)" :tab="tab" :tip="tip(tab)" :core="tagOf(tab)" />
+        </component>
+        <SplitDivider v-if="layout" />
         <StartScreen v-if="plainStrip.length === 0" :inert="view() !== null" />
         <AuditView />
         <IncidentsView />
@@ -960,6 +1050,7 @@ watch(
 
     <StatusBar />
     <AgentStart v-if="ui.agentStartOpen" @close="closeAgentStart()" />
+    <TabMenu ref="tabActions" />
     <IssueDialogs />
     <AgentProgramsDialog />
     <WorkspacesDialog v-if="ui.workspacesOpen" />

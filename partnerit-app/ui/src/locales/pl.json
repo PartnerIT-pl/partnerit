@@ -79,7 +79,8 @@
   "terminal": {
     "new": "Nowy terminal",
     "close": "Zamknij terminal",
-    "tabTitle": "Terminal {n}",
+    "tabTitle": "Terminal",
+    "programTitle": "Tytuł nadany przez program: {title}",
     "starting": "Uruchamianie terminala…",
     "closed": {
       "exited": "Zakończony (kod {code})",
@@ -1906,6 +1907,60 @@
     "tabListShort": "Karty: {n}",
     "closeView": "Zamknij: {view}"
   },
+  "split": {
+    "entry": "Karty obok siebie, nazwa karty",
+    "beside": "Pokaż obok: {name}",
+    "besideTitle": "Pokaż obok karty {name}",
+    "none": "Otwórz drugą kartę, żeby pokazać dwie obok siebie.",
+    "columns": "Obok siebie",
+    "rows": "Jedna nad drugą",
+    "swap": "Zamień miejscami",
+    "divider": "Przesuń podział",
+    "leave": "Pokaż tylko tę kartę",
+    "leaveNamed": "Pokaż tylko: {name}",
+    "noRoom": {
+      "columns": "Teraz jest za wąsko na układ obok siebie: karty są jedna nad drugą.",
+      "rows": "Teraz jest za nisko na układ jedna nad drugą: karty są obok siebie.",
+      "one": "Teraz nie ma miejsca na dwie karty: widać tylko jedną."
+    },
+    "keyboard": "Klawiatura tutaj",
+    "withOther": "razem z: {name}",
+    "dividerLabel": "Podział między dwiema kartami",
+    "dividerValue": "{first}: {a}%, {second}: {b}%",
+    "dividerTip": "Przeciągnij, żeby zmienić podział. Dwuklik: równe połowy",
+    "said": {
+      "on": "Widać razem: {first} i {second}. Klawiatura jest w: {active}.",
+      "off": "Widać tylko: {name}. {other} działa dalej w swojej karcie."
+    },
+    "alone": {
+      "title": "Otwarta jest tylko jedna karta",
+      "text": "Obok siebie można pokazać dwa terminale, agentów lub sesje. Najpierw otwórz drugą kartę."
+    },
+    "room": {
+      "title": "Nie ma teraz miejsca na dwie karty",
+      "text": "{first} i {second} pozostają razem. Powiększ okno, żeby zobaczyć obie."
+    }
+  },
+  "tabName": {
+    "entry": "Zmień nazwę",
+    "entryNamed": "Zmień nazwę: {name}",
+    "menu": "Karta {name}",
+    "label": "Nazwa karty",
+    "hint": "Puste pole przywraca nazwę automatyczną: {name}. Enter zapisuje, Escape anuluje.",
+    "automatic": "Przywróć nazwę automatyczną",
+    "close": "Zamknij kartę"
+  },
+  "contentMenu": {
+    "text": "Zaznaczony tekst",
+    "terminal": "Zawartość terminala",
+    "copy": "Kopiuj",
+    "paste": "Wklej",
+    "selectAll": "Zaznacz wszystko",
+    "noPaste": {
+      "title": "Wklejanie z menu tu nie działa",
+      "text": "Wklej skrótem Ctrl+Shift+V w terminalu."
+    }
+  },
   "keys": {
     "title": "Skróty klawiszowe",
     "entry": "Skróty",
@@ -1914,7 +1969,7 @@
     "close": "Zamknij",
     "newTerminal": "Nowy terminal",
     "startAgent": "Uruchom agenta",
-    "closeTab": "Zamknij widoczną kartę",
+    "closeTab": "Zamknij kartę, w której pracujesz",
     "nextTab": "Następna karta",
     "previousTab": "Poprzednia karta",
     "approvals": "Otwórz lub zamknij zatwierdzenia",
@@ -1933,7 +1988,7 @@
     "paste": "Wklej",
     "knowledge": "Pokaż kartę systemów albo wróć do poprzedniej karty",
     "connect": "Połącz z hostem",
-    "desktopControl": "Przejmij lub oddaj kontrolę nad widoczną sesją",
+    "desktopControl": "Przejmij lub oddaj kontrolę nad sesją, w której pracujesz",
     "remoteCtrlAltDel": "Wyślij Ctrl+Alt+Del",
     "remoteSwitch": "Przełącz programy",
     "remoteStart": "Menu Start",
@@ -1943,7 +1998,10 @@
       "terminal": "W terminalu",
       "remote": "Na pulpicie zdalnym, którym sterujesz"
     },
-    "issues": "Pokaż kartę zadań albo wróć do poprzedniej karty"
+    "issues": "Pokaż kartę zadań albo wróć do poprzedniej karty",
+    "split": "Pokaż dwie karty razem albo znowu jedną",
+    "nameTab": "Zmień nazwę zaznaczonej karty na pasku kart",
+    "tabMenu": "Menu zaznaczonej karty na pasku kart"
   },
   "toast": {
     "close": "Zamknij powiadomienie",

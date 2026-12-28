@@ -13,7 +13,7 @@ import { side, view } from '../panels'
 import { askerWords } from '../person-text'
 import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
-import { focusActiveTerminal, workspace } from '../workspace'
+import { focusActiveTerminal, shownKeys } from '../workspace'
 import { answerConnectAsk, connectAsks, connectKey, withdrawConnectAsk, type ConnectQuestion } from '../workspace-questions'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
@@ -91,7 +91,7 @@ onBeforeUnmount(() => sight?.disconnect())
 let stopCard: (() => void) | null = null
 onMounted(() => (stopCard = watchCard(box.value!.querySelector<HTMLElement>('.handover-card')!)))
 onBeforeUnmount(() => stopCard?.())
-watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(onScreen), { flush: 'post' })
+watch(() => [side(), view(), shownKeys.value.join()], () => requestAnimationFrame(onScreen), { flush: 'post' })
 </script>
 
 <template>

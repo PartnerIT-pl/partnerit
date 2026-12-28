@@ -28,6 +28,7 @@ import { vCard } from '../scroll-ends'
 import { askedInPage, services, userHasControl } from '../services'
 import { errorText } from '../text'
 import { keysOf, withKeys } from '../keyboard'
+import { mayTakeKeyboard } from '../pane-keyboard'
 import { useRoving } from '../roving'
 import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
@@ -43,13 +44,15 @@ import PlainText from './ui/PlainText.vue'
 import WebDownloads from './WebDownloads.vue'
 import { rowTunnel, tunnelLine } from '../web-ways'
 
-const props = defineProps<{ tab: DesktopTab; active: boolean }>()
+/** `shown`: on screen, alone or beside another tab; `active`: the tab that is worked in. */
+const props = defineProps<{ tab: DesktopTab; shown: boolean; active: boolean }>()
 const { t, te } = useI18n()
 const desktop = props.tab.desktop
 /** The core of the session: every command of this view names it. */
 const core = desktop.core
 const state = desktop.state
 const canvas = ref<HTMLCanvasElement | null>(null)
+const panel = ref<HTMLElement | null>(null)
 const stage = ref<HTMLElement | null>(null)
 const tabsBar = ref<HTMLElement | null>(null)
 const address = ref<HTMLInputElement | null>(null)
@@ -421,7 +424,7 @@ function followPanel(): void {
   window.clearTimeout(resizeTimer)
   resizeTimer = window.setTimeout(() => {
     const size = stageSize()
-    if (!size || !props.active || ended.value || state.status !== 'running') return
+    if (!size || !props.shown || ended.value || state.status !== 'running') return
     const width = Math.max(50, size.width)
     const height = Math.max(50, size.height)
     if (width === viewport.width && height === viewport.height) return
@@ -449,8 +452,8 @@ onMounted(() => {
   canvas.value?.addEventListener('keydown', onCanvasKey)
   document.addEventListener('pointerdown', onDocumentPointer, true)
   if (canvas.value) void desktop.start(canvas.value)
-  desktop.setVisible(props.active)
-  if (props.active) shown()
+  desktop.setVisible(props.shown)
+  if (props.active) takeKeyboard()
 })
 onBeforeUnmount(() => {
   observer?.disconnect()
@@ -461,20 +464,20 @@ onBeforeUnmount(() => {
   desktop.onClick = null
 })
 
-// A tab that becomes visible draws again and takes the keyboard, unless the keyboard is choosing tabs in the strip or a
-// dialog or the approval panel has it (as a terminal tab does).
-function shown(): void {
+// A tab that becomes visible draws again; the tab that is worked in takes the keyboard (pane-keyboard.ts), as a terminal
+// tab does.
+function takeKeyboard(): void {
   requestAnimationFrame(() => {
     measure()
     followPanel()
-    if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) desktop.focus()
+    if (props.active && mayTakeKeyboard(panel.value)) desktop.focus()
   })
 }
 watch(
-  () => props.active,
-  (active) => {
-    desktop.setVisible(active)
-    if (active) shown()
+  () => [props.shown, props.active] as const,
+  ([shown]) => {
+    desktop.setVisible(shown)
+    if (shown) takeKeyboard()
     else closeList(false)
   },
 )
@@ -502,13 +505,15 @@ async function giveBack(): Promise<void> {
 
 <template>
   <section
-    v-show="active"
+    v-show="shown"
+    ref="panel"
     class="term-panel desktop-panel web-panel"
     role="tabpanel"
     :aria-labelledby="`tabbtn-${tab.key}`"
     :data-testid="`panel-${tab.key}`"
     :data-control="control"
   >
+    <slot />
     <!-- Who has control: the same bar as a remote desktop's. -->
     <div class="term-bar" :data-tone="barTone" data-testid="desktop-bar" :data-control="control">
       <template v-if="ended">

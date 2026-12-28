@@ -28,6 +28,7 @@ import type { ApiError, DisplayView } from '../api'
 import type { DesktopSession } from '../desktop-session'
 import { emptyDisplayText, isEmptyDisplay } from '../display'
 import { keysOf, withKeys } from '../keyboard'
+import { mayTakeKeyboard } from '../pane-keyboard'
 import { errorText } from '../text'
 import DesktopEnd from './ui/DesktopEnd.vue'
 import Icon from './ui/Icon.vue'
@@ -39,6 +40,8 @@ import { windowsSessionOffered } from '../windows-session'
 const props = defineProps<{
   desktop: DesktopSession
   place: 'tab' | 'window'
+  /** On screen, alone or beside another tab; `active`: the tab that is worked in. */
+  shown: boolean
   active: boolean
   /** Whose programs: "Your programs", "Programs of Claude Code, tab 3". */
   label: string
@@ -116,22 +119,22 @@ onMounted(() => {
     observer.observe(stage.value)
   }
   if (canvas.value) void props.desktop.start(canvas.value)
-  props.desktop.setVisible(props.active)
-  if (props.active) shown()
+  props.desktop.setVisible(props.shown)
+  if (props.active) takeKeyboard()
 })
 onBeforeUnmount(() => observer?.disconnect())
 
-function shown(): void {
+function takeKeyboard(): void {
   requestAnimationFrame(() => {
     measure()
-    if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) props.desktop.focus()
+    if (props.active && mayTakeKeyboard(stage.value?.closest<HTMLElement>('[role=tabpanel]'))) props.desktop.focus()
   })
 }
 watch(
-  () => props.active,
-  (active) => {
-    props.desktop.setVisible(active)
-    if (active) shown()
+  () => [props.shown, props.active] as const,
+  ([shown]) => {
+    props.desktop.setVisible(shown)
+    if (shown) takeKeyboard()
   },
 )
 

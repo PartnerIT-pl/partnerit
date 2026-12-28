@@ -3,13 +3,14 @@
 // The terminal keeps its keys: Tab, Escape, the function keys and every Ctrl or Alt combination a program uses go to
 // the program. The window takes only what terminal emulators conventionally leave free: Ctrl+Shift with a letter,
 // Ctrl+Page Up/Down and Ctrl+F6. Outside a terminal, F6 also moves between the regions of the window (tab strip,
-// toolbar, side panel, main area, status bar), as in other desktop applications; a question that waits for the
+// toolbar, side panel, main area, status bar), as in other desktop applications; of two tabs shown together each is a
+// stop of its own; a question that waits for the
 // person to stop typing (question-turn.ts) comes first. Escape closes the overlay
 // that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
 // While a modal dialog is open, no shortcut runs: the dialog has the keyboard. Only Ctrl+F6 opens the question that the dialog
 // says waits (ModalDialog.vue).
 import { closeTabByPerson } from './agent-programs'
-import { activateNeighbour, desktopControllable, focusActiveTerminal, openTab, toggleDesktopControl, workspace } from './workspace'
+import { activate, activateNeighbour, desktopControllable, focusActiveTerminal, isShown, openTab, shownKeys, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
 import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
@@ -40,12 +41,31 @@ function switchTab(step: 1 | -1): void {
   if (activateNeighbour(step)) requestAnimationFrame(() => focusActiveTerminal())
 }
 
+/** The keyboard was in a pane that has gone, or in a view that a tab has taken the place of: the pane worked in takes it. */
+function afterSplit(): void {
+  requestAnimationFrame(() => {
+    const now = document.activeElement
+    if (!now || now === document.body || now.getClientRects().length === 0) focusActiveTerminal()
+  })
+}
+
+/** From one of two panes to the other: forward from the first, backward from the second. */
+function otherPane(step: 1 | -1): boolean {
+  if (!twoShown()) return false
+  const key = Number(document.activeElement?.closest('.term-panel')?.id.replace('panel-', '') || workspace.activeKey)
+  const next = shownKeys.value[shownKeys.value.indexOf(key) + step]
+  if (next === undefined || !isShown(next)) return false
+  activate(next)
+  return focusActiveTerminal()
+}
+
 export const SHORTCUTS: Shortcut[] = [
   { id: 'newTerminal', keys: ['Ctrl', 'Shift', 'T'], match: ctrlShift('KeyT'), run: () => openTab() },
   { id: 'startAgent', keys: ['Ctrl', 'Shift', 'N'], match: ctrlShift('KeyN'), run: () => (ui.agentStartOpen = true) },
   { id: 'closeTab', keys: ['Ctrl', 'Shift', 'W'], match: ctrlShift('KeyW'), run: closeActiveTab },
   { id: 'nextTab', keys: ['Ctrl', 'Page Down'], match: (e) => only(e, true, false) && e.key === 'PageDown', run: () => switchTab(1) },
   { id: 'previousTab', keys: ['Ctrl', 'Page Up'], match: (e) => only(e, true, false) && e.key === 'PageUp', run: () => switchTab(-1) },
+  { id: 'split', keys: ['Ctrl', 'Shift', 'E'], match: ctrlShift('KeyE'), run: () => (toggleSplit(), afterSplit()) },
   { id: 'approvals', keys: ['Ctrl', 'Shift', 'A'], match: ctrlShift('KeyA'), run: () => toggleSide('approvals') },
   { id: 'sessions', keys: ['Ctrl', 'Shift', 'S'], match: ctrlShift('KeyS'), run: () => toggleSide('sessions') },
   { id: 'audit', keys: ['Ctrl', 'Shift', 'L'], match: ctrlShift('KeyL'), run: () => toggleView('audit') },
@@ -126,6 +146,7 @@ export function moveRegion(step: 1 | -1): void {
   // A question that has left the keyboard to what the person types comes first (question-turn.ts).
   if (turn.calm) return openQuestion()
   const here = (document.activeElement as HTMLElement | null)?.closest('[data-region]')?.getAttribute('data-region') as Region | null
+  if (here === 'main' && otherPane(step)) return
   let i = here ? REGIONS.indexOf(here) : -1
   for (let n = 0; n < REGIONS.length; n++) {
     i = (i + step + REGIONS.length) % REGIONS.length

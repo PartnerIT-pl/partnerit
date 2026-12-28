@@ -18,6 +18,7 @@ import { activeCore, coreLabel, initCores } from './cores'
 import { watchControl } from './control-notice'
 import KeyboardHold from './components/KeyboardHold.vue'
 import CoreLinkFailed from './components/CoreLinkFailed.vue'
+import ContentMenu from './components/ContentMenu.vue'
 import CoreQuestionDialog from './components/CoreQuestionDialog.vue'
 import CoreSetup from './components/CoreSetup.vue'
 import LoginScreen from './components/LoginScreen.vue'
@@ -214,6 +215,8 @@ watch(
   <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
   <ConsolePromptDialog v-if="app.state?.screen === 'workspace'" />
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />
+  <!-- The menu of selected text and of a terminal. -->
+  <ContentMenu />
   <!-- The keyboard after a question that closed by itself. -->
   <KeyboardHold />
   <!-- The settings open from the workspace (the Menu of the top bar and the work mode in the status bar) and from the login screen. -->

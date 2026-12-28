@@ -20,7 +20,7 @@ import { announce, notify, withdraw } from './notify'
 import { showView } from './panels'
 import { agentTabWords } from './agent-name'
 import { agentsFor } from './services'
-import { activate, openAgentTab, workspace, type Tab } from './workspace'
+import { activate, isShown, openAgentTab, workspace, type Tab } from './workspace'
 import { hasWorkspaces, lastStarted, reaches, rowById } from './workspace-scope'
 
 /** The interface's translation function (the global one: the dialog that passes it may be gone by the time it is used). */
@@ -136,7 +136,7 @@ function type(tab: Tab, ask: Ask, asked: boolean): void {
       return
     }
     tab.session.term.input('\r', true)
-    if (workspace.activeKey === tab.key) {
+    if (isShown(tab.key)) {
       withdraw(`ask-${host}`)
       announce(t('connect.ask.sent', { agent }))
       if (asked) tab.session.focus()
@@ -180,7 +180,7 @@ function offerSend(tab: Tab, ask: Ask, kind: 'question' | 'slow'): void {
   const told = linesOf(tab)
   /** A question that came up on a tab the person does not see is shown to them first; what is on the shown tab they see. */
   const send = () => {
-    if (ask.sent || !open(tab) || workspace.activeKey === tab.key || !asksQuestion(tab, '', told)) return type(tab, ask, true)
+    if (ask.sent || !open(tab) || isShown(tab.key) || !asksQuestion(tab, '', told)) return type(tab, ask, true)
     activate(tab.key)
     offerSend(tab, ask, 'question')
   }

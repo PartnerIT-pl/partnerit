@@ -11,7 +11,8 @@ import { displayOf, displaySeen, displaysKnown } from '../services'
 import { activate, closeTab, renewDesktop, type DesktopTab } from '../workspace'
 import DisplayStage from './DisplayStage.vue'
 
-const props = defineProps<{ tab: DesktopTab; active: boolean }>()
+/** `shown`: on screen, alone or beside another tab; `active`: the tab that is worked in. */
+const props = defineProps<{ tab: DesktopTab; shown: boolean; active: boolean }>()
 const { t } = useI18n()
 const core = props.tab.desktop.core
 const view = computed(() => displayOf(props.tab.name, core))
@@ -41,16 +42,18 @@ async function move(): Promise<void> {
 
 <template>
   <section
-    v-show="active"
+    v-show="shown"
     class="term-panel desktop-panel display-panel"
     role="tabpanel"
     :aria-labelledby="`tabbtn-${tab.key}`"
     :data-testid="`panel-${tab.key}`"
     data-kind="display"
   >
+    <slot />
     <DisplayStage
       :desktop="tab.desktop"
       place="tab"
+      :shown="shown"
       :active="active"
       :label="label"
       :core-name="coreTag(t, core)"

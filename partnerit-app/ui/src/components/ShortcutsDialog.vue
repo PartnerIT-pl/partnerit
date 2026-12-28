@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The list of keyboard shortcuts (the same table the window uses, keyboard.ts), with the keys that are not shortcuts
-// but matter: Delete on a tab, Escape, F6. The heading and the close button stay in view; the list scrolls.
+// but matter: Delete, F2 and Shift+F10 on a tab, Escape, F6. The heading and the close button stay in view; the list scrolls.
 import { useI18n } from 'vue-i18n'
 import { shortcutsAvailable } from '../keyboard'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -22,13 +22,15 @@ const rows = new Map<string, { id: string; keys: string[][] }>([
   { id: 'remoteSwitch', keys: [['Alt', 'Page Up'], ['Alt', 'Page Down']] },
   { id: 'remoteStart', keys: [['Alt', 'Home']] },
   { id: 'deleteTab', keys: [['Delete']] },
+  { id: 'nameTab', keys: [['F2']] },
+  { id: 'tabMenu', keys: [['Shift', 'F10']] },
   { id: 'escape', keys: [['Escape']] },
 ].map((r) => [r.id, r]))
 
 // By where the person is when they need the key. A shortcut that is in no group here lands in the second one, so a new
 // one is never missing from the list.
 const PLACES: Record<string, string[]> = {
-  start: ['newTerminal', 'startAgent', 'connect', 'nextTab', 'previousTab', 'closeTab', 'deleteTab', 'desktopControl'],
+  start: ['newTerminal', 'startAgent', 'connect', 'nextTab', 'previousTab', 'split', 'closeTab', 'deleteTab', 'nameTab', 'tabMenu', 'desktopControl'],
   views: ['approvals', 'sessions', 'audit', 'incidents', 'issues', 'knowledge', 'sync', 'nextRegion', 'previousRegion', 'regionOutside', 'escape', 'shortcuts'],
   terminal: ['copy', 'paste'],
   remote: ['remoteCtrlAltDel', 'remoteSwitch', 'remoteStart'],

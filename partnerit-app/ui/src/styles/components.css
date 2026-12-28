@@ -459,6 +459,22 @@
   border-block-start: 2px solid var(--accent);
 }
 
+/* The two tabs of a pair (split.ts) stand together under one line on the top edge, quieter than the selected tab's own.
+   While both are on screen the other one has the background of what is shown, too. */
+.tab[data-pair]:not([data-selected='true'])::before {
+  content: '';
+  position: absolute;
+  inset-inline: -1px;
+  inset-block-start: 0;
+  border-block-start: 2px solid var(--text-muted);
+}
+
+.tab[data-shown='true']:not([data-selected='true']) {
+  border-color: var(--border);
+  background: var(--term-bg);
+  color: var(--text);
+}
+
 .tab-button {
   display: flex;
   flex: 1 1 auto;
@@ -1177,7 +1193,7 @@
    popover opened from script has no implicit anchor, and it is the button's wrapper: the button's own anchor name belongs
    to its tooltip (tooltip.ts). */
 @supports (position-area: block-end) {
-  :root:not(.no-enhance) .menu[popover] {
+  :root:not(.no-enhance) .menu[popover]:not(.menu-point) {
     inset: auto;
     position-area: block-end span-inline-start;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;

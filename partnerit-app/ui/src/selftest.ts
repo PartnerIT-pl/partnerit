@@ -138,6 +138,7 @@ import { featureReport } from './features'
 import { inbox } from './inbox'
 import { cores } from './cores'
 import { link } from './link'
+import { moveRegion } from './keyboard'
 import { toggleSide } from './panels'
 import { app } from './state'
 import { registry } from './registry'
@@ -484,6 +485,39 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       // MARK_42 has scrolled out of the 10000-line scrollback by now; the end of the flood has not.
       if (!hasLine(tab1.session.term, '200000')) throw new Error('the first tab lost its output')
       return `${tab1.session.id} and ${tab2.session.id}`
+    })
+
+    await step('two tabs side by side: each terminal has its own size and keeps running', async () => {
+      const panel = (tab: Tab) => byId(`panel-${tab.key}`)!
+      const onScreen = (tab: Tab) => panel(tab).getClientRects().length > 0
+      const size = (tab: Tab) => `${tab.session.term.rows} ${tab.session.term.cols}`
+      const alone = tab2.session.term.cols
+      byId('bar-split')!.click()
+      document.querySelector<HTMLElement>(`[data-testid=split-beside][data-key="${tab1.key}"]`)!.click()
+      await waitFor('both terminals on screen', () => onScreen(tab1) && onScreen(tab2))
+      await waitFor('both terminals to get narrower', () => tab1.session.term.cols < alone && tab2.session.term.cols < alone)
+      await waitFor('the keyboard in the terminal that had it', () => panel(tab2).contains(document.activeElement))
+      await sleep(500) // debounce of the resize call plus the round trip
+      const sizes: string[] = []
+      for (const tab of [tab1, tab2]) {
+        // The first one is written to while the other is the one worked in.
+        type(tab.session, 'echo SIZE $(stty size)\r')
+        const line = await waitFor('the size from the shell', () => bufferLines(tab.session.term).find((l) => /^SIZE \d+ \d+$/.test(l.trim())))
+        if (line.trim() !== `SIZE ${size(tab)}`) throw new Error(`the shell says "${line.trim()}", its pane is ${size(tab)}`)
+        sizes.push(size(tab))
+      }
+      const first = panel(tab2).getBoundingClientRect()
+      const second = panel(tab1).getBoundingClientRect()
+      if (first.right > second.left && first.bottom > second.top) throw new Error('the panes overlap')
+      // The keyboard goes from pane to pane, and the tab that has it is the selected one.
+      moveRegion(1)
+      await waitFor('the keyboard in the other pane', () => panel(tab1).contains(document.activeElement) && workspace.activeKey === tab1.key)
+      moveRegion(-1)
+      await waitFor('the keyboard back in the first pane', () => panel(tab2).contains(document.activeElement) && workspace.activeKey === tab2.key)
+      panel(tab2).querySelector<HTMLElement>('[data-testid=pane-alone]')!.click()
+      await waitFor('one terminal alone again', () => onScreen(tab2) && !onScreen(tab1) && tab2.session.term.cols === alone)
+      await sleep(500)
+      return `${sizes.join(' and ')}; alone ${size(tab2)}`
     })
 
     await step('closing a tab ends its terminal (list from Rust)', async () => {

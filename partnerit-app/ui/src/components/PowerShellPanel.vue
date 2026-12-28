@@ -29,7 +29,8 @@ import PlainText from './ui/PlainText.vue'
 const props = defineProps<{
   tab: DesktopTab
   session: PowerShellSession
-  /** The tab and this part of it are on the screen. */
+  /** The tab and this part of it are on the screen; `active`: the tab is also the one that is worked in. */
+  shown: boolean
   active: boolean
   control: 'user' | 'agent' | 'none'
   ended: boolean
@@ -106,7 +107,7 @@ watch(
 
 // An ended session is asked nothing more: the next session of its name has a PowerShell of its own.
 watch(() => props.ended, (ended) => ended && ps.ended(), { immediate: true })
-watch(() => props.active && !props.ended, (reads) => ps.setVisible(reads), { immediate: true })
+watch(() => props.shown && !props.ended, (reads) => ps.setVisible(reads), { immediate: true })
 onMounted(() => {
   if (typeof ResizeObserver !== 'function' || !list.value) return
   // The list gets smaller as the command line grows, and has a size again when the part is shown.

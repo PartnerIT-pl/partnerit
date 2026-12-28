@@ -16,7 +16,7 @@ import { showView } from '../panels'
 import { awayQuestion, questionOn, shownDialog, turnKey } from '../question-turn'
 import { services } from '../services'
 import { askerName, tabOfAsker } from '../ssh-questions'
-import { activate, activeTab } from '../workspace'
+import { activate, isShown, workspace } from '../workspace'
 import ModalDialog from './ui/ModalDialog.vue'
 import PasswordQuestion from './PasswordQuestion.vue'
 
@@ -73,9 +73,12 @@ watch(
 // A question that appears on the tab being looked at is said once for a screen reader; its controls take the keyboard,
 // unless the person is typing in that tab (question-turn.ts).
 const onTab = computed(() => {
-  const tab = activeTab()
-  const q = tab && awayQuestion.value === null ? questionOn(tab) : null
-  return q && tab ? { q, tab } : null
+  if (awayQuestion.value !== null) return null
+  for (const tab of workspace.tabs.filter((x) => isShown(x.key))) {
+    const q = questionOn(tab)
+    if (q) return { q, tab }
+  }
+  return null
 })
 watch(
   () => (onTab.value ? itemKey(onTab.value.q.core, onTab.value.q.id) : null),

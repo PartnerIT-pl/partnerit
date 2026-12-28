@@ -9,7 +9,7 @@
 // support this script opens, places and closes it: on Escape, Tab, a press outside, and when what is under it scrolls.
 import { onBeforeUnmount, ref, useId } from 'vue'
 import { has } from '../../features'
-import { useRoving } from '../../roving'
+import { toLetter, useRoving } from '../../roving'
 
 const props = withDefaults(
   defineProps<{
@@ -117,15 +117,7 @@ function onMenuKey(e: KeyboardEvent): void {
     close()
   } else if (e.key === 'Tab') {
     close()
-  } else if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-    const all = items()
-    const at = all.indexOf(document.activeElement as HTMLElement)
-    const start = e.key.toLocaleLowerCase()
-    const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((el) => el.textContent?.trim().toLocaleLowerCase().startsWith(start))
-    if (!next) return
-    e.preventDefault()
-    next.focus()
-  }
+  } else toLetter(e, items())
 }
 
 onBeforeUnmount(() => listen(false))

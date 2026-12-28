@@ -24,7 +24,7 @@ import { namedWithAddress } from '../session-title'
 import { answerQuestion, handover, questionKey, type HandoverQuestion } from '../person-sessions'
 import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
-import { focusActiveTerminal, workspace } from '../workspace'
+import { focusActiveTerminal, shownKeys } from '../workspace'
 import { askerWords } from '../person-text'
 import ApproveButton from './ui/ApproveButton.vue'
 import AgentText from './ui/AgentText.vue'
@@ -123,7 +123,7 @@ onBeforeUnmount(() => sight?.disconnect())
 let stopCard: (() => void) | null = null
 onMounted(() => (stopCard = watchCard(box.value!.querySelector<HTMLElement>('.handover-card')!)))
 onBeforeUnmount(() => stopCard?.())
-watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(onScreen), { flush: 'post' })
+watch(() => [side(), view(), shownKeys.value.join()], () => requestAnimationFrame(onScreen), { flush: 'post' })
 
 const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choice, props.q.share_lines_max > 0 ? share.value : 0)
 </script>

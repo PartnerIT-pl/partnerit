@@ -230,6 +230,12 @@ export class TerminalSession {
    */
   sizeFrozen: () => boolean = () => false
 
+  /** Whether the terminal may take the keyboard once it has started: not while it is shown beside the tab that is worked in. */
+  mayFocus: () => boolean = () => true
+
+  /** Hidden, and not drawn by xterm: it is fitted when it is shown again. */
+  private asleep = false
+  private wake: IntersectionObserver | null = null
   private subscription: number | null = null
   private acks = 0
   private ackBusy = false
@@ -316,6 +322,16 @@ export class TerminalSession {
     window.addEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
     this.observer = new ResizeObserver(() => this.scheduleFit())
     this.observer.observe(host)
+    // xterm does not draw a hidden terminal, and it notices by an IntersectionObserver that it is shown again. Fitted before
+    // that (a tab that is shown beside another one gets half its width), it scrolled by the height it had before and
+    // stood at its first line. This observer is made after xterm's, so it is told after it.
+    if (typeof IntersectionObserver === 'function') {
+      this.wake = new IntersectionObserver((entries) => {
+        this.asleep = !entries[entries.length - 1].isIntersecting
+        if (!this.asleep) this.fitNow()
+      })
+      this.wake.observe(host)
+    }
     try {
       await api.coreReady()
       if (this.disposed) return
@@ -355,7 +371,7 @@ export class TerminalSession {
       // The terminal is inert then, so it would not take the keyboard, and the question does not take it from the button
       // that opened the Connect form (job-g1m9).
       const holder = document.activeElement
-      if (!holder?.closest('dialog, [role=dialog], [data-testid=approvals-panel]')) this.focus()
+      if (this.mayFocus() && !holder?.closest('dialog, [role=dialog], [data-testid=approvals-panel]')) this.focus()
     } catch (e) {
       this.state.status = 'error'
       this.state.error = asApiError(e)
@@ -441,7 +457,7 @@ export class TerminalSession {
   /** Fits to the host when it is visible (a hidden tab has no size). */
   fitNow(): void {
     const h = this.host
-    if (this.fixedSize || this.sizeFrozen() || !h || h.clientWidth < 20 || h.clientHeight < 20) return
+    if (this.asleep || this.fixedSize || this.sizeFrozen() || !h || h.clientWidth < 20 || h.clientHeight < 20) return
     this.fit.fit()
   }
 
@@ -516,6 +532,7 @@ export class TerminalSession {
     window.clearTimeout(this.fitTimer)
     window.clearTimeout(this.sendTimer)
     this.observer?.disconnect()
+    this.wake?.disconnect()
     for (const q of WATCHED) q.removeEventListener('change', this.onScheme)
     window.removeEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
     this.resolution?.removeEventListener('change', this.onResolution)

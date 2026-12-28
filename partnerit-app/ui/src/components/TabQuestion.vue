@@ -18,7 +18,7 @@ import type { Question } from '../api'
 import { calmOn, openQuestion, turnKey } from '../question-turn'
 import { watchScrollEnds } from '../scroll-ends'
 import { askerName, lookedAt } from '../ssh-questions'
-import { focusActiveTerminal, type Tab } from '../workspace'
+import { focusActiveTerminal, workspace, type Tab } from '../workspace'
 import PasswordQuestion from './PasswordQuestion.vue'
 
 const props = defineProps<{ question: Question; tab: Tab }>()
@@ -37,10 +37,11 @@ const asker = () => {
 /** The keyboard stays in the terminal until the person stops typing or comes here. */
 const calm = computed(() => calmOn(props.tab))
 
-/** The keyboard is in this tab's panel or nowhere: the question may take it. */
+/** The keyboard is in this tab's panel, or nowhere while this is the tab that is worked in: the question may take it. Beside
+ *  another tab it waits for the person to come here. */
 function free(): boolean {
   const now = document.activeElement
-  if (!now || now === document.body) return true
+  if (!now || now === document.body) return workspace.activeKey === props.tab.key
   const panel = el.value?.closest('[role=tabpanel]')
   return Boolean(panel?.contains(now))
 }
