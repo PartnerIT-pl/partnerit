@@ -28,7 +28,8 @@ const PAGE: &str = "<!doctype html><title>Panel</title><style>button,input,texta
 <div id=host style='position:absolute;top:220px'></div>\
 <button style=top:250px onclick=\"copy('FAKE-late-'+(window.n=(window.n??0)+1),6000)\">Late</button>\
 <button style=top:280px onclick=\"navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob(['FAKE-item'],{type:'text/plain'})})])\">Item</button>\
-<script>function log(w){fetch('/log',{method:'POST',body:w+' '})}\
+<script>if(location.pathname=='/early')addEventListener('paste',e=>log('early:'+e.clipboardData.getData('text/plain')+';'),true);\
+function log(w){fetch('/log',{method:'POST',body:w+' '})}\
 function copy(t,after=0){setTimeout(()=>navigator.clipboard?navigator.clipboard.writeText(t).then(()=>log('wrote'),e=>log(e.name)):log('no-clipboard'),after)}\
 function old(t){const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();log('old:'+document.execCommand('copy'));a.remove()}\
 const r=host.attachShadow({mode:'open'});r.innerHTML='<button>In the shadow</button><input value=FAKE-shadow>';r.querySelector('button').onclick=()=>copy('FAKE-from-shadow');\
@@ -351,6 +352,24 @@ async fn pastes_of_the_person(p: &Panel) {
     p.ws.end_user_control().await;
 }
 
+/// A page whose listener was there before ours sees the pasted text and not what the browser's clipboard held before.
+async fn a_paste_shows_only_its_own_text(p: &Panel) {
+    p.go("127.0.0.1", "/early").await;
+    p.ws.begin_user_control().await;
+    assert_eq!(p.copies(|p| p.click(50.0)).await.as_deref(), Some("FAKE-old-way"));
+    p.click(80.0);
+    p.ctrl("a");
+    p.paste("FAKE-new");
+    let log = p.log().await;
+    assert!(log.contains("early:FAKE-new;") && log.contains("field=FAKE-new;insertFromPaste"), "{log}");
+    p.click(200.0);
+    p.paste("FAKE-password");
+    let log = p.log().await;
+    assert!(log.contains("password=FAKE-password"), "{log}");
+    assert!(!log.contains("early:FAKE-old-way") && log.matches("early:FAKE-new;").count() == 1, "{log}");
+    p.ws.end_user_control().await;
+}
+
 /// An agent that pastes gets nothing the person copied or pasted.
 async fn an_agent_does_not_get_it(p: &Panel) {
     p.go("127.0.0.1", "/own").await;
@@ -402,7 +421,7 @@ macro_rules! in_both {
         }
     };
 }
-in_both!(copies_of_the_person, copies_that_do_not_count, pastes_of_the_person, an_agent_does_not_get_it);
+in_both!(copies_of_the_person, copies_that_do_not_count, pastes_of_the_person, a_paste_shows_only_its_own_text, an_agent_does_not_get_it);
 
 /// Two sessions of the core have two clipboards.
 #[tokio::test(flavor = "multi_thread")]

@@ -79,7 +79,7 @@ globalThis.partneritClip={close(ms){closed=Date.now()+ms;last=null},want(t){want
   const bytes=new TextEncoder().encode(l.t).length;return bytes>max?{at,bytes}:{at,bytes,text:l.t}}};
 for(const n of['copy','cut']){
  addEventListener(n,e=>{if(!e.isTrusted)return;
-  if(put!==null){stop(e);e.clipboardData.setData('text/plain',put);seen='put'}
+  if(put!==null){stop(e);e.clipboardData.clearData();e.clipboardData.setData('text/plain',put);seen='put'}
   else if(Date.now()<closed){stop(e);e.clipboardData.clearData()}
   else note(chosen(e))},true);
  addEventListener(n,e=>{if(e.isTrusted&&e.defaultPrevented)note(e.clipboardData.getData('text/plain'))})}
@@ -429,30 +429,25 @@ impl WebSession {
         true
     }
 
-    /// The same in a browser with the computer's clipboard: it holds the text already, unless the browser does not see it
-    /// (Wayland). Then the browser is made to copy the text first, by a copy command our listener answers.
+    /// The same in a browser with the computer's clipboard. What that browser holds may be an older text (on Wayland it does
+    /// not see a change without the focus), and a listener the page added before ours reads whatever a paste carries. So
+    /// the browser is never asked with a paste: it is made to copy the person's text first, by a copy command our listener
+    /// answers, and pastes only after that. The computer's clipboard then holds the same text, as plain text only.
     async fn paste_shared(&self, tab: &str, text: &str) -> bool {
         self.listen_in(tab).await;
         let quoted = json!(text);
-        if self.in_worlds(Some(tab), &format!("partneritClip.want({quoted});1")).await.is_empty() {
-            return false;
-        }
-        self.send_paste(tab, command("paste").into());
+        self.in_worlds(Some(tab), &format!("partneritClip.put({quoted})")).await;
+        self.send_paste(tab, command("copy").into());
         self.answered().await;
-        let said = |said: Vec<Value>, what: &str| said.iter().any(|v| v == what);
-        let mut done = true;
-        if said(self.in_worlds(Some(tab), "partneritClip.seen()").await, "other") {
-            self.in_worlds(Some(tab), &format!("partneritClip.put({quoted})")).await;
-            self.send_paste(tab, command("copy").into());
+        // Not answered: a password field, which does not copy, a page that stops the event, or a window that lets us have no
+        // world. The text goes in as typed.
+        let mut done = self.in_worlds(Some(tab), "partneritClip.seen()").await.iter().any(|v| v == "put");
+        if done {
+            self.in_worlds(Some(tab), &format!("partneritClip.put(null);partneritClip.want({quoted})")).await;
+            self.send_paste(tab, command("paste").into());
             self.answered().await;
-            // A password field does not copy; it gets the text as typed.
-            done = said(self.in_worlds(Some(tab), "partneritClip.seen()").await, "put");
-            if done {
-                self.in_worlds(Some(tab), &format!("partneritClip.put(null);partneritClip.want({quoted})")).await;
-                self.send_paste(tab, command("paste").into());
-                self.answered().await;
-                done = !said(self.in_worlds(Some(tab), "partneritClip.seen()").await, "other");
-            }
+            // Something else came onto the clipboard meanwhile: the paste was stopped.
+            done = !self.in_worlds(Some(tab), "partneritClip.seen()").await.iter().any(|v| v == "other");
         }
         self.in_worlds(Some(tab), "partneritClip.done()").await;
         done
