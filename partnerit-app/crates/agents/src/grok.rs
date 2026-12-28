@@ -328,7 +328,7 @@ pub fn check_inspection(answer: &Value, config: &Path, program: &str) -> Result<
     }
     Err(format!(
         "Grok Build would not run the application's guard hooks ({}), so the agent would not be guarded; the launch was refused. \
-         This grok may read its configuration differently from what PartnerIT knows (grok 2.0.25)",
+         This grok may read its configuration differently from what PartnerIT knows",
         missing.join(", ")
     ))
 }

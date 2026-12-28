@@ -333,12 +333,12 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <div v-if="current.kind === 'certificate_unknown'" class="actions">
         <TimeLeft :until="until" testid="rdp-prompt-time" />
         <button type="button" class="btn" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <ApproveButton class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</ApproveButton>
+        <ApproveButton class="btn" data-testid="rdp-prompt-accept" :after="after" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</ApproveButton>
       </div>
       <div v-else-if="current.kind === 'certificate_changed'" class="actions">
         <TimeLeft :until="until" testid="rdp-prompt-time" />
         <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <ApproveButton class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</ApproveButton>
+        <ApproveButton class="btn btn-danger" data-testid="rdp-prompt-accept" :after="after" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</ApproveButton>
       </div>
       <template v-else-if="current.kind === 'entra'">
         <div class="actions">

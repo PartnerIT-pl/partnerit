@@ -731,6 +731,7 @@
     "rdp_resumed": "RDP: oddane agentom",
     "rdp_password_prompt": "Pytanie o hasło RDP",
     "rdp_certificate_prompt": "Pytanie o certyfikat RDP",
+    "rdp_entra_prompt": "Logowanie RDP kontem Microsoft Entra",
     "vnc_connect": "Połączenie VNC",
     "vnc_connected": "Połączono przez VNC",
     "vnc_connect_failed": "Nieudane połączenie VNC",

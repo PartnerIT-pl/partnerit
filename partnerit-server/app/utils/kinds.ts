@@ -61,6 +61,7 @@ export const AUDIT_KINDS = [
   'rdp_resumed',
   'rdp_password_prompt',
   'rdp_certificate_prompt',
+  'rdp_entra_prompt',
   'vnc_connect',
   'vnc_connected',
   'vnc_connect_failed',

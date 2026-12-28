@@ -731,6 +731,7 @@
     "rdp_resumed": "RDP: handed back to the agents",
     "rdp_password_prompt": "RDP password question",
     "rdp_certificate_prompt": "RDP certificate question",
+    "rdp_entra_prompt": "RDP Microsoft Entra sign-in",
     "vnc_connect": "VNC connect",
     "vnc_connected": "VNC connected",
     "vnc_connect_failed": "VNC connect failed",
