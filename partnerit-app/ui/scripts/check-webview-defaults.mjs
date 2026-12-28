@@ -36,6 +36,7 @@ const press = (name) => {
 const pc = { mac: false, field: false }
 const mac = { mac: true, field: false }
 for (const k of ['F5', 'Ctrl+F5', 'Shift+F5', 'Ctrl+r', 'Ctrl+Shift+r', 'Alt+ArrowLeft', 'Alt+ArrowRight', 'BrowserBack', 'BrowserForward', 'BrowserRefresh']) is(`${k} is kept from the WebView`, browserKey(press(k), pc), true)
+is('Ctrl+R by its letter, wherever the layout has it', browserKey({ ...press('Ctrl+r'), code: '' }, pc), true)
 for (const k of ['r', 'Alt+r', 'ArrowLeft', 'Ctrl+ArrowLeft', 'Ctrl+Alt+ArrowLeft', 'Ctrl+Shift+t', 'Ctrl+Shift+w', 'Ctrl+c', 'F6', 'F2']) is(`${k} is not`, browserKey(press(k), pc), false)
 for (const k of ['Meta+r', 'Meta+[', 'Meta+]', 'Alt+ArrowLeft']) is(`macOS: ${k} is kept from the WebView`, browserKey(press(k), mac), true)
 is('macOS: Option with an arrow moves by a word in a field', browserKey(press('Alt+ArrowLeft'), { mac: true, field: true }), false)

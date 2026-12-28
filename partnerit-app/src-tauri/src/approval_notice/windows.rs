@@ -35,7 +35,10 @@ pub struct Windows {
 impl Windows {
     /// `id`: the application's id; `dir`: where the icon's file may be written.
     pub fn new(report: Report, id: &str, dir: &Path) -> Windows {
-        Windows { report, id: HSTRING::from(id), icon: dir.join("notification-icon.png"), registered: false, toast: None }
+        let id = HSTRING::from(id);
+        // One that a window left which ended without [`super::Notifier::ended`]: its commands are gone.
+        clear(&id);
+        Windows { report, id, icon: dir.join("notification-icon.png"), registered: false, toast: None }
     }
 
     fn register(&mut self) -> Result<(), String> {
@@ -96,10 +99,14 @@ impl Desktop for Windows {
 
     fn withdraw(&mut self) {
         if self.toast.take().is_some() {
-            // From the screen and from the notification centre.
-            let _ = ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(TAG), &HSTRING::from(GROUP), &self.id));
+            clear(&self.id);
         }
     }
+}
+
+/// Takes the toast from the screen and from the notification centre.
+pub fn clear(id: &HSTRING) {
+    let _ = ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(TAG), &HSTRING::from(GROUP), id));
 }
 
 fn set_value(key: &str, name: &str, value: &str) -> Result<(), String> {

@@ -87,22 +87,36 @@ enum Event {
 
 /// Wakes the thread of the notifications.
 #[derive(Clone)]
-pub struct Notifier(Sender<Event>);
+pub struct Notifier {
+    events: Sender<Event>,
+    #[cfg(windows)]
+    app_id: String,
+}
 
 impl Notifier {
     pub fn look(&self) {
-        let _ = self.0.send(Event::Look);
+        let _ = self.events.send(Event::Look);
     }
 
     pub fn focused(&self) {
-        let _ = self.0.send(Event::Focused);
+        let _ = self.events.send(Event::Focused);
+    }
+
+    /// The application ends, and with it the commands that waited: their toast does not stay in the notification centre.
+    #[cfg(windows)]
+    pub fn ended(&self) {
+        windows::clear(&::windows::core::HSTRING::from(self.app_id.as_str()));
     }
 }
 
 /// Starts the notifications. `app_id`: the application's id for the desktop; `dir`: the window's configuration directory.
 pub fn start(app: &AppHandle, links: Arc<Links>, controller: Arc<Controller>, app_id: String, dir: PathBuf) -> Notifier {
     let (tx, rx) = channel();
-    let notifier = Notifier(tx.clone());
+    let notifier = Notifier {
+        events: tx.clone(),
+        #[cfg(windows)]
+        app_id: app_id.clone(),
+    };
     if cfg!(feature = "ui-selftest") && std::env::var(SELFTEST_VAR).as_deref() != Ok("1") {
         return notifier;
     }
@@ -157,6 +171,12 @@ fn run(events: &Receiver<Event>, window: &dyn Window, mut desktop: impl Desktop)
                     window.open(token);
                 }
             }
+        }
+        if focused {
+            // The person came back by themselves and the window shows what waits. On Windows the toast would lie over the
+            // buttons of the approvals panel.
+            desktop.withdraw();
+            decider.closed();
         }
         let waiting = window.waiting();
         match decider.step(Instant::now(), &waiting, !waiting.is_empty() && window.here(), window.on()) {

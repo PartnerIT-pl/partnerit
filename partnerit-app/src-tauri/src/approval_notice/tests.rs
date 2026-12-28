@@ -93,11 +93,11 @@ fn a_waiting_command_is_shown_opened_and_withdrawn_and_the_taskbar_asks_until_th
     assert_eq!(lock(&window.0).attention, [true]);
     tx.send(Event::Focused).unwrap();
     until("the taskbar to be quiet", || lock(&window.0).attention == [true, false]);
-    lock(&window.0).waiting.clear();
+    assert_eq!(lock(&calls).last().unwrap(), "withdraw", "it does not lie over the panel");
     tx.send(Event::Look).unwrap();
-    until("the withdrawal", || lock(&calls).last().is_some_and(|c| c == "withdraw"));
     tx.send(Event::Desktop(Signal::Clicked { token: Some("t".into()) })).unwrap();
     until("the panel", || lock(&window.0).opened == [Some("t".to_string())]);
+    assert_eq!(lock(&calls).iter().filter(|c| c.starts_with("show")).count(), 1, "the same command is not announced again");
     drop(tx);
     thread.join().unwrap();
 }

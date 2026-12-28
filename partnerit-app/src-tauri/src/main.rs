@@ -207,7 +207,13 @@ fn main() {
     app.run(|handle, event| {
         // Closing the window ends nothing of the core: its sessions and agents go on while no window is attached.
         match event {
-            RunEvent::Exit => selftest::on_exit(handle),
+            RunEvent::Exit => {
+                #[cfg(windows)]
+                if let Some(notifier) = handle.try_state::<approval_notice::Notifier>() {
+                    notifier.ended();
+                }
+                selftest::on_exit(handle)
+            }
             // The separate windows of display sessions and of tabs belong to the main window: they do not keep the application alive.
             RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
                 if handle.webview_windows().keys().any(|l| l.starts_with(display_windows::LABEL_PREFIX) || l.starts_with(tab_windows::LABEL_PREFIX)) {

@@ -28,7 +28,8 @@ export interface Pressed {
 /** The key would reload the page or go through its history. On macOS Option with an arrow moves by a word in a field. */
 export function browserKey(e: Pressed, at: { mac: boolean; field: boolean }): boolean {
   if (e.key === 'F5' || /^Browser(Back|Forward|Refresh|Stop|Home)$/.test(e.key)) return true
-  if (e.code === 'KeyR' && !e.altKey && (at.mac ? e.metaKey : e.ctrlKey && !e.metaKey)) return true
+  // By the letter as well: with another layout (Dvorak) or from a program that sends keys, R is not where `code` says.
+  if ((e.code === 'KeyR' || e.key.toLowerCase() === 'r') && !e.altKey && (at.mac ? e.metaKey : e.ctrlKey && !e.metaKey)) return true
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return at.mac && e.metaKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')
   return e.altKey && !e.ctrlKey && !e.metaKey && !(at.mac && at.field)
 }

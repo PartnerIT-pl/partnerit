@@ -160,23 +160,34 @@ async fn settle() {
 /// check at once, waited behind the plain one and was done after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_action_queued_before_an_approved_click_withdraws_it() {
-    let Some(fx) = fx().await else { return };
-    let (del, id) = fx.approved_delete().await;
-    let note = fx.button("Note").await;
-    let s = fx.m.resolve(&fx.who, Some(&fx.name)).unwrap();
-    let long_action = s.action.lock().await;
-    let (m, who) = (fx.m.clone(), fx.who.clone());
-    let plain = tokio::spawn(async move { m.click(&who, None, &note, None).await });
-    settle().await;
-    let (m, who) = (fx.m.clone(), fx.who.clone());
-    let approved = tokio::spawn(async move { m.click(&who, None, &del, Some(&id)).await });
-    settle().await;
-    drop(long_action);
-    plain.await.unwrap().unwrap_or_else(|f| panic!("the plain click: {} {}", f.kind, f.message));
-    let f = approved.await.unwrap().expect_err("the approved click was done after another action that came after its check");
-    assert_eq!(f.kind, "session_changed", "{}", f.message);
-    assert_eq!(fx.clicked().await, "note", "the withdrawn click must not have run");
-    fx.m.end_all("ended_all", "test finished").await;
+    for _ in 0..5 {
+        let Some(fx) = fx().await else { return };
+        let (del, id) = fx.approved_delete().await;
+        let note = fx.button("Note").await;
+        let s = fx.m.resolve(&fx.who, Some(&fx.name)).unwrap();
+        let long_action = s.action.lock().await;
+        let (m, who) = (fx.m.clone(), fx.who.clone());
+        let plain = tokio::spawn(async move { m.click(&who, None, &note, None).await });
+        settle().await;
+        let (m, who) = (fx.m.clone(), fx.who.clone());
+        let approved = tokio::spawn(async move { m.click(&who, None, &del, Some(&id)).await });
+        settle().await;
+        drop(long_action);
+        plain.await.unwrap().unwrap_or_else(|f| panic!("the plain click: {} {}", f.kind, f.message));
+        let approved = approved.await.unwrap();
+        let clicked = fx.clicked().await;
+        fx.m.end_all("ended_all", "test finished").await;
+        match approved {
+            Err(f) => {
+                assert_eq!(f.kind, "session_changed", "{}", f.message);
+                assert_eq!(clicked, "note", "the withdrawn click must not have run");
+                return;
+            }
+            // On a busy computer the plain click still described its button when the approved one queued, which then went first.
+            Ok(_) => assert_eq!(clicked, "delete note", "the approved click was done after another action that came after its check"),
+        }
+    }
+    panic!("the plain click never queued first");
 }
 
 /// An approved click that waits first is checked and done before the plain click behind it.
