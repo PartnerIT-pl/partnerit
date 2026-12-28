@@ -1,12 +1,14 @@
-//! Who may call the window's commands: the application's own pages, that is the webviews `main` and `display-<n>` while
-//! they show the page built into the application. The login view shows the pages of a server and calls nothing.
+//! Who may call the window's commands: the application's own pages, that is the webviews `main`, `display-<n>`
+//! and `tab-<n>` while they show the page built into the application. A tab window (`tab_windows.rs`) may call only what a tab
+//! needs (`not_for_tab_windows` lists the rest). The login view shows the pages of a server and calls nothing.
 //!
 //! This is the second of two controls that do not depend on each other. The first is Tauri's: the permission
-//! `page-commands` (`build.rs`) is granted to those webviews only (`capabilities/commands.json`), and Tauri refuses the
-//! rest before the handler. This one is in front of the handler itself, so a command reaches neither the window nor a
+//! `page-commands` (`build.rs`) is granted to the first two only (`capabilities/commands.json`), `tab-commands` to the tab
+//! windows (`capabilities/tab-commands.json`), and Tauri refuses the rest before the handler. This one is in front of the handler itself, so a command reaches neither the window nor a
 //! core from another webview even if a capability is one day written too widely.
 
 use crate::log_file::window_log;
+use crate::window_commands::not_for_tab_windows;
 use crate::core_link::PageError;
 use tauri::ipc::Invoke;
 use tauri::{Manager as _, Runtime, Url};
@@ -14,9 +16,19 @@ use tauri::{Manager as _, Runtime, Url};
 /// The code of the refusal. The application's own page never sees it.
 pub const REFUSED: &str = "caller_not_allowed";
 
-/// Whether `label` is a webview of the application's own page: `main`, or `display-` and a number.
+/// Whether `label` is `prefix` and a number.
+fn numbered(label: &str, prefix: &str) -> bool {
+    label.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `label` is a webview of the application's own page: `main`, or `display-` or `tab-` and a number.
 fn own_label(label: &str) -> bool {
-    label == "main" || label.strip_prefix(crate::display_windows::LABEL_PREFIX).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    label == "main" || numbered(label, crate::display_windows::LABEL_PREFIX) || numbered(label, crate::tab_windows::LABEL_PREFIX)
+}
+
+/// Whether the webview `label` may call `command`: a tab window not everything.
+fn allowed(label: &str, command: &str) -> bool {
+    own_label(label) && !(label.starts_with(crate::tab_windows::LABEL_PREFIX) && not_for_tab_windows(command))
 }
 
 /// Whether `url` is a page of the application: its own scheme, or, in a development build, the server of `devUrl`.
@@ -36,10 +48,10 @@ pub fn application_pages_only<R: Runtime>(handler: impl Fn(Invoke<R>) -> bool + 
         let config = webview.app_handle().config();
         let dev = config.build.dev_url.as_ref().filter(|_| tauri::is_dev());
         // A webview whose address cannot be read is not known to show the application's page.
-        if own_label(webview.label()) && webview.url().is_ok_and(|url| own_page(&url, dev)) {
+        if allowed(webview.label(), invoke.message.command()) && webview.url().is_ok_and(|url| own_page(&url, dev)) {
             return handler(invoke);
         }
-        window_log!("a command from the webview {:?} was refused: it does not show a page of the application", webview.label());
+        window_log!("a command from the webview {:?} was refused: it does not show a page of the application, or the command is not one of its window", webview.label());
         invoke.resolver.reject(PageError::new(REFUSED));
         true
     }
@@ -64,7 +76,11 @@ mod tests {
     const PERMISSION: &str = include_str!(concat!(env!("OUT_DIR"), "/page-commands/page-commands.toml"));
 
     fn granted() -> BTreeSet<String> {
-        let list = PERMISSION.split_once("commands.allow = [").unwrap().1.split_once(']').unwrap().0;
+        granted_by("page-commands")
+    }
+
+    fn granted_by(identifier: &str) -> BTreeSet<String> {
+        let list = PERMISSION.split_once(&format!("identifier = \"{identifier}\"")).unwrap().1.split_once("commands.allow = [").unwrap().1.split_once(']').unwrap().0;
         list.split(',').map(|c| c.trim().trim_matches('"').to_string()).filter(|c| !c.is_empty()).collect()
     }
 
@@ -111,11 +127,17 @@ mod tests {
         // The login view on a page of the application, and an application's webview that shows another page.
         assert!(call(&webview(&app, "login-2", APP), "terminal_open", APP).unwrap_err().contains(REFUSED));
         assert!(call(&webview(&app, "display-9", SERVER), "terminal_open", APP).unwrap_err().contains(REFUSED));
+        assert!(call(&webview(&app, "tab-9", SERVER), "terminal_input", APP).unwrap_err().contains(REFUSED));
+        assert!(call(&webview(&app, "tab-x", APP), "terminal_input", APP).unwrap_err().contains(REFUSED));
+        // A tab window, with a command that is not a tab's.
+        for command in ["logout", "work_mode_set", "core_register_ssh", "core_install_run", "core_end_all_and_stop", "selftest_report"] {
+            assert!(call(&webview(&app, "tab-1", APP), command, APP).unwrap_err().contains(REFUSED), "{command}");
+        }
         assert_eq!(*reached.lock().unwrap(), Vec::<String>::new(), "nothing reached the handler");
-        for label in ["main", "display-1"] {
+        for label in ["main", "display-1", "tab-1"] {
             call(&webview(&app, label, APP), "terminal_open", APP).unwrap();
         }
-        assert_eq!(*reached.lock().unwrap(), ["main terminal_open", "display-1 terminal_open"]);
+        assert_eq!(*reached.lock().unwrap(), ["main terminal_open", "display-1 terminal_open", "tab-1 terminal_open"]);
     }
 
     /// Tauri's check with the window's real capabilities, without the handler's: a command of the window, one of the
@@ -130,26 +152,28 @@ mod tests {
                 assert!(call(&login, command, origin).is_err(), "{command} from {origin}");
             }
         }
-        for label in ["main", "display-1"] {
+        assert!(call(&webview(&app, "tab-1", APP), "logout", APP).is_err(), "a tab window has the permission tab-commands only");
+        assert!(call(&webview(&app, "other-1", APP), "terminal_open", APP).is_err());
+        for label in ["main", "display-1", "tab-1"] {
             let own = webview(&app, label, APP);
             assert!(call(&own, "no_such_command", APP).is_err());
             assert!(call(&own, "terminal_open", SERVER).is_err(), "an application's webview with a foreign page");
         }
         assert_eq!(*reached.lock().unwrap(), Vec::<String>::new(), "nothing reached the handler");
-        for label in ["main", "display-1"] {
+        for label in ["main", "display-1", "tab-1"] {
             for command in ["get_locale", "terminal_open", "approval_decide"] {
                 call(&webview(&app, label, APP), command, APP).unwrap_or_else(|e| panic!("{label} {command}: {e}"));
             }
         }
-        assert_eq!(reached.lock().unwrap().len(), 6);
+        assert_eq!(reached.lock().unwrap().len(), 9);
     }
 
     #[test]
     fn only_the_labels_and_pages_of_the_application_are_its_own() {
-        for label in ["main", "display-1", "display-42"] {
+        for label in ["main", "display-1", "display-42", "tab-1", "tab-70"] {
             assert!(own_label(label), "{label}");
         }
-        for label in ["login", "", "Main", "main2", "display-", "display-x", "display-1x"] {
+        for label in ["login", "", "Main", "main2", "display-", "display-x", "display-1x", "tab-", "tab-x", "tab1", "tab-1 "] {
             assert!(!own_label(label), "{label}");
         }
         let url = |u: &str| Url::parse(u).unwrap();
@@ -171,6 +195,21 @@ mod tests {
         assert_eq!(granted(), expected);
         assert!(!cfg!(feature = "ui-selftest") || expected.contains("selftest_tool_call"));
         assert!(cfg!(feature = "ui-selftest") || !expected.contains("selftest_tool_call"), "the self-test's own commands are in no other build");
+    }
+
+    /// A tab window has the same commands without the ones of the main window, and every name on that list is a command.
+    #[test]
+    fn a_tab_window_has_the_commands_of_a_tab_only() {
+        let (all, tab) = (granted(), granted_by("tab-commands"));
+        assert!(tab.is_subset(&all));
+        let without: BTreeSet<&str> = all.difference(&tab).map(String::as_str).collect();
+        for command in ["login_start", "logout", "server_url_set", "work_mode_set", "window_key", "core_register_wss", "core_unregister", "core_install_run", "core_question_answer", "ssh_link_prompt_answer", "core_end_all_and_stop", "update_window_start", "display_window_info", "display_window_fit", "selftest_report"] {
+            assert!(without.contains(command), "{command}");
+        }
+        for command in ["app_state", "cores_list", "terminal_subscribe", "terminal_input", "rdp_view_open", "web_files_answer", "files_put", "prompt_answer", "approval_decide", "tab_accept", "question_claim", "clipboard_write_text", "session_pause", "core_activate"] {
+            assert!(tab.contains(command), "{command}");
+        }
+        assert!(without.iter().all(|c| not_for_tab_windows(c)));
     }
 
     /// Every command the page's sources call is granted; `selftest_…` ones may belong to the self-test build.

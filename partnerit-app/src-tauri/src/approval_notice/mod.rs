@@ -192,6 +192,8 @@ impl Window for MainWindow {
     }
 
     fn here(&self) -> bool {
+        // The main window only: a tab's window (`tab_windows.rs`) does not show the held commands of other tabs, so work there
+        // does not count.
         // Without a window, or one that no longer answers, the application is ending: nothing is announced.
         let Some(window) = self.app.get_webview_window("main") else { return true };
         #[cfg(windows)]

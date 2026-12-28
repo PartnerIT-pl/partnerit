@@ -35,12 +35,12 @@ mod settings;
 mod sidecar;
 mod ssh_link;
 mod system_browser;
+mod tab_windows;
 mod terminals;
 mod sso;
 mod token_copy;
 mod updates;
 mod views;
-#[cfg(any(test, not(target_os = "linux")))]
 mod window_fit;
 mod windows_session;
 
@@ -127,7 +127,7 @@ fn main() {
     partnerit_ssh::askpass_mode::run_if_selected();
     // The executable the endpoint names to `ssh` and expects of its requesters, read once at start (`own_exe`).
     let _ = partnerit_ssh::askpass_mode::own_exe();
-    let builder = single_instance(tauri::Builder::default()).plugin(tauri_plugin_dialog::init()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default())).manage(Arc::new(files::Transfers::default()));
+    let builder = single_instance(tauri::Builder::default()).plugin(tauri_plugin_dialog::init()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default())).manage(Arc::new(files::Transfers::default())).manage(Arc::new(tab_windows::TabWindows::default()));
     let (own, own_names) = typed(build_commands!(handler));
     // Only the application's own pages call commands (`caller.rs`). The window's own commands stay in the window; every
     // other command goes to the core.
@@ -203,13 +203,14 @@ fn main() {
         // Closing the window ends nothing of the core: its sessions and agents go on while no window is attached.
         match event {
             RunEvent::Exit => selftest::on_exit(handle),
-            // The separate windows of display sessions belong to the main window: they do not keep the application alive.
+            // The separate windows of display sessions and of tabs belong to the main window: they do not keep the application alive.
             RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
-                if handle.webview_windows().keys().any(|l| l.starts_with(display_windows::LABEL_PREFIX)) {
+                if handle.webview_windows().keys().any(|l| l.starts_with(display_windows::LABEL_PREFIX) || l.starts_with(tab_windows::LABEL_PREFIX)) {
                     handle.exit(0);
                 }
             }
-            RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if label == "main" => {
+            RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if label == tab_windows::MAIN => {
+                handle.state::<Arc<tab_windows::TabWindows>>().focused(&label);
                 if let Some(notifier) = handle.try_state::<approval_notice::Notifier>() {
                     notifier.focused();
                 }

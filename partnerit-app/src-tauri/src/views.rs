@@ -24,6 +24,11 @@
 //! Session names and view numbers are a core's own: every command names the core of its view (`coreId`, else the
 //! active core, `links.rs`), and the window keeps the views by core, kind and number.
 //!
+//! A tab can be in a window of its own (`tab_windows.rs`): only the window that owns the tab of an RDP, VNC or web session
+//! opens a view of it and types into it. The hand-over ends the old window's view ([`Views::leave`]) and first releases the
+//! keys and buttons the session has as pressed through it, since no window would see them go up; the core takes that
+//! input under the same rule as any other. Who has control of the session is the core's and does not change.
+//!
 //! When the link breaks the page keeps the view's last picture; once the window has linked the same core again, the
 //! view is opened again in place on the same channel (the page keeps the view number it has): its `size` and a whole
 //! picture come first. When the window gives the core up, or the session is no longer there, the page gets a `closed`
@@ -32,6 +37,7 @@
 use crate::log_file::{self, window_log};
 use crate::core_link::{CoreLink, LinkMark, PageError};
 use crate::links::Links;
+use crate::tab_windows::TabWindows;
 use partnerit_link::{CloseReason, ViewItem, ViewMessage, WindowView};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -66,18 +72,41 @@ enum ToView {
     Ack(u32),
     /// Input events, as the JSON the page wrote.
     Input(String),
+    /// The tab went to another window: the view ends after what was sent before.
+    Leave,
 }
 
 struct Open {
     session: String,
     tx: mpsc::UnboundedSender<ToView>,
-    task: tauri::async_runtime::JoinHandle<()>,
+    /// None once the view was told to end by itself ([`ToView::Leave`]).
+    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// The keys and buttons that are down in the session, each with the event that releases it.
+    down: BTreeMap<String, Value>,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
         // The task owns the link's end of the view: ending it drops that end, which sends CLOSE.
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
+/// Notes which keys and buttons the events leave down: an event with `down` true holds its `code` or `button`.
+fn note_down(down: &mut BTreeMap<String, Value>, events: &Value) {
+    let events = events.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(events));
+    for e in events {
+        let Some(held) = e.get("down").and_then(Value::as_bool) else { continue };
+        let Some(what) = e.get("code").or_else(|| e.get("button")).and_then(Value::as_str) else { continue };
+        if held {
+            let mut up = e.clone();
+            up["down"] = Value::Bool(false);
+            down.insert(what.to_string(), up);
+        } else {
+            down.remove(what);
+        }
     }
 }
 
@@ -95,13 +124,33 @@ impl Views {
         self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    async fn open(&self, link: &Arc<CoreLink>, kind: Kind, name: String, ch: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
+    async fn open(&self, tabs: &TabWindows, label: &str, link: &Arc<CoreLink>, kind: Kind, name: String, ch: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
+        tabs.view_allowed(label, link.core_id(), kind, &name)?;
         let (mark, result, view) = link.view(&name, kind.name()).await?;
         let number = serde_json::from_str::<Value>(result.get()).ok().and_then(|r| r.get("view").and_then(Value::as_u64)).ok_or_else(|| PageError::new("parse_error"))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let task = tauri::async_runtime::spawn(follow(link.clone(), kind, name.clone(), mark, view, ch, rx));
-        self.lock().insert((link.core_id().to_string(), kind, number), Open { session: name, tx, task });
+        let open = Open { session: name.clone(), tx, task: Some(task), down: BTreeMap::new() };
+        // The tab may have changed windows while the core opened the view: the check and the insert are one step.
+        tabs.while_view_allowed(label, link.core_id(), kind, &name, || self.lock().insert((link.core_id().to_string(), kind, number), open))?;
         Ok(result)
+    }
+
+    /// Ends every view of a session whose tab went to another window (see the module).
+    pub fn leave(&self, core: &str, kind: Kind, session: &str) {
+        let mut by = self.lock();
+        let keys: Vec<Key> = by.iter().filter(|((c, k, _), o)| c == core && *k == kind && o.session == session).map(|(key, _)| key.clone()).collect();
+        for key in keys {
+            let Some(mut open) = by.remove(&key) else { continue };
+            let ups: Vec<Value> = std::mem::take(&mut open.down).into_values().collect();
+            if !ups.is_empty() {
+                let _ = open.tx.send(ToView::Input(Value::Array(ups).to_string()));
+            }
+            if open.tx.send(ToView::Leave).is_ok() {
+                // It ends by itself, after the releases.
+                open.task = None;
+            }
+        }
     }
 
     fn ack(&self, core: &str, kind: Kind, view: u64, count: u32) {
@@ -116,13 +165,14 @@ impl Views {
     }
 
     fn input(&self, core: &str, kind: Kind, name: &str, events: &Value) -> Result<usize, PageError> {
-        let by = self.lock();
+        let mut by = self.lock();
         // The most recent view of the session (the highest number) when the page has more than one open.
-        let open = by.iter().rev().find(|((c, k, _), o)| c == core && *k == kind && o.session == name && !o.tx.is_closed()).map(|(_, o)| o);
+        let open = by.iter_mut().rev().find(|((c, k, _), o)| c == core && *k == kind && o.session == name && !o.tx.is_closed()).map(|(_, o)| o);
         let Some(open) = open else {
             return Err(PageError { code: "session_failed".into(), data: json!({ "kind": "view_not_open", "name": name }) });
         };
         open.tx.send(ToView::Input(events.to_string())).map_err(|_| PageError::new("core_not_linked"))?;
+        note_down(&mut open.down, events);
         Ok(0)
     }
 }
@@ -239,7 +289,7 @@ async fn pass(mut view: WindowView, ch: &Channel<InvokeResponseBody>, from_page:
                         return Ended::Lost;
                     }
                 }
-                None => break,
+                Some(ToView::Leave) | None => break,
             },
         }
     }
@@ -253,9 +303,9 @@ async fn pass(mut view: WindowView, ch: &Channel<InvokeResponseBody>, from_page:
 macro_rules! view_commands {
     ($kind:expr, $open:ident, $ack:ident, $close:ident, $input:ident) => {
         #[tauri::command]
-        pub async fn $open(links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, name: String, core_id: Option<String>, on_frame: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
+        pub async fn $open(webview: tauri::Webview, tabs: State<'_, Arc<TabWindows>>, links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, name: String, core_id: Option<String>, on_frame: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
             let link = links.route(core_id.as_deref())?;
-            views.open(&link, $kind, name, on_frame).await
+            views.open(&tabs, webview.label(), &link, $kind, name, on_frame).await
         }
 
         #[tauri::command]
@@ -273,8 +323,9 @@ macro_rules! view_commands {
         }
 
         #[tauri::command]
-        pub fn $input(links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, name: String, core_id: Option<String>, events: Value) -> Result<usize, PageError> {
+        pub fn $input(webview: tauri::Webview, tabs: State<'_, Arc<TabWindows>>, links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, name: String, core_id: Option<String>, events: Value) -> Result<usize, PageError> {
             let core = links.core_or_active(core_id.as_deref()).ok_or_else(|| PageError::new("core_not_linked"))?;
+            tabs.view_allowed(webview.label(), &core, $kind, &name)?;
             views.input(&core, $kind, &name, &events)
         }
     };
@@ -443,6 +494,34 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("views.log")).unwrap(), "new\nnext\n");
     }
 
+    /// The tab went to another window with a key and a button down: the session gets their release, then the view ends.
+    #[test]
+    fn a_view_that_leaves_releases_what_is_pressed_and_only_then_ends() {
+        let views = Views::default();
+        let mut receivers = Vec::new();
+        for (number, session) in [(1, "r1"), (2, "r2")] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let task = tauri::async_runtime::spawn(async {});
+            views.lock().insert(("local".to_string(), Kind::Rdp, number), Open { session: session.into(), tx, task: Some(task), down: BTreeMap::new() });
+            receivers.push(rx);
+        }
+        let press = json!([{ "type": "key", "code": "ControlLeft", "down": true }, { "type": "key", "code": "KeyA", "down": true }, { "type": "key", "code": "KeyA", "down": false }, { "type": "move", "x": 1, "y": 2 }, { "type": "button", "button": "left", "down": true }]);
+        views.input("local", Kind::Rdp, "r1", &press).unwrap();
+        views.leave("local", Kind::Rdp, "r1");
+        let mut got = Vec::new();
+        while let Ok(m) = receivers[0].try_recv() {
+            got.push(match m {
+                ToView::Input(j) => serde_json::from_str::<Value>(&j).unwrap(),
+                ToView::Leave => json!("leave"),
+                ToView::Ack(_) => json!("ack"),
+            });
+        }
+        assert_eq!(got, [press, json!([{ "type": "key", "code": "ControlLeft", "down": false }, { "type": "button", "button": "left", "down": false }]), json!("leave")]);
+        assert!(receivers[1].try_recv().is_err(), "another session's view goes on");
+        assert_eq!(views.input("local", Kind::Rdp, "r1", &json!([])).unwrap_err().data["kind"], "view_not_open");
+        assert!(views.input("local", Kind::Rdp, "r2", &json!([])).is_ok());
+    }
+
     #[test]
     fn input_without_an_open_view_is_refused() {
         let views = Views::default();
@@ -458,14 +537,14 @@ mod tests {
         for (core, kind, number, session) in [("local", Kind::Rdp, 1, "r1"), ("local", Kind::Rdp, 4, "r1"), ("local", Kind::Vnc, 7, "r1"), ("local", Kind::Rdp, 9, "r2"), ("wss:op@jump:7443", Kind::Rdp, 8, "r1")] {
             let (tx, rx) = mpsc::unbounded_channel();
             let task = tauri::async_runtime::spawn(async {});
-            views.lock().insert((core.to_string(), kind, number), Open { session: session.into(), tx, task });
+            views.lock().insert((core.to_string(), kind, number), Open { session: session.into(), tx, task: Some(task), down: BTreeMap::new() });
             receivers.push(((core, kind, number), rx));
         }
         assert_eq!(views.input("local", Kind::Rdp, "r1", &json!([{ "type": "key" }])).unwrap(), 0);
         for ((core, kind, number), mut rx) in receivers {
             let got = rx.try_recv().ok().map(|m| match m {
                 ToView::Input(j) => j,
-                ToView::Ack(_) => String::new(),
+                ToView::Ack(_) | ToView::Leave => String::new(),
             });
             assert_eq!(got.is_some(), (core, kind, number) == ("local", Kind::Rdp, 4), "{core} {kind:?} {number}");
         }

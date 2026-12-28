@@ -1,6 +1,7 @@
 // The window's own commands: the one list of them. `main.rs` makes the command handler from it, and `build.rs` includes
 // this file and makes the permission `page-commands` from it (with the core's commands), so a command cannot be in the
-// handler and missing from the permission. Included by the build script: no inner documentation, no `use`, only macros.
+// handler and missing from the permission. Included by the build script: no inner documentation, no `use`, only macros and
+// `not_for_tab_windows`, which both use as well.
 
 /// Calls the macro `$with` with the paths of the window's own commands, then `$extra`.
 macro_rules! window_commands {
@@ -52,6 +53,19 @@ macro_rules! window_commands {
             display_windows::display_tab_closed,
             display_windows::display_window_fit,
             display_windows::display_window_info,
+            tab_windows::tab_window_state,
+            tab_windows::tab_move,
+            tab_windows::tab_accept,
+            tab_windows::tab_refuse,
+            tab_windows::tab_closed,
+            tab_windows::tab_name_set,
+            tab_windows::tab_window_title,
+            tab_windows::tab_window_focus,
+            tab_windows::tab_drag,
+            tab_windows::tab_drag_here,
+            tab_windows::tab_drop,
+            tab_windows::question_claim,
+            tab_windows::question_release,
             links::core_question_answer,
             links::core_questions_open,
             ssh_link::ssh_link_prompt_answer,
@@ -120,4 +134,35 @@ macro_rules! build_commands {
     ($with:ident) => {
         window_commands!($with)
     };
+}
+
+/// The commands a tab window (`tab-<n>`) may not call, by `build.rs` (its permission) and `caller.rs` (its check): the
+/// login, the work mode, the list of cores and their installation and updates, the questions of a link or a pairing, the end
+/// of a whole core, the display windows' own and the self-test's. They are in the main window; a tab needs none of them.
+pub fn not_for_tab_windows(command: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "login_start",
+        "login_cancel",
+        "logout",
+        "server_url_set",
+        "work_mode_set",
+        "connect_core_set",
+        "window_key",
+        "core_set_forwarding",
+        "core_set_connect_at_start",
+        "core_set_web_local",
+        "core_unregister",
+        "core_question_answer",
+        "ssh_link_prompt_answer",
+        "core_end_all_and_stop",
+        "core_refused_steps_clear",
+        "update_check",
+        "update_window_plan",
+        "update_window_start",
+        "update_window_restart",
+        "update_core_start",
+        "display_window_fit",
+        "display_window_info",
+    ];
+    NAMES.contains(&command) || ["core_install_", "core_register_", "selftest_"].iter().any(|p| command.starts_with(p))
 }

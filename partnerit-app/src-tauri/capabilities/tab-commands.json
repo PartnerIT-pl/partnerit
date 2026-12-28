@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tab-commands",
+  "description": "The commands a tab needs (the permission tab-commands, made by build.rs), for the windows of tabs. The login, the work mode, the list of cores, installations and updates stay in the main window",
+  "windows": ["tab-*"],
+  "permissions": ["tab-commands"]
+}

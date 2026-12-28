@@ -21,6 +21,7 @@
     "check:window-words": "node scripts/check-window-words.mjs",
     "check:terminal-clipboard": "node scripts/check-terminal-clipboard.mjs",
     "check:undelivered-closes": "node scripts/check-undelivered-closes.mjs",
+    "check:tab-windows": "node scripts/check-tab-windows.mjs",
     "check:agent-reopen": "node scripts/check-agent-reopen.mjs",
     "check:updates": "node scripts/check-updates.mjs",
     "check:release-notes": "node scripts/check-release-notes.mjs",

@@ -15,11 +15,16 @@
 //! Terminal ids are a core's own: the page names the core of a terminal (`coreId`, else the active core, `links.rs`),
 //! and the window keeps one subscription per core and terminal.
 //!
+//! A tab can be in a window of its own (`tab_windows.rs`): only the window that owns a terminal's tab subscribes, and the
+//! hand-over of the tab ends the old window's subscription ([`Subscriptions::leave`]). Subscriptions are numbered when they are
+//! asked for, so one that was slow to attach never takes the place of a newer one (`subscription_replaced`).
+//!
 //! Every other terminal command (`terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`,
 //! `terminal_list`, `core_ready`) is a command of the core (`forward.rs`).
 
 use crate::core_link::{CoreLink, LinkMark, PageError};
 use crate::links::Links;
+use crate::tab_windows::TabWindows;
 use partnerit_link::{ByteStream, CloseReason, StreamItem};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -39,6 +44,31 @@ const WINDOW: usize = 16;
 pub struct Subscriptions {
     by_terminal: Mutex<BTreeMap<(String, String), Sub>>,
     next: Mutex<u64>,
+}
+
+impl Subscriptions {
+    fn number(&self) -> u64 {
+        let mut n = self.next.lock().unwrap_or_else(|p| p.into_inner());
+        *n += 1;
+        *n
+    }
+
+    /// Puts a subscription in place, unless a newer one is there: `false`, and it ends.
+    fn put(&self, core: &str, terminal: &str, sub: Sub) -> bool {
+        let mut by = self.by_terminal.lock().unwrap_or_else(|p| p.into_inner());
+        let key = (core.to_string(), terminal.to_string());
+        if by.get(&key).is_some_and(|s| s.generation > sub.generation) {
+            return false;
+        }
+        by.insert(key, sub);
+        true
+    }
+
+    /// Ends the subscription of a terminal whose tab went to another window; the terminal stays in the core.
+    pub fn leave(&self, core: &str, terminal: &str) {
+        let gone = self.by_terminal.lock().unwrap_or_else(|p| p.into_inner()).remove(&(core.to_string(), terminal.to_string()));
+        drop(gone);
+    }
 }
 
 struct Sub {
@@ -62,18 +92,19 @@ pub struct Subscribed {
 
 /// Starts (or restarts, after a page reload) the stream of one terminal of a core to the page.
 #[tauri::command]
-pub async fn terminal_subscribe(links: State<'_, Arc<Links>>, subs: State<'_, Arc<Subscriptions>>, id: String, core_id: Option<String>, on_data: Channel<InvokeResponseBody>) -> Result<Subscribed, PageError> {
+pub async fn terminal_subscribe<R: tauri::Runtime>(webview: tauri::Webview<R>, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, subs: State<'_, Arc<Subscriptions>>, id: String, core_id: Option<String>, on_data: Channel<InvokeResponseBody>) -> Result<Subscribed, PageError> {
     let link = links.route(core_id.as_deref())?;
+    let core = link.core_id().to_string();
+    tabs.terminal_allowed(webview.label(), &core, &id)?;
+    let generation = subs.number();
     let (mark, stream) = link.attach(&id).await?;
-    let generation = {
-        let mut n = subs.next.lock().unwrap_or_else(|p| p.into_inner());
-        *n += 1;
-        *n
-    };
     let window = Arc::new(Semaphore::new(WINDOW));
-    let key = (link.core_id().to_string(), id.clone());
-    let task = tauri::async_runtime::spawn(follow(link, id, mark, stream, on_data, window.clone()));
-    subs.by_terminal.lock().unwrap_or_else(|p| p.into_inner()).insert(key, Sub { generation, window, task });
+    let task = tauri::async_runtime::spawn(follow(link, id.clone(), mark, stream, on_data, window.clone()));
+    let sub = Sub { generation, window, task };
+    // The tab may have changed windows while the core attached the terminal: the check and the put are one step.
+    if !tabs.while_terminal_allowed(webview.label(), &core, &id, || subs.put(&core, &id, sub))? {
+        return Err(PageError::new("subscription_replaced"));
+    }
     Ok(Subscribed { subscription: generation })
 }
 
@@ -182,6 +213,23 @@ async fn pass(stream: ByteStream, ch: &Channel<InvokeResponseBody>, window: &Sem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sub(generation: u64) -> Sub {
+        Sub { generation, window: Arc::new(Semaphore::new(0)), task: tauri::async_runtime::spawn(std::future::pending()) }
+    }
+
+    /// A page reload, or a tab that moved, asks again while the first attach is still on its way: the late one ends.
+    #[test]
+    fn a_subscription_that_was_slow_to_attach_does_not_replace_a_newer_one() {
+        let subs = Subscriptions::default();
+        let (first, second) = (subs.number(), subs.number());
+        assert!(subs.put("local", "t1", sub(second)));
+        assert!(!subs.put("local", "t1", sub(first)));
+        assert_eq!(subs.by_terminal.lock().unwrap()[&("local".to_string(), "t1".to_string())].generation, second);
+        assert!(subs.put("wss:op@jump:7443", "t1", sub(first)), "another core's terminal of that id");
+        subs.leave("local", "t1");
+        assert_eq!(subs.by_terminal.lock().unwrap().len(), 1, "only the named one left");
+    }
 
     #[test]
     fn the_core_s_close_reason_becomes_the_page_s_closed_message() {

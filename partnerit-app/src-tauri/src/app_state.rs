@@ -1131,7 +1131,12 @@ impl Controller {
             }
             inner.last_emitted = Some(text);
         }
+        let left = state.screen != Screen::Workspace;
         crate::page::emit(&self.app, "app-state", state);
+        // The main window's page closes its tabs then; the tabs in windows of their own go the same way.
+        if left {
+            crate::tab_windows::leave_workspace(&self.app, &self.links);
+        }
     }
 
     // ---- commands

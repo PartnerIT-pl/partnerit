@@ -31,6 +31,9 @@ fn core_commands(source: &str) -> Vec<String> {
 /// [`CORE_PAGE_COMMANDS`]. With an application manifest Tauri refuses every other command, and these to every webview no
 /// capability grants them to, whether or not `generate_handler!` names them; so the core's commands, which `forward.rs`
 /// passes on, have to be here too.
+///
+/// The file has a second permission, `tab-commands`: the same without what a tab window may not call
+/// (`not_for_tab_windows`), for `capabilities/tab-commands.json`.
 fn write_page_commands(file: &Path) {
     println!("cargo:rerun-if-changed=src/window_commands.rs");
     println!("cargo:rerun-if-changed={CORE_COMMANDS}");
@@ -39,8 +42,15 @@ fn write_page_commands(file: &Path) {
     let mut commands: BTreeSet<String> = own.iter().map(|path| path.rsplit(':').next().unwrap_or(path).trim().to_string()).collect();
     commands.extend(core_commands(&source));
     commands.extend(CORE_PAGE_COMMANDS.map(String::from));
-    let list: Vec<String> = commands.iter().map(|c| format!("  \"{c}\",\n")).collect();
-    let text = format!("[[permission]]\nidentifier = \"page-commands\"\ndescription = \"The commands of the window and of the core, for the application's own pages\"\ncommands.allow = [\n{}]\n", list.concat());
+    let permission = |identifier: &str, description: &str, commands: &mut dyn Iterator<Item = &String>| {
+        let list: String = commands.map(|c| format!("  \"{c}\",\n")).collect();
+        format!("[[permission]]\nidentifier = \"{identifier}\"\ndescription = \"{description}\"\ncommands.allow = [\n{list}]\n")
+    };
+    let text = [
+        permission("page-commands", "The commands of the window and of the core, for the application's own pages", &mut commands.iter()),
+        permission("tab-commands", "The commands of a tab in a window of its own", &mut commands.iter().filter(|c| !not_for_tab_windows(c))),
+    ]
+    .join("\n");
     std::fs::create_dir_all(file.parent().expect("a file in a directory")).expect("create the directory of the permission");
     std::fs::write(file, text).expect("write the permission of the page's commands");
 }

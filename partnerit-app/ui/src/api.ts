@@ -2108,6 +2108,118 @@ export interface DisplayShown {
 /** The event of a change of place, to every window of the application; its payload is a `DisplayShown`. */
 export const DISPLAY_PLACE_EVENT = 'display-place'
 
+// ---- Tabs in windows of their own (src-tauri/src/tab_windows.rs; the order of the steps is written there and followed by
+// tab-windows.ts) ----
+
+/** What a tab of a window shows. A display session is not one of them: `displayMove` moves it. */
+export type TabKind = 'terminal' | 'agent' | 'session_view' | 'person' | 'rdp' | 'vnc' | 'web'
+
+/** What a window needs to build a tab again. Kinds, ids and names only: never a title that a program set, text of a session
+ *  or anything typed (the window process refuses unknown fields). */
+export interface TabData {
+  kind: TabKind
+  /** The core's id on the list of cores. */
+  core: string
+  /** The core's address of the terminal; every tab but a desktop has one (`tab_not_ready` while it starts). */
+  terminal?: string | null
+  /** The session's name: a desktop, a session's view, the person's own session. */
+  session?: string | null
+  /** What `session` of a terminal's tab names. */
+  of?: 'ssh' | 'console' | null
+  /** An agent's CLI. */
+  agent?: AgentCli | null
+  /** The host the person's own session was opened to. */
+  host?: string | null
+  /** The name the person gave the tab (at most 200 characters). */
+  name?: string | null
+  /** The tab's number in the window it was opened in. */
+  number?: number | null
+}
+
+/** An open offer of a tab to a window. */
+export interface TabOffer {
+  offer: number
+  /** The label of the window it is offered to. */
+  to: string
+  /** Where in that window's strip it was dropped; the end when null. */
+  index: number | null
+}
+
+/** A tab the window process knows, and the window that owns it. A tab that never left the main window is not known to it. */
+export interface PlacedTab {
+  id: string
+  /** The label of the owner: `main` or `tab-<n>`. */
+  window: string
+  /** Grows with every change of owner. */
+  generation: number
+  tab: TabData
+  offer: TabOffer | null
+}
+
+/** A tab changed windows (`TAB_PLACE_EVENT`, to every window). */
+export interface TabPlaceChange extends PlacedTab {
+  from: string
+  /** `window_closed`: its window was closed by its frame; the main window owns the tab now and builds it. */
+  why: 'moved' | 'window_closed'
+  index: number | null
+}
+
+/** An offer ended and the tab is where it was (`TAB_OFFER_ENDED_EVENT`, to every window). */
+export interface TabOfferEnded {
+  id: string
+  offer: number
+  to: string
+  /** The window that still owns the tab. */
+  window: string
+  why: 'refused' | 'timeout' | 'window_closed' | 'replaced' | 'tab_closed'
+  /** The refusing window's error code. */
+  code: string | null
+}
+
+/** Where a released tab goes: a window's label, `new`, or null (it stays). */
+export interface TabDropped {
+  to: string | null
+  /** It was released on that window's strip, at `index`. */
+  strip: boolean
+  index: number | null
+}
+
+/** The questions that one window asks at a time, by the queue of their answers. */
+export type QuestionQueue = 'ssh' | 'rdp' | 'vnc' | 'console' | 'web' | 'sessions' | 'approvals'
+
+export const TAB_PLACE_EVENT = 'tab-place'
+/** A tab is offered: `PlacedTab` with its `offer`; the window named in `offer.to` answers. */
+export const TAB_OFFER_EVENT = 'tab-offer'
+export const TAB_OFFER_ENDED_EVENT = 'tab-offer-ended'
+/** The window process does not know the tab any more (closed, or its only offer ended): `{ id }`, to every window. */
+export const TAB_GONE_EVENT = 'tab-gone'
+/** A tab is being dragged, or not any more: `{ from, active }`. */
+export const TAB_DRAG_EVENT = 'tab-drag'
+/** To the main window: a tab window closed a terminal whose core was not linked, `{ core, terminal }`. */
+export const TAB_CLOSE_EVENT = 'tab-close-undelivered'
+
+export const tabWindowsApi = {
+  /** The calling window's label and every known tab: those it owns are to be built, those offered to it accepted. */
+  state: () => invoke<{ window: string; tabs: PlacedTab[] }>('tab_window_state'),
+  /** Offers a tab of this window to another: `new`, or an open window's label (`main` docks it). It stays here until taken. */
+  move: (tab: TabData, to: string, options: { index?: number | null; title?: string; at?: 'pointer' | 'beside'; width?: number; height?: number } = {}) => invoke<PlacedTab>('tab_move', { tab, to, ...options }),
+  /** Takes an offered tab: from the answer on this window owns it, and only then may it open the terminal or the view. */
+  accept: (id: string, offer: number) => invoke<PlacedTab>('tab_accept', { id, offer }),
+  refuse: (id: string, offer: number, code?: string) => invoke<void>('tab_refuse', { id, offer, code }),
+  /** This window closed the tab; `undelivered` when its `terminal_close` did not reach the core. */
+  closed: (id: string, undelivered = false) => invoke<void>('tab_closed', { id, undelivered }),
+  setName: (id: string, name: string | null) => invoke<void>('tab_name_set', { id, name }),
+  /** The title of this tab window: the name of the tab it shows. */
+  setTitle: (title: string) => invoke<void>('tab_window_title', { title }),
+  focus: (window: string) => invoke<void>('tab_window_focus', { window }),
+  drag: (active: boolean) => invoke<void>('tab_drag', { active }),
+  dragHere: (strip: boolean, index: number | null) => invoke<void>('tab_drag_here', { strip, index }),
+  drop: (outside: boolean) => invoke<TabDropped>('tab_drop', { outside }),
+  /** Whether this window asks the question; if not, which window does. */
+  claim: (queue: QuestionQueue, id: number | string, tab?: string | null, core?: string | null) => invoke<{ mine: boolean; window: string }>('question_claim', { queue, id, tab, ...on(core) }),
+  release: (queue: QuestionQueue, id: number | string, core?: string | null) => invoke<void>('question_release', { queue, id, ...on(core) }),
+}
+
 // ---- The Windows session of a WSS core, opened over Remote Desktop (src-tauri/src/windows_session.rs) -------------
 // A Windows core linked over WSS runs in the account's console session; while that session is locked or disconnected,
 // its display sessions answer `display_session_disconnected`. On Windows Pro the window can open the session over

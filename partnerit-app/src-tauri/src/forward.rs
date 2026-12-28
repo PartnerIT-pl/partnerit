@@ -61,6 +61,12 @@ pub fn invoke<R: Runtime>(invoke: Invoke<R>) {
     };
     let core = take_core(&mut args);
     let named = links.core_or_active(core.as_deref());
+    // A tab, or a question, that another window has (`tab_windows.rs`): before the command reaches a core.
+    let refused = invoke.message.webview().app_handle().try_state::<Arc<crate::tab_windows::TabWindows>>().and_then(|t| t.refuses(invoke.message.webview_ref().label(), named.as_deref(), &command, &args));
+    if let Some(e) = refused {
+        invoke.resolver.reject(e);
+        return;
+    }
     if let Some(answer) = crate::rdp_link::window_command(links.shared().rdp().prompts(), named.as_deref(), &command, &mut args) {
         match answer {
             Ok(v) => invoke.resolver.resolve(v),
