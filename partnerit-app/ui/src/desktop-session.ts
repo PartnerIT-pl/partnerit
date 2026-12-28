@@ -34,7 +34,7 @@
 // A copy that worked shows nothing, as in every other program and in the terminals: only a failure needs a word.
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened, type ViewShownNote } from './api'
-import { coreRow } from './cores'
+import { coreRow, coreSupports } from './cores'
 import { CanvasSurface, PictureDecoder } from './desktop-picture'
 import { inputQueue, type InputQueue } from './input-queue'
 import { CopyGate, MAX_TEXT_BYTES, writeClipboard } from './terminal-clipboard'
@@ -313,6 +313,11 @@ export class DesktopSession {
   private paste(text: string): void {
     if (!text || !this.live()) return
     this.clipboardProblem(null)
+    // An older core does not know the event and would drop it without an answer: it gets the text as typed, as before.
+    if (!coreSupports(this.core, 'web_clipboard_get')) {
+      this.send({ type: 'text', text: text.slice(0, MAX_TEXT) })
+      return
+    }
     if (text.length > MAX_TEXT_BYTES || new TextEncoder().encode(text).length > MAX_TEXT_BYTES) {
       this.clipboardProblem({ code: 'clipboard_too_large', data: { limit: MAX_TEXT_BYTES } })
       return
