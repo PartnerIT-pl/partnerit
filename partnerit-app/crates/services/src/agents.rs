@@ -40,7 +40,7 @@ use crate::error::ApiError;
 use crate::gate::Gate;
 use partnerit_agents::cli_state::{cli_state, CliState, Login};
 use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
-use partnerit_core_client::{Client, Output, RunSpec};
+use partnerit_core_client::{Client, HistoryPolicy, Output, RunSpec};
 use partnerit_identity::ConversationId;
 use crate::display::programs::Decision;
 use partnerit_mcp::{Activity, CliKind, EndedBy, GuardState, Host, HostEvent, LaunchEnd};
@@ -1090,12 +1090,23 @@ impl Agents {
                             o = sub.recv() => match o {
                                 Some(Output::Closed(r)) => break end_of_stream(Some(r)),
                                 None => break end_of_stream(None),
-                                Some(Output::Data(b)) => watch.output(&b),
+                                Some(Output::Data(b)) => {
+                                    if let Some(a) = agents.upgrade() {
+                                        watch.output(&b, &a.host, &launch.conversation);
+                                    }
+                                }
                                 Some(Output::Lagged) => watch.lagged(),
                                 Some(Output::Repaint(_)) => {}
                             },
                             _ = tick.tick() => {
+                                let screen = match watch.wants_screen() {
+                                    true => tokio::time::timeout(agent_watch::TICK, client.read(&launch.terminal, 0, HistoryPolicy::Refuse)).await.ok(),
+                                    false => None,
+                                };
                                 if let Some(a) = agents.upgrade() {
+                                    if let Some(Ok(s)) = screen {
+                                        watch.screen(&s.text, &a.host, &launch.conversation);
+                                    }
                                     watch.tick(&a.host, &launch.conversation);
                                 }
                             }
@@ -1681,85 +1692,162 @@ mod tests {
         }
     }
 
+    /// An agent whose program is `argv`, in a real terminal and watched, with what the page gets of it (job-5ur7).
+    #[cfg(unix)]
+    struct Watched {
+        dir: tempfile::TempDir,
+        core: Arc<crate::pty_host::Terminals>,
+        host: Arc<Host>,
+        page: Arc<Page>,
+        launch: Arc<Launch>,
+        key: String,
+        _keep: (Arc<Agents>, Manager),
+    }
+
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct Page(Mutex<Vec<serde_json::Value>>);
+
+    #[cfg(unix)]
+    impl ui::UiPort for Page {
+        fn emit(&self, event: &str, payload: &serde_json::value::RawValue) {
+            if event == AGENTS_EVENT {
+                lock(&self.0).push(serde_json::from_str(payload.get()).unwrap());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Watched {
+        async fn start(cli: CliKind, argv: &[&str]) -> Watched {
+            let dir = tempfile::tempdir().unwrap();
+            let manager = Manager::new(vec![("PATH".into(), "/usr/bin:/bin".into())], "/".into());
+            let core = manager.start().await.unwrap();
+            let config = partnerit_audit::WriterConfig { device_id: "device-test-activity".into() };
+            let audit = Arc::new(partnerit_audit::Writer::open(&dir.path().join("a.jsonl"), config, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(partnerit_audit::SystemClock)).unwrap());
+            let host = Host::new(partnerit_mcp::HostConfig { app_version: "0".into(), user_id: None }, audit);
+            let page = Arc::new(Page::default());
+            let agents = Agents::new(page.clone(), host.clone(), core.client.clone(), dir.path().join("mcp.sock"), dir.path().into(), "/bin/false".into(), Arc::default(), GUARD_WAIT, None);
+            let conversation = new_conversation().unwrap();
+            let key = host.register_launch(&conversation, cli).unwrap().hook_key().to_string();
+            let gate = crate::gate::Gate::new(true);
+            let t = crate::terminals::open_spec(&manager, &gate, RunSpec { argv: argv.iter().map(|a| a.to_string()).collect(), ..RunSpec::default() }).await.unwrap();
+            let launch = Arc::new(Launch {
+                conversation,
+                cli,
+                terminal: t.address.clone(),
+                process: t.pid.and_then(ProcessId::of),
+                directory: dir.path().into(),
+                current: Mutex::new(String::new()),
+                deadline_from: Mutex::new(None),
+                launch_dir: dir.path().into(),
+                prepared: Mutex::new(None),
+                used: Mutex::new(BTreeSet::new()),
+                warnings: Vec::new(),
+                final_guard: Mutex::new(None),
+                ended: AtomicBool::new(false),
+            });
+            lock(&agents.launches).insert(1, launch.clone());
+            agents.watch(&launch, &manager);
+            Watched { dir, core, host, page, launch, key, _keep: (agents, manager) }
+        }
+
+        fn send(&self, event: &str, payload: serde_json::Value) {
+            self.host.handle_hook(&self.key, self.launch.cli, event, payload.to_string().as_bytes());
+        }
+
+        fn lists(&self) -> usize {
+            lock(&self.page.0).len()
+        }
+
+        /// The state in each list, without those that repeat it.
+        fn states(&self) -> Vec<String> {
+            let mut all: Vec<String> = lock(&self.page.0).iter().map(|v| v[0]["activity"]["state"].as_str().unwrap_or("not listed").to_string()).collect();
+            all.dedup();
+            all
+        }
+
+        async fn until(&self, state: &str) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while self.states().last().is_none_or(|s| s != state) {
+                assert!(Instant::now() < deadline, "{state} was not heard: {:?}", self.states());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
     /// What the page gets of an agent in a real terminal: one list per change of the state, and the end of a turn that Copilot CLI tells
-    /// only in its session log (job-5ur7).
+    /// only in its session log.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_page_hears_once_per_change_what_an_agent_is_doing() {
-        #[derive(Default)]
-        struct Page(Mutex<Vec<serde_json::Value>>);
-        impl ui::UiPort for Page {
-            fn emit(&self, event: &str, payload: &serde_json::value::RawValue) {
-                if event == AGENTS_EVENT {
-                    lock(&self.0).push(serde_json::from_str(payload.get()).unwrap());
-                }
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let session = dir.path().join("copilot-home/session-state/fake-session");
+        let a = Watched::start(CliKind::Copilot, &["sleep", "60"]).await;
+        let session = a.dir.path().join("copilot-home/session-state/fake-session");
         std::fs::create_dir_all(&session).unwrap();
-        let manager = Manager::new(vec![("PATH".into(), "/usr/bin:/bin".into())], "/".into());
-        let core = manager.start().await.unwrap();
-        let config = partnerit_audit::WriterConfig { device_id: "device-test-activity".into() };
-        let audit = Arc::new(partnerit_audit::Writer::open(&dir.path().join("a.jsonl"), config, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(partnerit_audit::SystemClock)).unwrap());
-        let host = Host::new(partnerit_mcp::HostConfig { app_version: "0".into(), user_id: None }, audit);
-        let page = Arc::new(Page::default());
-        let agents = Agents::new(page.clone(), host.clone(), core.client.clone(), dir.path().join("mcp.sock"), dir.path().into(), "/bin/false".into(), Arc::default(), GUARD_WAIT, None);
-        let conversation = new_conversation().unwrap();
-        let key = host.register_launch(&conversation, CliKind::Copilot).unwrap().hook_key().to_string();
-        let gate = crate::gate::Gate::new(true);
-        let t = crate::terminals::open_spec(&manager, &gate, RunSpec { argv: ["sleep", "60"].map(String::from).into(), ..RunSpec::default() }).await.unwrap();
-        let launch = Arc::new(Launch {
-            conversation,
-            cli: CliKind::Copilot,
-            terminal: t.address.clone(),
-            process: t.pid.and_then(ProcessId::of),
-            directory: dir.path().into(),
-            current: Mutex::new(String::new()),
-            deadline_from: Mutex::new(None),
-            launch_dir: dir.path().into(),
-            prepared: Mutex::new(None),
-            used: Mutex::new(BTreeSet::new()),
-            warnings: Vec::new(),
-            final_guard: Mutex::new(None),
-            ended: AtomicBool::new(false),
-        });
-        lock(&agents.launches).insert(1, launch.clone());
-        agents.watch(&launch, &manager);
-        let send = |event: &str, payload: serde_json::Value| host.handle_hook(&key, CliKind::Copilot, event, payload.to_string().as_bytes());
-        let states = || lock(&page.0).iter().map(|v| v[0]["activity"]["state"].as_str().unwrap_or("not listed").to_string()).collect::<Vec<_>>();
-        send("sessionStart", json!({"sessionId": "s", "source": "new"}));
-        send("userPromptSubmitted", json!({"sessionId": "s", "prompt": "FAKE"}));
-        let until = |state: &'static str| async move {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while states().last().is_none_or(|s| s != state) {
-                assert!(Instant::now() < deadline, "{state} was not heard: {:?}", states());
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        };
-        until("working").await;
+        a.send("sessionStart", json!({"sessionId": "s", "source": "new"}));
+        a.send("userPromptSubmitted", json!({"sessionId": "s", "prompt": "FAKE"}));
+        a.until("working").await;
         // The guard state of the launch changes with the events, too: from here on nothing else does.
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let before = lock(&page.0).len();
+        let before = a.lists();
         let call = json!({"sessionId": "s", "toolCallId": "c1", "toolName": "view", "toolArgs": {"path": "/tmp/fake"}});
         for _ in 0..5 {
-            send("preToolUse", call.clone());
-            send("postToolUse", call.clone());
+            a.send("preToolUse", call.clone());
+            a.send("postToolUse", call.clone());
         }
-        send("preToolUse", call);
+        a.send("preToolUse", call);
         // The log exists before the interruption, as that of a running program does.
         let log = session.join("events.jsonl");
         std::fs::write(&log, "{\"type\":\"user.message\",\"data\":{\"content\":\"FAKE\"}}\n").unwrap();
         tokio::time::sleep(Duration::from_millis(2500)).await;
-        assert_eq!(lock(&page.0).len(), before, "calls that change nothing send nothing");
+        assert_eq!(a.lists(), before, "calls that change nothing send nothing");
         use std::io::Write;
         std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"{\"type\":\"abort\",\"data\":{\"reason\":\"user_initiated\"}}\n").unwrap();
-        until("done").await;
-        assert_eq!(lock(&page.0).len(), before + 1);
-        assert!(!serde_json::to_string(&*lock(&page.0)).unwrap().contains("FAKE"));
+        a.until("done").await;
+        assert_eq!(a.lists(), before + 1);
+        assert!(!serde_json::to_string(&*lock(&a.page.0)).unwrap().contains("FAKE"));
         // The end of the program.
-        crate::terminals::discard(&core, &t.address).await;
-        until("not listed").await;
+        crate::terminals::discard(&a.core, &a.launch.terminal).await;
+        a.until("not listed").await;
+    }
+
+    /// The dialog of Antigravity CLI on the screen that the core keeps, drawn in two halves, then the box for the prompt in its place.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dialog_on_the_screen_of_antigravity_waits_for_the_person() {
+        let script = r"sleep 1
+            printf '\033[2J\033[HRun this command?\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend\n'; sleep .1
+            printf 'esc to cancel    Gemini 4 Neon · ⚑ 1 needs you · alt+[ agents'; read x
+            printf '\033[2J\033[H● Ran (make)\n────────\n>\n────────\nesc to cancel    Gemini 4 Neon'; sleep 60";
+        let a = Watched::start(CliKind::Antigravity, &["sh", "-c", script]).await;
+        a.send("PreToolUse", json!({"conversationId": "m", "rootConversationId": "m", "toolCall": {"id": "f1", "name": "run_command", "args": {"CommandLine": "FAKE"}}}));
+        a.until("needs_person").await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        a.core.term(&a.launch.terminal).unwrap().attached().send_input(b"\n").unwrap();
+        a.until("working").await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(a.states(), ["working", "needs_person", "working"]);
+    }
+
+    /// The title of Codex CLI ends its question at once, although its tool goes on and little is drawn.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_title_of_codex_ends_its_question_at_once() {
+        let script = r"read x; printf '\033]0;[ ! ] Action Required | FAKE\007'; read x; printf '\033]0;⠋ FAKE\007'; sleep 60";
+        let a = Watched::start(CliKind::Codex, &["sh", "-c", script]).await;
+        a.send("UserPromptSubmit", json!({"session_id": "s", "prompt": "FAKE"}));
+        a.send("PreToolUse", json!({"session_id": "s", "tool_name": "view_image", "tool_input": {}, "tool_use_id": "c1"}));
+        a.send("PermissionRequest", json!({"session_id": "s", "tool_name": "view_image", "tool_input": {}}));
+        a.until("needs_person").await;
+        let term = a.core.term(&a.launch.terminal).unwrap();
+        term.attached().send_input(b"\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let answered = Instant::now();
+        term.attached().send_input(b"\n").unwrap();
+        a.until("working").await;
+        assert!(answered.elapsed() < Duration::from_millis(900), "not only with the next tick: {:?}", answered.elapsed());
+        assert_eq!(a.states().iter().filter(|s| *s == "needs_person").count(), 1, "{:?}", a.states());
+        assert!(!serde_json::to_string(&*lock(&a.page.0)).unwrap().contains("Action Required"));
     }
 
     #[test]

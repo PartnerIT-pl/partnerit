@@ -1,7 +1,7 @@
 //! The application side of agent launches: the tool registry, the launch register, the hook policy and the audit
 //! records. [`crate::server`] puts it on a Unix socket.
 
-use crate::activity::{Activity, Seen, Tracker};
+use crate::activity::{Activity, Seen, Sign, Tracker};
 use crate::antigravity::{self, Memory};
 use crate::approvals::written;
 use crate::bridge::hook::{TOO_MUCH, UNREAD};
@@ -529,6 +529,11 @@ impl Host {
     /// What the terminal of a launch shows: how long it has been still, and whether its program draws as it does while it works.
     pub fn note_terminal(&self, conversation: &ConversationId, quiet: Duration, drawing: bool) {
         self.track(conversation, |t| t.terminal(quiet, drawing, Instant::now()));
+    }
+
+    /// What the terminal of a launch shows about a question to the person.
+    pub fn note_sign(&self, conversation: &ConversationId, sign: Sign) {
+        self.track(conversation, |t| t.sign(sign));
     }
 
     /// The session log of the program says that the person interrupted the turn.

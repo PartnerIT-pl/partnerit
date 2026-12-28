@@ -1,7 +1,7 @@
 //! What the agent of a launch is doing (job-5ur7): it works on an answer, its own program asks the person something, or it has
 //! finished and waits for the next prompt. The state comes from the hook events of the launch. What the core sees of its terminal
-//! and of the program's own session log ([`crate::Host::note_terminal`], [`crate::Host::note_interrupted`],
-//! [`crate::Host::note_answered`]) fills in what the hooks do not tell.
+//! and of the program's own session log ([`crate::Host::note_terminal`], [`crate::Host::note_sign`],
+//! [`crate::Host::note_interrupted`], [`crate::Host::note_answered`]) fills in what the hooks do not tell.
 //!
 //! What each CLI sends was read from runs of the installed programs against a scripted local model (2026-12-28: Claude Code 2.1.358,
 //! Copilot CLI 1.0.129, Codex CLI 0.180.0, OpenCode 2.6.7, Pi, Antigravity CLI 1.6.4; Grok Build was not at hand):
@@ -10,7 +10,8 @@
 //!   nothing, but write it into their session logs. For what no program tells there is the terminal: all of them draw several times a
 //!   second while they work and stop when they are interrupted ([`QUIET`]);
 //! - a permission that the person gave has no event of its own in Claude Code, Codex CLI and Copilot CLI: the program begins to draw
-//!   again while its tool runs. Antigravity CLI does not tell that it asks for a permission;
+//!   again while its tool runs. Codex CLI also says in the title of its terminal that it asks;
+//! - Antigravity CLI has no event for its question for a permission, only its dialog on the screen ([`Sign`]);
 //! - an API error ends the turn of Claude Code with `StopFailure`.
 //!
 //! No text of an event is kept here: only identifiers, names of tools, and the path of a log.
@@ -53,6 +54,19 @@ pub enum ActivityState {
     /// No prompt yet, the launch has ended, or the program gives no signal.
     #[default]
     None,
+}
+
+/// What the program shows in its terminal about a question to the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    /// It cannot be told.
+    Unknown,
+    /// No question.
+    Clear,
+    /// It looks like one, but a text of the person's could look the same: it counts only while an event has told of a question.
+    Perhaps,
+    /// A question.
+    Asks,
 }
 
 /// What the agent of a launch is doing, and since when (milliseconds since the epoch; 0 for a launch that is not known).
@@ -177,6 +191,13 @@ pub(crate) struct Tracker {
     sub_agents: BTreeSet<String>,
     /// The program draws as it does while it works, although a question has no answer yet.
     drawing: bool,
+    /// The terminal shows a question ([`Sign::Asks`]).
+    asks: bool,
+    /// The terminal has shown the present question, so it will also show its end.
+    seen: bool,
+    /// The question that the terminal showed is gone from it: those in `questions` are answered. They are kept, because another one may
+    /// have come with them that is shown next.
+    answered: bool,
     last_event: Instant,
     transcript: Option<PathBuf>,
 }
@@ -198,6 +219,9 @@ impl Tracker {
             questions: Vec::new(),
             sub_agents: BTreeSet::new(),
             drawing: false,
+            asks: false,
+            seen: false,
+            answered: false,
             last_event: Instant::now(),
             transcript: None,
         }
@@ -212,8 +236,13 @@ impl Tracker {
         self.transcript.as_deref()
     }
 
+    /// The person is asked. A program that shows its question also shows its end, so its drawing says nothing then: the person may type.
+    fn waits(&self) -> bool {
+        self.asks || (!self.questions.is_empty() && !self.answered && (self.seen || !self.drawing))
+    }
+
     fn state(&self) -> ActivityState {
-        if !self.questions.is_empty() && !self.drawing {
+        if self.waits() {
             ActivityState::NeedsPerson
         } else if self.turn || !self.sub_agents.is_empty() {
             ActivityState::Working
@@ -392,6 +421,7 @@ impl Tracker {
         if !known {
             self.questions.push(Question { agent: agent.map(str::to_string), tool, at: now });
             self.drawing = false;
+            self.answered = false;
         }
     }
 
@@ -426,12 +456,30 @@ impl Tracker {
         self.tools.retain(|t| t.agent.as_deref() != agent);
     }
 
+    /// What the terminal shows about a question. After an event has told of one, a program may need a moment to show it (Codex CLI: a
+    /// second), so [`Sign::Clear`] means an answer only after the question was seen.
+    pub fn sign(&mut self, sign: Sign) {
+        match sign {
+            Sign::Unknown => self.seen = false,
+            Sign::Clear => {
+                self.answered |= self.seen;
+                self.seen = false;
+            }
+            Sign::Perhaps if self.questions.is_empty() => self.seen = false,
+            Sign::Perhaps | Sign::Asks => {
+                self.seen = true;
+                self.answered = false;
+            }
+        }
+        self.asks = sign == Sign::Asks;
+    }
+
     /// What the terminal shows: how long it has been still, and whether the program draws as it does while it works. A tool that
     /// runs means work however still the terminal is.
     pub fn terminal(&mut self, quiet: Duration, drawing: bool, now: Instant) {
         self.drawing = drawing && self.questions.iter().all(|q| now.saturating_duration_since(q.at) >= QUESTION_AGE);
         let quiet = quiet.min(now.saturating_duration_since(self.last_event));
-        if !self.questions.is_empty() || !self.tools.is_empty() {
+        if self.waits() || !self.tools.is_empty() {
             return;
         }
         if self.turn && quiet >= if self.unsure { QUIET_AFTER_STOP } else { QUIET } {

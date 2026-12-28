@@ -40,7 +40,7 @@ pub mod registry;
 pub mod secret_hooks;
 pub mod server;
 
-pub use activity::{Activity, ActivityState};
+pub use activity::{Activity, ActivityState, Sign};
 pub use approvals::{local_gate, LocalGate, APPROVAL_WAIT_TOOL};
 pub use clusters::{ClusterKnowledge, Correction};
 pub use hooks::{Decision, HookEventKind, OutputFilter, PreToolPolicy, PromptFilter, ShellProgramPolicy, DISPLAY_PROGRAMS, GUARDED_PROGRAMS};

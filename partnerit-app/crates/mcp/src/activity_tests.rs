@@ -306,6 +306,88 @@ fn a_program_that_draws_again_has_its_answer() {
     assert_eq!(t.state(), Done);
 }
 
+/// The order of Codex CLI 0.180.0: the event, a second later the title, and the spinner again once the person has answered.
+#[test]
+fn a_shown_question_ends_when_it_is_gone() {
+    let mut r = Run::of(CliKind::Codex);
+    let sign = |r: &Run, s: Sign| {
+        r.host.note_sign(&r.conversation, s);
+        r.state()
+    };
+    r.send("UserPromptSubmit", json!({"prompt": "FAKE"}));
+    r.send("PreToolUse", bash("a"));
+    assert_eq!(r.after("PermissionRequest", with(bash("a"), json!({"tool_use_id": null}))), NeedsPerson);
+    assert_eq!(sign(&r, Sign::Clear), NeedsPerson, "not shown yet");
+    for s in [Sign::Perhaps, Sign::Asks, Sign::Asks] {
+        assert_eq!(sign(&r, s), NeedsPerson);
+    }
+    assert_eq!(sign(&r, Sign::Clear), Working);
+    assert_eq!(sign(&r, Sign::Clear), Working);
+    // The next question while that tool still runs, and one shown right after another.
+    r.send("PreToolUse", bash("b"));
+    assert_eq!(r.after("PermissionRequest", with(bash("b"), json!({"tool_use_id": null}))), NeedsPerson);
+    assert_eq!(sign(&r, Sign::Perhaps), NeedsPerson);
+    assert_eq!(sign(&r, Sign::Clear), Working);
+    assert_eq!(sign(&r, Sign::Perhaps), NeedsPerson);
+    r.send("Interrupt", json!({}));
+    assert_eq!(sign(&r, Sign::Clear), Done);
+    assert_eq!(r.heard(), [Working, NeedsPerson, Working, NeedsPerson, Working, NeedsPerson, Done]);
+    // A question that no event told of. What only looks like one is none by itself.
+    r.send("UserPromptSubmit", json!({"prompt": "FAKE"}));
+    assert_eq!(sign(&r, Sign::Perhaps), Working);
+    assert_eq!(sign(&r, Sign::Asks), NeedsPerson);
+    assert_eq!(sign(&r, Sign::Perhaps), Working);
+}
+
+/// While the question is shown, the person may type into it for as long as they like.
+#[test]
+fn drawing_ends_only_a_question_that_is_not_shown() {
+    let begin = Instant::now();
+    let at = |s: u64| begin + Duration::from_secs(s);
+    let mut t = Tracker::new(CliKind::Codex);
+    t.arrived(HookEventKind::PreTool, &Seen::result_of("Bash", Some("c1")), at(0));
+    t.arrived(HookEventKind::PermissionRequest, &Seen { tool_name: Some("Bash".into()), ..Seen::default() }, at(0));
+    t.sign(Sign::Perhaps);
+    t.terminal(Duration::ZERO, true, at(20));
+    assert_eq!(t.state(), NeedsPerson);
+    // The output is not known any more, or there is no such title: as before.
+    t.sign(Sign::Unknown);
+    assert_eq!(t.state(), Working);
+}
+
+#[test]
+fn a_permission_of_antigravity_is_seen_on_its_screen() {
+    let r = Run::of(CliKind::Antigravity);
+    let sign = |s: Sign| {
+        r.host.note_sign(&r.conversation, s);
+        r.state()
+    };
+    assert_eq!(sign(Sign::Asks), NeedsPerson, "whether the folder is trusted, before the first prompt");
+    assert_eq!(sign(Sign::Unknown), Nothing);
+    let of = |id: &str, v: Value| with(json!({"conversationId": id, "rootConversationId": "m"}), v);
+    let call = json!({"toolCall": {"id": "f1", "name": "run_command"}});
+    r.send("PreInvocation", of("m", json!({})));
+    r.send("PreToolUse", of("m", call.clone()));
+    assert_eq!(sign(Sign::Asks), NeedsPerson);
+    r.host.note_terminal(&r.conversation, QUIET * 10, false);
+    assert_eq!(r.state(), NeedsPerson);
+    assert_eq!(sign(Sign::Unknown), Working);
+    r.send("PostToolUse", of("m", call.clone()));
+    // A sub-agent asks after the end of the turn.
+    r.send("PreInvocation", of("sub", json!({})));
+    r.send("PreToolUse", of("sub", call));
+    assert_eq!(sign(Sign::Asks), NeedsPerson);
+    assert_eq!(r.after("Stop", of("m", json!({"fullyIdle": false}))), NeedsPerson);
+    assert_eq!(sign(Sign::Unknown), Working);
+    assert_eq!(r.after("Stop", of("sub", json!({}))), Done);
+    // Its question for the person has events, which end it.
+    let ask = json!({"toolCall": {"id": "f2", "name": "ask_question"}});
+    assert_eq!(r.after("PreToolUse", of("m", ask.clone())), NeedsPerson);
+    sign(Sign::Asks);
+    assert_eq!(sign(Sign::Unknown), NeedsPerson);
+    assert_eq!(r.after("PostToolUse", of("m", ask)), Working);
+}
+
 #[test]
 fn an_ended_launch_and_one_without_events_do_nothing() {
     let r = Run::of(CliKind::Claude);
