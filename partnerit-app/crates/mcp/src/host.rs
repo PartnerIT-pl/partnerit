@@ -1,6 +1,7 @@
 //! The application side of agent launches: the tool registry, the launch register, the hook policy and the audit
 //! records. [`crate::server`] puts it on a Unix socket.
 
+use crate::activity::{Activity, Seen, Tracker};
 use crate::antigravity::{self, Memory};
 use crate::approvals::written;
 use crate::bridge::hook::{TOO_MUCH, UNREAD};
@@ -20,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 /// Kind of the audit record of a hook event ([`Event::AgentHook`]; every string in it goes through the redactor).
@@ -130,6 +131,13 @@ pub enum HostEvent {
         /// The call succeeded.
         ok: bool,
     },
+    /// The agent of a launch began to work, finished, or asks the person something ([`crate::activity`]). Sent once per change.
+    Activity {
+        /// The launch.
+        conversation: ConversationId,
+        /// What it does now.
+        activity: Activity,
+    },
     /// A hook event of a launch reported another working directory than the one known (job-gpf). Not sent for the
     /// start directory the window sets ([`Host::set_launch_directory`]).
     Directory {
@@ -165,6 +173,8 @@ pub struct Host {
     antigravity: Mutex<HashMap<ConversationId, Arc<Mutex<Memory>>>>,
     /// The conversations whose shell may be in another directory than their events say ([`SHELL_STAYS_OPEN`]).
     moved: Mutex<HashSet<ConversationId>>,
+    /// What the agent of each launch is doing ([`crate::activity`]).
+    pub(crate) activity: Mutex<HashMap<ConversationId, Tracker>>,
     /// Where the incidents of the hook routes go (default: the audit log).
     incidents: RwLock<Arc<dyn IncidentSink>>,
     /// Asks the person about blocked prompts, once set. Without it a prompt is blocked and nobody is asked.
@@ -228,6 +238,7 @@ impl Host {
             secrets: Arc::default(),
             antigravity: Mutex::default(),
             moved: Mutex::default(),
+            activity: Mutex::default(),
             incidents: RwLock::new(sink),
             prompt_questions: std::sync::OnceLock::new(),
         });
@@ -385,12 +396,14 @@ impl Host {
 
     /// Registers a launch and returns its credentials for the launch directory.
     pub fn register_launch(&self, conversation: &ConversationId, cli: CliKind) -> Result<LaunchSecrets, RegisterError> {
-        self.launches.register(conversation, cli)
+        self.register_launch_in(conversation, cli, None)
     }
 
     /// As [`Host::register_launch`], in a workspace ([`LaunchTable::register_in`]).
     pub fn register_launch_in(&self, conversation: &ConversationId, cli: CliKind, workspace: Option<String>) -> Result<LaunchSecrets, RegisterError> {
-        self.launches.register_in(conversation, cli, workspace)
+        let secrets = self.launches.register_in(conversation, cli, workspace)?;
+        self.activity.lock().unwrap_or_else(|p| p.into_inner()).insert(conversation.clone(), Tracker::new(cli));
+        Ok(secrets)
     }
 
     /// The guard state of an active launch.
@@ -472,6 +485,7 @@ impl Host {
     fn end_launch_with(&self, conversation: &ConversationId, end: Option<&LaunchEnd>) -> Option<GuardState> {
         self.record_not_guarded(conversation);
         self.moved.lock().unwrap_or_else(|p| p.into_inner()).remove(conversation);
+        self.activity.lock().unwrap_or_else(|p| p.into_inner()).remove(conversation);
         let memory = self.antigravity.lock().unwrap_or_else(|p| p.into_inner()).remove(conversation);
         if let Some(m) = memory {
             self.report_early(conversation, &mut m.lock().unwrap_or_else(|p| p.into_inner()), "session_end", None);
@@ -505,6 +519,42 @@ impl Host {
     /// and no record: the window knows it already.
     pub fn set_launch_directory(&self, conversation: &ConversationId, directory: &str) {
         self.launches.set_directory(conversation, directory);
+    }
+
+    /// What the agent of a launch is doing; [`Activity::default`] for a launch that is not active.
+    pub fn activity(&self, conversation: &ConversationId) -> Activity {
+        self.activity.lock().unwrap_or_else(|p| p.into_inner()).get(conversation).map(Tracker::shown).unwrap_or_default()
+    }
+
+    /// What the terminal of a launch shows: how long it has been still, and whether its program draws as it does while it works.
+    pub fn note_terminal(&self, conversation: &ConversationId, quiet: Duration, drawing: bool) {
+        self.track(conversation, |t| t.terminal(quiet, drawing, Instant::now()));
+    }
+
+    /// The session log of the program says that the person interrupted the turn.
+    pub fn note_interrupted(&self, conversation: &ConversationId) {
+        self.track(conversation, Tracker::interrupted);
+    }
+
+    /// The session log of the program says that the person answered its question about the tool call `call_id`.
+    pub fn note_answered(&self, conversation: &ConversationId, call_id: &str) {
+        self.track(conversation, |t| t.answered(None, Some(call_id)));
+    }
+
+    /// The log of the conversation, when the events of the program name it (Antigravity CLI).
+    pub fn transcript(&self, conversation: &ConversationId) -> Option<std::path::PathBuf> {
+        self.activity.lock().unwrap_or_else(|p| p.into_inner()).get(conversation)?.transcript().map(Path::to_path_buf)
+    }
+
+    /// Changes the state of an active launch and announces it when it is another one now. Announced under the lock, so that the
+    /// changes are heard in their order.
+    fn track(&self, conversation: &ConversationId, change: impl FnOnce(&mut Tracker)) {
+        let mut all = self.activity.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(t) = all.get_mut(conversation) else { return };
+        change(t);
+        if let Some(activity) = t.changed() {
+            self.emit(HostEvent::Activity { conversation: conversation.clone(), activity });
+        }
     }
 
     /// The `cwd` of a hook event (both CLIs send one with every event, `docs/spikes/hooks.md`). Another absolute
@@ -698,6 +748,19 @@ impl Host {
     /// Decides one hook event. `key` is the hook key the bridge presented; `payload` is the event as the CLI sent it; `launch_dir` the directory with the
     /// launch's files (the tools must not name its credentials: [`crate::launch_files`]; those of Antigravity CLI must not name it at all).
     pub fn handle_hook_in(&self, key: &str, cli: CliKind, event_name: &str, payload: &[u8], launch_dir: Option<&Path>) -> Decision {
+        let kind = HookEventKind::from_name(event_name);
+        let launch = self.launches.by_hook_key(key).map(|(conversation, _)| (conversation, Seen::read(payload)));
+        if let Some((c, seen)) = &launch {
+            self.track(c, |t| t.arrived(kind, seen, Instant::now()));
+        }
+        let decision = self.decide_hook(key, cli, event_name, payload, launch_dir);
+        if let Some((c, seen)) = &launch {
+            self.track(c, |t| t.decided(kind, seen, &decision));
+        }
+        decision
+    }
+
+    fn decide_hook(&self, key: &str, cli: CliKind, event_name: &str, payload: &[u8], launch_dir: Option<&Path>) -> Decision {
         let mut kind = HookEventKind::from_name(event_name);
         let mut data = Map::new();
         data.insert("cli".into(), json!(cli.as_str()));
@@ -1032,6 +1095,7 @@ impl Host {
         data.insert("limit".into(), json!(n.limit));
         data.insert("output_withheld".into(), json!(n.withheld));
         data.insert("replacement".into(), json!(n.replacement));
+        self.track(&conversation, |t| t.arrived(kind, &Seen::result_of(&n.tool, n.call_id.as_deref()), Instant::now()));
         let incident = self.secrets.unchecked(&self.who(&conversation), cli, kind.as_str(), &n);
         data.insert("secrets".into(), json!(1));
         data.insert("secret_rules".into(), json!([incident.rule.clone()]));

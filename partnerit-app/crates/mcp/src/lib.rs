@@ -20,6 +20,7 @@
 //! The server implements `ServerHandler` by hand (no macros), so tools come from a run-time [`Registry`] and an
 //! unknown tool or parameter name yields a tool error naming the expected one instead of a protocol error.
 
+pub mod activity;
 pub mod antigravity;
 pub mod approvals;
 pub mod bridge;
@@ -39,6 +40,7 @@ pub mod registry;
 pub mod secret_hooks;
 pub mod server;
 
+pub use activity::{Activity, ActivityState};
 pub use approvals::{local_gate, LocalGate, APPROVAL_WAIT_TOOL};
 pub use clusters::{ClusterKnowledge, Correction};
 pub use hooks::{Decision, HookEventKind, OutputFilter, PreToolPolicy, PromptFilter, ShellProgramPolicy, DISPLAY_PROGRAMS, GUARDED_PROGRAMS};

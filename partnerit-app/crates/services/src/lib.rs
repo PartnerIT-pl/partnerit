@@ -9,6 +9,7 @@
 
 pub mod access;
 pub mod access_probe;
+mod agent_watch;
 pub mod agents;
 pub mod answer;
 pub mod attempts;

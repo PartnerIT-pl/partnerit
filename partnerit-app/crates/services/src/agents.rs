@@ -25,6 +25,9 @@
 //! approval gate measures a held command there when the event itself names none) and announces changes
 //! ([`HostEvent::Directory`]); the page sees both.
 //!
+//! Activity (job-5ur7): whether the agent works, asks the person something or has finished ([`AgentView::activity`]). The host keeps it
+//! from the hook events; the watcher of the program's end also tells it what the terminal shows (`agent_watch.rs`).
+//!
 //! Guard state: a launch is guarded when its session-start hook and the MCP initialisation arrived from the expected
 //! helper processes (`partnerit_mcp::GuardState`). The window waits [`GUARD_WAIT`] for it, counted from the start or, for
 //! an interactive Copilot CLI or Codex CLI launch, from the user's first prompt (job-8vg.24); after that the launch is shown,
@@ -40,7 +43,7 @@ use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_core_client::{Client, Output, RunSpec};
 use partnerit_identity::ConversationId;
 use crate::display::programs::Decision;
-use partnerit_mcp::{CliKind, EndedBy, GuardState, Host, HostEvent, LaunchEnd};
+use partnerit_mcp::{Activity, CliKind, EndedBy, GuardState, Host, HostEvent, LaunchEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +51,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use crate::agent_watch::{self, AgentWatch};
 use crate::rt;
 use crate::ui::{self, UiPort};
 use crate::workspaces::{Places, WorkspaceRef};
@@ -529,6 +533,9 @@ pub struct AgentView {
     pub prompts: bool,
     /// The launch has ended. An ended launch leaves the list, so this is true only in a view taken while it ends.
     pub ended: bool,
+    /// What the agent is doing now, and since when (milliseconds since the epoch, as in the other lists of the page). See
+    /// `partnerit_mcp::activity`.
+    pub activity: Activity,
     /// Names of the application's tools this launch called, sorted.
     pub used: Vec<String>,
     /// What the preparation of the launch reported but went on despite (a project turning hooks off, an unreadable
@@ -618,6 +625,8 @@ pub struct Agents {
     test_conversation: Option<TestConversation>,
     /// The latest [`AgentEnded`] of this login, for the self-test and `agents_ended` ([`ENDED_KEPT`] at most).
     ended: Mutex<Vec<AgentEnded>>,
+    /// The list as the page has it, so that an event which changes nothing in it is not sent.
+    sent: Mutex<Vec<AgentView>>,
     /// The display sessions (`display.rs`): a launch gets its conversation's desktop, and a conversation's display
     /// session ends with its launch. Set once by the services.
     displays: std::sync::OnceLock<Arc<crate::display::DisplayLayer>>,
@@ -670,6 +679,7 @@ impl Agents {
             host_watcher: Mutex::new(None),
             test_conversation,
             ended: Mutex::new(Vec::new()),
+            sent: Mutex::new(Vec::new()),
             displays: std::sync::OnceLock::new(),
             persons: std::sync::OnceLock::new(),
             core_instructions: std::sync::OnceLock::new(),
@@ -692,7 +702,12 @@ impl Agents {
             loop {
                 let e = match rx.recv().await {
                     Ok(e) => e,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // What was missed may have changed the list.
+                        let Some(agents) = weak.upgrade() else { return };
+                        agents.emit_changes();
+                        continue;
+                    }
                     Err(_) => return,
                 };
                 let Some(agents) = weak.upgrade() else { return };
@@ -807,7 +822,10 @@ impl Agents {
 
     fn on_host_event(&self, e: HostEvent) {
         let changed = match &e {
-            HostEvent::Hook { conversation, .. } | HostEvent::Guarded { conversation } | HostEvent::ToolsLost { conversation } => self.by_conversation(conversation).is_some(),
+            HostEvent::Hook { conversation, .. }
+            | HostEvent::Activity { conversation, .. }
+            | HostEvent::Guarded { conversation }
+            | HostEvent::ToolsLost { conversation } => self.by_conversation(conversation).is_some(),
             HostEvent::ToolFinished { conversation, tool: Some(tool), .. } => match self.by_conversation(conversation) {
                 Some(l) => lock(&l.used).insert(tool.clone()),
                 None => false,
@@ -822,7 +840,7 @@ impl Agents {
             _ => false,
         };
         if changed {
-            self.emit();
+            self.emit_changes();
         }
     }
 
@@ -848,6 +866,7 @@ impl Agents {
             tools: state.mcp_initialized,
             prompts: state.prompt_hook,
             ended,
+            activity: if ended { Activity::default() } else { self.host.activity(&l.conversation) },
             used: lock(&l.used).iter().cloned().collect(),
             launch_warnings: l.warnings.clone(),
             workspace,
@@ -870,7 +889,22 @@ impl Agents {
     }
 
     pub fn emit(&self) {
-        ui::emit(&*self.ui, AGENTS_EVENT, self.views());
+        self.send_list(true);
+    }
+
+    /// Sends the list when it is another one than the page has: most hook events of an agent change nothing in it.
+    fn emit_changes(&self) {
+        self.send_list(false);
+    }
+
+    /// Read and sent under one lock, so that the page gets the lists in their order.
+    fn send_list(&self, always: bool) {
+        let mut sent = lock(&self.sent);
+        let views = self.views();
+        if always || *sent != views {
+            ui::emit(&*self.ui, AGENTS_EVENT, views.clone());
+            *sent = views;
+        }
     }
 
     /// The latest launches of this login whose program ended by itself, oldest first (read by the self-test and by
@@ -1048,11 +1082,23 @@ impl Agents {
             let client = self.client.clone();
             rt::spawn(async move {
                 let end = if let Some(mut sub) = attached {
+                    let mut watch = AgentWatch::new(launch.cli, launch.launch_dir.clone());
+                    let mut tick = tokio::time::interval(agent_watch::TICK);
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     loop {
-                        match sub.recv().await {
-                            Some(Output::Closed(r)) => break end_of_stream(Some(r)),
-                            None => break end_of_stream(None),
-                            Some(_) => {}
+                        tokio::select! {
+                            o = sub.recv() => match o {
+                                Some(Output::Closed(r)) => break end_of_stream(Some(r)),
+                                None => break end_of_stream(None),
+                                Some(Output::Data(b)) => watch.output(&b),
+                                Some(Output::Lagged) => watch.lagged(),
+                                Some(Output::Repaint(_)) => {}
+                            },
+                            _ = tick.tick() => {
+                                if let Some(a) = agents.upgrade() {
+                                    watch.tick(&a.host, &launch.conversation);
+                                }
+                            }
                         }
                     }
                 } else {
@@ -1635,6 +1681,87 @@ mod tests {
         }
     }
 
+    /// What the page gets of an agent in a real terminal: one list per change of the state, and the end of a turn that Copilot CLI tells
+    /// only in its session log (job-5ur7).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_page_hears_once_per_change_what_an_agent_is_doing() {
+        #[derive(Default)]
+        struct Page(Mutex<Vec<serde_json::Value>>);
+        impl ui::UiPort for Page {
+            fn emit(&self, event: &str, payload: &serde_json::value::RawValue) {
+                if event == AGENTS_EVENT {
+                    lock(&self.0).push(serde_json::from_str(payload.get()).unwrap());
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let session = dir.path().join("copilot-home/session-state/fake-session");
+        std::fs::create_dir_all(&session).unwrap();
+        let manager = Manager::new(vec![("PATH".into(), "/usr/bin:/bin".into())], "/".into());
+        let core = manager.start().await.unwrap();
+        let config = partnerit_audit::WriterConfig { device_id: "device-test-activity".into() };
+        let audit = Arc::new(partnerit_audit::Writer::open(&dir.path().join("a.jsonl"), config, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(partnerit_audit::SystemClock)).unwrap());
+        let host = Host::new(partnerit_mcp::HostConfig { app_version: "0".into(), user_id: None }, audit);
+        let page = Arc::new(Page::default());
+        let agents = Agents::new(page.clone(), host.clone(), core.client.clone(), dir.path().join("mcp.sock"), dir.path().into(), "/bin/false".into(), Arc::default(), GUARD_WAIT, None);
+        let conversation = new_conversation().unwrap();
+        let key = host.register_launch(&conversation, CliKind::Copilot).unwrap().hook_key().to_string();
+        let gate = crate::gate::Gate::new(true);
+        let t = crate::terminals::open_spec(&manager, &gate, RunSpec { argv: ["sleep", "60"].map(String::from).into(), ..RunSpec::default() }).await.unwrap();
+        let launch = Arc::new(Launch {
+            conversation,
+            cli: CliKind::Copilot,
+            terminal: t.address.clone(),
+            process: t.pid.and_then(ProcessId::of),
+            directory: dir.path().into(),
+            current: Mutex::new(String::new()),
+            deadline_from: Mutex::new(None),
+            launch_dir: dir.path().into(),
+            prepared: Mutex::new(None),
+            used: Mutex::new(BTreeSet::new()),
+            warnings: Vec::new(),
+            final_guard: Mutex::new(None),
+            ended: AtomicBool::new(false),
+        });
+        lock(&agents.launches).insert(1, launch.clone());
+        agents.watch(&launch, &manager);
+        let send = |event: &str, payload: serde_json::Value| host.handle_hook(&key, CliKind::Copilot, event, payload.to_string().as_bytes());
+        let states = || lock(&page.0).iter().map(|v| v[0]["activity"]["state"].as_str().unwrap_or("not listed").to_string()).collect::<Vec<_>>();
+        send("sessionStart", json!({"sessionId": "s", "source": "new"}));
+        send("userPromptSubmitted", json!({"sessionId": "s", "prompt": "FAKE"}));
+        let until = |state: &'static str| async move {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while states().last().is_none_or(|s| s != state) {
+                assert!(Instant::now() < deadline, "{state} was not heard: {:?}", states());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        until("working").await;
+        // The guard state of the launch changes with the events, too: from here on nothing else does.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let before = lock(&page.0).len();
+        let call = json!({"sessionId": "s", "toolCallId": "c1", "toolName": "view", "toolArgs": {"path": "/tmp/fake"}});
+        for _ in 0..5 {
+            send("preToolUse", call.clone());
+            send("postToolUse", call.clone());
+        }
+        send("preToolUse", call);
+        // The log exists before the interruption, as that of a running program does.
+        let log = session.join("events.jsonl");
+        std::fs::write(&log, "{\"type\":\"user.message\",\"data\":{\"content\":\"FAKE\"}}\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(lock(&page.0).len(), before, "calls that change nothing send nothing");
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"{\"type\":\"abort\",\"data\":{\"reason\":\"user_initiated\"}}\n").unwrap();
+        until("done").await;
+        assert_eq!(lock(&page.0).len(), before + 1);
+        assert!(!serde_json::to_string(&*lock(&page.0)).unwrap().contains("FAKE"));
+        // The end of the program.
+        crate::terminals::discard(&core, &t.address).await;
+        until("not listed").await;
+    }
+
     #[test]
     fn the_copilot_guard_deadline_counts_from_the_first_prompt() {
         assert!(deadline_waits_for_prompt(CliKind::Copilot, None));
@@ -1733,6 +1860,7 @@ mod tests {
             tools: true,
             prompts: true,
             ended: false,
+            activity: Activity { state: partnerit_mcp::ActivityState::NeedsPerson, since: 1_798_000_000_000 },
             used: vec![],
             launch_warnings: vec!["the project settings file /w/.claude/settings.json could not be read".into()],
             workspace: None,
@@ -1742,6 +1870,7 @@ mod tests {
         assert_eq!((v["directory"].as_str(), v["current_directory"].as_str()), (Some("/w"), Some("/w/other")));
         assert_eq!(v["waiting_for_prompt"], json!(false));
         assert_eq!(v["prompts"], json!(true));
+        assert_eq!(v["activity"], json!({"state": "needs_person", "since": 1_798_000_000_000u64}));
         assert_eq!((&v["guard"], &v["not_guarded_because"]), (&json!("not_guarded"), &json!(["tools_lost"])));
         let e = serde_json::to_value(AgentEnded {
             terminal: "t1".into(),

@@ -45,8 +45,10 @@ pub enum HookEventKind {
     SessionStart,
     /// The session ended (`SessionEnd`, `sessionEnd`).
     SessionEnd,
-    /// The agent finished its turn (`Stop`, `agentStop`).
+    /// The agent finished its turn (`Stop`, `agentStop`), or an API error ended it (`StopFailure`, Claude Code).
     Stop,
+    /// The person interrupted the turn (`Interrupt`: Claude Code from 2.1.335, Codex CLI). No stop comes then.
+    Interrupt,
     /// A notification, for example a permission prompt (`Notification`, `notification`).
     Notification,
     /// The CLI asks for a permission (`PermissionRequest`, `permissionRequest`).
@@ -69,7 +71,8 @@ impl HookEventKind {
             "UserPromptSubmit" | "userPromptSubmitted" => Self::Prompt,
             "SessionStart" | "sessionStart" => Self::SessionStart,
             "SessionEnd" | "sessionEnd" => Self::SessionEnd,
-            "Stop" | "agentStop" => Self::Stop,
+            "Stop" | "agentStop" | "StopFailure" => Self::Stop,
+            "Interrupt" => Self::Interrupt,
             "Notification" | "notification" => Self::Notification,
             "PermissionRequest" | "permissionRequest" => Self::PermissionRequest,
             "ErrorOccurred" | "errorOccurred" => Self::Error,
@@ -88,6 +91,7 @@ impl HookEventKind {
             Self::SessionStart => "session_start",
             Self::SessionEnd => "session_end",
             Self::Stop => "stop",
+            Self::Interrupt => "interrupt",
             Self::Notification => "notification",
             Self::PermissionRequest => "permission_request",
             Self::Error => "error",

@@ -201,6 +201,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("ui_prompt_start", async (event: any, ctx: any) => {
     await hook("Notification", { ...base("Notification", ctx), message: event.title ?? "", notification_type: "ui_prompt" }, false);
   });
+  pi.on("ui_prompt_end", async (_event: any, ctx: any) => {
+    await hook("Notification", { ...base("Notification", ctx), notification_type: "ui_prompt_end" }, false);
+  });
   pi.on("session_shutdown", async (event: any, ctx: any) => {
     await hook("SessionEnd", { ...base("SessionEnd", ctx), reason: event.reason ?? "" }, false);
   });

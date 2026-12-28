@@ -575,6 +575,9 @@ pub const CLAUDE_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
     "Stop",
+    // Instead of `Stop`: an API error, and an interruption (from 2.1.335; a name that Claude Code does not know is ignored).
+    "StopFailure",
+    "Interrupt",
     "Notification",
     "PermissionRequest",
 ];
@@ -595,7 +598,8 @@ pub const COPILOT_EVENTS: &[&str] = &[
 
 /// The `--settings` JSON of a Claude Code launch.
 ///
-/// Every hook entry has `"onFailure": "block"` except `Stop`. Deliberate difference from the spike's recipe ("on
+/// Every hook entry has `"onFailure": "block"` except `Stop` and the two events that come instead of it, which decide
+/// nothing. Deliberate difference from the spike's recipe ("on
 /// every hook entry"): for a `Stop` hook, "block" means "do not stop, keep working", so a broken bridge would keep the
 /// agent running in a loop. `Stop` guards nothing, and the bridge itself never fails on it (it prints nothing and
 /// exits 0 even when the application is unreachable).
@@ -652,7 +656,7 @@ pub fn claude_settings_in(
                 "timeout": HOOK_TIMEOUT_S,
             }),
         };
-        if *ev != "Stop" {
+        if !matches!(*ev, "Stop" | "StopFailure" | "Interrupt") {
             entry["onFailure"] = json!("block");
         }
         let group = if matches!(*ev, "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest") {
@@ -1203,6 +1207,14 @@ const COPILOT_HOME_DIR: &str = "copilot-home";
 pub fn copilot_prompt_submitted(launch_dir: &Path) -> bool {
     let Ok(sessions) = std::fs::read_dir(launch_dir.join(COPILOT_HOME_DIR).join("session-state")) else { return false };
     sessions.flatten().any(|s| s.path().join("events.jsonl").is_file())
+}
+
+/// The session log that a Copilot CLI launch writes to (`session-state/<id>/events.jsonl`): the one changed last, because `/clear`
+/// begins another one. Copilot has no hook event for an interruption; its log has a line `abort` (1.0.129).
+pub fn copilot_session_log(launch_dir: &Path) -> Option<PathBuf> {
+    let sessions = std::fs::read_dir(launch_dir.join(COPILOT_HOME_DIR).join("session-state")).ok()?;
+    let logs = sessions.flatten().map(|s| s.path().join("events.jsonl"));
+    logs.filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p))).max().map(|(_, p)| p)
 }
 
 /// Longest wait for the program's `--version` line.

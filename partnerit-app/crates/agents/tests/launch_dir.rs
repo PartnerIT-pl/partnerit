@@ -164,7 +164,7 @@ fn claude_launch_directory() {
         assert!(cmd.starts_with(&format!("{} hook-bridge --cli claude --event ", fx.helpers.join("partnerit-core").display())) && cmd.contains(ev), "{cmd}");
         assert!(cmd.contains("--key-file") && !cmd.contains(secrets.hook_key()), "the key itself is not on the command line");
         assert_eq!(e["timeout"], 30);
-        assert_eq!(e["onFailure"].as_str(), if *ev == "Stop" { None } else { Some("block") }, "{ev}");
+        assert_eq!(e["onFailure"].as_str(), if matches!(*ev, "Stop" | "StopFailure" | "Interrupt") { None } else { Some("block") }, "{ev}");
     }
     assert_eq!(s["hooks"]["PreToolUse"][0]["matcher"], "*");
 
@@ -1201,13 +1201,13 @@ fn codex_print_launch_directory() {
         assert!(groups[0].get("matcher").is_none(), "{ev}: every tool");
         let handler = &groups[0]["hooks"][0];
         let cmd = handler["command"].as_str().unwrap();
-        let timeout: u64 = if *ev == "SessionEnd" { 3 } else { 30 };
+        let timeout: u64 = if matches!(*ev, "SessionEnd" | "Interrupt") { 3 } else { 30 };
         assert_eq!((handler["type"].as_str(), handler["timeout"].as_integer()), (Some("command"), Some(timeout as i64)), "{ev}");
         assert!(cmd.contains(&format!("{} hook-bridge --cli codex --event {ev} ", bridge.display())) && !cmd.contains(secrets.hook_key()), "{cmd}");
         // Fail closed for the pre-tool and prompt hooks only (Codex lets a failed hook through).
         let wrapped = matches!(*ev, "PreToolUse" | "UserPromptSubmit");
         assert_eq!(cmd.starts_with("/bin/sh -c '") && cmd.contains("exit 2; }'"), wrapped, "{ev}: {cmd}");
-        assert_eq!(cmd.contains("--deadline-ms 2500"), *ev == "SessionEnd", "{ev}: {cmd}");
+        assert_eq!(cmd.contains("--deadline-ms 2500"), matches!(*ev, "SessionEnd" | "Interrupt"), "{ev}: {cmd}");
         let label = codex::event_label(ev);
         let key = format!("{}:{label}:0:0", config_path.display());
         assert_eq!(c["hooks"]["state"][&key]["trusted_hash"].as_str(), Some(codex::codex_hook_hash(label, cmd, timeout).as_str()), "{key}");

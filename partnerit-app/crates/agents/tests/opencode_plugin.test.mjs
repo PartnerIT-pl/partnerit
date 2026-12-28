@@ -82,7 +82,7 @@ function fakeCtx(opts) {
     options: opts,
     location: { directory: "/srv/project" },
     tool: { hook: reg("tool") },
-    session: { hook: reg("session") },
+    session: { hook: reg("session"), get: async ({ sessionID }) => ({ id: sessionID, ...(sessionID === "ses_child" ? { parentID: "ses_main" } : {}) }) },
     shell: { hook: reg("shell") },
     agent: {
       transform: async (cb) => {
@@ -281,6 +281,38 @@ test("the agent's shells lose the launch's variables and get the core's TMPDIR b
   const env2 = { TMPDIR: "/l/tmp" }
   await f.hooks["shell.create.before"]({ command: "ls", env: env2 })
   assert.deepEqual(env2, {})
+  await f.cleanup()
+})
+
+test("the events of a sub-agent are told apart, and a question is told with its answer", async () => {
+  let f = await start("allow")
+  // As in 2.6.7: the prompt of a sub-agent comes before the event of its session.
+  await f.hooks["session.prompt"]({ sessionID: "ses_child", prompt: { text: "hello" } })
+  assert.equal(entries().at(-1).payload.agent_id, "ses_child")
+  await f.cleanup()
+
+  f = await start("allow")
+  const ev = (type, data) => f.push({ type, data })
+  await f.hooks["session.prompt"]({ sessionID: "ses_main", prompt: { text: "hello" } })
+  ev("session.created", { sessionID: "ses_main" })
+  ev("session.execution.started", { sessionID: "ses_main" })
+  ev("session.created", { sessionID: "ses_child", parentID: "ses_main" })
+  ev("permission.asked", { id: "per_1", sessionID: "ses_main", source: { type: "tool", id: "call_1" } })
+  ev("permission.replied", { requestID: "per_1", sessionID: "ses_main", reply: "once" })
+  ev("session.execution.succeeded", { sessionID: "ses_main" })
+  ev("session.execution.succeeded", { sessionID: "ses_child" })
+  ev("session.execution.started", { sessionID: "ses_main" })
+  await waitFor(() => events().length === 7)
+  const seen = entries().slice(2).map((e) => [e.args[4], e.payload.session_id, e.payload.agent_id, e.payload.notification_type, e.payload.tool_use_id])
+  assert.deepEqual(seen, [
+    ["Notification", "ses_main", undefined, "permission_prompt", "call_1"],
+    ["Notification", "ses_main", undefined, "permission_replied", "call_1"],
+    ["Stop", "ses_main", undefined, undefined, undefined],
+    ["Stop", "ses_child", "ses_child", undefined, undefined],
+    ["Notification", "ses_main", undefined, "turn_started", undefined],
+  ])
+  await f.hooks["tool.execute.before"]({ ...preTool(), sessionID: "ses_child" })
+  assert.equal(entries().at(-1).payload.agent_id, "ses_child")
   await f.cleanup()
 })
 

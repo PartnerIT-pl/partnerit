@@ -148,6 +148,15 @@ export default {
       throw new Error(FAIL_CLOSED)
     }
 
+    // The sessions of sub-agents. Their events carry `agent_id`, so that the application tells them from the agent the person
+    // writes to.
+    const children = new Set()
+    const from = (id) => (typeof id === "string" ? { session_id: id, ...(children.has(id) ? { agent_id: id } : {}) } : {})
+    // The sessions whose turn began with a prompt that the application has seen.
+    const prompted = new Set()
+    // The questions that wait for the person, with the call each is about.
+    const asked = new Map()
+
     await ctx.tool.hook("execute.before", async (e) => {
       // Automations run later in a server that may not have this plugin, and their shell action does not ask again
       // (spike probe P2). The launch turns them off (`"automations": false`); a tool that still appears is refused
@@ -157,13 +166,13 @@ export default {
       }
       await gate(
         "PreToolUse",
-        { session_id: e.sessionID, tool_name: e.tool, tool_input: e.input, tool_use_id: e.id, agent: e.agent, codemode: e.codemode },
+        { ...from(e.sessionID), tool_name: e.tool, tool_input: e.input, tool_use_id: e.id, agent: e.agent, codemode: e.codemode },
         "deny",
       )
     })
 
     await ctx.tool.hook("execute.after", async (e) => {
-      const base = { session_id: e.sessionID, tool_name: e.tool, tool_input: e.input, tool_use_id: e.id, agent: e.agent, codemode: e.codemode }
+      const base = { ...from(e.sessionID), tool_name: e.tool, tool_input: e.input, tool_use_id: e.id, agent: e.agent, codemode: e.codemode }
       if (e.status === "completed") {
         let a
         try {
@@ -193,7 +202,14 @@ export default {
 
     await ctx.session.hook("prompt", async (e) => {
       const text = typeof e.prompt?.text === "string" ? e.prompt.text : ""
-      await gate("UserPromptSubmit", { session_id: e.sessionID, prompt: text }, "block")
+      // The prompt of a sub-agent comes before the event of its new session (seen in 2.6.7), so its parent is asked for. Without an
+      // answer the prompt only counts as the agent's own; the guard sees it either way.
+      try {
+        const s = await ctx.session.get({ sessionID: e.sessionID })
+        if (typeof s?.parentID === "string") children.add(e.sessionID)
+      } catch {}
+      await gate("UserPromptSubmit", { ...from(e.sessionID), prompt: text }, "block")
+      prompted.add(e.sessionID)
     })
 
     // Shells the agent starts must not carry the launch's configuration: an `opencode` started from such a shell would
@@ -209,19 +225,34 @@ export default {
     const events = ctx.event.subscribe({ signal: controller.signal })
     ;(async () => {
       for await (const ev of events) {
-        const p = ev?.properties ?? {}
-        const sid = typeof p.sessionID === "string" ? { session_id: p.sessionID } : {}
+        // The V2 events have their fields in `data` (seen in 2.6.7), the earlier ones in `properties`.
+        const p = ev?.data ?? ev?.properties ?? {}
+        if (ev?.type === "session.created" && typeof p.parentID === "string") children.add(p.sessionID)
+        const sid = from(p.sessionID)
+        const notify = (type, call) => send("Notification", { ...sid, notification_type: type, ...(call ? { tool_use_id: call } : {}) }).catch(() => {})
         switch (ev?.type) {
+          case "session.execution.started":
+            // The result of a sub-agent wakes the agent without a prompt.
+            if (!children.has(p.sessionID) && !prompted.has(p.sessionID)) notify("turn_started")
+            break
           case "session.execution.succeeded":
           case "session.execution.failed":
           case "session.execution.interrupted":
           case "session.execution.cancelled":
           case "session.idle":
+            prompted.delete(p.sessionID)
             send("Stop", sid).catch(() => {})
             break
           case "permission.asked":
           case "question.asked":
-            send("Notification", { ...sid, notification_type: "permission_prompt" }).catch(() => {})
+            asked.set(p.id, p.source?.type === "tool" ? p.source.id : undefined)
+            notify("permission_prompt", asked.get(p.id))
+            break
+          case "permission.replied":
+          case "question.replied":
+          case "question.rejected":
+            notify("permission_replied", asked.get(p.requestID))
+            asked.delete(p.requestID)
             break
           case "session.error":
             send("ErrorOccurred", { ...sid, error_type: ev.type }).catch(() => {})

@@ -56,7 +56,7 @@ pub const CODEX_HOME_DIR: &str = "codex-home";
 
 /// Codex CLI hook events the launch registers, as named in `config.toml`. Codex 0.177.4 has no post-tool failure and
 /// no notification event (design, section 2).
-pub const CODEX_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd"];
+pub const CODEX_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionEnd"];
 
 /// Codex's label of an event, used in the trust keys and hashes (`HookEventName`, snake case).
 pub fn event_label(event: &str) -> &'static str {
@@ -67,16 +67,17 @@ pub fn event_label(event: &str) -> &'static str {
         "PostToolUse" => "post_tool_use",
         "PermissionRequest" => "permission_request",
         "Stop" => "stop",
+        "Interrupt" => "interrupt",
         "SessionEnd" => "session_end",
         _ => "unknown",
     }
 }
 
-/// Timeout of the `SessionEnd` hook, seconds. Codex clamps `SessionEnd` (and `Interrupt`) hooks to at most 3 s and warns
+/// Timeout of the `SessionEnd` and `Interrupt` hooks, seconds. Codex clamps `SessionEnd` (and `Interrupt`) hooks to at most 3 s and warns
 /// about a larger value (`normalize_command_hook` in `hooks/src/engine/discovery.rs`); the other events get
 /// [`HOOK_TIMEOUT_S`].
 pub const SESSION_END_TIMEOUT_S: u64 = 3;
-/// Deadline of the hook bridge for `SessionEnd`, milliseconds: below Codex's 3 s, so the bridge has delivered the end of
+/// Deadline of the hook bridge for these two, milliseconds: below Codex's 3 s, so the bridge has delivered the end of
 /// the session (or given up) before Codex stops waiting. The event cannot be refused either way.
 const SESSION_END_DEADLINE_MS: u64 = 2500;
 
@@ -132,7 +133,7 @@ pub fn codex_hook_hash(label: &str, command: &str, timeout_s: u64) -> String {
 
 /// The hook timeout the launch configures for `event`.
 pub fn hook_timeout(event: &str) -> u64 {
-    if event == "SessionEnd" {
+    if matches!(event, "SessionEnd" | "Interrupt") {
         SESSION_END_TIMEOUT_S
     } else {
         HOOK_TIMEOUT_S
@@ -155,7 +156,7 @@ pub fn hook_command(event: &str, bridges: &Bridges, key_file: &Path) -> String {
 
 /// The deadline the bridge of `event` gets.
 fn hook_deadline(event: &str) -> u64 {
-    if event == "SessionEnd" {
+    if matches!(event, "SessionEnd" | "Interrupt") {
         SESSION_END_DEADLINE_MS
     } else {
         HOOK_DEADLINE_MS
@@ -750,6 +751,8 @@ pub fn check_codex_hooks(
         // `<path>:<label>:<group>:<handler>`: the third field from the end.
         let label = key.rsplit(':').nth(2).unwrap_or(key);
         match listed.get(key) {
+            // It guards nothing: a Codex that does not know this event only shows an interrupted agent as working for longer.
+            None if label == "interrupt" => {}
             None => problems.push(format!("{label}: not loaded")),
             Some((trust, _)) if trust != "trusted" => problems.push(format!("{label}: {trust}")),
             Some((_, false)) => problems.push(format!("{label}: disabled")),
