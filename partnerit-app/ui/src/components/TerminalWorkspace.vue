@@ -13,17 +13,19 @@
 //   Two terminals or sessions can be shown together, side by side or one above the other (split.ts has the rules).
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the core in use, the synchronisation indicator, the work mode, the shortcut list.
+//   A window of tabs (window-kind.ts) has the strip, the menu of the tab and the work area of its own tabs; the rest is the main
+//   window's. While the main window's tabs are in other windows, a button in its tray lists them.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
 // The keyboard model is in keyboard.ts.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { vMore } from '../scroll-ends'
-import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, partnerOf, shownKeys, split, splitLayout, twoShown, type AnyTab, type StripTab, type Tab, type ViewTab } from '../workspace'
+import { activate, agentTabFor, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, partnerOf, shownKeys, split, splitLayout, twoShown, type AnyTab, type StripTab, type Tab, type ViewTab } from '../workspace'
 import { clampShare, inPair } from '../split'
 import { automaticTitle, shellTitle, tabCli, tabDetail, tabIcon, tabTitle, VIEW_ENTRY, viewControlled } from '../tab-name'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app, isStandalone } from '../state'
-import { api } from '../api'
+import { api, tabWindowsApi } from '../api'
 import { audit } from '../audit'
 import { agentOf, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
@@ -56,6 +58,7 @@ import ToolsFailed from './ToolsFailed.vue'
 import CoreLinkBand from './CoreLinkBand.vue'
 import { linkDown } from '../link'
 import StartScreen from './StartScreen.vue'
+import LoadingState from './ui/LoadingState.vue'
 import MenuButton from './ui/MenuButton.vue'
 import CliMark from './ui/CliMark.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -78,6 +81,12 @@ import { waitingKeys } from '../session-wait'
 import { agentTitleOf } from '../agent-name'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import { MENU_ID } from '../focus-return'
+import { tabsElsewhere } from '../tab-moves'
+import { askingElsewhere } from '../question-owner'
+import { tabDrag, useTabDrag } from '../tab-drag'
+import { isTabWindow } from '../window-kind'
+import TabDragMarks from './TabDragMarks.vue'
+import TabsElsewhere from './TabsElsewhere.vue'
 import { closeTabByPerson, closing } from '../agent-programs'
 import AgentProgramsDialog from './AgentProgramsDialog.vue'
 import AccessEntryDialog from './AccessEntryDialog.vue'
@@ -90,6 +99,8 @@ const { t, te } = useI18n()
 const tablist = ref<HTMLElement | null>(null)
 const toolbar = ref<HTMLElement | null>(null)
 let uninstall: (() => void) | null = null
+/** This is the main window, with the whole workspace. */
+const main = !isTabWindow()
 
 onMounted(() => {
   uninstall = installShortcuts()
@@ -230,6 +241,19 @@ function select(tab: StripTab): void {
   // A view's tab gives the keyboard to the view's heading, where its own keyboard starts.
   requestAnimationFrame(() => (isViewTab(tab) ? document.getElementById(`${tab.page}-title`)?.focus() : isDesktop(tab) ? tab.desktop.focus() : tab.session.focus()))
 }
+
+// ---- tabs in windows of their own (tab-moves.ts)
+/** The tabs of the other windows, and whether a question waits in one of them. */
+const away = computed(() => (main ? tabsElsewhere().length : 0))
+const awayAsks = computed(() => (main ? askingElsewhere().size : 0))
+const awayTip = computed(() => t(awayAsks.value ? 'tabWindow.elsewhereAsks' : 'tabWindow.elsewhere', { n: away.value, asks: awayAsks.value }))
+const awayMenu = ref<InstanceType<typeof MenuButton> | null>(null)
+// The window of tabs is called after the tab it shows.
+const windowTitle = computed(() => {
+  const tab = plainStrip.value.find((x) => x.key === workspace.activeKey)
+  return tab && !main ? title(tab) : null
+})
+watch(windowTitle, (name) => name && void tabWindowsApi.setTitle(name).catch(() => {}), { immediate: true })
 
 /** From the list of tabs: the tab is shown, scrolled into the strip's view, and has the keyboard. */
 const tabMenu = ref<InstanceType<typeof MenuButton> | null>(null)
@@ -451,6 +475,7 @@ watch(() => plainStrip.value.map((tab) => `${Boolean(personAsks(tab))}${Boolean(
 // ---- two tabs together (split.ts): the work area is measured, since what fits is asked of its size; a pane becomes the
 // one that is worked in when the keyboard or the pointer comes to it, and keeps the keyboard where it was put.
 const deck = ref<HTMLElement | null>(null)
+useTabDrag(tablist, deck)
 let deckObserver: ResizeObserver | null = null
 function measureDeck(): void {
   const el = deck.value
@@ -514,7 +539,7 @@ watch(
 // A workspace that a view's filter stood at was deleted by someone else: the lists grew again, and the person is told why.
 watch(
   () => scope.gone,
-  (gone) => gone && notify({ key: 'workspace-gone', tone: 'info', icon: 'workspace', title: t('workspaces.gone.title', { name: gone.name }), text: t('workspaces.gone.text'), timeout: 15000, testid: 'toast-workspace-gone' }),
+  (gone) => main && gone && notify({ key: 'workspace-gone', tone: 'info', icon: 'workspace', title: t('workspaces.gone.title', { name: gone.name }), text: t('workspaces.gone.text'), timeout: 15000, testid: 'toast-workspace-gone' }),
 )
 
 const holds = computed(() => services.holds.length)
@@ -583,14 +608,14 @@ function logOut(): void {
   void api.logout().catch(() => {})
 }
 // A button beside the menu leaves when nothing is counted any more. Had it the keyboard, the menu's button takes it.
-const besideMenu = computed(() => [holds.value > 0, waiting.value > 0, services.incidents.open > 0].join())
+const besideMenu = computed(() => [holds.value > 0, waiting.value > 0, services.incidents.open > 0, away.value > 0].join())
 watch(besideMenu, async () => {
   const had = (document.activeElement as HTMLElement | null)?.closest('[data-beside-menu]')
   await nextTick()
-  if (had && !had.isConnected) document.getElementById(MENU_ID)?.focus()
+  if (had && !had.isConnected) (document.getElementById(MENU_ID) ?? toolbar.value?.querySelector('button'))?.focus()
   settleSoon()
 })
-watch(() => [holds.value, waiting.value, services.incidents.open].join(), settleSoon)
+watch(() => [holds.value, waiting.value, services.incidents.open, away.value, awayAsks.value].join(), settleSoon)
 
 /** The key of a hold's notification: hold ids are each core's own. */
 const holdKey = (h: { id: string; core?: string }) => `hold-${itemKey(h.core, h.id)}`
@@ -600,6 +625,8 @@ const holdKey = (h: { id: string; core?: string }) => `hold-${itemKey(h.core, h.
 watch(
   () => services.holds.map((h) => holdKey(h.view)),
   (keys, before) => {
+    // The main window tells of held commands; a window of tabs has a button that leads there.
+    if (!main) return
     const old = new Set(before ?? [])
     for (const key of before ?? []) if (!keys.includes(key)) withdraw(key)
     for (const h of services.holds) {
@@ -619,7 +646,7 @@ watch(
 )
 
 // A hold that ended without this person's decision (nobody answered, its agent ended, another window decided, ...).
-watchHoldEnds(t, te)
+if (main) watchHoldEnds(t, te)
 
 // ---- an agent's program ended by itself (job-4ga)
 // A clean end (the user typed `/exit`: exit code 0) closes the tab, as the user would have. Any other end keeps the
@@ -666,7 +693,7 @@ watch(
       const done = itemKey(e.core, e.conversation)
       if (settled.has(done)) continue
       settled.add(done)
-      const tab = tabOfTerminal(e.terminal, e.core ?? null)
+      const tab = agentTabFor(e.terminal, e.core ?? null)
       if (!tab) {
         forgetEnded(e.terminal, e.core ?? null)
         continue
@@ -719,7 +746,7 @@ watch(
     if (n === 0) withdraw('incident')
     const before = knownOpen
     knownOpen = services.inboxRead ? n : null
-    if (before === null || n <= before) return
+    if (!main || before === null || n <= before) return
     notify(
       { key: 'incident', tone: 'warning', icon: 'alert', title: t('toast.incident.title'), text: t('toast.incident.text', { n }), timeout: 12000, action: { label: t('toast.incident.open'), run: () => showView('incidents') } },
       'polite',
@@ -742,7 +769,7 @@ watch(
       withdraw('sync')
       return
     }
-    if (before === undefined || s === before) return
+    if (!main || before === undefined || s === before) return
     const v = services.sync!
     const text = s === 'halted' && v.halt ? t(`sync.halt.${v.halt}`) : t(`sync.say.${s}`)
     notify(
@@ -757,7 +784,7 @@ watch(
   <div class="shell" :data-side="side() ?? undefined">
     <header ref="topbar" class="topbar" :data-cramped="cramped">
       <h1 class="visually-hidden">{{ t('app.title') }}</h1>
-      <div class="tabs-area" data-region="tabs">
+      <div class="tabs-area" data-region="tabs" :data-drop="tabDrag.coming || undefined">
       <div
         ref="tablist"
         class="tabstrip"
@@ -924,8 +951,8 @@ watch(
           class="btn tool"
           data-beside-menu
           :data-attention="true"
-          :aria-expanded="services.panelOpen"
-          aria-controls="approvals-panel"
+          :aria-expanded="main ? services.panelOpen : undefined"
+          :aria-controls="main ? 'approvals-panel' : undefined"
           aria-keyshortcuts="Control+Shift+A"
           data-testid="bar-approvals"
           @click="toggleSide('approvals')"
@@ -934,7 +961,7 @@ watch(
           <span class="count" data-testid="bar-approvals-count">{{ holds }}</span>
         </button>
         <button
-          v-if="waiting"
+          v-if="main && waiting"
           v-tip="withKeys(sessionsTip, 'sessions')"
           type="button"
           class="btn tool"
@@ -951,11 +978,26 @@ watch(
           <span class="count" data-testid="bar-sessions-count">{{ waiting }}</span>
         </button>
         <!-- A new tab: always here. -->
-        <NewTabMenu />
+        <NewTabMenu v-if="main" />
         <!-- The tab worked in: another one beside it, its name. -->
         <SplitMenu />
+        <!-- Tabs in windows of their own: the way to each, and back. -->
+        <MenuButton
+          v-if="away"
+          ref="awayMenu"
+          :tip="awayTip"
+          :label="awayTip"
+          :button-class="awayAsks ? 'btn tool tool-asks' : 'btn tool'"
+          button-testid="bar-windows"
+          menu-testid="bar-windows-items"
+          menu-class="tool-menu"
+          :button-attrs="{ 'data-beside-menu': '' }"
+        >
+          <template #button><Icon v-if="awayAsks" name="message" /><Icon v-else name="appWindow" /><span class="count" data-testid="bar-windows-count">{{ away }}</span></template>
+          <TabsElsewhere menu @choose="awayMenu?.close()" />
+        </MenuButton>
         <button
-          v-if="services.incidents.open"
+          v-if="main && services.incidents.open"
           v-tip="withKeys(incidentsTip, 'incidents')"
           type="button"
           class="btn tool tool-view"
@@ -970,6 +1012,7 @@ watch(
           <span class="count" data-testid="bar-incidents-count">{{ services.incidents.open }}</span>
         </button>
         <MenuButton
+          v-if="main"
           ref="toolMenu"
           :tip="t('shell.menuTip')"
           :button-id="MENU_ID"
@@ -1024,7 +1067,7 @@ watch(
       :tabindex="bandsScroll ? 0 : undefined"
       data-testid="shell-bands"
     >
-      <ToolsFailed />
+      <ToolsFailed v-if="main" />
       <CoreLinkBand />
     </div>
 
@@ -1037,23 +1080,30 @@ watch(
           <PaneHead v-if="layout && isShown(tab.key)" :tab="tab" :tip="tip(tab)" :core="tagOf(tab)" />
         </component>
         <SplitDivider v-if="layout" />
-        <StartScreen v-if="plainStrip.length === 0" :inert="view() !== null" />
-        <AuditView />
-        <IncidentsView />
-        <IssuesView />
-        <KbView />
+        <template v-if="main">
+          <StartScreen v-if="plainStrip.length === 0" :inert="view() !== null" />
+          <AuditView />
+          <IncidentsView />
+          <IssuesView />
+          <KbView />
+        </template>
+        <!-- A window of tabs opens before its first tab is there. -->
+        <div v-else-if="plainStrip.length === 0" class="center-screen"><LoadingState :label="t('tabWindow.starting')" :text="t('tabWindow.starting')" /></div>
       </main>
-      <ApprovalPanel />
-      <SessionsPanel />
-      <SyncPanel v-if="syncShown()" />
+      <template v-if="main">
+        <ApprovalPanel />
+        <SessionsPanel />
+        <SyncPanel v-if="syncShown()" />
+      </template>
       <ToastRegion />
     </div>
 
-    <StatusBar />
-    <AgentStart v-if="ui.agentStartOpen" @close="closeAgentStart()" />
+    <StatusBar v-if="main" />
     <TabMenu ref="tabActions" />
-    <IssueDialogs />
+    <TabDragMarks />
     <AgentProgramsDialog />
+    <AgentStart v-if="ui.agentStartOpen" @close="closeAgentStart()" />
+    <IssueDialogs v-if="main" />
     <WorkspacesDialog v-if="ui.workspacesOpen" />
     <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
     <!-- The direct connections (design direct-connect.md 15): one dialog at a time, each keyed so it opens fresh. -->

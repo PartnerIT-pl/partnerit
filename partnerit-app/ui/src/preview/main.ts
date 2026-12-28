@@ -75,6 +75,7 @@
 //                         other; share=0.6 the first one's part; work=second the keyboard in the second; then=3 a third tab selected
 //   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; splitmenu=1
 //                         the menu beside the "+"
+//   window=tab, away=…, drag=…  tabs in windows of their own: tab-windows-mock.ts lists them
 //   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
 //                         with (claude-long, web: with a long name); a kind may come more than once
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
@@ -287,6 +288,7 @@
 import { pressInRowMenu } from '../selftest-menu'
 import { emit } from './emit'
 import { mockIPC } from '@tauri-apps/api/mocks'
+import { tabWindowsPreview } from './tab-windows-mock'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { audit, openAudit, outcomeOf } from '../audit'
@@ -892,6 +894,7 @@ const powershellMock = powershellPreview(q, () => sessions, (rows) => {
 })
 sessions = powershellMock.rows(sessions)
 
+const tabWindowsMock = tabWindowsPreview(q)
 mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
@@ -900,6 +903,8 @@ mockIPC(
       // A pairing code is a credential: the call is noted without its arguments.
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd.startsWith('core_install_view_') || cmd === 'core_register_wss' ? {} : args })
     if (cmd === 'display_places' && q.get('slowstart') === '1') await new Promise((r) => window.addEventListener('preview-start-on', r, { once: true }))
+    const tabWindowsAnswer = tabWindowsMock.handle(cmd, args)
+    if (tabWindowsAnswer) return tabWindowsAnswer.value
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return workspacesMock.mark(cmd, kbAnswer.value)
@@ -1776,6 +1781,12 @@ async function endAgent(kind: string): Promise<void> {
 }
 
 async function workspaceScenario(): Promise<void> {
+  // A window of tabs has no start screen and opens nothing: its tabs come from the window process.
+  if (tabWindowsMock.own !== 'main') {
+    await until(() => document.querySelector('.shell'))
+    return
+  }
+  await tabWindowsMock.start()
   await until(() => document.querySelector('[data-testid=start-screen]'))
   // start=1: the window as it opens, with the start screen (with lastagent, agentdir and clis for what it says).
   if (q.get('start') === '1') {
@@ -2508,7 +2519,9 @@ async function scenario(): Promise<void> {
   if (screen === 'workspace') for (const mock of access) await mock.scenario()
   // The update dialogs, from the status bar or from the screen of a failed link (updates-mock.ts).
   if (screen === 'workspace' || screen === 'core-failed') await updatesMock.scenario()
+  if (screen === 'workspace' && tabWindowsMock.own !== 'main') await tabWindowsMock.scenario()
   if (screen === 'workspace') await pairScenario()
+  if (screen === 'workspace' && tabWindowsMock.own === 'main') await tabWindowsMock.scenario()
   if (q.get('linknotice') === '1') {
     // The page subscribes while it starts (App.vue); the notice is sent once it listens, as the window would.
     await until(() => calls.some((c) => c.cmd === 'ssh_link_prompts_open'))
@@ -2518,6 +2531,7 @@ async function scenario(): Promise<void> {
   }
   if (linkPrompts.length) await until(() => document.querySelector('[data-testid=ssh-link-prompt]'))
   ;(window as unknown as { __preview: unknown }).__preview = {
+    ...tabWindowsMock.acts,
     /** An agent's command in the shown PowerShell that ends at once (powershell-mock.ts). */
     agentRuns: (command: string) => powershellMock.agentRuns(command),
     /** The RDP session of the shown tab ends; `another`: one of the same name is there afterwards. */

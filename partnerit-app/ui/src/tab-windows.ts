@@ -13,6 +13,8 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
 import { asApiError, tabWindowsApi, TAB_DRAG_EVENT, TAB_GONE_EVENT, TAB_OFFER_ENDED_EVENT, TAB_OFFER_EVENT, TAB_PLACE_EVENT, type PlacedTab, type TabOfferEnded, type TabPlaceChange } from './api'
+import { asker, tabAbout, type About } from './tab-window-rules'
+import { windowLabel } from './window-kind'
 
 export const tabWindows = reactive({
   /** This window's label, once known. */
@@ -23,8 +25,8 @@ export const tabWindows = reactive({
 
 export interface TabHost {
   /** This window owns the tab: build it (at `index` of the strip, else at the end) and open its terminal or view. A page that
-   *  has the tab already does nothing. */
-  take: (placed: PlacedTab, index: number | null) => void
+   *  has the tab already does nothing. `returned`: its window was closed, nobody sent it here. */
+  take: (placed: PlacedTab, index: number | null, returned?: boolean) => void
   /** Another window owns the tab: drop it here without closing anything in the core (`TerminalSession.detach`). */
   leave: (placed: PlacedTab) => void
   /** A tab of this window was offered and stays here. */
@@ -40,22 +42,32 @@ function remember(p: PlacedTab): boolean {
   return true
 }
 
+/** The tabs of `learnTabs`, until `followTabs` has the newer list. */
+let learnt: string[] = []
+/** Reads which tab is in which window, before the page has questions to ask (question-owner.ts); it builds no tab yet. */
+export async function learnTabs(): Promise<void> {
+  const { tabs } = await tabWindowsApi.state()
+  learnt = tabs.map((p) => p.id)
+  tabs.forEach(remember)
+}
+
 /** Follows the tabs of this window for its lifetime; the answer stops it. */
 export async function followTabs(host: TabHost): Promise<UnlistenFn> {
   const offs: UnlistenFn[] = []
   let label: string | null = null
   const taken = new Set<number>()
   async function take(p: PlacedTab): Promise<void> {
-    if (!p.offer || p.offer.to !== label || taken.has(p.offer.offer)) return
-    taken.add(p.offer.offer)
+    const { offer } = p
+    if (!offer || offer.to !== label || taken.has(offer.offer)) return
+    taken.add(offer.offer)
     try {
-      const mine = await tabWindowsApi.accept(p.id, p.offer.offer)
+      const mine = await tabWindowsApi.accept(p.id, offer.offer)
       remember(mine)
-      host.take(mine, p.offer.index)
+      host.take(mine, offer.index)
     } catch (e) {
       // Too late, or taken back: the tab is where it was. Another failure is told, so the offer does not wait for its end.
       const { code } = asApiError(e)
-      if (code !== 'tab_offer_gone') await tabWindowsApi.refuse(p.id, p.offer.offer, code).catch(() => {})
+      if (code !== 'tab_offer_gone') await tabWindowsApi.refuse(p.id, offer.offer, code).catch(() => {})
     }
   }
   offs.push(
@@ -68,7 +80,7 @@ export async function followTabs(host: TabHost): Promise<UnlistenFn> {
       if (!remember(placed)) return
       if (from === label) host.leave(placed)
       // A tab this window took is built after its own `accept` answered; one it was given back is built here.
-      else if (placed.window === label && why === 'window_closed') host.take(placed, index)
+      else if (placed.window === label && why === 'window_closed') host.take(placed, index, true)
     }),
     await listen<TabOfferEnded>(TAB_OFFER_ENDED_EVENT, (e) => {
       const known = tabWindows.tabs.find((x) => x.id === e.payload.id)
@@ -82,6 +94,11 @@ export async function followTabs(host: TabHost): Promise<UnlistenFn> {
   )
   const state = await tabWindowsApi.state()
   label = tabWindows.window = state.window
+  // Closed since they were learnt, when nobody listened yet.
+  for (const id of learnt.splice(0)) {
+    const at = tabWindows.tabs.findIndex((x) => x.id === id)
+    if (at >= 0 && !state.tabs.some((p) => p.id === id)) tabWindows.tabs.splice(at, 1)
+  }
   for (const p of state.tabs) {
     // An offer that was heard while the answer was on its way is the newer one.
     const heard = tabWindows.tabs.find((x) => x.id === p.id)?.offer
@@ -105,6 +122,9 @@ export function forgetTab(id: string, undelivered = false): Promise<void> {
 /** The known tab of a terminal or a desktop session, wherever it is. */
 export const placedTab = (core: string | null, what: { terminal: string } | { kind: 'rdp' | 'vnc' | 'web'; session: string }): PlacedTab | undefined =>
   tabWindows.tabs.find((p) => p.tab.core === core && ('terminal' in what ? p.tab.terminal === what.terminal : p.tab.kind === what.kind && p.tab.session === what.session))
+
+/** Whether this window is the one that tells what happens to a session or an agent: the one that has its tab, else the main one. */
+export const tellsOf = (core: string | null | undefined, kind: About['kind'], session: string): boolean => asker(tabAbout(tabWindows.tabs, { kind, core: core ?? null, session })) === windowLabel()
 
 /**
  * Tells the window process when the pointer is over this window right after a tab of another window was released. `at`

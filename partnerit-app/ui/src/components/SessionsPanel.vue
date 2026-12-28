@@ -87,6 +87,7 @@ import { controlOf, isKept, shellOf, type SessionControl } from '../session-cont
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
 import { agentTabName, agentTabWords } from '../agent-name'
+import { elsewhereTab, goTo } from '../tab-moves'
 import { agentHasTab, endAgent, reopenAgentTab } from '../agent-actions'
 import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
@@ -307,7 +308,7 @@ function detailsText(s: SessionRow): string {
 const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
   ...(delegated(s) ? [{ label: t('sessions.takeBack'), icon: 'arrowLeft', testid: 'session-take-back', run: () => void takeBack(s) } as RowAction] : []),
   { label: t('sessions.audit'), icon: 'list', testid: 'session-audit', run: () => showAudit({ session: s.name }) },
-  ...(canStart(s.powershell) && !runs(s.powershell) && c.who !== 'none' ? [{ label: t('powershell.startOpen'), icon: 'play', testid: 'session-powershell-start', dialog: true, run: () => openPowerShell(s.name, s.core ?? null, true) } as RowAction] : []),
+  ...(canStart(s.powershell) && !runs(s.powershell) && c.who !== 'none' ? [{ label: t('powershell.startOpen'), icon: 'play', testid: 'session-powershell-start', dialog: true, run: () => showPowerShell(s, true) } as RowAction] : []),
   ...((isDesktopKind(s.kind) || isTerminal(s.kind)) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
   ...endAction(s),
 ]
@@ -387,6 +388,9 @@ async function act(fn: () => Promise<unknown>): Promise<boolean> {
 }
 
 function watchSession(s: SessionRow): void {
+  // Its tab may be in another window: that one comes forward.
+  const away = s.kind === 'tunnel' ? undefined : elsewhereTab(s.core, { kind: s.kind, session: s.name })
+  if (away) return void goTo(away)
   if (isPerson(s) && isTerminal(s.kind)) {
     const open = personTabOf(s.kind, s.name, s.core ?? null)
     if (open) activate(open.key)
@@ -395,6 +399,13 @@ function watchSession(s: SessionRow): void {
   }
   if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind, s.core ?? null)
   else openSessionTab(s.name, isTerminal(s.kind) ? s.kind : 'ssh')
+}
+
+/** The session's PowerShell in its tab, in the window that has it. */
+function showPowerShell(s: SessionRow, start = false): void {
+  const away = elsewhereTab(s.core, { kind: 'rdp', session: s.name })
+  if (away) void goTo(away, start ? 'start' : 'show')
+  else openPowerShell(s.name, s.core ?? null, start)
 }
 
 const takeBack = (s: SessionRow) => act(() => personApi.takeBack(s.kind as PersonKind, s.name, s.core ?? null))
@@ -467,6 +478,8 @@ function agentProblem(a: AgentView, code: string, error: { code: string; data?: 
 }
 async function showOrReopen(a: AgentView): Promise<void> {
   agentFailure.value = null
+  const away = elsewhereTab(a.core, { terminal: a.terminal })
+  if (away) return goTo(away)
   if (agentTabOf(a)) return showAgent(a)
   const r = await reopenAgentTab(a)
   if (!r.ok) agentProblem(a, r.code, r.error)
@@ -487,7 +500,7 @@ const agentRowWords = (a: AgentView) => {
 /** The agent's name, as its tab shows it (agent-name.ts); without a tab, after the folder it was started in. */
 function agentRowName(a: AgentView): string {
   const tab = agentTabOf(a)
-  return tab ? agentTabName(t, tab) : agentTitle(t, a.cli, a.directory)
+  return tab ? agentTabName(t, tab) : (elsewhereTab(a.core, { terminal: a.terminal })?.tab.name ?? agentTitle(t, a.cli, a.directory))
 }
 /** An agent's terminal, in whichever workspace its tab is; the keyboard goes there. */
 function showAgent(a: AgentView): void {
@@ -741,7 +754,7 @@ async function handOver(): Promise<void> {
       <div v-if="s.powershell && c.who !== 'none'" class="session-note session-powershell" data-testid="session-powershell" :data-state="s.powershell.state">
         <Icon :name="stateIcon(s.powershell)" />
         <p>
-          <button type="button" class="btn-link" :aria-label="t('powershell.rowOpen', { name: s.name })" data-testid="session-powershell-open" @click="openPowerShell(s.name, s.core ?? null)">PowerShell</button><span>: <PlainText :text="stateWords(t, s.powershell, s.core)" /></span>
+          <button type="button" class="btn-link" :aria-label="t('powershell.rowOpen', { name: s.name })" data-testid="session-powershell-open" @click="showPowerShell(s)">PowerShell</button><span>: <PlainText :text="stateWords(t, s.powershell, s.core)" /></span>
           <code v-if="s.powershell.busy?.command" class="session-powershell-command" data-testid="session-powershell-command"><PlainText :text="s.powershell.busy.command" /></code>
         </p>
       </div>

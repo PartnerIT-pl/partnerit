@@ -23,7 +23,7 @@ import { app, isStandalone } from './state'
 import { needsAttention } from './incident-alert'
 import { isDesktopKind, isKept } from './session-control'
 import { resendCloses } from './undelivered-closes'
-import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type ConsolePromptsView, type ConsoleQuestion, type EndedHoldView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
+import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type ConsolePromptsView, type ConsoleQuestion, type EndedHoldView, type HoldView, type IncidentCounts, type PromptNotice, type PromptsView, type Question, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
   view: HoldView
@@ -264,38 +264,66 @@ function merged<T extends { core?: string }>(by: Map<string, T[]>): T[] {
   return [...by.entries()].flatMap(([core, items]) => items.map((item) => ({ ...item, core })))
 }
 
+/** Every question the cores ask, in every window: a window shows only those that it is the one to ask (question-owner.ts), and
+ *  only they are in `services`. */
+export const heard = reactive({ questions: [] as Question[], notices: [] as PromptNotice[], rdp: [] as RdpQuestion[], vnc: [] as VncQuestion[], console: [] as ConsoleQuestion[], web: [] as WebQuestion[] })
+export type SessionQueue = 'ssh' | 'rdp' | 'vnc' | 'console' | 'web'
+export interface QuestionGate {
+  asks: (queue: SessionQueue, q: { core?: string; id: number | string }) => boolean
+  notice: (n: PromptNotice) => boolean
+}
+let gate: QuestionGate | null = null
+/** Puts the choice of the window's own questions in front of `services`. */
+export function gateQuestions(by: QuestionGate): void {
+  gate = by
+}
+/** Takes the window's questions from those heard; again whenever the choice changes. */
+export function showQuestions(): void {
+  const of = <T extends { core?: string; id: number | string }>(queue: SessionQueue, list: T[]) => list.filter((q) => gate?.asks(queue, q) ?? true)
+  services.prompts = { questions: of('ssh', heard.questions), notices: heard.notices.filter((n) => gate?.notice(n) ?? true) }
+  services.rdpPrompts = of('rdp', heard.rdp)
+  services.vncPrompts = of('vnc', heard.vnc)
+  services.consolePrompts = of('console', heard.console)
+  services.webPrompts = of('web', heard.web)
+}
+
 function setPrompts(core: string, view: PromptsView): void {
   noteDeadlines('ssh', core, view.questions)
   asked.prompts.set(core, view)
   const all = [...asked.prompts.entries()]
-  services.prompts = {
+  Object.assign(heard, {
     questions: all.flatMap(([c, v]) => v.questions.map((q) => ({ ...q, core: c }))),
     notices: all.flatMap(([c, v]) => v.notices.map((n) => ({ ...n, core: c }))),
-  }
+  })
+  showQuestions()
 }
 
 function setRdp(core: string, questions: RdpQuestion[]): void {
   noteDeadlines('rdp', core, questions)
   asked.rdp.set(core, questions)
-  services.rdpPrompts = merged(asked.rdp)
+  heard.rdp = merged(asked.rdp)
+  showQuestions()
 }
 
 function setVnc(core: string, questions: VncQuestion[]): void {
   noteDeadlines('vnc', core, questions)
   asked.vnc.set(core, questions)
-  services.vncPrompts = merged(asked.vnc)
+  heard.vnc = merged(asked.vnc)
+  showQuestions()
 }
 
 function setConsole(core: string, questions: ConsoleQuestion[]): void {
   noteDeadlines('console', core, questions)
   asked.console.set(core, questions)
-  services.consolePrompts = merged(asked.console)
+  heard.console = merged(asked.console)
+  showQuestions()
 }
 
 function setWeb(core: string, questions: WebQuestion[]): void {
   noteDeadlines('web', core, questions)
   asked.web.set(core, questions)
-  services.webPrompts = merged(asked.web)
+  heard.web = merged(asked.web)
+  showQuestions()
   forgetAnswered()
 }
 
@@ -464,8 +492,18 @@ export async function initServices(): Promise<void> {
   )
 }
 
+async function readAgents(core: string): Promise<void> {
+  // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here. Before the list
+  // that no longer has it, as with the events: its last directory is read from the list on screen.
+  for (const e of (await api.agentsEnded(core)) ?? []) noteEnded(e, core)
+  await readList('agents', core, () => api.agentsList(core), (v) => showAgents(core, v))
+}
+
 /** Reads what the core `core` asks: its questions and held commands. */
 async function readQueues(core: string): Promise<void> {
+  // The agents first: they say whose tab a question belongs to, and so which window asks it (question-owner.ts). When they
+  // cannot be read, the questions are read all the same.
+  const agentsFailed = await readAgents(core).then(() => null, (error: unknown) => ({ error }))
   await readList('ssh-prompts', core, () => api.promptsPending(core), (v) => setPrompts(core, v))
   await readList('rdp-prompts', core, () => api.rdpPromptsPending(core), (v) => setRdp(core, v.questions))
   await readList('vnc-prompts', core, () => api.vncPromptsPending(core), (v) => setVnc(core, v.questions))
@@ -473,10 +511,7 @@ async function readQueues(core: string): Promise<void> {
   await readList('web-prompts', core, () => api.webPromptsPending(core), (v) => setWeb(core, v.questions))
   await readList('approvals-ended', core, () => api.approvalsEnded(core), (v) => setEndedHolds(core, v))
   await readList('approvals', core, () => api.approvalsPending(core), (v) => setHolds(core, v))
-  // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here. Before the list
-  // that no longer has it, as with the events: its last directory is read from the list on screen.
-  for (const e of (await api.agentsEnded(core)) ?? []) noteEnded(e, core)
-  await readList('agents', core, () => api.agentsList(core), (v) => showAgents(core, v))
+  if (agentsFailed) throw agentsFailed.error
   await readList('sessions', core, () => api.sessionsList(core), (v) => showSessions(core, v))
   // A core that cannot list display sessions now: the event brings the list.
   await readList('display_sessions', core, () => api.displaySessions(core), (v) => setCoreDisplays(core, v)).catch(() => {})
@@ -553,7 +588,7 @@ export function resetInbox(): void {
 
 /** The `ask_user` questions that have left the queue (answered, timed out, the login ended) are no longer in the page. */
 function forgetAnswered(): void {
-  services.askInPage = services.askInPage.filter((key) => services.webPrompts.some((q) => itemKey(q.core, q.id) === key))
+  services.askInPage = services.askInPage.filter((key) => heard.web.some((q) => itemKey(q.core, q.id) === key))
 }
 
 /** The agent's request to the user on web session `name` of `core` that the user answers in the page, if one is open. */

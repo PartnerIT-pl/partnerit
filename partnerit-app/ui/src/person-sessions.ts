@@ -40,6 +40,7 @@ import { cores } from './cores'
 import { notify, withdraw } from './notify'
 import { everyCoreSessions, sessionOf } from './services'
 import { givenBack, isPerson } from './session-control'
+import { tellsOf } from './tab-windows'
 import { connectAsks, setConnectAsks, type ConnectQuestion, type Outside } from './workspace-questions'
 
 export { delegated, heldByPerson, isPerson, personState, personTypes, type PersonState } from './session-control'
@@ -154,7 +155,7 @@ export const personApi = {
   /** The window's own command: the address goes to the person's default browser (never forwarded to a core). */
   openInSystemBrowser: (url: string) => invoke<void>('open_in_system_browser', { url }),
   takeBack: (kind: PersonKind, name: string, core: string | null) => invoke<void>('session_take_back', { kind, name, ...on(core) }),
-  promptsPending: (core: string | null) => invoke<{ questions: (HandoverQuestion | ConnectQuestion)[] }>('sessions_prompts_pending', on(core)),
+  promptsPending: (core: string | null) => invoke<{ questions: SessionsQuestion[] }>('sessions_prompts_pending', on(core)),
   answer: (id: number, choice: 'grant' | 'refuse', shareLines: number, core: string | null) =>
     invoke<void>('sessions_prompt_answer', { id, choice, ...(choice === 'grant' && shareLines ? { shareLines } : {}), ...on(core) }),
 }
@@ -225,10 +226,18 @@ let agentWords: (h: SessionHolder) => string = (h) => h.cli ?? h.id
 /** The questions seen lately, by key: the outcome event names only the conversation, the page words its agent. */
 const seenQuestions = new Map<string, HandoverQuestion>()
 
+export type SessionsQuestion = HandoverQuestion | ConnectQuestion
+/** Every question of the queue, in every window; `handover` and `connectAsks` have those that this window asks. */
+export const heardAsks = reactive({ questions: [] as SessionsQuestion[] })
+let asks: ((q: SessionsQuestion) => boolean) | null = null
+/** Puts the choice of the window's own questions in front of the lists (question-owner.ts). */
+export function gateAsks(by: (q: SessionsQuestion) => boolean): void {
+  asks = by
+}
+
 /** `arrived`: the list came with an event, so a question new in it was asked just now. */
-function setQuestions(core: string, queue: (HandoverQuestion | ConnectQuestion)[], arrived = false): void {
-  const known = new Map([...handover.questions, ...connectAsks.questions].filter((q) => q.core === core).map((q) => [questionKey(q), q.until]))
-  const before = new Set(handover.questions.filter((q) => q.core === core).map(questionKey))
+function setQuestions(core: string, queue: SessionsQuestion[], arrived = false): void {
+  const known = new Map(heardAsks.questions.filter((q) => q.core === core).map((q) => [questionKey(q), q.until]))
   // The two times are the core's clock, which may differ from this computer's: what is left is counted from the
   // question's arrival. Only a question found waiting (the page was reloaded) has to rely on both clocks.
   const timed = queue.map((q) => {
@@ -236,9 +245,17 @@ function setQuestions(core: string, queue: (HandoverQuestion | ConnectQuestion)[
     const left = arrived ? limit : Math.min(limit, Math.max(0, q.expires_at_ms - Date.now()))
     return { ...q, core, until: known.get(questionKey({ ...q, core })) ?? performance.now() + left }
   })
+  heardAsks.questions = [...heardAsks.questions.filter((q) => q.core !== core), ...timed]
+  showAsks(core)
+}
+
+/** Takes the window's questions of `core` from those heard; again whenever the choice changes. */
+export function showAsks(core: string): void {
+  const before = new Set(handover.questions.filter((q) => q.core === core).map(questionKey))
+  const mine = heardAsks.questions.filter((q) => q.core === core && (asks?.(q) ?? true))
   // The queue has two kinds of questions; one of a kind this window does not know is left to the core's time limit.
-  setConnectAsks(core, timed.filter((q) => q.kind === 'workspace_connect'))
-  const now = timed.filter((q) => q.kind === 'session_handover')
+  setConnectAsks(core, mine.filter((q) => q.kind === 'workspace_connect'))
+  const now = mine.filter((q) => q.kind === 'session_handover')
   for (const q of now) seenQuestions.set(questionKey(q), q)
   handover.questions = [...handover.questions.filter((q) => q.core !== core), ...now]
   for (const key of before) if (!now.some((q) => questionKey(q) === key)) withdraw(`handover-${key}`)
@@ -282,7 +299,7 @@ function announceOutcome(core: string, o: HandoverOutcome): void {
   const q = seenQuestions.get(key)
   seenQuestions.delete(key)
   withdraw(`handover-${key}`)
-  if (!texts) return
+  if (!texts || !tellsOf(core, o.protocol, o.session)) return
   if (o.outcome === 'not_ready')
     notify({ key: `handover-end-${key}`, tone: 'warning', icon: 'alert', title: texts.notReady(o.session), text: texts.why(o.reason), testid: 'toast-handover-not-ready' })
   else if (o.outcome === 'timed_out')
@@ -304,6 +321,7 @@ export async function answerQuestion(q: HandoverQuestion, choice: 'grant' | 'ref
   delete handover.problems[key]
   try {
     await personApi.answer(q.id, choice, shareLines, q.core ?? null)
+    heardAsks.questions = heardAsks.questions.filter((x) => questionKey(x) !== key)
     handover.questions = handover.questions.filter((x) => questionKey(x) !== key)
     withdraw(`handover-${key}`)
     return true
@@ -323,7 +341,7 @@ export async function initPersonSessions(words: NonNullable<typeof texts> & { ag
   texts = words
   agentWords = words.agent
   show = showQuestion
-  await listenCore<{ questions: (HandoverQuestion | ConnectQuestion)[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? [], true))
+  await listenCore<{ questions: SessionsQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? [], true))
   await listenCore<HandoverOutcome>('session-handover-outcome', (o, core) => announceOutcome(core, o))
   const read = async (core: string) => {
     try {
@@ -348,15 +366,16 @@ export async function initPersonSessions(words: NonNullable<typeof texts> & { ag
   // A session the person handed over comes back (the agent released it, or its conversation ended): said once.
   const held = new Map<string, SessionHolder | null>()
   watch(
-    () => everyCoreSessions().filter(isPerson).map((s) => ({ key: `${s.core ?? ''}\u0000${s.kind}:${s.name}`, name: s.name, delegate: s.person?.delegate ?? null })),
+    () => everyCoreSessions().filter(isPerson).map((s) => ({ key: `${s.core ?? ''}\u0000${s.kind}:${s.name}`, name: s.name, tells: tellsOf(s.core, s.kind as PersonKind, s.name), delegate: s.person?.delegate ?? null })),
     (rows) => {
       for (const { key, name, agent } of givenBack(held, rows))
-        if (texts) notify({ key: `returned-${key}`, tone: 'info', icon: 'check', title: texts.returned(agentWords(agent), name), timeout: 10000, testid: 'toast-returned' })
+        if (texts && rows.find((r) => r.key === key)?.tells) notify({ key: `returned-${key}`, tone: 'info', icon: 'check', title: texts.returned(agentWords(agent), name), timeout: 10000, testid: 'toast-returned' })
     },
   )
 }
 
 export function resetPersonSessions(): void {
+  heardAsks.questions = []
   handover.questions = []
   handover.sending = []
   handover.problems = {}

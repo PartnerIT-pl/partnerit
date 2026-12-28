@@ -55,9 +55,10 @@ export function shownOf(pair: Pair | null, active: number | null, layout: Direct
   return pair && inPair(pair, active) && layout !== 'one' ? [pair.first, pair.second] : [active]
 }
 
-/** The strip's order: as opened, with the pair's two tabs side by side, in the order of their panes, where the earlier one is. */
-export function stripOrder<T extends { key: number }>(tabs: readonly T[], pair: Pair | null): T[] {
-  const inOrder = [...tabs].sort((a, b) => a.key - b.key)
+/** The strip's order: as opened (`place` says where the person put a tab), with the pair's two tabs side by side, in the order
+ *  of their panes, where the earlier one is. */
+export function stripOrder<T extends { key: number }>(tabs: readonly T[], pair: Pair | null, place: (key: number) => number = (key) => key): T[] {
+  const inOrder = [...tabs].sort((a, b) => place(a.key) - place(b.key))
   const two = pair ? [pair.first, pair.second].map((k) => inOrder.find((t) => t.key === k)) : []
   if (!two[0] || !two[1]) return inOrder
   const at = Math.min(inOrder.indexOf(two[0]), inOrder.indexOf(two[1]))

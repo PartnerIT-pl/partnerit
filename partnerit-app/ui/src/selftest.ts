@@ -132,7 +132,7 @@ import { machinesCase, type MachinesKit } from './selftest-machines'
 import { approve, restShown } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import type { Terminal } from '@xterm/xterm'
-import { api, listenCore, type AgentEnded, type AgentView } from './api'
+import { api, listenCore, tabWindowsApi, type AgentEnded, type AgentView } from './api'
 import { audit, POLL_MS } from './audit'
 import { featureReport } from './features'
 import { inbox } from './inbox'
@@ -142,11 +142,13 @@ import { moveRegion } from './keyboard'
 import { toggleSide } from './panels'
 import { app } from './state'
 import { registry } from './registry'
-import { agentOf, services } from './services'
+import { agentOf, heard, services } from './services'
+import { elsewhereTab, moveTab } from './tab-moves'
+import { placedTab } from './tab-windows'
 import { tools } from './tools'
 import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
-import { activate, closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
+import { activate, closeTab, openAgentTab, openTab, tabCore, workspace, type Tab } from './workspace'
 import { coreReplacedCase, updateAfterCase, updateOutsideCase, updateTerminalCase, type UpdateKit } from './selftest-update'
 import { closeViewTab, pressBeside, pressInRowMenu, pressTool, toolInMenu } from './selftest-menu'
 import { rdpCase } from './selftest-rdp'
@@ -518,6 +520,37 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await waitFor('one terminal alone again', () => onScreen(tab2) && !onScreen(tab1) && tab2.session.term.cols === alone)
       await sleep(500)
       return `${sizes.join(' and ')}; alone ${size(tab2)}`
+    })
+
+    await step('a tab with a running program goes to a window of its own and back: the program runs on and no output is lost', async () => {
+      const id = tab2.session.id!
+      const keys = () => workspace.tabs.map((t) => t.key).join()
+      const placed = () => placedTab(tabCore(tab2), { terminal: id })
+      type(tab2.session, 'for i in $(seq 1 40); do echo TICK_$i; sleep 0.25; done; echo TICKS_$((6*7))\r')
+      await waitFor('the program to run', () => hasLine(tab2.session.term, 'TICK_3'))
+      const from = keys()
+      document.getElementById(`tabbtn-${tab2.key}`)!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 40 }))
+      ;(await waitFor('the entry of the tab menu', () => document.querySelector<HTMLElement>('[data-testid=tab-menu] [data-testid=tab-window-new]'))).click()
+      const there = await waitFor('the tab in a window of its own', () => (/^tab-\d+$/.test(placed()?.window ?? '') ? placed()! : null), 30000)
+      await waitFor('the tab to leave the main window', () => !workspace.tabs.some((t) => t.key === tab2.key))
+      const live = (await api.list()).find((t) => t.id === id)
+      if (!live?.live) throw new Error(`the terminal ended with the move: ${JSON.stringify(live)}`)
+      // This window may not read it any more: only one window has the terminal.
+      const refused = await api.resize(id, 80, 24, tab2.session.core ?? null).then(() => null, (e) => (e as { code?: string }).code ?? String(e))
+      if (refused !== 'tab_elsewhere') throw new Error(`terminal_resize of a tab in another window gave ${refused}`)
+      await sleep(2000)
+      byId('bar-windows')!.click()
+      ;(await waitFor('the entry that brings the tabs back', () => byId('tabs-bring-back'))).click()
+      const back = await waitFor('the tab back in the main window', () => workspace.tabs.find((t) => t.session.id === id && t.session.state.status === 'running'), 30000)
+      tab2 = back
+      await waitFor('the program to end', () => hasLine(tab2.session.term, 'TICKS_42'), 30000)
+      const ticks = bufferLines(tab2.session.term).map((l) => /^TICK_(\d+)$/.exec(l.trim())?.[1]).filter(Boolean).join()
+      const all = Array.from({ length: 40 }, (_, i) => i + 1).join()
+      if (ticks !== all) throw new Error(`the output is ${ticks}`)
+      if (byId('bar-windows')) throw new Error('the bar still counts a tab in another window')
+      activate(tab2.key)
+      await sleep(500)
+      return `${there.window}; tabs ${from} -> ${keys()}; 40 lines in order`
     })
 
     await step('closing a tab ends its terminal (list from Rust)', async () => {
@@ -1061,6 +1094,34 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const b = await exists('/tmp/partnerit-sessions-b')
       if (b.yes) throw new Error('the refused command of B arrived')
       return String(user.v.notes)
+    })
+
+    await step("a question of a session whose tab is in another window is that window's alone, and comes back with the tab", async () => {
+      const key = view()!.key
+      const core = tabCore(view()!)
+      const placed = () => elsewhereTab(core, { kind: 'ssh', session: name })
+      void moveTab(key, 'new')
+      const there = await waitFor('the view in a window of its own', () => (/^tab-\d+$/.test(placed()?.window ?? '') ? placed()! : null), 30000)
+      await waitFor('the view to leave the main window', () => !view())
+      const pending = call('tmux_ssh_su', { session: name, account: 'root', purpose: 'window test' })
+      const question = await waitFor('the question of su', () => heard.questions.find((q) => q.kind === 'su_password' && q.session === name), 30000)
+      await waitFor('the mark that a question waits elsewhere', () => byId('bar-windows')?.classList.contains('tool-asks'))
+      // The other window has had the time to ask it. Here it is not asked, and an answer from here is refused.
+      await sleep(1500)
+      if (byId('prompt-dialog') || services.prompts.questions.length) throw new Error('the main window asks it too')
+      const claim = await tabWindowsApi.claim('ssh', question.id, there.id, core)
+      if (claim.mine || claim.window !== there.window) throw new Error(`the question is held by ${JSON.stringify(claim)}`)
+      const refused = await api.promptAnswer(question.id, 'cancel', undefined, core ?? undefined).then(() => null, (e) => (e as { code?: string }).code ?? String(e))
+      if (refused !== 'question_elsewhere') throw new Error(`an answer from the main window gave ${refused}`)
+      byId('bar-windows')!.click()
+      ;(await waitFor('the entry that brings the tabs back', () => byId('tabs-bring-back'))).click()
+      await waitFor('the view back in the main window', () => view()?.session.state.status === 'running', 30000)
+      await dialog('su_password')
+      if (document.querySelectorAll('[data-testid=prompt-dialog]').length !== 1) throw new Error('the question is shown more than once')
+      byId('prompt-cancel')!.click()
+      const r = await pending
+      await waitFor('the question to go', () => !byId('prompt-dialog'))
+      return `${there.window}; ${r.text.split('\n')[0].slice(0, 160)}`
     })
 
     await step('Disconnect asks first, then ends the session and leaves nothing', async () => {

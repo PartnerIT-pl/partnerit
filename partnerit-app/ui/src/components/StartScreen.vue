@@ -3,6 +3,7 @@
 // with its shortcut, none of them preferred. Under "Start an agent" stands the agent last started on the core in use
 // with its directory, since the dialog opens with that choice; when it would not start now (the CLI is gone or logged
 // out, the directory is gone) the reason stands there instead, before the person presses.
+// Tabs that are in windows of their own are listed under the three ways, with the way to each and back (TabsElsewhere.vue).
 // Nothing is started by itself. The first button takes the keyboard when nothing else has it, so Enter opens a
 // terminal and the arrow keys or Tab reach the others.
 import { onMounted, ref, watch } from 'vue'
@@ -13,6 +14,8 @@ import { activeCore, coreShortName } from '../cores'
 import { keysOf } from '../keyboard'
 import { side, ui, view } from '../panels'
 import { openTab } from '../workspace'
+import { tabsElsewhere } from '../tab-moves'
+import TabsElsewhere from './TabsElsewhere.vue'
 import CodeText from './ui/CodeText.vue'
 import Icon from './ui/Icon.vue'
 
@@ -66,6 +69,10 @@ onMounted(() => {
           <p id="start-connect-note" class="start-note">{{ t('start.connect') }}</p>
         </li>
       </ul>
+      <section v-if="tabsElsewhere().length" class="start-elsewhere" aria-labelledby="start-elsewhere-title" data-testid="start-elsewhere">
+        <h3 id="start-elsewhere-title">{{ t('tabWindow.elsewhere', { n: tabsElsewhere().length }) }}</h3>
+        <TabsElsewhere />
+      </section>
     </div>
   </section>
 </template>

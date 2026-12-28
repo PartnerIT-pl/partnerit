@@ -10,7 +10,7 @@ import { resetInboxView } from './inbox'
 import { clearToasts, live } from './notify'
 import { offerWaiting } from './question-turn'
 import { connectAsks, connectKey, initConnectAsks, resetConnectAsks, type ConnectQuestion } from './workspace-questions'
-import { closeAgentStart, initApprovalNotice, openSide, showView, ui } from './panels'
+import { closeAgentStart, initApprovalNotice, openAsked, openSide, showView, ui } from './panels'
 import { app, initAppState } from './state'
 import { errorText } from './text'
 import { activate, personTabOf, resetWorkspace } from './workspace'
@@ -51,8 +51,15 @@ import { initConnectAttempts, resetConnectAttempts } from './connect-attempt'
 import { initHostQuestions, resetHostQuestions } from './host-questions'
 import { handover, initPersonSessions, questionKey, resetPersonSessions, type HandoverQuestion } from './person-sessions'
 import { agentTab, askerWords, readinessWords } from './person-text'
+import { connectFromHere } from './access'
+import { initQuestionOwner } from './question-owner'
+import { initTabWindows, useTabWords } from './tab-moves'
+import { isTabWindow } from './window-kind'
 
 const { t, te } = useI18n()
+/** A window of tabs shows the tabs it has and asks their questions; everything else is the main window's. */
+const main = !isTabWindow()
+useTabWords(t, te)
 const failure = ref<string | null>(null)
 
 /** The start-up screen names the core being linked, once there is one: "Linking the PartnerIT core Rdzeń…". */
@@ -77,19 +84,22 @@ onMounted(async () => {
   // Following the desktop theme is optional: a failure here must not stop the window.
   void initDesktopTheme().catch(() => {})
   try {
-    // ssh's questions for a link over SSH come while the window starts: they are listened to first.
-    await initSshLink()
+    // ssh's questions for a link over SSH come while the window starts: they are listened to first. The link, the updates
+    // and the display sessions are the main window's.
+    if (main) await initSshLink()
     await initAppState()
     // The window's version against the newest release (asked for only by a press, update-state.ts); never stops the window.
-    void initUpdates().catch(() => {})
+    if (main) void initUpdates().catch(() => {})
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})
+    // Which of the questions are this window's (question-owner.ts), before the first of them is read.
+    await initQuestionOwner()
     await initServices()
-    await initApprovalNotice()
+    if (main) await initApprovalNotice()
     // The progress of file transfers and the downloads web sessions keep (files.ts).
     await initFiles()
     // Where display sessions are shown, a tab or a separate window (display.ts).
-    await initDisplays()
+    if (main) await initDisplays()
     // The link's measurements, the steps refused while no window was attached, the events the page missed (link.ts).
     await initLink()
     watchControl(t)
@@ -125,6 +135,10 @@ onMounted(async () => {
       },
       showQuestion,
     ).catch(() => {})
+    // Last: a tab is taken only by a window that is ready for it. A window that cannot read which tabs are where keeps its own.
+    await initTabWindows((ask) => openAsked(ask, connectFromHere)).catch((e) => {
+      if (!main) throw e
+    })
   } catch (e) {
     failure.value = errorText(t, te, asApiError(e))
   }
@@ -187,6 +201,10 @@ watch(
       <p class="message" data-tone="danger" data-testid="app-error"><Icon name="alert" /><span>{{ failure }}</span></p>
     </div>
   </main>
+  <!-- A window of tabs has nothing to show before the workspace is there; the main window says why. -->
+  <main v-else-if="!main && app.state?.screen !== 'workspace'" class="center-screen" data-testid="starting">
+    <LoadingState :label="t('tabWindow.starting')" :text="t('tabWindow.starting')" />
+  </main>
   <!-- The core could not be linked, or its link was lost: why, and what can be done. On the login screen too when the
        link ended for good (another window took the core over, or no retry is coming): the login goes through the core,
        so the form could not work. A broken link that is being linked again keeps the login screen, which says so. -->
@@ -207,9 +225,9 @@ watch(
   <PasswordDialog v-if="app.state?.screen === 'workspace'" />
   <!-- A question of ssh while a core is linked over SSH: on the starting screen, over the registration of a core, over
        the workspace while a broken link is linked again. It goes before every other question. -->
-  <SshLinkPromptDialog v-if="app.state" />
+  <SshLinkPromptDialog v-if="main && app.state" />
   <!-- A question of the linked core (a pairing to confirm) can come on any screen. -->
-  <CoreQuestionDialog v-if="app.state" />
+  <CoreQuestionDialog v-if="main && app.state" />
   <!-- An RDP question: of a session in the workspace, or of the window's RDP link to a core on any screen (the
        registration of an RDP core, the start, the login screen while the link is made again). -->
   <RdpPromptDialog v-if="app.state" />
@@ -221,11 +239,11 @@ watch(
   <!-- The keyboard after a question that closed by itself. -->
   <KeyboardHold />
   <!-- The settings open from the workspace (the Menu of the top bar and the work mode in the status bar) and from the login screen. -->
-  <SettingsDialog v-if="ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
+  <SettingsDialog v-if="main && ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
   <!-- The dialogs of an update: opened from the status bar and from the screen of a failed link (UpdateDialogs.vue). -->
-  <UpdateDialogs v-if="app.state" />
+  <UpdateDialogs v-if="main && app.state" />
   <!-- The release notes of the window's version, from "What's new?" in the status bar. -->
-  <WhatsNewDialog v-if="ui.whatsNewOpen && app.state?.screen === 'workspace'" @close="ui.whatsNewOpen = false" />
+  <WhatsNewDialog v-if="main && ui.whatsNewOpen && app.state?.screen === 'workspace'" @close="ui.whatsNewOpen = false" />
   <!-- The two live regions exist from the start, so what is put in them later is announced (notify.ts). -->
   <div class="visually-hidden" aria-live="polite" data-testid="live-polite">{{ live.polite }}</div>
   <div class="visually-hidden" aria-live="assertive" data-testid="live-assertive">{{ live.assertive }}</div>

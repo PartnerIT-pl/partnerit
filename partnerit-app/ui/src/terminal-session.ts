@@ -625,6 +625,12 @@ export class TerminalSession {
     })()
   }
 
+  /** Resolves once the text typed so far has gone to the terminal, or it is clear that it will not. */
+  async sent(limitMs = 1500): Promise<void> {
+    const end = performance.now() + limitMs
+    while (this.inputBusy && performance.now() < end) await new Promise((r) => setTimeout(r, 10))
+  }
+
   private scheduleFit(): void {
     window.clearTimeout(this.fitTimer)
     this.fitTimer = window.setTimeout(() => {

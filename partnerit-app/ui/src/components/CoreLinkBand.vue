@@ -30,6 +30,7 @@ import { focusActiveTerminal } from '../workspace'
 import { vCard, vMore } from '../scroll-ends'
 import SshLinkNotice from './SshLinkNotice.vue'
 import Icon from './ui/Icon.vue'
+import { isTabWindow } from '../window-kind'
 import PlainText from './ui/PlainText.vue'
 
 const { t, te } = useI18n()
@@ -101,7 +102,8 @@ function dismiss(): void {
   void dismissRefused()
   requestAnimationFrame(() => focusActiveTerminal())
 }
-const steps = computed(() => link.refused)
+// The refused steps and the forwarding are settled in the main window (its list of cores, its settings).
+const steps = computed(() => (isTabWindow() ? [] : link.refused))
 const KNOWN_KINDS = [
   'approval', 'ssh_password', 'su_password', 'host_key', 'rdp_password', 'rdp_certificate', 'vnc_password', 'console_password',
   'web_origin', 'web_certificate', 'web_secret', 'web_auth', 'web_ask_user', 'web_host',
@@ -121,7 +123,7 @@ watch(
 )
 
 // ---- X11 forwarding without a display
-const x11Notices = computed(() => link.x11)
+const x11Notices = computed(() => (isTabWindow() ? [] : link.x11))
 const x11Title = (core: string) => {
   const tag = coreTag(t, core)
   return tag ? t('cores.x11.noDisplayTitleNamed', { core: tag }) : t('cores.x11.noDisplayTitle')

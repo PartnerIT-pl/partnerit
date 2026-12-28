@@ -82,6 +82,19 @@ const did = (p, list, what) => check(JSON.stringify(p.done) === JSON.stringify(l
 }
 
 {
+  // The page learns where the tabs are before it follows them; one closed in between is forgotten.
+  const other = { id: 'x', window: 'tab-2', generation: 3, tab, offer: null }
+  let tabs = [other]
+  const w = await page({ tab_window_state: () => ({ window: 'main', tabs }) })
+  await w.m.learnTabs()
+  check(w.m.placedTab('local', { terminal: 't1' })?.window === 'tab-2' && w.done.length === 0, 'the places are known and nothing is built')
+  tabs = []
+  await w.m.followTabs(w.host)
+  check(!w.m.placedTab('local', { terminal: 't1' }), 'a tab closed before the page listened is forgotten')
+  await w.close()
+}
+
+{
   // An offer that is gone is no failure to tell; any other is, so the owner does not wait.
   const offer = (n) => ({ id: `o${n}`, window: 'main', generation: 1, tab, offer: { offer: n, to: 'tab-1', index: null } })
   const w = await page({ tab_window_state: () => ({ window: 'tab-1', tabs: [] }), tab_accept: ({ offer: n }) => { throw { code: n === 1 ? 'tab_offer_gone' : 'core_not_linked' } } })
@@ -109,5 +122,82 @@ const did = (p, list, what) => check(JSON.stringify(p.done) === JSON.stringify(l
   await w.close()
 }
 
+{
+  // The page's rules (src/tab-window-rules.ts): whose a question is, when a tab can go, its place, and the claims.
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, logLevel: 'error', server: { middlewareMode: true, ws: false, hmr: false, watch: null }, appType: 'custom', optimizeDeps: { noDiscovery: true } })
+  const r = await server.ssrLoadModule('/src/tab-window-rules.ts')
+  const is = (got, want, what) => check(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}`)
+  const at = (id, window, of) => ({ id, window, tab: { core: 'local', ...of } })
+  const tabs = [
+    at('agent', 'tab-1', { kind: 'agent', terminal: 'a1' }),
+    at('ssh', 'tab-2', { kind: 'session_view', terminal: 'v1', session: 'web01', of: 'ssh' }),
+    at('serial', 'tab-3', { kind: 'person', terminal: 'v2', session: 'web01', of: 'console' }),
+    at('rdp', 'tab-4', { kind: 'rdp', session: 'web01' }),
+    at('kept', 'main', { kind: 'rdp', session: 'app02' }),
+  ]
+  const owner = (about) => r.asker(r.tabAbout(tabs, { core: 'local', ...about }))
+  is(owner({ kind: 'ssh', session: 'web01' }), 'tab-2', 'a question of a session is asked where its tab is')
+  is(owner({ kind: 'console', session: 'web01' }), 'tab-3', 'a session of the same name and another kind is another session')
+  is(owner({ kind: 'rdp', session: 'web01' }), 'tab-4', 'also a desktop')
+  is(owner({ kind: 'ssh', session: 'web01', terminal: 'a1' }), 'tab-1', 'the agent that caused it comes first')
+  is(owner({ kind: 'ssh', session: 'web01', terminal: 'gone' }), 'tab-2', 'an agent without a tab leaves the session')
+  is(owner({ kind: 'rdp', session: 'app02' }), 'main', 'a tab of the main window')
+  is(owner({ kind: 'ssh', session: 'web09' }), 'main', 'a session without a tab')
+  is(r.asker(r.tabAbout(tabs, { kind: 'ssh', core: 'other', session: 'web01' })), 'main', 'the same name on another core')
+  is(['starting', 'running', 'ended', 'error'].map((s) => r.stuck(s)), ['starting', null, 'ended', 'ended'], 'only a tab that works can move')
+  is(r.stuck('running', true), 'starting', 'and not while it logs in')
+  is(r.reordered([1, 2, 3, 4], [4], 0), [4, 1, 2, 3], 'to the start')
+  is(r.reordered([1, 2, 3, 4], [1], 4), [2, 3, 4, 1], 'to the end')
+  is(r.reordered([1, 2, 3, 4], [2], 2), [1, 2, 3, 4], 'before the tab after it: where it is')
+  is(r.reordered([1, 2, 3, 4], [2, 3], 0), [2, 3, 1, 4], 'a pair goes together')
+  is(r.reordered([1, 2, 3, 4], [2, 3], 2), [1, 2, 3, 4], 'a pair dropped on itself stays')
+
+  // Two windows and one window process: a question is asked in one of them at a time, whatever order things happen in.
+  const holds = new Map()
+  const windowOf = (name, main, fail = () => false) => {
+    const w = { name, changes: 0 }
+    w.claims = r.createClaims({
+      main,
+      retryMs: 2,
+      changed: () => w.changes++,
+      claim: async (q) => {
+        await settle()
+        if (fail()) throw { code: 'timeout' }
+        const by = holds.get(q.key) ?? (holds.set(q.key, name), name)
+        return { mine: by === name, window: by }
+      },
+      release: async (q) => void (holds.get(q.key) === name && holds.delete(q.key)),
+    })
+    return w
+  }
+  const q = { key: 'ssh:7', queue: 'ssh', id: 7, core: 'local', tab: null }
+  const [main, other] = [windowOf('main', true), windowOf('tab-1', false)]
+  main.claims.want([q])
+  check(!main.claims.mine(q.key), 'a question is not shown before the claim is answered')
+  await settle()
+  await settle()
+  check(main.claims.mine(q.key) && main.changes === 1, 'and is then')
+  other.claims.want([{ ...q, tab: 'agent' }])
+  await settle()
+  await settle()
+  check(!other.claims.mine(q.key), 'another window does not ask it too')
+  main.claims.want([])
+  check(!main.claims.mine(q.key) && main.changes === 2, 'a window whose tab left stops asking at once')
+  for (let i = 0; i < 5; i++) await settle()
+  check(other.claims.mine(q.key), 'the window that has the tab now asks')
+  other.claims.want([])
+  main.claims.want([q])
+  main.claims.want([])
+  for (let i = 0; i < 4; i++) await settle()
+  check(!holds.has(q.key), 'a claim answered after the question went is given back')
+  const [deafMain, deafTab] = [windowOf('main', true, () => true), windowOf('tab-1', false, () => true)]
+  deafMain.claims.want([q])
+  deafTab.claims.want([q])
+  for (let i = 0; i < 3; i++) await settle()
+  check(deafMain.claims.mine(q.key) && !deafTab.claims.mine(q.key), 'when the claim fails, the main window asks and no other')
+  deafTab.claims.want([])
+  await server.close()
+}
+
 if (failed) process.exit(1)
-console.log('tab windows OK: a tab is built in one window, in any order of events')
+console.log('tab windows OK: a tab is built in one window and a question asked in one, in any order of events')

@@ -10,6 +10,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError, type HoldView } from '../api'
 import { plain } from '../excerpt-lines'
 import { closeSide, showView } from '../panels'
+import { elsewhereTab, goTo } from '../tab-moves'
 import { withKeys } from '../keyboard'
 import { vCard, vMore } from '../scroll-ends'
 import { decideHold, heldUntil, sameCall, services } from '../services'
@@ -176,6 +177,9 @@ function tabToShow(h: HoldView): Tab | undefined {
   return tab && !lookedAt(tab) ? tab : undefined
 }
 
+/** The same when the agent's tab is in another window. */
+const elsewhereOf = (h: HoldView) => (h.asker?.terminal ? elsewhereTab(h.core, { terminal: h.asker.terminal }) : undefined)
+
 /** Shows the agent's tab beside the panel, which stays: the decision still waits in it. */
 function showTab(tab: Tab): void {
   showView(null)
@@ -219,6 +223,7 @@ function showTab(tab: Tab): void {
         <Icon name="agent" />
         <span class="hold-agent" data-testid="hold-agent"><PlainText :text="h.view.asker ? askerWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown')" /></span>
         <button v-if="tabToShow(h.view)" type="button" class="btn btn-sm" data-testid="hold-agent-show" @click="showTab(tabToShow(h.view)!)">{{ t('prompt.toast.showTab') }}</button>
+        <button v-else-if="elsewhereOf(h.view)" type="button" class="btn btn-sm" data-testid="hold-agent-window" @click="goTo(elsewhereOf(h.view)!)">{{ t('tabWindow.showWindow') }}</button>
       </div>
       <p class="hold-where hold-from">
         <Icon :name="ORIGIN_ICON[h.view.origin.kind]" />

@@ -9,13 +9,18 @@
 // that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
 // While a modal dialog is open, no shortcut runs: the dialog has the keyboard. Only Ctrl+F6 opens the question that the dialog
 // says waits (ModalDialog.vue).
+//
+// In a window of tabs (tab-moves.ts) the same shortcuts work: those that open a panel, a view or a new tab open it in the
+// main window, which has them, and bring that window forward.
 import { closeTabByPerson } from './agent-programs'
-import { activate, activateNeighbour, desktopControllable, focusActiveTerminal, isShown, openTab, shownKeys, split, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
-import { side, toggleSide, toggleView, ui, view } from './panels'
+import { activate, activateNeighbour, desktopControllable, focusActiveTerminal, isShown, shownKeys, split, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
+import { newTerminal, side, startAgent, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
 import { heldShortcut } from './held-shortcut'
 import { openQuestion, turn, waitsCalmly } from './question-turn'
+import { inMain } from './tab-moves'
+import { isTabWindow } from './window-kind'
 
 export interface Shortcut {
   id: string
@@ -60,8 +65,8 @@ function otherPane(step: 1 | -1): boolean {
 }
 
 export const SHORTCUTS: Shortcut[] = [
-  { id: 'newTerminal', keys: ['Ctrl', 'Shift', 'T'], match: ctrlShift('KeyT'), run: () => openTab() },
-  { id: 'startAgent', keys: ['Ctrl', 'Shift', 'N'], match: ctrlShift('KeyN'), run: () => (ui.agentStartOpen = true) },
+  { id: 'newTerminal', keys: ['Ctrl', 'Shift', 'T'], match: ctrlShift('KeyT'), run: newTerminal },
+  { id: 'startAgent', keys: ['Ctrl', 'Shift', 'N'], match: ctrlShift('KeyN'), run: startAgent },
   { id: 'closeTab', keys: ['Ctrl', 'Shift', 'W'], match: ctrlShift('KeyW'), run: closeActiveTab },
   { id: 'nextTab', keys: ['Ctrl', 'Page Down'], match: (e) => only(e, true, false) && e.key === 'PageDown', run: () => switchTab(1) },
   { id: 'previousTab', keys: ['Ctrl', 'Page Up'], match: (e) => only(e, true, false) && e.key === 'PageUp', run: () => switchTab(-1) },
@@ -72,7 +77,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'incidents', keys: ['Ctrl', 'Shift', 'X'], match: ctrlShift('KeyX'), run: () => toggleView('incidents') },
   { id: 'issues', keys: ['Ctrl', 'Shift', 'I'], match: ctrlShift('KeyI'), run: () => toggleView('issues') },
   { id: 'knowledge', keys: ['Ctrl', 'Shift', 'K'], match: ctrlShift('KeyK'), run: () => toggleView('kb') },
-  { id: 'connect', keys: ['Ctrl', 'Shift', 'O'], match: ctrlShift('KeyO'), run: connectFromHere },
+  { id: 'connect', keys: ['Ctrl', 'Shift', 'O'], match: ctrlShift('KeyO'), run: () => (isTabWindow() ? inMain({ open: 'connect' }) : connectFromHere()) },
   { id: 'sync', keys: ['Ctrl', 'Shift', 'Y'], match: ctrlShift('KeyY'), run: () => toggleSide('sync'), available: syncShown },
   // Only while a session that agents use is shown (a remote desktop, a page, the view of an SSH session): otherwise,
   // also in the person's own terminal, the key goes to the terminal like any other. Also the way out of a desktop whose

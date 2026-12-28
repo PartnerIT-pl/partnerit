@@ -25,6 +25,7 @@ import { lookedAt, tabOfAsker } from './ssh-questions'
 import { sshLink } from './ssh-link'
 import { app } from './state'
 import { actOn, typingElsewhere } from './typing'
+import { isTabWindow } from './window-kind'
 import { activeTab, workspace, type Tab } from './workspace'
 
 export const turn = reactive({
@@ -60,7 +61,8 @@ const asked = computed<Asked[]>(() => {
   const working = app.state?.screen === 'workspace'
   return [
     ...sshLink.questions.map((q) => of('link', q, 'modal', false)),
-    ...cores.questions.filter((q) => CORE_KINDS.includes(q.kind)).map((q) => of('core', q, 'modal', false)),
+    // The main window asks them (CoreQuestionDialog.vue).
+    ...(isTabWindow() ? [] : cores.questions).filter((q) => CORE_KINDS.includes(q.kind)).map((q) => of('core', q, 'modal', false)),
     ...(working ? services.prompts.questions : []).map((q) => of('ssh', q, placeOfSsh(q), ofPerson(q) || Boolean(tabOfAsker(q)?.person), ofDialog(q))),
     ...services.rdpPrompts.map((q) => of('rdp', q, 'modal', ofPerson(q), ofDialog(q))),
     ...(working ? services.vncPrompts : []).map((q) => of('vnc', q, 'modal', ofPerson(q), ofDialog(q))),

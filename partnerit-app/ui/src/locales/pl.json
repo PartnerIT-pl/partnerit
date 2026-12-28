@@ -1925,7 +1925,7 @@
     "closeView": "Zamknij: {view}"
   },
   "split": {
-    "entry": "Karty obok siebie, nazwa karty",
+    "entry": "Ta karta: obok innej, nazwa, okno",
     "beside": "Pokaż obok: {name}",
     "besideTitle": "Pokaż obok karty {name}",
     "none": "Otwórz drugą kartę, żeby pokazać dwie obok siebie.",
@@ -1966,7 +1966,36 @@
     "label": "Nazwa karty",
     "hint": "Puste pole przywraca nazwę automatyczną: {name}. Enter zapisuje, Escape anuluje.",
     "automatic": "Przywróć nazwę automatyczną",
-    "close": "Zamknij kartę"
+    "close": "Zamknij kartę",
+    "left": "Przesuń w lewo",
+    "right": "Przesuń w prawo"
+  },
+  "tabWindow": {
+    "toNew": "Przenieś do nowego okna",
+    "toMain": "Wróć do głównego okna",
+    "toWindow": "Przenieś do okna: {name}",
+    "andMore": "{name} i jeszcze {n}",
+    "stuck": {
+      "starting": "Kartę można przenieść do innego okna, gdy się otworzy.",
+      "ended": "Ta karta jest zakończona, więc zostaje w tym oknie.",
+      "moving": "Karta przechodzi do innego okna.",
+      "view": "Ta karta otwiera się tylko w tym oknie."
+    },
+    "elsewhere": "Karty w innych oknach: {n}",
+    "elsewhereAsks": "Karty w innych oknach: {n}. Czekają na Twoją odpowiedź: {asks}",
+    "goTo": "Przejdź do:",
+    "bringBack": "Przywróć wszystkie",
+    "showWindow": "Pokaż okno",
+    "show": "Pokaż kartę",
+    "starting": "Otwieranie karty…",
+    "back": "Karta {name} wróciła do głównego okna",
+    "stays": "Karta {name} zostaje w tym oknie",
+    "staysText": "Drugie okno nie przejęło karty. Działa dalej tutaj.",
+    "said": {
+      "here": "Karta {name} jest w tym oknie.",
+      "docked": "Karta {name} wróciła do głównego okna.",
+      "moved": "Karta {name} jest teraz w innym oknie."
+    }
   },
   "contentMenu": {
     "text": "Zaznaczony tekst",

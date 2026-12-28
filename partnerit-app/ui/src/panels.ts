@@ -11,7 +11,9 @@ import { closeIssues, issues, openIssues, showIssueIn, type IssueFilter, type Is
 import type { IssueRow } from './issues-api'
 import { closeKb, kb, openKb } from './kb'
 import { services, syncShown } from './services'
-import { activate, activeView, closeViewTab, openViewTab, stripTabs, viewTabOf, workspace, type ViewName } from './workspace'
+import { inMain, type MainAsk } from './tab-moves'
+import { isTabWindow } from './window-kind'
+import { activate, activeView, closeViewTab, openTab, openViewTab, stripTabs, viewTabOf, workspace, type ViewName } from './workspace'
 
 export type Side = 'approvals' | 'sessions' | 'sync'
 export type View = ViewName
@@ -40,6 +42,8 @@ export function side(): Side | null {
 }
 
 export function openSide(s: Side): void {
+  // A window of tabs has no panels and no views: the main window shows them (tab-moves.ts).
+  if (isTabWindow()) return inMain({ side: s })
   // The standalone work mode has no synchronisation, so there is no panel to open.
   if (s === 'sync' && !syncShown()) return
   services.panelOpen = s === 'approvals'
@@ -113,6 +117,7 @@ export function showView(v: View | null, filter?: AuditPreset): void {
     if (back) activate(back.key)
     return
   }
+  if (isTabWindow()) return inMain({ view: v, filter })
   // The audit and incidents tables are wide: a docked panel would narrow them, so it makes room.
   closeSide()
   openViewTab(v)
@@ -152,4 +157,23 @@ export function giveToAgent(issue: AgentIssue): void {
 export function closeAgentStart(): void {
   ui.agentStartOpen = false
   ui.agentIssue = null
+}
+
+/** Opens the dialog that starts an agent; in a window of tabs, that of the main window. */
+export function startAgent(): void {
+  if (isTabWindow()) inMain({ open: 'agent' })
+  else ui.agentStartOpen = true
+}
+/** Opens a terminal, in the main window. */
+export function newTerminal(): void {
+  if (isTabWindow()) inMain({ open: 'terminal' })
+  else openTab()
+}
+/** What a window of tabs asked the main window to open (tab-moves.ts `inMain`); `connect` opens the list of hosts. */
+export function openAsked(ask: MainAsk, connect: () => void): void {
+  if ('side' in ask) return openSide(ask.side)
+  if ('view' in ask) return showView(ask.view, ask.filter)
+  if (ask.open === 'terminal') return newTerminal()
+  if (ask.open === 'agent') return startAgent()
+  connect()
 }

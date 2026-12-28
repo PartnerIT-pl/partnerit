@@ -703,6 +703,23 @@ const VIEWS = [
   ['pair-menu', 'pair=2,4&splitmenu=1'],
   ['pair-menu-pick', 'tab=2&splitmenu=1'],
   ['pair-tab-menu', 'tab=2&names=4:Production web&tabmenu=4'],
+  // Tabs in windows of their own: the menus, a window of tabs, the main window while tabs are elsewhere, the drag, a question.
+  ['win-menu', 'tab=2&names=4:Production web&tabmenu=4&away=rdp'],
+  ['win-menu-split', 'tab=2&splitmenu=1'],
+  ['win-tab', 'window=tab&owned=ssh'],
+  ['win-tab-agent', 'window=tab&owned=agent,ssh'],
+  ['win-tab-pair', 'window=tab&owned=agent,ssh,rdp&pair=1,2'],
+  ['win-tab-menu', 'window=tab&owned=agent,ssh&tabmenu=2'],
+  ['win-tab-question', 'window=tab&owned=shell,agent&dialog=password&asker=agent'],
+  ['win-tab-hold', 'window=tab&owned=agent&holds=1'],
+  ['win-tab-starting', 'window=tab&owned='],
+  ['win-main', 'start=1&away=agent,ssh,rdp'],
+  ['win-main-menu', 'tab=1&away=ssh,person,rdp&awaymenu=1'],
+  ['win-main-asks', 'tab=1&away=agent,rdp&dialog=password&asker=agent&awaymenu=1'],
+  ['win-drag-strip', 'tab=2&drag=strip&dragtab=3'],
+  ['win-drag-half', 'tab=2&drag=half&dragtab=4'],
+  ['win-drag-out', 'tab=2&drag=out&dragtab=4'],
+  ['win-drag-coming', 'tab=2&coming=1'],
   ['terminals-list', 'tab=2&tabs=many&shells=1&tablist=1&names=6:Backup logs'],
   ['terminals-beside', 'tabset=shell,shell,shell,claude&tab=1&shells=1&splitmenu=1'],
   ['terminals-pair', 'tabset=shell,shell&tab=1&shells=1&pair=1,2'],
@@ -1639,7 +1656,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['web-cert-timeout', 'web-cert-no-window', 'web-cert-unreadable', 'web-cert-refused', 'web-cert-differs', 'web-cert-agent', 'web-cert-page', 'web-cert-page-agent', 'pair-agent-ssh', 'pair-menu', 'pair-menu-pick', 'pair-tab-menu', 'pair-many', 'kb-facts-person', 'rdplink-failed-ended', 'install-rdp-logon-ended', 'winsession-auth', 'con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two', 'gone-open', 'gone-kept', 'incidents-issues', 'install-shadowed', 'mc-tab-link-down'])
+const CRAMPED = new Set(['web-cert-timeout', 'web-cert-no-window', 'web-cert-unreadable', 'web-cert-refused', 'web-cert-differs', 'web-cert-agent', 'web-cert-page', 'web-cert-page-agent', 'win-menu', 'win-menu-split', 'win-tab-agent', 'win-tab-pair', 'win-tab-menu', 'win-tab-question', 'win-tab-hold', 'win-main', 'win-main-menu', 'win-main-asks', 'win-drag-half', 'pair-agent-ssh', 'pair-menu', 'pair-menu-pick', 'pair-tab-menu', 'pair-many', 'kb-facts-person', 'rdplink-failed-ended', 'install-rdp-logon-ended', 'winsession-auth', 'con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two', 'gone-open', 'gone-kept', 'incidents-issues', 'install-shadowed', 'mc-tab-link-down'])
 
 // ---- the check of the deciding buttons: scripts/preview-decisions.mjs
 if (args.includes('--decisions')) {
@@ -2446,6 +2463,129 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(where)) === 'question in panel-2', 'Ctrl+F6 goes to the other pane, on its question', await evaluate(where))
     await key('F6', CTRL | SHIFT)
     ok((await evaluate(where)) === 'panel-1', 'and back', await evaluate(where))
+  })
+
+  // Tabs in windows of their own (tab-moves.ts, tab-drag.ts), against the window process of preview/tab-windows-mock.ts.
+  await group(mode, 'tabs in windows of their own', async (ok) => {
+    const order = `[...document.querySelectorAll('[role=tab]')].map((e) => e.dataset.key).join()`
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.trim() ?? ''`)
+    const keyboard = `document.activeElement?.closest('.deck > .term-panel')?.id.slice(6) ?? 'nowhere'`
+    const last = (cmd) => evaluate(`JSON.stringify((window.__preview.calls.filter((c) => c.cmd === '${cmd}').at(-1) ?? {}).args ?? null)`).then((x) => JSON.parse(x))
+    const click = (id) => evaluate(`document.querySelector('[data-testid=${id}]').click()`)
+    // The menu beside the "+" has the same entries, so the tab's own menu is named.
+    const entry = (id) => evaluate(`Boolean(document.querySelector('[data-testid=tab-menu] [data-testid=${id}]')?.getClientRects().length)`)
+    const choose = (id) => evaluate(`document.querySelector('[data-testid=tab-menu] [data-testid=${id}]').click()`)
+    const drag = async (from, to, release = true) => {
+      const [x, y] = await evaluate(`(() => { const r = document.querySelector('#tabbtn-${from}').getBoundingClientRect(); return [r.left + 30, r.top + r.height / 2] })()`)
+      await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+      for (const f of [0.3, 0.7, 1]) await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + (to[0] - x) * f, y: y + (to[1] - y) * f, button: 'left', buttons: 1 })
+      await sleep(80)
+      if (release) await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to[0], y: to[1], button: 'left', clickCount: 1 })
+      await sleep(400)
+    }
+    const at = (sel, fx, fy) => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left + r.width * ${fx}, r.top + r.height * ${fy}] })()`)
+
+    // By the keyboard: the menu of the tab, a new window, and the way back from the bar.
+    await open(`tab=2${extra}`)
+    const all = await evaluate(order)
+    const closes = await count('terminal_close')
+    await evaluate(`document.querySelector('#tabbtn-4').click()`)
+    await evaluate(`document.querySelector('#tabbtn-4').focus()`)
+    await key('F10', SHIFT)
+    await sleep(150)
+    ok(await entry('tab-window-new'), 'the menu of a tab offers a window of its own', await text('tab-menu'))
+    ok(!(await entry('tab-window-back')), 'and in the main window no way back to it', 'shown')
+    await choose('tab-window-new')
+    await sleep(500)
+    ok((await evaluate(order)) === '1,2,3', 'the tab leaves the strip once the other window has it', await evaluate(order))
+    const moved = await last('tab_move')
+    ok(moved?.to === 'new' && moved.tab.kind === 'session_view' && moved.title, 'the window process is told what the tab is and its name', JSON.stringify(moved))
+    ok((await count('terminal_close')) === closes, 'and its terminal is not closed', 'terminal_close')
+    ok((await evaluate(keyboard)) !== 'nowhere', 'the keyboard is in the tab shown next', await evaluate(keyboard))
+    ok((await text('bar-windows-count')) === '1', 'the bar counts it', await text('bar-windows-count'))
+    await evaluate(`document.querySelector('[data-testid=bar-windows]').focus()`)
+    await key('Enter')
+    ok((await active()) === 'tab-elsewhere', 'its menu opens on the first tab', await active())
+    await key('End')
+    ok((await active()) === 'tabs-bring-back', 'End goes to the entry that brings them back', await active())
+    await key('Enter')
+    await sleep(600)
+    ok((await evaluate(order)).split(',').length === 4 && !(await shown('bar-windows')), 'the last entry brings it back, and the button goes', await evaluate(order))
+
+    // No window takes it: it stays and works, and a notification says so.
+    await open(`tab=2&nothere=1${extra}`)
+    await evaluate(`document.querySelector('#tabbtn-2').focus()`)
+    await key('F10', SHIFT)
+    await sleep(150)
+    await choose('tab-window-new')
+    await sleep(500)
+    ok((await evaluate(order)) === all && (await shown('toast-tab-stays')), 'a tab that no window took stays, with the reason', `${await evaluate(order)} ${await text('toast-tab-stays')}`)
+
+    // The start screen while every tab is elsewhere, and a window closed by its frame.
+    await open(`start=1&away=ssh,rdp${extra}`)
+    ok((await text('start-elsewhere')).includes('Tabs in other windows: 2') && (await evaluate(`Boolean(document.querySelector('[data-testid=start-elsewhere] [data-testid=tabs-bring-back]')?.getClientRects().length)`)), 'the start screen lists the tabs of other windows', await text('start-elsewhere'))
+    await click('tab-elsewhere')
+    await sleep(200)
+    ok((await last('tab_window_focus'))?.window === 'tab-1', 'an entry brings the window of the tab forward', JSON.stringify(await last('tab_window_focus')))
+    await evaluate(`window.__preview.closeWindow('tab-1')`)
+    await sleep(500)
+    ok((await evaluate(`document.querySelectorAll('[role=tab]').length`)) === 2 && !(await shown('start-elsewhere')), 'a window closed by its frame gives its tabs back', await evaluate(order))
+    ok(await shown('toast-tab-back'), 'and it is said', 'nothing')
+
+    // A window of tabs: what it has and what it has not.
+    await open(`window=tab&owned=agent,ssh${extra}`)
+    ok((await evaluate(`document.querySelectorAll('[role=tab]').length`)) === 2, 'a window of tabs builds its tabs', await evaluate(order))
+    for (const id of ['bar-tools', 'bar-new', 'status', 'sessions-panel', 'approvals-panel', 'start']) ok(!(await shown(id)), `and has no ${id}`, 'shown')
+    ok(Boolean((await last('tab_window_title'))?.title), 'it is called after its tab', JSON.stringify(await last('tab_window_title')))
+    await evaluate(`document.querySelector('[role=tab][aria-selected=true]').focus()`)
+    await key('F10', SHIFT)
+    await sleep(150)
+    ok(await entry('tab-window-back'), 'the menu of a tab offers the way back', await text('tab-menu'))
+    await choose('tab-window-back')
+    await sleep(500)
+    ok((await last('tab_move'))?.to === 'main' && (await evaluate(`document.querySelectorAll('[role=tab]').length`)) === 1, 'which takes the tab to the main window', JSON.stringify(await last('tab_move')))
+    // A shortcut of the main window opens its thing there, and the window comes forward.
+    const focused = await count('tab_window_focus')
+    await key('S', CTRL | SHIFT)
+    await sleep(200)
+    ok((await count('tab_window_focus')) > focused && (await last('tab_window_focus')).window === 'main', 'a shortcut for a panel brings the main window forward', JSON.stringify(await last('tab_window_focus')))
+
+    // A question is asked in the window with the tab, and only there.
+    await open(`window=tab&owned=agent&dialog=password&asker=agent${extra}`)
+    ok((await evaluate(`document.querySelectorAll('[data-testid=prompt-dialog]').length`)) === 1, 'a question of a tab is asked in its window, once', String(await evaluate(`document.querySelectorAll('[data-testid=prompt-dialog]').length`)))
+    await open(`window=tab&owned=shell&dialog=password&asker=person${extra}`)
+    ok(!(await shown('prompt-dialog')), 'a question of no tab of the window is not asked in it', 'asked')
+    await open(`tab=1&away=agent&dialog=password&asker=agent${extra}`)
+    ok(!(await shown('prompt-dialog')) && !(await evaluate(`Boolean(document.querySelector('dialog:modal'))`)), 'nor in the main window when the tab is elsewhere, not even for a moment', 'asked, or a dialog says that a question went')
+    ok((await evaluate(`document.querySelector('[data-testid=bar-windows]').getAttribute('aria-label')`)).includes('Waiting for your answer: 1'), 'whose bar says that one waits', await evaluate(`document.querySelector('[data-testid=bar-windows]').getAttribute('aria-label')`))
+    await evaluate(`window.__preview.closeWindow('tab-1')`)
+    await sleep(900)
+    ok((await evaluate(`document.querySelectorAll('[data-testid=prompt-dialog]').length`)) === 1, 'when that window goes, the main window asks it', String(await evaluate(`document.querySelectorAll('[data-testid=prompt-dialog]').length`)))
+
+    // The mouse: along the strip, onto a half, out of the window, and Escape.
+    await open(`tab=2${extra}`)
+    await drag(4, await at('#tabbtn-1', 0.1, 0.5))
+    ok((await evaluate(order)) === '4,1,2,3', 'a tab dragged along the strip stands where the line was', await evaluate(order))
+    ok((await evaluate(`document.querySelector('[role=tab][aria-selected=true]').dataset.key`)) === '2', 'the shown tab stays shown', await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key + ' ' + document.activeElement?.id`))
+    await drag(1, await at('.deck', 0.75, 0.5), false)
+    ok(await shown('tab-drop-half'), 'over the work area the half is marked', 'not marked')
+    await key('Escape')
+    ok(!(await shown('tab-drag')) && !(await evaluate(`Boolean(document.querySelector('.pane-second, [data-testid=split-divider]'))`)), 'Escape cancels the drag', 'still there')
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 5, y: 300, button: 'left', clickCount: 1 })
+    await drag(1, await at('.deck', 0.75, 0.5))
+    ok((await evaluate(`[...document.querySelectorAll('.deck > [data-pane]')].map((p) => p.id.slice(6) + p.dataset.pane).sort().join()`)).includes('1') && (await shown('split-divider')), 'released on the right half, the tab is beside the shown one', await evaluate(`[...document.querySelectorAll('.deck > [data-pane]')].map((p) => p.id + p.dataset.pane).join()`))
+    const before = await count('tab_move')
+    await drag(3, [700, -40])
+    ok((await count('tab_move')) === before + 1 && (await last('tab_move')).at === 'pointer', 'released outside the window, it goes to a new one at the pointer', JSON.stringify(await last('tab_move')))
+    // A press that does not travel is a click, and the menu does what the drag along the strip does.
+    await open(`tab=2${extra}`)
+    await drag(1, await at('#tabbtn-1', 0.2, 0.5).then(([x, y]) => [x, y]))
+    await evaluate(`document.querySelector('#tabbtn-3').focus()`)
+    await key('F10', SHIFT)
+    await sleep(150)
+    await click('tab-menu-left')
+    await sleep(300)
+    ok((await evaluate(order)) === '1,3,2,4', 'Move left in the menu moves the tab one place', await evaluate(order))
   })
 
   await group(mode, 'names of tabs', async (ok) => {

@@ -8,6 +8,7 @@ import { api, asApiError, type AgentView } from './api'
 import { coreLinkDown } from './cores'
 import { endAgent as endWith, reopenAgent, type EndDeps, type EndOutcome, type Problem, type ReopenDeps, type ReopenOutcome } from './agent-reopen'
 import { agentsFor } from './services'
+import { elsewhereTab } from './tab-moves'
 import { activate, agentTabFor, dropTab, openRunningAgentTab, type Tab } from './workspace'
 
 export type { EndOutcome, ProblemCode, ReopenOutcome } from './agent-reopen'
@@ -91,5 +92,5 @@ export function endAgent(a: AgentView): Promise<EndOutcome> {
   return endWith(endDeps, a).catch((e): EndOutcome => ({ outcome: 'failed', code: asApiError(e).code, error: asApiError(e) }))
 }
 
-/** Whether the agent has a tab in the window, also one still opening (the panel offers Show for it either way). */
-export const agentHasTab = (a: AgentView): boolean => Boolean(tabOf(a))
+/** Whether the agent has a tab in a window, also one still opening (the panel offers Show for it either way). */
+export const agentHasTab = (a: AgentView): boolean => Boolean(tabOf(a) || elsewhereTab(a.core, { terminal: a.terminal }))

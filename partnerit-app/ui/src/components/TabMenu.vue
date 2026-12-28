@@ -1,21 +1,23 @@
 <script setup lang="ts">
 // The menu of one tab of the strip: the right button, a long press, the Menu key or Shift+F10 on the tab. All of it can
 // also be done without it: the menu beside the "+" (SplitMenu.vue), the X, F2 and Delete on the tab. Its groups, in this
-// order: the name; where the tab is shown (beside another; a window of its own belongs here too); closing it.
+// order: the name; where the tab is shown (beside another, in another window, its place in the strip); closing it.
 import { computed, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { closeTabByPerson } from '../agent-programs'
 import { keysOf } from '../keyboard'
 import { inPair } from '../split'
 import { tabTitle } from '../tab-name'
-import { activate, companion, focusActiveTerminal, isViewTab, leaveSplit, nameOf, nameTab, naming, paneTab, showBeside, split, swapPanes, type StripTab } from '../workspace'
+import { activate, companion, focusActiveTerminal, isViewTab, leaveSplit, nameOf, nameTab, naming, canShift, paneTab, shiftTab, showBeside, split, swapPanes, type StripTab } from '../workspace'
 import Icon from './ui/Icon.vue'
 import PointMenu from './ui/PointMenu.vue'
+import TabWindowEntries from './TabWindowEntries.vue'
 
 const { t } = useI18n()
 const menu = ref<InstanceType<typeof PointMenu> | null>(null)
 const tab = shallowRef<StripTab | null>(null)
 
+const STEPS = [-1, 1] as const
 const plain = computed(() => (tab.value && !isViewTab(tab.value) ? tab.value : null))
 const paired = computed(() => inPair(split.pair, tab.value?.key ?? null))
 /** The two that the entry would show together: the tab worked in keeps its place at the start; on that tab itself, the one
@@ -74,8 +76,15 @@ defineExpose({ show, isOpen: () => Boolean(menu.value?.isOpen()) })
           <Icon name="single" /><span class="menu-label">{{ t('split.leave') }}</span>
         </button>
       </template>
-      <hr v-if="pairing || paired" aria-hidden="true" class="menu-rule" />
+      <TabWindowEntries :tab="plain" @choose="(then) => run(then)" />
     </template>
+    <!-- What dragging along the strip does, without dragging. -->
+    <template v-for="step in STEPS" :key="step">
+      <button v-if="tab && canShift(tab.key, step)" type="button" class="menu-item" data-menu-item role="menuitem" :data-testid="step < 0 ? 'tab-menu-left' : 'tab-menu-right'" @click="run((key) => shiftTab(key, step))">
+        <Icon :name="step < 0 ? 'arrowLeft' : 'arrowRight'" /><span class="menu-label">{{ t(step < 0 ? 'tabName.left' : 'tabName.right') }}</span>
+      </button>
+    </template>
+    <hr v-if="plain || (tab && STEPS.some((step) => canShift(tab!.key, step)))" aria-hidden="true" class="menu-rule" />
     <button type="button" class="menu-item" data-menu-item role="menuitem" data-testid="tab-menu-close" @click="run((key) => void closeTabByPerson(key))">
       <Icon name="x" /><span class="menu-label">{{ t('tabName.close') }}</span><span class="menu-keys" aria-hidden="true">{{ keysOf('closeTab') }}</span>
     </button>

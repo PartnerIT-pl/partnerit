@@ -1943,7 +1943,8 @@
 }
 
 /* A tab out of view waits for the person. */
-.tab-list-asks {
+.tab-list-asks,
+.tool-asks {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -5504,6 +5505,117 @@
   inset: auto;
   max-block-size: calc(100% - 2 * var(--space-2));
   overflow-y: auto;
+}
+
+/* ---- tabs in windows of their own. On the start screen: the tabs that are in other windows, under the ways to begin. */
+.start-elsewhere {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-block-start: var(--space-4);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.start-elsewhere > h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.start-elsewhere .start-name {
+  overflow-wrap: anywhere;
+}
+
+.menu-item > .badge {
+  margin-inline-start: auto;
+}
+
+/* Not one of the tabs above it. */
+.start-all {
+  align-self: flex-start;
+  margin-block-start: var(--space-2);
+}
+
+/* A window of tabs that has none yet keeps the height of its bar. */
+.tabs-area {
+  min-block-size: calc(var(--target-size) + var(--space-2));
+}
+
+/* A tab that is dragged (TabDragMarks.vue): its name at the pointer, the line on the strip where it would stand, the half of the
+   work area that it would take. All of it is placed by script and takes no pointer. */
+:root[data-tab-drag],
+:root[data-tab-drag] * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.tab-drag > * {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.tab-drop-half {
+  box-sizing: border-box;
+  border: calc(2 * var(--border-width)) solid var(--accent);
+}
+
+/* The tint lets what is under it show through; the edge says the half on its own. */
+.tab-drop-half::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--accent-soft);
+  opacity: 0.55;
+}
+
+.tab-drop-line {
+  box-sizing: border-box;
+  margin-inline-start: -1px;
+  border-inline-start: 3px solid var(--accent);
+}
+
+.tab-drag-label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-inline-size: min(22rem, 80%);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tab-drag-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.tab-drag-says {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* A tab of another window is dragged: this strip takes it. Over the tabs, so that the selected one does not break the frame. */
+.tabs-area[data-drop] {
+  position: relative;
+}
+
+.tabs-area[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: calc(2 * var(--border-width)) dashed var(--accent);
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .tab-drop-half,
+  .tab-drop-line {
+    border-color: Highlight;
+  }
 }
 
 /* The name of a tab, written over the tab itself (TabNameField.vue places it): the icon and the letters stand where the

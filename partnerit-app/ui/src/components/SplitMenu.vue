@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The menu of the tab that is worked in, beside the "+": what can be shown beside it, how the two are laid out, and its
-// name. It is always here while a tab is open, so both are found without a shortcut or the right button (TabMenu.vue has
+// name, and its way to another window. It is always here while a tab is open, so both are found without a shortcut or the right button (TabMenu.vue has
 // them too, on each tab). Over a view it is about the terminal or session shown last.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -11,6 +11,7 @@ import { activate, focusActiveTerminal, leaveSplit, naming, paneTab, showBeside,
 import CliMark from './ui/CliMark.vue'
 import Icon from './ui/Icon.vue'
 import MenuButton from './ui/MenuButton.vue'
+import TabWindowEntries from './TabWindowEntries.vue'
 
 const { t } = useI18n()
 const menu = ref<InstanceType<typeof MenuButton> | null>(null)
@@ -85,6 +86,7 @@ function rename(): void {
     </div>
     <p v-else class="menu-note" data-testid="split-none">{{ t('split.none') }}</p>
     <hr aria-hidden="true" class="menu-rule" />
+    <TabWindowEntries :tab="tab" @choose="(then) => (menu?.close(), then())" />
     <button type="button" class="menu-item" data-menu-item role="menuitem" data-testid="split-name" @click="rename">
       <Icon name="pencil" /><span class="menu-label">{{ t('tabName.entryNamed', { name: tabTitle(t, tab) }) }}</span>
     </button>
