@@ -38,7 +38,7 @@ import { asApiError, listenCore, shownCore, type ApiError, type SessionHolder, t
 import type { ShownEntry } from './access-confirm'
 import { cores } from './cores'
 import { notify, withdraw } from './notify'
-import { everyCoreSessions, sessionOf } from './services'
+import { everyCoreSessions, listenList, readList, sessionOf } from './services'
 import { givenBack, isPerson } from './session-control'
 import { tellsOf } from './tab-windows'
 import { connectAsks, setConnectAsks, type ConnectQuestion, type Outside } from './workspace-questions'
@@ -345,11 +345,11 @@ export async function initPersonSessions(words: NonNullable<typeof texts> & { ag
   texts = words
   agentWords = words.agent
   show = showQuestion
-  await listenCore<{ questions: SessionsQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? [], true))
+  await listenList<{ questions: SessionsQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? [], true))
   await listenCore<HandoverOutcome>('session-handover-outcome', (o, core) => announceOutcome(core, o))
   const read = async (core: string) => {
     try {
-      setQuestions(core, (await personApi.promptsPending(core)).questions ?? [])
+      await readList('sessions-prompts', core, () => personApi.promptsPending(core), (v) => setQuestions(core, v.questions ?? []))
     } catch {
       // A core without hand-over questions (older, or not signed in yet): its events bring them.
     }

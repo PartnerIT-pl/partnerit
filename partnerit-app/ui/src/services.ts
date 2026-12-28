@@ -427,8 +427,8 @@ export function syncShown(): boolean {
 const sent = new Map<string, number>()
 
 /** Subscribes to an event that carries a whole list of a core, and counts it for `readList`. */
-async function listenList<T>(event: string, set: (value: T, core: string) => void): Promise<void> {
-  await listenCore<T>(event, (value, core) => {
+export async function listenList<T>(event: string, set: (value: T, core: string) => void): Promise<() => void> {
+  return listenCore<T>(event, (value, core) => {
     const key = itemKey(core, event)
     sent.set(key, (sent.get(key) ?? 0) + 1)
     set(value, core)
@@ -439,7 +439,7 @@ async function listenList<T>(event: string, set: (value: T, core: string) => voi
  * Reads the list that `event` keeps up to date. The answer and the events come by two ways, so an event of a later change
  * can arrive first: the list it brought stays, and the older answer is dropped (a closed agent would stay listed).
  */
-async function readList<T>(event: string, core: string, read: () => Promise<T>, set: (value: T) => void): Promise<void> {
+export async function readList<T>(event: string, core: string, read: () => Promise<T>, set: (value: T) => void): Promise<void> {
   const key = itemKey(core, event)
   const before = sent.get(key)
   const value = await read()

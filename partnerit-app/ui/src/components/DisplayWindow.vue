@@ -13,12 +13,12 @@
 // regions); Escape on the bar goes back to the canvas.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError, coresApi, listenCore, type ApiError, type DisplayShown, type DisplayView, type RdpPromptsView, type RdpQuestion } from '../api'
+import { api, asApiError, coresApi, type ApiError, type DisplayShown, type DisplayView, type RdpPromptsView, type RdpQuestion } from '../api'
 import { coreRow, coreShortName, cores } from '../cores'
 import { DesktopSession } from '../desktop-session'
 import { heldShortcut } from '../held-shortcut'
 import { errorText } from '../text'
-import { services } from '../services'
+import { listenList, readList, services } from '../services'
 import { windowsSession, windowsSessionOffered } from '../windows-session'
 import ContentMenu from './ContentMenu.vue'
 import DisplayStage from './DisplayStage.vue'
@@ -66,12 +66,12 @@ onMounted(async () => {
     const info = await api.displayWindowInfo()
     shown.value = info
     desktop.value = newView(info)
-    offs.push(await listenCore<DisplayView[]>('display_sessions', (list, core) => core === info.core && setList(list)))
+    offs.push(await listenList<DisplayView[]>('display_sessions', (list, core) => core === info.core && setList(list)))
     // The window's own RDP questions for this core (opening its Windows session over Remote Desktop) are asked here
     // too, where the person pressed the button, not only in the main window.
-    offs.push(await listenCore<RdpPromptsView>('rdp-prompts', (v, core) => core === info.core && setRdp(info.core, v.questions)))
-    void api.rdpPromptsPending(info.core).then((v) => setRdp(info.core, v.questions), () => {})
-    void api.displaySessions(info.core).then(setList, () => {})
+    offs.push(await listenList<RdpPromptsView>('rdp-prompts', (v, core) => core === info.core && setRdp(info.core, v.questions)))
+    void readList('rdp-prompts', info.core, () => api.rdpPromptsPending(info.core), (v) => setRdp(info.core, v.questions)).catch(() => {})
+    void readList('display_sessions', info.core, () => api.displaySessions(info.core), setList).catch(() => {})
     try {
       cores.view = await coresApi.list()
       coreName.value = coreShortName(t, coreRow(info.core))
