@@ -100,6 +100,7 @@ the command run once; without an answer it is refused after 10 minutes.
 - **Nothing goes to us.** There is no PartnerIT cloud and no account to create. The application connects only to your own
   systems: the hosts, clusters and cloud accounts in it, and your own PartnerIT server if you run one. It asks
   GitHub about releases only when you press **Check for updates** or **What's new?**.
+  Microsoft's sign-in page opens only when you choose a Microsoft Entra account for a remote desktop.
 - **Works in an air-gapped network.** With an agent that uses a model on your own computer or network, nothing has to
   leave it. With a hosted model, the agent sends its conversation to the provider you chose, as it does without PartnerIT.
 - **Passwords never reach the agent.** You type them in the window, and they go straight to `ssh`, the RDP or the VNC client, or the device.
