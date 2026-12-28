@@ -4,21 +4,24 @@
 // buttons outside any form, so Enter on anything else never approves, and no shortcut or toast approves either. A new
 // hold does not open the panel by itself; it is announced (TerminalWorkspace.vue).
 // A hold from a web session names the session and the site, and shows a picture of the element the action is about
-// (HoldPicture.vue); a command with a secret in it shows the original under the marked one (HoldSecret.vue); its impact is said to be unmeasurable on a web page instead of a count.
+// (HoldPicture.vue). After the commands, which an agent waits for, come the person's own messages to agents that were not sent because
+// of a possible secret (HoldMessage.vue): the same card and keyboard, an answer of their own (held-messages.ts). A command with a secret in it shows the original under the marked one (HoldSecret.vue); its impact is said to be unmeasurable on a web page instead of a count.
 import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError, type HoldView } from '../api'
+import { asApiError, type HoldView, type SecretQuestion } from '../api'
 import { plain } from '../excerpt-lines'
 import { closeSide, showView } from '../panels'
 import { elsewhereTab, goTo } from '../tab-moves'
 import { withKeys } from '../keyboard'
 import { vCard, vMore } from '../scroll-ends'
-import { decideHold, heldUntil, sameCall, services } from '../services'
+import { decideHold, dropMessage, heldUntil, sameCall, services } from '../services'
 import { coreTag, itemKey } from '../cores'
 import { errorText, clusterOf, noteText, originParts, outcomeText } from '../text'
 import { agentTab, askerWords } from '../person-text'
 import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
+import { answerMessage, messageKey } from '../held-messages'
+import HoldMessage from './HoldMessage.vue'
 import HoldPicture from './HoldPicture.vue'
 import HoldSecret from './HoldSecret.vue'
 import ApproveButton from './ui/ApproveButton.vue'
@@ -31,6 +34,8 @@ import TimeLeft from './ui/TimeLeft.vue'
 
 const { t, te } = useI18n()
 const problem = ref<string | null>(null)
+// It stands at the top of the panel; after a long entry the button that was pressed is far below it.
+watch(problem, (p) => p && void nextTick(() => document.querySelector('[data-testid=approvals-panel]')?.scrollTo({ top: 0 })))
 
 /** How long a decision that came too late waits for the core's word on how the hold ended. */
 const ENDED_WAIT_MS = 500
@@ -43,19 +48,26 @@ const ENDED_WAIT_MS = 500
 // The keyboard stays on a hold that is still there. The question that had it can be replaced by a new one of the same call: the
 // new one is shown in its place with the keyboard on Refuse, wherever it was on the old one, never on Approve.
 const holdAt = (e: Element | null) => {
-  const card = e?.closest<HTMLElement>('[data-testid=hold]')
-  return card ? itemKey(card.dataset.core, card.dataset.id!) : null
+  const card = e?.closest<HTMLElement>('.hold')
+  if (!card) return null
+  return card.dataset.testid === 'hold-message' ? card.dataset.id! : itemKey(card.dataset.core, card.dataset.id!)
 }
+/** The keys of everything in the panel, in its order. */
+const keys = () => [...services.holds.map((h) => itemKey(h.view.core, h.view.id)), ...services.messages.map(messageKey)]
 /** What stands in the panel, by key: read when it changes, to know the hold that has gone. */
 let stood = new Map<string, HoldView>()
+/** The conversation of each message there: a newer blocked message takes the place of an older one with the same value. */
+let stoodMessages = new Map<string, string>()
 watch(
-  () => [services.panelOpen, services.holds.map((h) => itemKey(h.view.core, h.view.id)).join(',')] as const,
+  () => [services.panelOpen, keys().join(',')] as const,
   async ([open], before) => {
     if (!open) return
     const opened = !before?.[0]
     const had = holdAt(document.activeElement)
     const old = had ? stood.get(had) : undefined
+    const oldMessage = had ? stoodMessages.get(had) : undefined
     stood = new Map(services.holds.map((h) => [itemKey(h.view.core, h.view.id), h.view]))
+    stoodMessages = new Map(services.messages.map((q) => [messageKey(q), itemKey(q.core, q.conversation)]))
     await nextTick()
     const panel = document.querySelector<HTMLElement>('[data-testid=approvals-panel]')
     // Closed meanwhile by the person's decision on the last hold: the keyboard goes back where it came from instead.
@@ -64,9 +76,11 @@ watch(
     if (!opened && active && active !== document.body && !panel.contains(active)) return
     if (!opened && had && holdAt(active) === had) return
     const heir = old && services.holds.find((h) => sameCall(h.view, old))
+    const heirMessage = oldMessage ? [...services.messages].reverse().find((q) => itemKey(q.core, q.conversation) === oldMessage) : undefined
+    const heirKey = heir ? itemKey(heir.view.core, heir.view.id) : heirMessage ? messageKey(heirMessage) : null
     const cards = [...panel.querySelectorAll<HTMLElement>('.hold')]
-    const card = cards.find((c) => heir && holdAt(c) === itemKey(heir.view.core, heir.view.id)) ?? cards[0]
-    const cancel = card?.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
+    const card = cards.find((c) => heirKey && holdAt(c) === heirKey) ?? cards[0]
+    const cancel = card?.querySelector<HTMLButtonElement>('[data-testid=hold-cancel], [data-testid=hold-message-cancel]')
     if (!cancel) {
       if (!opened) panel.querySelector<HTMLElement>('h2')?.focus()
       return
@@ -98,7 +112,7 @@ watch(
 // on its error.
 const mine = new Set<string>()
 watch(
-  () => services.holds.map((h) => itemKey(h.view.core, h.view.id)),
+  keys,
   (now, before) => {
     const gone = (before ?? []).filter((k) => !now.includes(k))
     const decidedHere = gone.some((k) => mine.has(k))
@@ -171,6 +185,21 @@ async function decide(id: string, decision: 'approve' | 'cancel', core?: string)
   }
 }
 
+/** The answer about a message that was not sent: never a decision on a command. */
+async function answer(q: SecretQuestion, choice: 'allow' | 'keep_blocked'): Promise<void> {
+  problem.value = null
+  const key = messageKey(q)
+  mine.add(key)
+  try {
+    await answerMessage(t, q, choice)
+  } catch (e) {
+    mine.delete(key)
+    const error = asApiError(e)
+    problem.value = error.code === 'prompt_not_found' ? t('approvals.message.gone') : errorText(t, te, error)
+    if (error.code === 'prompt_not_found') dropMessage(q.core, q.id)
+  }
+}
+
 /** The tab of the agent that asks, when it is open and not the one on screen: the way to it. */
 function tabToShow(h: HoldView): Tab | undefined {
   const tab = agentTab(h.asker, h.core)
@@ -197,11 +226,11 @@ function showTab(tab: Tab): void {
     close-testid="approvals-close"
     :close-label="t('approvals.close')"
     :close-tip="withKeys(t('approvals.close'), 'approvals')"
-    :focus-on-open="services.holds.length === 0"
+    :focus-on-open="services.holds.length + services.messages.length === 0"
     @close="closeSide()"
   >
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="approvals-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
-    <EmptyState v-if="!services.holds.length" icon="shieldCheck" testid="approvals-none">{{ t('approvals.none') }}</EmptyState>
+    <EmptyState v-if="!services.holds.length && !services.messages.length" icon="shieldCheck" testid="approvals-none">{{ t('approvals.none') }}</EmptyState>
     <article
       v-for="(h, i) in services.holds"
       v-card
@@ -278,5 +307,6 @@ function showTab(tab: Tab): void {
       </div>
       </div>
     </article>
+    <HoldMessage v-for="(q, i) in services.messages" :key="messageKey(q)" :q="q" :after="keys().slice(0, services.holds.length + i).join()" @answer="(choice) => answer(q, choice)" />
   </SidePanel>
 </template>

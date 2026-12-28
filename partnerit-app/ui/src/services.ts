@@ -1,6 +1,6 @@
 // What the application's services show in the page: the open questions of `ssh` and `su` (the password window), the
 // questions of RDP connections (`rdp-prompts`: a certificate, a password), the password questions of VNC connections
-// (`vnc-prompts`) and of device consoles (`console-prompts`), the questions of web sessions (`web-prompts`: a new site, a certificate, a password or one-time code,
+// (`vnc-prompts`) and of device consoles (`console-prompts`), the messages to agents that were blocked because of a possible secret (`secret-prompts`), the questions of web sessions (`web-prompts`: a new site, a certificate, a password or one-time code,
 // an HTTP login, the agent's request to the user) and the
 // commands held for the user's approval (the approval panel), and the agent launches with their guard state. Read once, then replaced by the `ssh-prompts` and
 // `approvals` events; what became of a held command that no longer waits comes with `approvals-ended`. No typed answer is ever kept here: the password field's value goes straight to Rust.
@@ -23,7 +23,7 @@ import { app, isStandalone } from './state'
 import { needsAttention } from './incident-alert'
 import { isDesktopKind, isKept } from './session-control'
 import { resendCloses } from './undelivered-closes'
-import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type ConsolePromptsView, type ConsoleQuestion, type EndedHoldView, type HoldView, type IncidentCounts, type PromptNotice, type PromptsView, type Question, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
+import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type ConsolePromptsView, type ConsoleQuestion, type EndedHoldView, type HoldView, type IncidentCounts, type PromptNotice, type PromptsView, type Question, type RdpPromptsView, type RdpQuestion, type SecretPromptsView, type SecretQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
   view: HoldView
@@ -55,6 +55,9 @@ export const services = reactive({
   /** The open questions of web sessions, oldest first: WebPromptDialog.vue shows the first (the agent's requests the
    * user chose to answer in the page wait in the page's tab instead, see `askInPage`). */
   webPrompts: [] as WebQuestion[],
+  /** The person's messages to agents that were not sent because of a possible secret, oldest first within a core. They stand in the
+   *  approval panel after the held commands (held-messages.ts), and nothing waits for their answer. Every window has them all. */
+  messages: [] as SecretQuestion[],
   /** The `ask_user` questions the user is answering in the page itself (with control taken): their keys (`itemKey`). */
   askInPage: [] as string[],
   /** Whether an installed browser is found; null until the page asked (`web_status`). */
@@ -255,6 +258,7 @@ const asked = {
   vnc: new Map<string, VncQuestion[]>(),
   console: new Map<string, ConsoleQuestion[]>(),
   web: new Map<string, WebQuestion[]>(),
+  secrets: new Map<string, SecretQuestion[]>(),
   holds: new Map<string, Held[]>(),
   ended: new Map<string, EndedHoldView[]>(),
 }
@@ -327,6 +331,16 @@ function setWeb(core: string, questions: WebQuestion[]): void {
   forgetAnswered()
 }
 
+function setSecrets(core: string, questions: SecretQuestion[]): void {
+  asked.secrets.set(core, questions)
+  services.messages = merged(asked.secrets)
+}
+
+/** The question has its answer, or is gone: it leaves the page before the core's event says so. */
+export function dropMessage(core: string | undefined, id: number): void {
+  if (core !== undefined) setSecrets(core, (asked.secrets.get(core) ?? []).filter((q) => q.id !== id))
+}
+
 /** The place of each held command in the panel: the order they came in, except that a call held again (the old question then
  *  ends as `replaced`) stands where its old question stood, not at the end. */
 const places = new Map<string, number>()
@@ -388,12 +402,13 @@ function forgetCore(core: string): void {
   coreLists.sessions.delete(core)
   coreLists.displays.delete(core)
   if (core === shownCore()) services.displays = []
-  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.console.has(core) && !asked.web.has(core) && !asked.holds.has(core) && !asked.ended.has(core)) return
+  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.console.has(core) && !asked.web.has(core) && !asked.secrets.has(core) && !asked.holds.has(core) && !asked.ended.has(core)) return
   setPrompts(core, { questions: [], notices: [] })
   setRdp(core, [])
   setVnc(core, [])
   setConsole(core, [])
   setWeb(core, [])
+  setSecrets(core, [])
   setHolds(core, [])
   setEndedHolds(core, [])
   for (const by of Object.values(asked)) by.delete(core)
@@ -438,6 +453,7 @@ export async function initServices(): Promise<void> {
   await listenList<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
   await listenList<ConsolePromptsView>('console-prompts', (view, core) => setConsole(core, view.questions))
   await listenList<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
+  await listenList<SecretPromptsView>('secret-prompts', (view, core) => setSecrets(core, view.questions))
   await listenList<HoldView[]>('approvals', (views, core) => setHolds(core, views))
   await listenList<EndedHoldView[]>('approvals-ended', (views, core) => setEndedHolds(core, views))
   await listenList<AgentView[]>('agents', (views, core) => showAgents(core, views))
@@ -509,6 +525,7 @@ async function readQueues(core: string): Promise<void> {
   await readList('vnc-prompts', core, () => api.vncPromptsPending(core), (v) => setVnc(core, v.questions))
   await readList('console-prompts', core, () => api.consolePromptsPending(core), (v) => setConsole(core, v.questions))
   await readList('web-prompts', core, () => api.webPromptsPending(core), (v) => setWeb(core, v.questions))
+  await readList('secret-prompts', core, () => api.secretPromptsPending(core), (v) => setSecrets(core, v.questions))
   await readList('approvals-ended', core, () => api.approvalsEnded(core), (v) => setEndedHolds(core, v))
   await readList('approvals', core, () => api.approvalsPending(core), (v) => setHolds(core, v))
   if (agentsFailed) throw agentsFailed.error

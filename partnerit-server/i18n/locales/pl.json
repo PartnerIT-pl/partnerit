@@ -781,6 +781,8 @@
     "incident_dismissed": "Decyzja o incydencie: to nie wyciek",
     "incident_reopened": "Cofnięcie decyzji o incydencie",
     "incident_evidence_shown": "Obejrzano fragment incydentu",
+    "prompt_secret_allowed": "Zezwolono na wartość w wiadomościach do agenta",
+    "prompt_secret_not_allowed": "Wiadomość do agenta pozostawiono zablokowaną",
     "work_mode_changed": "Zmiana trybu pracy",
     "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
     "system_deleted": "Usunięcie systemu",

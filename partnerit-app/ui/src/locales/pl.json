@@ -116,6 +116,7 @@
     "settings_not_saved": "Nie udało się zapisać ustawienia: {detail}",
     "services_stopped": "Narzędzia aplikacji nie działają. Najpierw się zaloguj.",
     "prompt_not_found": "To pytanie nie jest już otwarte.",
+    "prompt_not_recorded": "Nie udało się zapisać odpowiedzi w dzienniku audytu, więc na nic nie zezwolono. Spróbuj ponownie.",
     "prompt_answer_kind": "To pytanie wymaga innego rodzaju odpowiedzi.",
     "approval_ended": "Twoja decyzja przyszła za późno. {how}.",
     "approval_not_found": "To polecenie nie czeka już na decyzję.",
@@ -548,7 +549,29 @@
     "entry": "Zatwierdzenia",
     "title": "Zatwierdzenia",
     "close": "Zamknij",
-    "none": "Żadne polecenie nie czeka na zatwierdzenie.",
+    "none": "Nic nie czeka na Twoje zatwierdzenie.",
+    "message": {
+      "held": "Niewysłana",
+      "title": "Wiadomość do agenta z możliwym sekretem",
+      "what": "To Twoja wiadomość, a nie polecenie agenta. Nie została wysłana do modelu, bo to w niej wygląda na sekret:",
+      "secret": "Możliwy sekret",
+      "then": "Po Twojej decyzji",
+      "approve": "Ta wartość może przejść w Twoich wiadomościach w tej rozmowie, aż do jej końca. Wiadomość nie wyśle się sama: wyślij ją jeszcze raz.",
+      "approveMany": "Te wartości mogą przejść w Twoich wiadomościach w tej rozmowie, aż do jej końca. Wiadomość nie wyśle się sama: wyślij ją jeszcze raz.",
+      "cancel": "Wiadomość pozostaje zablokowana. Możesz ją zmienić i wysłać bez sekretu.",
+      "summary": "Po zatwierdzeniu wyślij wiadomość jeszcze raz.",
+      "still": "Nadal możesz zdecydować.",
+      "more": {
+        "one": "I jeszcze 1 możliwy sekret, którego tu nie widać.",
+        "few": "I jeszcze {n} możliwe sekrety, których tu nie widać.",
+        "many": "I jeszcze {n} możliwych sekretów, których tu nie widać."
+      },
+      "toast": "Twoja wiadomość do agenta nie została wysłana: może zawierać sekret",
+      "toastText": "Zatwierdź ją i wyślij jeszcze raz albo zostaw zablokowaną.",
+      "allowed": "Zatwierdzono. Teraz wyślij wiadomość jeszcze raz",
+      "allowedText": "Nie wysłała się sama. Wartość może przechodzić do końca tej rozmowy.",
+      "gone": "Ta pozycja nie czeka już na decyzję. Wyślij wiadomość jeszcze raz: jeśli zostanie zablokowana, PartnerIT zapyta ponownie."
+    },
     "approve": "Zatwierdź",
     "cancel": "Odmów",
     "timeLeft": "Automatyczna odmowa za {time}",
@@ -1277,6 +1300,8 @@
       "incident_dismissed": "Decyzja o incydencie: to nie wyciek",
       "incident_reopened": "Cofnięcie decyzji o incydencie",
       "incident_evidence_shown": "Obejrzano fragment incydentu",
+      "prompt_secret_allowed": "Zezwolono na wartość w wiadomościach do agenta",
+      "prompt_secret_not_allowed": "Wiadomość do agenta pozostawiono zablokowaną",
       "work_mode_changed": "Zmiana trybu pracy",
       "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
       "system_deleted": "Usunięcie systemu",
@@ -1771,7 +1796,7 @@
       "output": "w wyniku polecenia",
       "result": "w wyniku narzędzia",
       "terminal": "w treści terminala",
-      "prompt": "w Twoim prompcie",
+      "prompt": "w Twojej wiadomości do agenta",
       "issue": "w tekście zadania",
       "localCall": "w wywołaniu własnego narzędzia agenta",
       "localOutput": "w wyniku własnego narzędzia agenta"
@@ -1853,6 +1878,7 @@
       "maybeDisk": "Treść mogła zostać zapisana na dysku.",
       "maybeFiles": "Treść mogła zostać w plikach sesji agenta."
     },
+    "consent": "Wartość wysłano do modelu za zgodą: {by}, {at}.",
     "times": "razy: {n}",
     "details": "Szczegóły",
     "showInAudit": "Pokaż w audycie",
@@ -1864,7 +1890,8 @@
       },
       "dismiss": {
         "name": "To nie wyciek",
-        "then": "Znika z tej listy i nic więcej nie trzeba robić."
+        "then": "Znika z tej listy i nic więcej nie trzeba robić.",
+        "thenPrompt": "Znika z tej listy, a wartość jest dozwolona w Twoich wiadomościach w tamtej rozmowie, dopóki ona trwa."
       }
     },
     "uncheckedChoice": {

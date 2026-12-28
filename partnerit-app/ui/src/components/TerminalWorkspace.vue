@@ -31,6 +31,7 @@ import { agentOf, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSession
 import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { holdFrom, shortCommand, watchHoldEnds } from '../held-ends'
+import { watchMessages } from '../held-messages'
 import { notify, announce, toasts, withdraw } from '../notify'
 import { closeAgentStart, openSide, showView, side, toggleSide, ui } from '../panels'
 import { installShortcuts, keysOf, withKeys } from '../keyboard'
@@ -542,7 +543,8 @@ watch(
   (gone) => main && gone && notify({ key: 'workspace-gone', tone: 'info', icon: 'workspace', title: t('workspaces.gone.title', { name: gone.name }), text: t('workspaces.gone.text'), timeout: 15000, testid: 'toast-workspace-gone' }),
 )
 
-const holds = computed(() => services.holds.length)
+// What waits in the approval panel: the held commands, and the messages to agents that were not sent (held-messages.ts).
+const holds = computed(() => services.holds.length + services.messages.length)
 // The Sessions button counts the sessions that wait for the person (session-wait.ts: the group at the top of the panel),
 // and all of them, quietly, when none does.
 const waiting = computed(() => waitingKeys().length)
@@ -647,6 +649,7 @@ watch(
 
 // A hold that ended without this person's decision (nobody answered, its agent ended, another window decided, ...).
 if (main) watchHoldEnds(t, te)
+if (main) watchMessages(t)
 
 // ---- an agent's program ended by itself (job-4ga)
 // A clean end (the user typed `/exit`: exit code 0) closes the tab, as the user would have. Any other end keeps the

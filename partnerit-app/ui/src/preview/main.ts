@@ -135,6 +135,7 @@
 //   settling=1            the buttons that approve look as they do in the moment before they take a press
 //   unseen=1              with a held command, handover= or dialog=web-ask: the agent's texts have characters that are not
 //                         seen or turn the direction of the text, and are long
+//   heldmsg=…, incprompt=1  a message to an agent that was not sent: held-messages-mock.ts lists them; with holds=1 beside a command
 //   holds=rdp             one command held from an RDP session
 //   holds=secret          a held command with a secret in it (its original: incevidence=); inccommands=1: the incidents of
 //                         commands with a secret, one for each thing that became of them; incissues=1: a secret in the
@@ -317,6 +318,7 @@ import { accessPreview } from './access-mock'
 import { consolePreview, holdConsole } from './console-mock'
 import { targetsPreview } from './targets-mock'
 import { issuesPreview } from './issues-mock'
+import { heldMessagesPreview } from './held-messages-mock'
 import { powershellPreview } from './powershell-mock'
 import { updatesPreview } from './updates-mock'
 import { outsideView, workspacesPreview } from './workspaces-mock'
@@ -389,7 +391,7 @@ let holds: HoldView[] =
         ? [F.holdShell]
       : q.get('holds') === 'secret'
         ? [F.holdSecret]
-      : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
+      : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || (((q.get('panel') === 'approvals' && !q.get('heldmsg')) || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
 const desktopParam = q.get('desktop')
 /** display=…: a display session in a tab (tab, disconnected, ended) or in a separate window (window-…). */
 const displayParam = q.get('display')
@@ -522,6 +524,8 @@ let incidents: Incident[] = empty
         ? { ...i, cli: thirdCli, route: `${thirdCli}_tool`, location: { ...i.location, origin: { ...i.location.origin, cli: thirdCli } } }
         : i,
     )
+const heldMessagesMock = heldMessagesPreview(q)
+incidents = [...heldMessagesMock.incidents, ...incidents]
 if (more) incidents = incidents.map((i, k) => (k === 1 ? { ...i, more_secrets: more, occurrences: more, excerpt: undefined, excerpt_missing: 'too_many' } : i))
 const agentParam = new Set((q.get('agent') ?? '').split(','))
 let agents: AgentView[] = empty
@@ -905,6 +909,8 @@ mockIPC(
     if (cmd === 'display_places' && q.get('slowstart') === '1') await new Promise((r) => window.addEventListener('preview-start-on', r, { once: true }))
     const tabWindowsAnswer = tabWindowsMock.handle(cmd, args)
     if (tabWindowsAnswer) return tabWindowsAnswer.value
+    const messageAnswer = heldMessagesMock.handle(cmd, args)
+    if (messageAnswer) return messageAnswer.value
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return workspacesMock.mark(cmd, kbAnswer.value)
@@ -1677,7 +1683,7 @@ mockIPC(
         if (how === 'old') throw { code: 'unknown_command', data: { detail: 'not shown to the person' } }
         if (how === 'gone') return { state: 'unavailable', reason: 'earlier_run' }
         if (i?.state.state !== 'open' || decidedOnce.has(String(args.id))) return { state: 'unavailable', reason: 'decided' }
-        const value = F.evidenceValues[String(args.id)]
+        const value = F.evidenceValues[String(args.id)] ?? heldMessagesMock.values[String(args.id)]
         if (!i.excerpt || !value) return { state: 'unavailable', reason: 'not_kept' }
         // `strange`: a long line, a value of two lines, and characters that are not seen.
         const v = how === 'strange' ? `${value}\n\u202Esecond\u200Bline` : value
@@ -2098,6 +2104,7 @@ async function workspaceScenario(): Promise<void> {
       if (toolsRetry !== 'busy') await new Promise((r) => setTimeout(r, 500))
     }
   }
+  await heldMessagesMock.scenario()
   if (toast === 'ended' || toast === 'ended-late') {
     if (!holds.length) {
       holds = [F.hold]

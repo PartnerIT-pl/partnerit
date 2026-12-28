@@ -116,6 +116,7 @@
     "settings_not_saved": "The setting could not be saved: {detail}",
     "services_stopped": "The application's tools are not running. Log in first.",
     "prompt_not_found": "This question is no longer open.",
+    "prompt_not_recorded": "The answer could not be written to the audit log, so nothing was allowed. Try again.",
     "prompt_answer_kind": "This question needs a different kind of answer.",
     "approval_ended": "Your decision came too late. {how}.",
     "approval_not_found": "This command no longer waits for a decision.",
@@ -548,7 +549,29 @@
     "entry": "Approvals",
     "title": "Approvals",
     "close": "Close",
-    "none": "No command is waiting for approval.",
+    "none": "Nothing is waiting for your approval.",
+    "message": {
+      "held": "Not sent",
+      "title": "Message to an agent with a possible secret",
+      "what": "This is your own message, not a command of the agent. It was not sent to the model, because this in it looks like a secret:",
+      "secret": "Possible secret",
+      "then": "After your decision",
+      "approve": "This value may pass in your messages in this conversation until it ends. The message is not sent by itself: send it again.",
+      "approveMany": "These values may pass in your messages in this conversation until it ends. The message is not sent by itself: send it again.",
+      "cancel": "The message stays blocked. You can change it and send it without the secret.",
+      "summary": "After approving, send the message again.",
+      "still": "You can still decide.",
+      "more": {
+        "one": "And 1 more possible secret, not shown here.",
+        "few": "And {n} more possible secrets, not shown here.",
+        "many": "And {n} more possible secrets, not shown here."
+      },
+      "toast": "Your message to an agent was not sent: it may hold a secret",
+      "toastText": "Approve it and send it again, or leave it blocked.",
+      "allowed": "Approved. Now send the message again",
+      "allowedText": "It was not sent by itself. The value may pass until this conversation ends.",
+      "gone": "This entry no longer waits for a decision. Send the message again: if it is blocked, PartnerIT asks again."
+    },
     "approve": "Approve",
     "cancel": "Refuse",
     "timeLeft": "Refused automatically in {time}",
@@ -1277,6 +1300,8 @@
       "incident_dismissed": "Incident decided: not a leak",
       "incident_reopened": "Incident decision undone",
       "incident_evidence_shown": "Incident excerpt viewed",
+      "prompt_secret_allowed": "Value allowed in messages to an agent",
+      "prompt_secret_not_allowed": "Message to an agent kept blocked",
       "work_mode_changed": "Work mode changed",
       "kb_settings_changed": "Knowledge base collection settings changed",
       "system_deleted": "System deleted",
@@ -1771,7 +1796,7 @@
       "output": "in a command's output",
       "result": "in a tool's result",
       "terminal": "in the terminal output",
-      "prompt": "in your prompt",
+      "prompt": "in your message to an agent",
       "issue": "in the text of an issue",
       "localCall": "in a call of the agent's own tool",
       "localOutput": "in the output of the agent's own tool"
@@ -1853,6 +1878,7 @@
       "maybeDisk": "It may have been written to disk.",
       "maybeFiles": "It may remain in the files of the agent's session."
     },
+    "consent": "The value was sent to the model with the consent of {by}, {at}.",
     "times": "{n} times",
     "details": "Details",
     "showInAudit": "Show in the audit",
@@ -1864,7 +1890,8 @@
       },
       "dismiss": {
         "name": "Not a leak",
-        "then": "It leaves this list, and nothing more is needed."
+        "then": "It leaves this list, and nothing more is needed.",
+        "thenPrompt": "It leaves this list, and the value is allowed in your messages in that conversation until it ends."
       }
     },
     "uncheckedChoice": {

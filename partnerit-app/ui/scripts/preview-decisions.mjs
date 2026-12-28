@@ -149,7 +149,7 @@ export async function decisions({ ui, views, only, setup, open, evaluate, sleep,
     // The state that only pictures the moment before a press is not used here.
     if (query.includes('settling=1')) continue
     // The preview has read and pressed the question already, to show what comes after: the state before it is checked.
-    if (/-(refused|wrong|done|busy|typed|sending|failed|failed-long|unfinished|not-ready|timeout|gone|gone-ssh|unsigned|su|consent|credentials|declined|unavailable|add-uac|downloading|installing|installing-win|restart-waiting|tab-window|command-window|failed-signature|failed-cancelled)$/.test(name)) continue
+    if (/-(refused|wrong|done|busy|typed|sending|failed|failed-long|unfinished|not-ready|not-recorded|timeout|gone|gone-ssh|unsigned|su|consent|credentials|declined|unavailable|add-uac|downloading|installing|installing-win|restart-waiting|tab-window|command-window|failed-signature|failed-cancelled)$/.test(name)) continue
     await evaluate(PAGE)
     // "Remove anyway" was pressed by the preview, which had read the question first (it is checked in the states before the press),
     // and the command runs: what is measured from here on says nothing about the press. The button must be off.

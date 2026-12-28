@@ -3836,6 +3836,30 @@
   overflow-wrap: anywhere;
 }
 
+/* A message to an agent that was not sent (HoldMessage.vue): what it is, and what each of the two answers does. */
+.hold-message-title {
+  font-weight: var(--weight-strong);
+}
+
+.hold-message-rule {
+  overflow-wrap: anywhere;
+}
+
+.hold-message-then {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+
+.hold-message-then > dt {
+  font-weight: var(--weight-strong);
+}
+
+.hold-message-then > dd {
+  margin: 0;
+}
+
 /* The cluster or the account the command acts on: as strong as the place, its doubt in words beside a sign. */
 .hold-cluster {
   display: flex;
@@ -3948,7 +3972,7 @@
     order: 2;
   }
 
-  .hold > :is(.hold-where, .command) {
+  .hold > :is(.hold-where, .command, .hold-message-title) {
     order: 0;
   }
 
@@ -4004,6 +4028,11 @@
 
   .entry .hold-summary {
     display: block;
+  }
+
+  /* Under a problem there is no room for this line as well: what the message is stays in view instead. */
+  #approvals-panel .message ~ .hold-message .hold-summary {
+    display: none;
   }
 }
 

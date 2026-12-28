@@ -67,6 +67,10 @@ export function agentOf(t: T, te: Te, i: Incident): string | null {
   return agentName(t, te, i.cli ?? null, i.who.conversation)
 }
 
+/** A blocked message to an agent: "Not a leak" allows its value in that conversation as well (secret_prompts.rs `dismissed`). A
+ *  message of Copilot CLI cannot be blocked and has reached the model. */
+export const wasBlockedPrompt = (i: Incident): boolean => i.route === 'user_prompt' && !inIssuesView(i) && Boolean(i.who.conversation) && (i.reached.model === 'no' || Boolean(i.sent_with_consent))
+
 /** What came out of a host was there before: only what was sent to a host has reached it. */
 const sentToHost = (i: Incident) => i.reached.host === 'yes' && i.route !== 'tool_result'
 

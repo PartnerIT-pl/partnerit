@@ -10,7 +10,12 @@ import { services } from '../services'
 import IncidentExcerpt from './IncidentExcerpt.vue'
 import Icon from './ui/Icon.vue'
 
-const props = defineProps<{ incident: string; core?: string }>()
+const props = defineProps<{
+  incident: string
+  core?: string
+  /** The person can decide without the original too, which is then said (a message, HoldMessage.vue: nothing else shows what is in it). */
+  answerable?: boolean
+}>()
 const { t, te } = useI18n()
 const place = ref<HTMLElement | null>(null)
 const { original, gone, answers, recheck } = useEvidence(place, () => ({ id: props.incident, core: props.core, wanted: services.panelOpen }))
@@ -35,8 +40,8 @@ const why = computed(() => {
 
 <template>
   <div ref="place" class="hold-secret" data-testid="hold-secret" :data-state="original ? 'original' : 'marked'" :data-gone="gone ?? undefined">
-    <p><Icon name="key" /><span>{{ t(original ? 'approvals.secret.shown' : 'approvals.secret.marked') }}</span></p>
+    <p><Icon name="key" /><slot><span>{{ t(original ? 'approvals.secret.shown' : 'approvals.secret.marked') }}</span></slot></p>
     <IncidentExcerpt v-if="original" :text="original.excerpt" :mark="original.value" :first-line="original.first_line" :cut-start="original.cut_start" :cut-end="original.cut_end" :redacted="false" />
-    <p v-if="why" class="incident-note" data-testid="hold-secret-note"><Icon name="info" /><span>{{ why }}</span></p>
+    <p v-if="why" class="incident-note" data-testid="hold-secret-note"><Icon name="info" /><span>{{ why }}{{ gone && answerable ? ` ${t('approvals.message.still')}` : '' }}</span></p>
   </div>
 </template>

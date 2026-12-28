@@ -18,7 +18,7 @@ import { asApiError, type Incident } from '../api'
 import { app } from '../state'
 import { loadPlaces } from '../audit'
 import { closeInbox, decide, inbox, reloadInbox, undoDecision, type InboxFilter } from '../inbox'
-import { agentOf, inIssuesView, isUnchecked, moreWords, needsAttention, reachWords, whatWords } from '../incident-text'
+import { agentOf, inIssuesView, isUnchecked, moreWords, needsAttention, reachWords, wasBlockedPrompt, whatWords } from '../incident-text'
 import { focusActiveTerminal } from '../workspace'
 import { closeView, showView } from '../panels'
 import { services } from '../services'
@@ -107,7 +107,8 @@ function showInAudit(i: Incident): void {
 
 type Decision = 'confirm' | 'dismiss'
 /** The words of a decision: an output that was not checked is not "a real secret", so its two answers read differently. */
-const choice = (i: Incident, d: Decision, part: 'name' | 'then') => t(`incidents.${isUnchecked(i) ? 'uncheckedChoice' : 'choice'}.${d}.${part}`)
+const choice = (i: Incident, d: Decision, part: 'name' | 'then') =>
+  d === 'dismiss' && part === 'then' && wasBlockedPrompt(i) ? t('incidents.choice.dismiss.thenPrompt') : t(`incidents.${isUnchecked(i) ? 'uncheckedChoice' : 'choice'}.${d}.${part}`)
 
 /** The incident decided last in this view and the one that followed it in the list: there its notice stands. */
 const decided = ref<{ incident: Incident; before: string | null } | null>(null)
@@ -254,6 +255,7 @@ onBeforeUnmount(() => closeInbox())
               <p v-if="moreWords(t, i)" data-testid="incident-more-secrets" :data-count="i.more_secrets">{{ moreWords(t, i) }}</p>
               <IncidentEvidence :incident="i" :shown="inbox.open" />
               <p data-testid="incident-saw">{{ reachWords(t, te, i) }}</p>
+              <p v-if="i.sent_with_consent" data-testid="incident-consent">{{ t('incidents.consent', { by: person(i.sent_with_consent.by), at: when(i.sent_with_consent.at) }) }}</p>
               <p class="incident-when">
                 <time :datetime="i.detected_at" data-testid="incident-time">{{ when(i.detected_at) }}</time><template v-if="i.occurrences > 1 && !moreWords(t, i)">{{ ` · ${t('incidents.times', { n: i.occurrences })}` }}</template>
               </p>

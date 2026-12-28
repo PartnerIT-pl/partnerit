@@ -781,6 +781,8 @@
     "incident_dismissed": "Incident decided: not a leak",
     "incident_reopened": "Incident decision undone",
     "incident_evidence_shown": "Incident excerpt viewed",
+    "prompt_secret_allowed": "Value allowed in messages to an agent",
+    "prompt_secret_not_allowed": "Message to an agent kept blocked",
     "work_mode_changed": "Work mode changed",
     "kb_settings_changed": "Knowledge base collection settings changed",
     "system_deleted": "System deleted",
