@@ -4077,15 +4077,15 @@
   /* A summary of three lines and more over the buttons took half of the panel from what is decided about: then only the
      buttons stay in view, and the impact is read above, before Approve works (reached.ts). So it is with every summary while
      notifications take their height from the panel. */
-  :is(.hold > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) {
+  :is(.hold:not(.hold-on-cluster) > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) {
     display: contents;
   }
 
-  :is(.hold > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) > .hold-summary {
+  :is(.hold:not(.hold-on-cluster) > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) > .hold-summary {
     order: 1;
   }
 
-  :is(.hold > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) > .actions {
+  :is(.hold:not(.hold-on-cluster) > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) > .actions {
     position: sticky;
     inset-block-end: 0;
     z-index: 1;
@@ -4098,6 +4098,19 @@
 
   .entry .hold-summary {
     display: block;
+  }
+
+  /* The long summary of a command for a cluster stays over the buttons in two lines: what it does, cut at the end of its line, and
+     how much it affects, whole. All of it is read below, before Approve works. */
+  .hold-on-cluster > .hold-decision[data-long='true'] .hold-summary-what {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .hold-on-cluster > .hold-decision[data-long='true'] .hold-summary-what:not(:last-child) {
+    -webkit-line-clamp: 1;
   }
 
   /* Under a problem there is no room for this line as well: what the message is stays in view instead. */

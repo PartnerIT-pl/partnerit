@@ -215,13 +215,23 @@ export function outcomeText(t: T, s: HoldSection, web = false): string {
     case 'unmeasured':
       return t('approvals.outcome.unmeasured', { what: t(`approvals.${web ? 'actionWeb' : 'action'}.${str(o.action)}`), labels: riskNames(t, o) })
     case 'cloud': {
-      const effect = t(`approvals.outcome.cloud.${str(o.effect)}`, { label: str(o.label) })
-      // What the cluster answered to the measurement of a kubectl command (job-yi5c).
-      const m = o.measured as { of?: string; count?: number } | undefined
-      return m ? `${effect}. ${t(m.of === 'pods' ? 'approvals.outcome.cloud_pods' : 'approvals.outcome.cloud_objects', { count: str(m.count) })}` : effect
+      const { effect, count } = cloudParts(t, s)!
+      return count ? `${effect}. ${count}` : effect
     }
     default:
       return s.summary
+  }
+}
+
+/** The impact of a command on a cluster or an account in its two parts: what it does, and how much the cluster said it affects
+ *  when the command was measured (job-yi5c). Null for any other impact. */
+export function cloudParts(t: T, s: { outcome: Record<string, unknown> }): { effect: string; count: string } | null {
+  const o = s.outcome
+  if (o.kind !== 'cloud') return null
+  const m = o.measured as { of?: string; count?: number } | undefined
+  return {
+    effect: t(`approvals.outcome.cloud.${str(o.effect)}`, { label: str(o.label) }),
+    count: m ? t(m.of === 'pods' ? 'approvals.outcome.cloud_pods' : 'approvals.outcome.cloud_objects', { count: str(m.count) }) : '',
   }
 }
 

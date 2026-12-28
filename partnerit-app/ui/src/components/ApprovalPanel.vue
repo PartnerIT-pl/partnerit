@@ -16,7 +16,7 @@ import { withKeys } from '../keyboard'
 import { vCard, vMore } from '../scroll-ends'
 import { decideHold, dropMessage, heldUntil, sameCall, services } from '../services'
 import { coreTag, itemKey } from '../cores'
-import { errorText, clusterOf, noteText, originParts, outcomeText } from '../text'
+import { cloudParts, errorText, clusterOf, noteText, originParts, outcomeText } from '../text'
 import { agentTab, askerWords } from '../person-text'
 import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
@@ -156,13 +156,18 @@ function elementLabel(h: HoldView): string {
   return ''
 }
 
-/** The impact in one line: the first measured part, and how many more parts there are. */
-function summary(h: HoldView): string {
-  if (h.measuring) return t('approvals.measuring')
-  const [first, ...rest] = h.sections
-  if (!first) return h.forced ? t('approvals.forced') : ''
-  return [outcomeText(t, first, isWeb(h)), rest.length ? t('approvals.more', { n: rest.length }) : ''].filter(Boolean).join(' ')
+/** The impact in one line: the first measured part, then how much it affects and how many more parts there are. The two are apart
+ *  because a short panel may cut the first (views.css), never the second. */
+function summaryParts(h: HoldView): { what: string; rest: string } {
+  if (h.measuring) return { what: t('approvals.measuring'), rest: '' }
+  const [first, ...others] = h.sections
+  if (!first) return { what: h.forced ? t('approvals.forced') : '', rest: '' }
+  const more = others.length ? t('approvals.more', { n: others.length }) : ''
+  const cloud = cloudParts(t, first)
+  if (cloud?.count) return { what: `${cloud.effect}.`, rest: [cloud.count, more].filter(Boolean).join(' ') }
+  return { what: outcomeText(t, first, isWeb(h)), rest: more }
 }
+const summary = (h: HoldView): string => Object.values(summaryParts(h)).filter(Boolean).join(' ')
 
 const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessions', console: 'terminal', local: 'terminal', other: 'terminal' } as const
 
@@ -296,7 +301,7 @@ function showTab(tab: Tab): void {
       <!-- In a short panel the impact is below the fold while these buttons are not: its line then stands above them
            too (views.css), so nobody approves without seeing it. The whole of it is read above, once. -->
       <div class="hold-decision" :data-long="summary(h.view).length > LONG_SUMMARY">
-      <p class="hold-summary" aria-hidden="true" data-testid="hold-summary"><PlainText :text="summary(h.view)" /></p>
+      <p class="hold-summary" aria-hidden="true" data-testid="hold-summary"><span class="hold-summary-what"><PlainText :text="summaryParts(h.view).what" /></span><template v-if="summaryParts(h.view).rest">{{ ' ' }}<span><PlainText :text="summaryParts(h.view).rest" /></span></template></p>
       <div class="actions hold-actions">
         <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel', h.view.core)">
           <Icon name="x" />{{ t('approvals.cancel') }}
