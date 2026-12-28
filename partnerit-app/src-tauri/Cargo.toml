@@ -70,6 +70,16 @@ sha1 = { version = "0.11", optional = true }
 # The login view's proxy (`proxy_url`) needs WKWebView's proxy configuration: macOS 14 or later.
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", features = ["macos-proxy"] }
+# The notification that a command waits for approval (src/approval_notice/macos.rs); the versions Tauri uses.
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSBundle", "NSString", "NSUserNotification"] }
+
+# The notification that a command waits for approval (src/approval_notice/linux.rs): the desktop's notification service
+# on the session bus, and the token that lets a Wayland window take the focus after a click. Versions already in the tree.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "=5.19.0"
+gtk = "=0.19.0"
+gdkwayland-sys = "=0.19.0"
 
 [target.'cfg(unix)'.dependencies]
 # The self-test stops its own core (kill).
@@ -78,6 +88,16 @@ libc = "0.2"
 # Windows: the self-test stops its own core through the core's stop event.
 [target.'cfg(windows)'.dependencies]
 partnerit-pipe = { path = "../crates/pipe" }
+# The notification that a command waits for approval (src/approval_notice/windows.rs): toasts, the registration of the
+# application's id, and which window is in front. The version already in the tree.
+windows = { version = "=0.62.2", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # A second start of the window focuses the first one and exits (job-8vg.27, see `single_instance` in main.rs). On Linux the
 # plugin uses the D-Bus session bus (zbus, already in the tree through the key ring) and starts normally without one.

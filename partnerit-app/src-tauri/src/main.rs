@@ -9,6 +9,7 @@
 #[macro_use]
 mod window_commands;
 mod app_state;
+mod approval_notice;
 mod caller;
 mod clipboard;
 mod core_install;
@@ -92,6 +93,15 @@ fn typed<F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool, const N: usize>((f, name
 /// The bundle identifier of `tauri.conf.json`, the base of the single-instance guard's identifier.
 const BUNDLE_IDENTIFIER: &str = "pl.partnerit.app";
 
+/// Shows the main window in front of the others, also when it is minimised.
+fn bring_forward(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// One window per user session (job-8vg.27): one window links the account's core at a time, so a second start hands over
 /// to the first window, which is shown and focused, and exits. The plugin must come first: it decides before the rest
 /// of the set-up runs. On Linux it uses the D-Bus session bus; without one the window starts normally.
@@ -101,11 +111,7 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
             .dbus_id(mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER, std::env::var("PARTNERIT_SELFTEST_DIR").ok().as_deref()))
             .callback(|app, _argv, _cwd| {
                 log_file::window_log!("a second start was handed over to this window");
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                bring_forward(app);
             })
             .build(),
     )
@@ -176,8 +182,12 @@ fn main() {
             app.manage(windows_session::WindowsSessions::new(shared.rdp().clone(), emit));
             let links = links::Links::new(shared);
             app.manage(links.clone());
-            let controller = app_state::Controller::new(app.handle().clone(), links, config_dir, work, iso == mode::Isolation::User);
+            let controller = app_state::Controller::new(app.handle().clone(), links.clone(), config_dir.clone(), work, iso == mode::Isolation::User);
             app.manage(controller.clone());
+            // The operating system's notification that a command waits for approval, before the first link. Its id is the
+            // bundle identifier (the installer's shortcut has it), and another one for a development build.
+            let app_id = mode::instance_id(iso, BUNDLE_IDENTIFIER, std::env::var("PARTNERIT_SELFTEST_DIR").ok().as_deref());
+            app.manage(approval_notice::start(app.handle(), links, controller.clone(), app_id, config_dir));
             controller.start();
             #[cfg(not(target_os = "linux"))]
             if let Some(window) = app.get_webview_window("main") {
@@ -197,6 +207,11 @@ fn main() {
             RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
                 if handle.webview_windows().keys().any(|l| l.starts_with(display_windows::LABEL_PREFIX)) {
                     handle.exit(0);
+                }
+            }
+            RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if label == "main" => {
+                if let Some(notifier) = handle.try_state::<approval_notice::Notifier>() {
+                    notifier.focused();
                 }
             }
             _ => {}

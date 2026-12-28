@@ -10,7 +10,7 @@ import { resetInboxView } from './inbox'
 import { clearToasts, live } from './notify'
 import { offerWaiting } from './question-turn'
 import { connectAsks, connectKey, initConnectAsks, resetConnectAsks, type ConnectQuestion } from './workspace-questions'
-import { closeAgentStart, openSide, showView, ui } from './panels'
+import { closeAgentStart, initApprovalNotice, openSide, showView, ui } from './panels'
 import { app, initAppState } from './state'
 import { errorText } from './text'
 import { activate, personTabOf, resetWorkspace } from './workspace'
@@ -85,6 +85,7 @@ onMounted(async () => {
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})
     await initServices()
+    await initApprovalNotice()
     // The progress of file transfers and the downloads web sessions keep (files.ts).
     await initFiles()
     // Where display sessions are shown, a tab or a separate window (display.ts).

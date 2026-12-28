@@ -490,6 +490,9 @@ pub type Emit = crate::ssh_link::Emit;
 /// Called whenever a link's state, its core's work mode or its login changes, with the core's id.
 pub type OnChange = Arc<dyn Fn(&str, Change) + Send + Sync>;
 
+/// See [`Shared::on_waiting`].
+pub type OnWaiting = Arc<dyn Fn() + Send + Sync>;
+
 /// The window's key pair and the id made from it, or why there is none.
 type Identity = tokio::sync::SetOnce<Result<(WindowKeyPair, String), String>>;
 
@@ -513,6 +516,8 @@ pub struct Shared {
     /// The RDP links: their questions and the window's known RDP certificates.
     rdp: Arc<crate::rdp_link::RdpLinks>,
     on_change: Mutex<Option<OnChange>>,
+    /// Called when the commands that wait for approval on a link may have changed ([`CoreLink::waiting_approvals`]).
+    on_waiting: Mutex<Option<OnWaiting>>,
     /// The person's switch for the local-browser mode, by registered core (`core_set_web_local`). The link tells its
     /// core on every link (`core_web_local_set`); the local core is told nothing.
     web_local: Mutex<std::collections::HashMap<String, bool>>,
@@ -588,6 +593,9 @@ pub(crate) const END_ALL_AND_STOP: &str = "core_end_all_and_stop";
 
 /// The link question the window answers itself from its copy of the core's refresh token.
 const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
+
+/// The link question of a held command (`partnerit-core/src/link_ui.rs`); its payload is the hold as the panel shows it.
+const APPROVAL_QUESTION: &str = "approval";
 
 /// A question as the page sees it (inside the event's `{core, payload}`).
 fn shown_question(q: &Question) -> Value {
@@ -682,7 +690,7 @@ impl Shared {
 
     #[allow(clippy::too_many_arguments)]
     fn with(emit: Emit, identity: Arc<Identity>, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
-        Arc::new(Shared { emit, identity, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None), web_local: Mutex::default(), held: Default::default() })
+        Arc::new(Shared { emit, identity, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None), on_waiting: Mutex::new(None), web_local: Mutex::default(), held: Default::default() })
     }
 
     /// The links of a test: its own key and events, WSS cores reached through `dialer`, no local core.
@@ -708,6 +716,18 @@ impl Shared {
     /// The person's switch for the core `core` (off until set); `None` for the local core, which has none.
     pub fn web_local(&self, core: &str) -> Option<bool> {
         (core != cores::LOCAL).then(|| lock(&self.web_local).get(core).copied().unwrap_or(false))
+    }
+
+    /// `f` is called whenever the commands that wait for approval on a link may have changed.
+    pub fn on_waiting(&self, f: OnWaiting) {
+        *lock(&self.on_waiting) = Some(f);
+    }
+
+    fn waiting_changed(&self) {
+        let f = lock(&self.on_waiting).clone();
+        if let Some(f) = f {
+            f();
+        }
     }
 
     /// Sends an event to the page.
@@ -942,8 +962,21 @@ impl CoreLink {
         self.changed(Change::Link);
     }
 
-    /// Tells the page that questions it was shown are gone with their link.
+    /// The commands that wait for approval on this core's link, without their text (`approval_notice`).
+    pub fn waiting_approvals(&self) -> Vec<crate::approval_notice::decide::Waiting> {
+        let inner = lock(&self.inner);
+        // The questions of a link the window ended are forgotten only with the next one.
+        if inner.end.is_none() {
+            return Vec::new();
+        }
+        let holds = inner.questions.values().map(|o| &o.question).filter(|q| q.kind == APPROVAL_QUESTION);
+        holds.filter_map(|q| crate::approval_notice::decide::Waiting::read(&self.core, inner.instance.as_deref().unwrap_or_default(), &serde_json::from_str(q.payload.get()).ok()?)).collect()
+    }
+
+    /// Tells the page that questions it was shown are gone with their link, and the notifications that its held commands
+    /// are.
     fn withdraw(&self, ids: Vec<String>) {
+        self.shared.waiting_changed();
         for id in ids {
             self.emit("core-question-withdrawn", json!({ "id": id }));
         }
@@ -1540,9 +1573,13 @@ impl CoreLink {
                 }
                 let item = serde_json::from_str::<Value>(q.payload.get()).ok().and_then(|p| p.get("id").cloned());
                 let shown = for_page(&q.kind).then(|| shown_question(&q));
+                let approval = q.kind == APPROVAL_QUESTION;
                 let token_asked = (q.kind == REFRESH_TOKEN_QUESTION).then(|| Change::RefreshTokenAsked { id: q.id.clone(), payload: serde_json::from_str(q.payload.get()).unwrap_or(Value::Null) });
                 inner.questions.insert(q.id.clone(), Open { question: q, item, at: std::time::Instant::now() });
                 drop(inner);
+                if approval {
+                    self.shared.waiting_changed();
+                }
                 if let Some(shown) = shown {
                     self.emit("core-question", shown);
                 }
@@ -1553,6 +1590,9 @@ impl CoreLink {
             QuestionEvent::Withdrawn { id } => {
                 let gone = inner.questions.remove(&id);
                 drop(inner);
+                if gone.as_ref().is_some_and(|o| o.question.kind == APPROVAL_QUESTION) {
+                    self.shared.waiting_changed();
+                }
                 if gone.is_some_and(|o| for_page(&o.question.kind)) {
                     self.emit("core-question-withdrawn", json!({ "id": id }));
                 }
@@ -1586,6 +1626,7 @@ impl CoreLink {
             Some(id) => {
                 end.answer(&id, choice, value.as_ref()).map_err(|_| PageError::new("core_not_linked"))?;
                 lock(&self.inner).questions.remove(&id);
+                self.shared.waiting_changed();
                 Ok(true)
             }
             None if value.is_some() => Err(PageError::new("question_not_found")),
@@ -1649,7 +1690,7 @@ pub fn queue_of(kind: &str) -> Option<&'static str> {
         "rdp_certificate" | "rdp_password" => Some("rdp"),
         "vnc_password" => Some("vnc"),
         "console_password" => Some("console"),
-        "approval" => Some("approvals"),
+        APPROVAL_QUESTION => Some("approvals"),
         "session_handover" | "workspace_connect" => Some("sessions"),
         k if k.starts_with("web_") => Some("web"),
         _ => None,

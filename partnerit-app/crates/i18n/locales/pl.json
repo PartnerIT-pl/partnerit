@@ -8,5 +8,10 @@
   "login.proxy.bad_gateway.title": "Nie można połączyć się z serwerem",
   "login.proxy.bad_gateway.body": "Połączenie z serwerem PartnerIT przez rdzeń nie powiodło się. Zamknij to okno i spróbuj ponownie.",
   "session.held_by_other_agent": "Zajęta przez innego agenta",
-  "session.held_by_agent": "Zajęta przez agenta {name}"
+  "session.held_by_agent": "Zajęta przez agenta {name}",
+  "notice.approval.one": "Polecenie czeka na zatwierdzenie",
+  "notice.approval.many": "Polecenia czekające na zatwierdzenie: {count}",
+  "notice.approval.where": "Gdzie: {places}",
+  "notice.approval.local_core": "ten komputer",
+  "notice.approval.open": "Otwórz PartnerIT"
 }

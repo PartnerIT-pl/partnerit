@@ -20,6 +20,8 @@ macro_rules! window_commands {
             app_state::connect_core_set,
             app_state::agent_choice_get,
             app_state::agent_choice_set,
+            app_state::approval_notifications_get,
+            app_state::approval_notifications_set,
             terminals::terminal_subscribe,
             terminals::terminal_ack,
             views::view_shown_note,

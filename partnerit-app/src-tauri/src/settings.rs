@@ -77,6 +77,31 @@ pub struct SettingsFile {
     /// 2026-12-16). Only the choice: never a prompt, an argument or a credential.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_choices: BTreeMap<String, AgentChoice>,
+    /// `on` or `off`: the operating system's notification that a command waits for approval (`approval_notice`). Kept as
+    /// text, like the work mode; absent, or a value this version does not know, is `on`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_notifications: Option<String>,
+}
+
+/// A setting that is on or off, as the page sends and reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    On,
+    Off,
+}
+
+impl SettingsFile {
+    pub fn approval_notifications(&self) -> Switch {
+        match self.approval_notifications.as_deref() {
+            Some("off") => Switch::Off,
+            _ => Switch::On,
+        }
+    }
+
+    pub fn set_approval_notifications(&mut self, value: Switch) {
+        self.approval_notifications = Some(if value == Switch::On { "on" } else { "off" }.into());
+    }
 }
 
 /// The CLI and the directory of an agent's start, as the person chose them.
@@ -284,6 +309,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(settings_path(dir.path()), r#"{"server_url":"https://a.example","work_mode":"cloud"}"#).unwrap();
         assert_eq!(load(dir.path()).server_url.as_deref(), Some("https://a.example"));
+    }
+
+    #[test]
+    fn the_notifications_are_on_until_they_are_switched_off_and_the_choice_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = SettingsFile { server_url: Some("https://a.example".into()), ..Default::default() };
+        assert_eq!(file.approval_notifications(), Switch::On);
+        for value in [Switch::Off, Switch::On] {
+            file.set_approval_notifications(value);
+            save(dir.path(), &file).unwrap();
+            assert_eq!(load(dir.path()), file);
+            assert_eq!(load(dir.path()).approval_notifications(), value);
+        }
+        file.approval_notifications = Some("loud".into());
+        assert_eq!(file.approval_notifications(), Switch::On);
+        assert_eq!(serde_json::to_string(&[Switch::On, Switch::Off]).unwrap(), r#"["on","off"]"#);
+        assert!(serde_json::from_str::<Switch>("\"loud\"").is_err());
     }
 
     #[test]

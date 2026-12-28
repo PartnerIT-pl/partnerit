@@ -784,6 +784,12 @@ export interface EndedHoldView {
 /** `data` of the error `approval_ended`: a decision came too late, and this is how the hold had ended. */
 export type ApprovalEndedData = Pick<EndedHoldView, 'state' | 'reason' | 'ended_ms'>
 
+/** The setting of the operating system's notifications that a command waits for approval. */
+export type ApprovalNotifications = 'on' | 'off'
+
+/** The person clicked such a notification: the page opens the approvals panel. The window's own event, without a payload. */
+export const APPROVALS_OPEN_EVENT = 'approvals-open'
+
 export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi' | 'grok' | 'antigravity'
 
 export interface AgentDefaultDirectory {
@@ -1851,6 +1857,11 @@ export const api = {
   /** The agent last started on the core, kept by the window (src-tauri/src/settings.rs). */
   agentChoice: (core: string) => invoke<AgentChoice | null>('agent_choice_get', { onCore: core }),
   agentChoiceSet: (core: string, cli: AgentCli, directory: string) => invoke<void>('agent_choice_set', { onCore: core, cli, directory }),
+  /** Whether the operating system tells the person that a command waits for approval while they work in another program
+   *  (src-tauri/src/approval_notice). A window setting; `on` until it was changed. */
+  approvalNotifications: () => invoke<ApprovalNotifications>('approval_notifications_get'),
+  /** Takes effect at once; a shown notification goes with `off`. Fails with `settings_not_saved`. */
+  approvalNotificationsSet: (value: ApprovalNotifications) => invoke<void>('approval_notifications_set', { value }),
   serverUrlSet: (url: string) => invoke<void>('server_url_set', { url }),
   /** Ends every terminal, session and agent and restarts the application in the mode: a normal build does not answer. */
   workModeSet: (mode: WorkMode) => invoke<void>('work_mode_set', { mode }),

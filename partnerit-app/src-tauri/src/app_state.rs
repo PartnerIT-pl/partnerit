@@ -855,6 +855,21 @@ impl Controller {
         Ok(())
     }
 
+    /// Whether the operating system tells the person that a command waits for approval (`approval_notifications_get`).
+    pub(crate) fn approval_notifications(&self) -> settings::Switch {
+        lock(&self.inner).file.approval_notifications()
+    }
+
+    /// Keeps that choice in the window's settings file (`approval_notifications_set`).
+    pub(crate) fn set_approval_notifications(&self, value: settings::Switch) -> Result<(), ApiErrorOut> {
+        let mut inner = lock(&self.inner);
+        let mut file = inner.file.clone();
+        file.set_approval_notifications(value);
+        settings::save(&self.config_dir, &file).map_err(|e| ApiError::with("settings_not_saved", json!({ "detail": e.to_string() })))?;
+        inner.file = file;
+        Ok(())
+    }
+
     /// A core that left the list: its remembered agent goes with it. A file that cannot be written keeps a stale entry,
     /// which names a directory of a core that is not there and is never read.
     fn forget_agent_choice(&self, core_id: &str) {
@@ -1381,6 +1396,20 @@ pub fn connect_core_get(controller: State<'_, Arc<Controller>>, host_id: String)
 #[tauri::command]
 pub fn connect_core_set(controller: State<'_, Arc<Controller>>, host_id: String, core_id: String) -> Result<(), ApiErrorOut> {
     controller.set_connect_core(&host_id, &core_id)
+}
+
+/// Whether the operating system tells the person that a command waits for approval: `on` (the default) or `off`.
+#[tauri::command]
+pub fn approval_notifications_get(controller: State<'_, Arc<Controller>>) -> settings::Switch {
+    controller.approval_notifications()
+}
+
+/// Switches those notifications `on` or `off`, at once: a shown one is withdrawn with `off`.
+#[tauri::command]
+pub fn approval_notifications_set(controller: State<'_, Arc<Controller>>, notifier: State<'_, crate::approval_notice::Notifier>, value: settings::Switch) -> Result<(), ApiErrorOut> {
+    controller.set_approval_notifications(value)?;
+    notifier.look();
+    Ok(())
 }
 
 /// The agent the person last started on a core, or none (a window setting).

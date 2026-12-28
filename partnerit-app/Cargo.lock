@@ -4354,8 +4354,12 @@ dependencies = [
  "arboard",
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
+ "gdkwayland-sys",
+ "gtk",
  "hmac 0.13.0",
  "libc",
+ "objc2",
+ "objc2-foundation",
  "open",
  "partnerit-auth",
  "partnerit-core",
@@ -4385,6 +4389,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "windows",
+ "zbus",
 ]
 
 [[package]]

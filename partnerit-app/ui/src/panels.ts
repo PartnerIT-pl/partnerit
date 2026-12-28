@@ -2,7 +2,9 @@
 // to the terminals; and which main view (audit, incidents, issues, knowledge base) is shown, each in a tab of its own
 // (workspace.ts). The open state itself stays where it was (services, audit, inbox, issues, kb); these helpers keep the
 // choices exclusive.
+import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
+import { APPROVALS_OPEN_EVENT } from './api'
 import { audit, closeAudit, openAudit, type AuditPreset } from './audit'
 import { closeInbox, inbox, openInbox } from './inbox'
 import { closeIssues, issues, openIssues, showIssueIn, type IssueFilter, type IssueRefOf, type IssuesView } from './issues'
@@ -43,6 +45,11 @@ export function openSide(s: Side): void {
   services.panelOpen = s === 'approvals'
   services.sessionsOpen = s === 'sessions'
   services.syncOpen = s === 'sync'
+}
+
+/** A click on the operating system's notification that a command waits for approval opens the panel that shows it. */
+export async function initApprovalNotice(): Promise<void> {
+  await listen(APPROVALS_OPEN_EVENT, () => openSide('approvals'))
 }
 
 export function closeSide(): void {

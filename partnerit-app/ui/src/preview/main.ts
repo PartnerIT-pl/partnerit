@@ -413,6 +413,8 @@ const winParam = q.get('winsession') ?? ''
 const connectCores = new Map<string, string>()
 /** The window's setting of the agent started last per core (`agent_choice_get`, `agent_choice_set`). */
 const agentChoices = new Map<string, { cli: string; directory: string }>()
+/** The window's setting of the system's notifications (`approval_notifications_get`, `approval_notifications_set`). */
+let approvalNotifications = 'on'
 let winState: 'opening' | 'open' | 'closed' = 'closed'
 /** Answers the RDP question of the opening: the person's choice. */
 let winAnswer: ((choice: string) => void) | null = null
@@ -1209,6 +1211,11 @@ mockIPC(
       }
       case 'agent_choice_set':
         agentChoices.set(String(args.onCore), { cli: String(args.cli), directory: String(args.directory) })
+        return null
+      case 'approval_notifications_get':
+        return approvalNotifications
+      case 'approval_notifications_set':
+        approvalNotifications = String(args.value)
         return null
       case 'agent_directory_check': {
         const typed = String(args.directory)

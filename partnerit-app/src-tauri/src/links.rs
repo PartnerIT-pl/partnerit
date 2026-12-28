@@ -215,6 +215,48 @@ pub(crate) mod tests {
         links.end(&b_id);
     }
 
+    /// GitHub issue 6: the window reads what waits for approval from the links, also of a core that is not active, is told
+    /// about every change, and has nothing of a core whose link it ended.
+    #[test]
+    fn the_commands_that_wait_for_approval_are_read_from_the_links() {
+        let a = TestCore::start_with(None, None);
+        let shared = Shared::for_test(Arc::new(|_, _| {}), WindowKeyPair::generate().unwrap(), dialer_of(vec![("a.test", a.dialer())]));
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = told.clone();
+        shared.on_waiting(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let links = Links::new(shared);
+        let id = rt::block_on(pair_and_link(&links, "a.test", &a, &Wanted { server: None, key_store: false }));
+        let ui = a.services().ui().clone();
+        let holds = |v: Value| ui.approvals(&serde_json::value::to_raw_value(&v).unwrap());
+        let hold = |id: &str| json!({ "id": id, "command": "reboot", "origin": { "kind": "ssh", "session": "ai-web", "target": "root@web01:22" }, "remaining_ms": 60000, "answerWithinMs": 60000 });
+        let link = links.get(&id).unwrap();
+        let ids = || {
+            let mut w: Vec<String> = link.waiting_approvals().into_iter().map(|w| w.key.id).collect();
+            w.sort();
+            w
+        };
+        let tells = || told.load(std::sync::atomic::Ordering::SeqCst);
+        rt::block_on(async {
+            let before = tells();
+            holds(json!([hold("ap-1"), hold("ap-2")]));
+            until("both commands", || ids() == ["ap-1", "ap-2"]).await;
+            until("the word of them", || tells() >= before + 2).await;
+            let one = link.waiting_approvals().remove(0);
+            let LinkState::Linked { instance, .. } = link.state() else { unreachable!() };
+            assert_eq!((one.key.core.as_str(), one.key.instance, one.target.as_deref()), (id.as_str(), instance, Some("web01")));
+            let before = tells();
+            holds(json!([hold("ap-2")]));
+            until("the answered one to go", || ids() == ["ap-2"]).await;
+            until("the word of it", || tells() > before).await;
+        });
+        let before = tells();
+        links.end(&id);
+        assert!(link.waiting_approvals().is_empty());
+        assert!(tells() > before);
+    }
+
     /// Two standalone cores linked at once and a third of the server mode, as the window links them: a command goes to
     /// the core it names, every event names its core, one link breaks while the other works on, the core of the other
     /// work mode is refused with the reason, and ending one link leaves the other.

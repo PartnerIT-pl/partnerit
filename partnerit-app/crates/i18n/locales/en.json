@@ -8,5 +8,10 @@
   "login.proxy.bad_gateway.title": "The server cannot be reached",
   "login.proxy.bad_gateway.body": "The connection to the PartnerIT server through the core failed. Close this window and try again.",
   "session.held_by_other_agent": "Held by another agent",
-  "session.held_by_agent": "Held by agent {name}"
+  "session.held_by_agent": "Held by agent {name}",
+  "notice.approval.one": "A command is waiting for approval",
+  "notice.approval.many": "Commands waiting for approval: {count}",
+  "notice.approval.where": "Where: {places}",
+  "notice.approval.local_core": "this computer",
+  "notice.approval.open": "Open PartnerIT"
 }
