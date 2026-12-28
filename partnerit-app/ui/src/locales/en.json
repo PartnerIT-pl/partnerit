@@ -2871,6 +2871,29 @@
         "unknown": "Several tabs are open, and any of them can be asking, not only the page you see: {site}"
       }
     },
+    "certificate": {
+      "title": "Page not opened because of its certificate",
+      "titleDiffers": "Site blocked: it sent another certificate",
+      "why": {
+        "timeout": "The browser does not trust this site's certificate, and nobody answered the question about it in time.",
+        "no_window": "The browser does not trust this site's certificate, and no PartnerIT window was open, so nobody could be asked about it.",
+        "unreadable": "The browser does not trust this site's certificate, and PartnerIT could not read it to show it to you. A certificate nobody has seen is never accepted.",
+        "refused": "Trust in this site's certificate was refused. The site stays blocked until this session ends.",
+        "differs": "The browser received a different certificate from the one PartnerIT checked. Another machine may be answering in the server's place, or the server has several certificates.",
+        "other": "The browser does not trust this site's certificate, and it was not accepted."
+      },
+      "next": {
+        "again": "Try again, and PartnerIT asks you about it.",
+        "unreadable": "Try again. If the result is the same, correct the device's TLS settings or renew its certificate.",
+        "session": "To be asked again, disconnect this session in the sessions panel and open the site in a new one.",
+        "asked": "The question about this certificate is still open. Trust it only if you know why it is different."
+      },
+      "take": "First take control ({take}).",
+      "before": "Below is the page that was open before.",
+      "again": "Try again",
+      "trying": "Trying again…",
+      "code": "Error code:"
+    },
     "select": {
       "label": "Options of the drop-down list",
       "more": "The page's list goes on. Not shown here: {n} more."

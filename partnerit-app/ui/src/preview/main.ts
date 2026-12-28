@@ -89,6 +89,9 @@
 //   agent=noprompts       the agent of the third tab is not guarded because its prompts are not checked (agentcli=antigravity)
 //   agent=projectwarnings the same for what a project brings (Copilot, Codex, OpenCode)
 //   incmore=<n>           with view=incidents: the second incident stands for n more secrets
+//   webcert=timeout|no_window|unreadable|refused|differs  with desktop=web-agent|web-user: the page was not opened because of
+//                         its certificate; webcertpage=1 the page before is still shown, webcertlong=1 a long address,
+//                         webcertagain=opens the page opens when the person tries again
 //   unread=1              with dialog=web-certificate…: the certificates accepted before could not be read
 //   agent=newwarnings     the agent of the third tab was launched with the warnings of its CLI's preparation (with
 //                         agentcli=codex|opencode|pi|grok|antigravity)
@@ -469,6 +472,17 @@ if (shownDesktop.kind === 'web') {
   if (shownDesktop.state?.startsWith('prompt-')) {
     web.tabs = [...web.tabs, F.webOtherTab]
     web.dialog = { ...F.webDialogs.other, ...(shownDesktop.state === 'prompt-other' ? { number: 7, origin: 'https://news.example.net' } : {}) }
+  }
+}
+/** The certificate of the page was not accepted (webcert=<reason>): the tab is empty, or with webcertpage=1 still shows the page before. */
+const webCertificate = q.get('webcert')
+if (webCertificate) {
+  const web = sessions.find((s) => s.kind === 'web')!.web!
+  const long = q.get('webcertlong') === '1' ? 'management/interfaces/very-long-path-without-spaces/overview' : ''
+  web.certificate_refused = { origin: 'https://ups-02.example.test:8443', url: `https://ups-02.example.test:8443/${long}`, error: webCertificate === 'differs' ? 'ERR_CERT_DIFFERS_FROM_CHECK' : 'ERR_CERT_AUTHORITY_INVALID', reason: webCertificate }
+  if (q.get('webcertpage') !== '1') {
+    Object.assign(web, { url: 'about:blank', title: '' })
+    web.tabs = web.tabs.map((x) => (x.current ? { ...x, url: 'about:blank', title: '' } : x))
   }
 }
 /** Whether a Chromium-family browser is found (`browser=missing`: none). */
@@ -1451,6 +1465,18 @@ mockIPC(
         if (!row?.paused) throw { code: 'not_in_control', data: null }
         if (cmd === 'web_user_back') throw { code: 'session_failed', data: { kind: 'no_history', detail: 'There is no earlier page in this tab.' } }
         const web = structuredClone(row.web!)
+        // Trying again: the reason goes with the new load and comes back, unless the person accepts this time (webcertagain=opens).
+        if (cmd === 'web_user_navigate' && web.certificate_refused) {
+          const refused = web.certificate_refused
+          const say = (about: typeof refused | null) => {
+            sessions = sessions.map((s) => (s.kind === 'web' && s.name === args.name && s.web ? { ...s, web: { ...s.web, certificate_refused: about } } : s))
+            void emit('sessions', sessions)
+          }
+          say(null)
+          await new Promise((r) => setTimeout(r, 600))
+          if (q.get('webcertagain') !== 'opens') return say(refused), null
+          web.certificate_refused = null
+        }
         if (cmd === 'web_user_tab_select') web.tabs = web.tabs.map((x) => ({ ...x, current: x.tab === args.tab }))
         if (cmd === 'web_user_tab_close') {
           if (web.tabs.length < 2) throw { code: 'session_failed', data: { kind: 'last_tab', detail: 'The only tab cannot be closed.' } }
@@ -1460,7 +1486,7 @@ mockIPC(
         if (cmd === 'web_user_tab_new') web.tabs = [...web.tabs.map((x) => ({ ...x, current: false })), { tab: `tab-demo-${web.tabs.length + 10}`, url: 'about:blank', title: '', current: true }]
         if (cmd === 'web_user_navigate') web.tabs = web.tabs.map((x) => (x.current ? { ...x, url: String(args.url), title: '' } : x))
         const current = web.tabs.find((x) => x.current)!
-        sessions = sessions.map((s) => (s === row ? { ...s, web: { ...web, url: current.url, title: current.title } } : s))
+        sessions = sessions.map((s) => (s.kind === 'web' && s.name === row.name ? { ...s, web: { ...web, url: current.url, title: current.title } } : s))
         void emit('sessions', sessions)
         return null
       }

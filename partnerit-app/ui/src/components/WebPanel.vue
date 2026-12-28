@@ -18,6 +18,7 @@
 //   - the agent's request to the user (`tmux_web_ask_user`) that the user chose to do in the page: its words above the
 //     page, "Refuse" next to them, and giving control back is the answer "done";
 //   - the downloads the session keeps on the core, each with "Save to this computer" (WebDownloads.vue);
+//   - why the page was not opened when its certificate was not accepted, where the page would be (WebCertificateNotice.vue);
 //   - the tunnel the panel is reached through (job-2ona, web-ways.ts), after the address: its kind in a word, the whole
 //     line (what it goes through and what it reaches) in the tooltip and in the address's description.
 // The page follows the panel's size: the browser's viewport is set to the stage's size, so the picture is drawn 1:1.
@@ -41,6 +42,7 @@ import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 import PlainText from './ui/PlainText.vue'
+import WebCertificateNotice from './WebCertificateNotice.vue'
 import WebDownloads from './WebDownloads.vue'
 import { rowTunnel, tunnelLine } from '../web-ways'
 
@@ -657,6 +659,8 @@ async function giveBack(): Promise<void> {
 
     <!-- The downloads the session keeps on the core: each one can be saved to this computer. -->
     <WebDownloads v-if="!ended && !away" :session="tab.name" :core="core" />
+
+    <WebCertificateNotice v-if="!ended && !away" :page="page" :session="tab.name" :core="core" :control="control" :stage="stage" :again="(url) => act(() => api.webUserNavigate(tab.name, url, core))" />
 
     <div ref="stage" class="desktop-stage web-stage" data-testid="desktop-stage">
       <div

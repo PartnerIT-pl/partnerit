@@ -2871,6 +2871,29 @@
         "unknown": "Otwartych jest kilka kart i pytać może każda z nich, nie tylko widoczna strona: {site}"
       }
     },
+    "certificate": {
+      "title": "Strona nie została otwarta z powodu certyfikatu",
+      "titleDiffers": "Witryna zablokowana: przysłała inny certyfikat",
+      "why": {
+        "timeout": "Przeglądarka nie ufa certyfikatowi tej witryny, a na pytanie o niego nikt nie odpowiedział na czas.",
+        "no_window": "Przeglądarka nie ufa certyfikatowi tej witryny, a żadne okno PartnerIT nie było otwarte, więc nie było kogo o niego zapytać.",
+        "unreadable": "Przeglądarka nie ufa certyfikatowi tej witryny, a PartnerIT nie zdołał go odczytać, żeby Ci go pokazać. Certyfikat, którego nikt nie widział, nigdy nie jest akceptowany.",
+        "refused": "Certyfikatowi tej witryny odmówiono zaufania. Witryna pozostanie zablokowana do końca tej sesji.",
+        "differs": "Przeglądarka dostała inny certyfikat niż ten, który sprawdził PartnerIT. Zamiast serwera może odpowiadać inna maszyna albo serwer ma kilka certyfikatów.",
+        "other": "Przeglądarka nie ufa certyfikatowi tej witryny i nie został on zaakceptowany."
+      },
+      "next": {
+        "again": "Spróbuj ponownie, a PartnerIT zapyta Cię o ten certyfikat.",
+        "unreadable": "Spróbuj ponownie. Jeśli to nie pomoże, popraw ustawienia TLS urządzenia albo odnów jego certyfikat.",
+        "session": "Żeby pytanie pojawiło się znowu, rozłącz tę sesję w panelu sesji i otwórz witrynę w nowej.",
+        "asked": "Pytanie o ten certyfikat nadal czeka na odpowiedź. Zaufaj mu tylko wtedy, gdy wiesz, skąd ta różnica."
+      },
+      "take": "Najpierw przejmij kontrolę ({take}).",
+      "before": "Poniżej widać stronę, która była otwarta wcześniej.",
+      "again": "Spróbuj ponownie",
+      "trying": "Ponawianie…",
+      "code": "Kod błędu:"
+    },
     "select": {
       "label": "Opcje listy rozwijanej",
       "more": "Lista na stronie jest dłuższa. Nie pokazano tu pozycji: {n}."

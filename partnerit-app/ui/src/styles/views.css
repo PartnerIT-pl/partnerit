@@ -2745,6 +2745,14 @@
   color: var(--warning);
 }
 
+.web-strip[data-tone='danger'] {
+  border-inline-start-color: var(--danger);
+}
+
+.web-strip[data-tone='danger'] > .icon {
+  color: var(--danger);
+}
+
 .web-strip[data-tone='info'] {
   border-inline-start-color: var(--accent);
 }
@@ -2934,6 +2942,69 @@
 
 .web-panel .desktop-frame[data-control='user'] {
   outline-offset: calc(-1 * var(--mark-width));
+}
+
+/* Why the page was not opened (WebCertificateNotice.vue). In an empty tab it stands on the window's surface where the page
+   would be, and its place grows with it, so in a short window the tab scrolls and nothing is cut; the empty picture keeps
+   its size under it. Above a page that is still shown it is a line like the script dialog's. */
+.web-panel > .web-stage:has(> .web-certificate) {
+  min-block-size: max-content;
+}
+
+.web-stage:has(> .web-certificate) > .desktop-frame {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+}
+
+.web-certificate {
+  position: relative;
+  display: grid;
+  place-items: center;
+  place-self: stretch;
+  padding: var(--space-3);
+  background: var(--surface-2);
+}
+
+.web-certificate > .message {
+  max-inline-size: var(--measure);
+  /* Room for the ring of the keyboard when the tab scrolls to it. */
+  scroll-margin-block-start: var(--space-2);
+  background: var(--surface);
+}
+
+.web-certificate-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.web-strip .web-certificate-text {
+  gap: var(--space-1);
+}
+
+.web-strip:has(> .web-certificate-text) {
+  align-items: flex-start;
+}
+
+.web-strip > .web-certificate-text {
+  flex: 1 1 18rem;
+}
+
+.web-certificate-text p {
+  margin: 0;
+}
+
+.web-certificate-url {
+  font-weight: var(--weight-strong);
+}
+
+.web-certificate-code {
+  font-size: var(--text-xs);
 }
 
 /* The open list of a page's drop-down, drawn by the window over the page where the page's list would be. */
