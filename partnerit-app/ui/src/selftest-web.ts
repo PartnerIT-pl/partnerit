@@ -231,7 +231,13 @@ export async function webCase(k: WebKit): Promise<void> {
   await step('Ctrl+C in the page fills the clipboard only after a press of the person, and a paste reaches the page', async () => {
     const tab = page()!
     const last = () => invoke<string | null>('selftest_clipboard_last')
-    const ctrl = (code: string, key: string) => press(canvas()!, code, key, { ctrlKey: true })
+    // With the Ctrl key itself, as a keyboard sends it: the core knows a held modifier only from its own key.
+    const ctrl = (code: string, key: string) => {
+      const control = (type: string) => canvas()!.dispatchEvent(new KeyboardEvent(type, { code: 'ControlLeft', key: 'Control', ctrlKey: type === 'keydown', bubbles: true, cancelable: true }))
+      control('keydown')
+      press(canvas()!, code, key, { ctrlKey: true })
+      control('keyup')
+    }
     canvas()!.focus()
     await waitFor('the window to have the keyboard', () => document.hasFocus(), 5000)
     // The page counts the person's own presses from trusted events, which a script cannot make: `noteInput` stands in.
