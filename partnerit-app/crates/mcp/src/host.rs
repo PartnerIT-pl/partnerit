@@ -954,7 +954,10 @@ impl Host {
                 // The prompt text is the user's: only its size is recorded, and not of one with a suspected secret,
                 // whose size may be the secret's.
                 let prompt = p.get("prompt").and_then(Value::as_str).unwrap_or("");
-                let secret = self.secrets.prompt(&conversation, &self.who(&conversation), cli, prompt);
+                // A sub-agent's prompt is the agent's text, not the person's message: what the person allowed does not
+                // count for it, and they are not asked about it.
+                let sub_agent = crate::activity::Seen::read(payload).agent().is_some();
+                let secret = self.secrets.prompt(&conversation, &self.who(&conversation), cli, prompt, sub_agent);
                 audit_fields(&secret, &mut data);
                 if secret.incidents.is_empty() && secret.passed.is_none() {
                     data.insert("prompt_bytes".into(), json!(prompt.len()));

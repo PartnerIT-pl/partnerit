@@ -131,7 +131,7 @@ impl Seen {
     }
 
     /// The sub-agent the event is of; `None`: the agent the person writes to.
-    fn agent(&self) -> Option<&str> {
+    pub(crate) fn agent(&self) -> Option<&str> {
         let own = self.agent_id.as_deref().or(self.agent_id_camel.as_deref());
         own.or_else(|| self.conversation.as_deref().filter(|c| self.root.as_deref().is_some_and(|r| r != *c))).filter(|a| !a.is_empty())
     }

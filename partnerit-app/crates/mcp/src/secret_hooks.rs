@@ -244,6 +244,16 @@ pub fn credential_denial(c: &CredentialFile) -> String {
     )
 }
 
+/// The block of a sub-agent's prompt with a secret (English; for the agent). Names the rules, never the text.
+pub fn sub_agent_prompt_block(rules: &[String]) -> String {
+    format!(
+        "Blocked by the PartnerIT application: the message to a sub-agent contains what looks like a secret (rule {}). \
+         It was not sent to the model. Send it without the value. Credentials are never typed into the conversation: \
+         the application asks for them in its own window when a connection needs them.",
+        rules.join(", ")
+    )
+}
+
 /// The block of a prompt with a secret (English; shown to the user by the CLI). Names the rules, never the text.
 pub fn prompt_block(rules: &[String]) -> String {
     format!(
@@ -691,8 +701,9 @@ impl SecretHooks {
     }
 
     /// Prompt: Claude Code's, Codex CLI's, OpenCode's, Pi's, Grok Build's and Antigravity CLI's are blocked, Copilot CLI's is let through and recorded.
-    /// A value that a person allowed in this conversation is no hit where prompts are blocked.
-    pub fn prompt(&self, conversation: &ConversationId, who: &Who, cli: CliKind, prompt: &str) -> Outcome {
+    /// A value that a person allowed in this conversation is no hit where prompts are blocked. Not so in the prompt of a
+    /// sub-agent (`sub_agent`), which the agent wrote: nothing is allowed in it and no question is opened about it.
+    pub fn prompt(&self, conversation: &ConversationId, who: &Who, cli: CliKind, prompt: &str, sub_agent: bool) -> Outcome {
         let own = self.of(conversation);
         let c = &mut *locked(&own);
         let hits = c.redaction.redact(prompt).hits;
@@ -720,7 +731,7 @@ impl SecretHooks {
         let mut passed = Passed::default();
         for h in hits {
             let value = c.redaction.correlation_of(prompt, h.original.clone()).filter(|_| decision);
-            if let Some((v, a)) = value.as_ref().and_then(|v| Some((v, c.allowed.get(v)?))) {
+            if let Some((v, a)) = value.as_ref().filter(|_| !sub_agent).and_then(|v| Some((v, c.allowed.get(v)?))) {
                 if !passed.rules.iter().any(|r| r == h.rule.id()) {
                     passed.rules.push(h.rule.id().to_string());
                 }
@@ -751,7 +762,9 @@ impl SecretHooks {
                 seen.push(r.clone());
             }
         }
-        if decision {
+        if decision && sub_agent {
+            o.decision = Some(Decision::Block { reason: sub_agent_prompt_block(&seen) });
+        } else if decision {
             o.decision = Some(Decision::Block { reason: prompt_block(&seen) });
             let again = c.blocked.iter().filter(|(_, was)| values.iter().any(|v| !v.is_disjoint(was))).map(|(id, _)| id.clone()).collect();
             let secrets = incidents.iter().map(|Detected { incident: i, .. }| AskedSecret {
@@ -1533,7 +1546,7 @@ mod tests {
         assert!(o.decision.is_none() && o.incidents[0].incident.reached.model == Reach::Yes);
 
         // A prompt with a secret is blocked.
-        let o = h.prompt(&conv(), &Who::default(), CliKind::OpenCode, &format!("use {t} please"));
+        let o = h.prompt(&conv(), &Who::default(), CliKind::OpenCode, &format!("use {t} please"), false);
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if !reason.contains(&t)));
         assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
     }
@@ -1578,7 +1591,7 @@ mod tests {
         let p = json!({"tool_name": "other__get", "error": format!("failed {t}")});
         let o = h.post_tool(&conv(), &Who::default(), CliKind::Grok, &tool_use(&p), &p, true);
         assert!(o.decision.is_none() && o.incidents[0].incident.reached.model == Reach::Yes);
-        let o = h.prompt(&conv(), &Who::default(), CliKind::Grok, &format!("use {t} please"));
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Grok, &format!("use {t} please"), false);
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if !reason.contains(&t)));
         assert!(mcp_tool(CliKind::Grok, "partnerit__partnerit_status") && !mcp_tool(CliKind::Grok, "run_terminal_command"));
     }
@@ -1630,7 +1643,7 @@ mod tests {
         let p = agy("mcp_a_b", json!({}), "", &format!("x {t}"));
         let o = SecretHooks::default().post_tool(&conv(), &Who::default(), CliKind::Antigravity, &tool_use(&p), &p, true);
         assert_eq!((o.decision, o.incidents[0].incident.reached.model), (None, Reach::Yes));
-        let o = SecretHooks::default().prompt(&conv(), &Who::default(), CliKind::Antigravity, &format!("use {t}"));
+        let o = SecretHooks::default().prompt(&conv(), &Who::default(), CliKind::Antigravity, &format!("use {t}"), false);
         assert!(matches!(&o.decision, Some(Decision::Block { .. })));
         assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
     }
@@ -1691,7 +1704,7 @@ mod tests {
         let o = h.post_tool(&conv(), &Who::default(), CliKind::Pi, &tool_use(&p), &p, false);
         assert!(o.decision.is_none());
         assert_eq!(o.incidents[0].incident.reached.model, Reach::Yes);
-        let o = h.prompt(&conv(), &Who::default(), CliKind::Pi, &format!("use {t} please"));
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Pi, &format!("use {t} please"), false);
         assert!(matches!(&o.decision, Some(Decision::Block { .. })));
         assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
     }
@@ -1700,17 +1713,17 @@ mod tests {
     fn prompts() {
         let h = SecretHooks::default();
         let t = token();
-        let o = h.prompt(&conv(), &Who::default(), CliKind::Claude, &format!("use {t} please"));
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Claude, &format!("use {t} please"), false);
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if reason.contains("text.secret.github.token") && !reason.contains(&t)));
         assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
         // Codex CLI blocks like Claude Code (design E6).
-        let o = h.prompt(&conv(), &Who::default(), CliKind::Codex, &format!("use {t} please"));
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Codex, &format!("use {t} please"), false);
         assert!(matches!(&o.decision, Some(Decision::Block { .. })), "{:?}", o.decision);
         assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
-        let o = h.prompt(&conv(), &Who::default(), CliKind::Copilot, &format!("use {t} please"));
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Copilot, &format!("use {t} please"), false);
         assert!(o.decision.is_none());
         assert_eq!(o.incidents[0].incident.reached.model, Reach::Yes);
-        assert!(h.prompt(&conv(), &Who::default(), CliKind::Claude, "nothing here").incidents.is_empty());
+        assert!(h.prompt(&conv(), &Who::default(), CliKind::Claude, "nothing here", false).incidents.is_empty());
     }
 
     /// Every CLI that blocks: allowed, sent again, passed; the rest of what a person allowed with it stays as it was.
@@ -1719,7 +1732,7 @@ mod tests {
         for cli in [CliKind::Claude, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok, CliKind::Antigravity] {
             let h = SecretHooks::default();
             let (t, other) = (token(), token().replace("FaKe0", "FaKe9"));
-            let ask = |c: &ConversationId, text: &str| h.prompt(c, &Who::default(), cli, text);
+            let ask = |c: &ConversationId, text: &str| h.prompt(c, &Who::default(), cli, text, false);
             let first = ask(&conv(), &format!("use {t} please"));
             let Some(Decision::Block { reason }) = &first.decision else { panic!("{first:?}") };
             assert!(reason.contains("allow it in the PartnerIT window") && reason.contains("send the prompt again") && reason.contains("never typed into the conversation") && !reason.contains(&t), "{reason}");
@@ -1757,7 +1770,7 @@ mod tests {
     #[test]
     fn an_allowed_value_is_still_hidden_in_results_and_recorded_in_commands() {
         let (h, t) = (SecretHooks::default(), token());
-        let q = h.prompt(&conv(), &Who::default(), CliKind::Claude, &t).blocked.unwrap();
+        let q = h.prompt(&conv(), &Who::default(), CliKind::Claude, &t, false).blocked.unwrap();
         h.allow(&conv(), &[q.secrets[0].incident.clone()], AllowedBy::Question, "alice").unwrap();
         let p = json!({"tool_name": "Read", "tool_input": {}, "tool_response": {"content": format!("T={t}")}});
         let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
@@ -1766,14 +1779,14 @@ mod tests {
         let p = json!({"tool_name": "Bash", "tool_input": {"command": format!("curl -H 'Authorization: Bearer {t}' https://h.example.test/")}});
         assert!(h.command(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p)).is_some());
         // Copilot CLI only detects, with an allowance or without.
-        let o = h.prompt(&conv(), &Who::default(), CliKind::Copilot, &t);
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Copilot, &t, false);
         assert!(o.decision.is_none() && o.incidents.len() == 1 && o.blocked.is_none() && o.passed.is_none());
     }
 
     #[test]
     fn an_allowance_of_a_dismissed_incident_ends_with_the_decision() {
         let (h, t) = (SecretHooks::default(), token());
-        let blocked = || h.prompt(&conv(), &Who::default(), CliKind::Claude, &t).blocked;
+        let blocked = || h.prompt(&conv(), &Who::default(), CliKind::Claude, &t, false).blocked;
         let id = blocked().unwrap().secrets[0].incident.clone();
         let ids = [id.clone()];
         h.allow(&conv(), &ids, AllowedBy::Incident, "alice").unwrap();
@@ -1792,7 +1805,7 @@ mod tests {
         let h = SecretHooks::default();
         let line = |i: usize| format!("{}{i:02}\n", "RkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtF");
         let cut = format!("{}\n{}{}{}", ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"].concat(), line(1), line(2), line(3));
-        let blocked = |text: &str| h.prompt(&conv(), &Who::default(), CliKind::Claude, text).blocked;
+        let blocked = |text: &str| h.prompt(&conv(), &Who::default(), CliKind::Claude, text, false).blocked;
         let q = blocked(&cut).unwrap();
         h.allow(&conv(), &[q.secrets[0].incident.clone()], AllowedBy::Question, "alice").unwrap();
         assert!(blocked(&cut).is_none());
@@ -1804,7 +1817,7 @@ mod tests {
     fn a_prompt_with_very_many_values_is_allowed_as_a_whole() {
         let h = SecretHooks::default();
         let text = |n: usize| (0..n).map(|i| format!("password=Fk9Q-EXAMPLE-ST{i}\n")).collect::<String>();
-        let blocked = |n: usize| h.prompt(&conv(), &Who::default(), CliKind::Claude, &text(n)).blocked;
+        let blocked = |n: usize| h.prompt(&conv(), &Who::default(), CliKind::Claude, &text(n), false).blocked;
         let q = blocked(150).unwrap();
         assert_eq!((q.secrets.len(), q.secrets[100].more_secrets, q.secrets[0].more_secrets), (101, Some(50), None));
         h.allow(&conv(), &q.secrets.iter().map(|s| s.incident.clone()).collect::<Vec<_>>(), AllowedBy::Question, "alice").unwrap();

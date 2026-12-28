@@ -6,7 +6,8 @@
 
 use partnerit_audit::{Event, Filter, Record, RecordReader, SystemClock, Writer, WriterConfig};
 use partnerit_identity::ConversationId;
-use partnerit_mcp::{serve, CliKind, Host, HostConfig, PassThroughRedactor, PeerCheck, ServerHandle};
+use partnerit_mcp::secret_hooks::{AllowedBy, BlockedPrompt};
+use partnerit_mcp::{serve, CliKind, Decision, Host, HostConfig, PassThroughRedactor, PeerCheck, PromptQuestions, ServerHandle};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -427,6 +428,56 @@ async fn hook_policy_through_the_bridge() {
     // Neither the prompt text nor the tool output is recorded.
     let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
     assert!(!raw.contains("FAKE-CONTENT"));
+}
+
+/// What the window is asked about blocked prompts.
+#[derive(Default)]
+struct Asked(std::sync::Mutex<Vec<BlockedPrompt>>);
+
+impl PromptQuestions for Asked {
+    fn blocked(&self, prompt: BlockedPrompt) {
+        self.0.lock().unwrap().push(prompt);
+    }
+    fn sent(&self, _incidents: Vec<(String, String)>) {}
+    fn ended(&self, _conversation: &ConversationId) {}
+}
+
+/// The prompt that an agent wrote for a sub-agent is not the person's message: a value the person allowed does not pass
+/// in it, and no question is opened (security audit).
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_allowed_does_not_count_for_a_sub_agents_prompt() {
+    let app = App::start(PeerCheck::default());
+    let asked = Arc::new(Asked::default());
+    app.host.set_prompt_questions(asked.clone());
+    let c = ConversationId::native("conv-fake-sub-agent").unwrap();
+    let launch = app.host.register_launch(&c, CliKind::OpenCode).unwrap();
+    // A visibly fake token, assembled at run time.
+    let token = ["gh", "p_", &"FaKe0ExAmPlE1q7W9z2X".repeat(2)[..36]].concat();
+    let send = |from_sub_agent: bool, text: &str| {
+        let mut p = json!({"hook_event_name": "UserPromptSubmit", "session_id": "ses_1", "prompt": text});
+        if from_sub_agent {
+            p["agent_id"] = json!("ses_2");
+        }
+        app.host.handle_hook(launch.hook_key(), CliKind::OpenCode, "UserPromptSubmit", p.to_string().as_bytes())
+    };
+    let questions = || asked.0.lock().unwrap().len();
+
+    assert!(matches!(send(false, &token), Decision::Block { .. }));
+    assert_eq!(questions(), 1);
+    let incidents: Vec<String> = asked.0.lock().unwrap()[0].secrets.iter().map(|s| s.incident.clone()).collect();
+    app.host.allow_prompt_secrets(&c, &incidents, AllowedBy::Question, "user-fake").expect("allowed");
+
+    let other = ["gh", "p_", &"ExAmPlE1q7W9z2XFaKe0".repeat(2)[..36]].concat();
+    for value in [&token, &other] {
+        let Decision::Block { reason } = send(true, &format!("use {value}")) else { panic!("a sub-agent's prompt passed") };
+        assert!(reason.contains("message to a sub-agent") && reason.contains("without the value") && !reason.contains(&value[4..]), "{reason}");
+    }
+    assert_eq!(questions(), 1);
+    assert_eq!(send(false, &token), Decision::Allow);
+
+    // Allowed or blocked, no record of these prompts has their size (job-8l9p).
+    let prompts: Vec<Value> = app.records().iter().filter_map(|r| matches!(r.event, Event::AgentHook { .. }).then(|| r.event.data())).collect();
+    assert!(prompts.len() == 4 && prompts.iter().all(|d| d.get("prompt_bytes").is_none()), "{prompts:?}");
 }
 
 /// Work package 8.5: a browser started from the agent's shell is denied through the real bridge, in both CLIs' output
