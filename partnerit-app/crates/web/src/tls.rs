@@ -96,21 +96,40 @@ impl std::io::Write for Until {
     }
 }
 
-/// Connects to `host:port` and returns the fingerprint of the certificate the server shows; `timeout` is for all of it, the
-/// second connection included. Blocking; run it off the async runtime.
+/// Which of the browser's connections the certificate is read for: the library offers the same protocols (ALPN) as that one,
+/// so a server cannot tell the two apart by them and give two certificates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    /// A page and what it loads.
+    Page,
+    /// A `wss` connection, which the browser opens with http/1.1 alone (measured with Chromium 159).
+    WebSocket,
+}
+
+impl Connection {
+    pub(crate) fn protocols(self) -> &'static [&'static [u8]] {
+        match self {
+            Connection::Page => &[b"h2", b"http/1.1"],
+            Connection::WebSocket => &[b"http/1.1"],
+        }
+    }
+}
+
+/// Connects to `host:port` and returns the fingerprint of the certificate the server shows a page; `timeout` is for all of
+/// it, the second connection included. Blocking; run it off the async runtime.
 pub fn fetch_fingerprint(host: &str, port: u16, timeout: Duration) -> Result<String, String> {
-    fetch_fingerprint_via(host, port, None, timeout)
+    fetch_fingerprint_via(host, port, None, Connection::Page, timeout)
 }
 
 /// [`fetch_fingerprint`] for an origin the session reaches through a tunnel (job-vygv): the TCP connections go to the
 /// tunnel's local end `via`, the handshake still names `host` (the server name the browser sends), so the certificate
 /// read is the one the browser gets through the same tunnel. Without `via`, the host itself.
-pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, timeout: Duration) -> Result<String, String> {
+pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, of: Connection, timeout: Duration) -> Result<String, String> {
     let end = Instant::now() + timeout;
     // The application's one provider (job-yd4.5 (3); this was `ring`, deprecated in rustls 0.23.48).
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut sock = connect(host, port, via, end)?;
-    let first = match handshake(host, &mut sock, provider.clone()) {
+    let first = match handshake(host, &mut sock, of, provider.clone()) {
         Ok(der) => return Ok(fingerprint_der(&der)),
         Err(e) => e,
     };
@@ -118,7 +137,7 @@ pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::L
     let mut random = [0u8; 32];
     provider.secure_random.fill(&mut random).map_err(|_| "no random numbers")?;
     connect(host, port, via, end)
-        .and_then(|mut sock| crate::tls12::read_certificate(&mut sock, host, &random))
+        .and_then(|mut sock| crate::tls12::read_certificate(&mut sock, host, of, &random))
         .map(|der| fingerprint_der(&der))
         .map_err(|second| format!("{first}; with the browser's older cipher suites: {second}"))
 }
@@ -143,7 +162,7 @@ fn connect(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, end: Ins
 }
 
 /// A TLS handshake with rustls: the server's certificate, also when the handshake failed after the server showed it.
-fn handshake(host: &str, sock: &mut Until, provider: Arc<CryptoProvider>) -> Result<Vec<u8>, String> {
+fn handshake(host: &str, sock: &mut Until, of: Connection, provider: Arc<CryptoProvider>) -> Result<Vec<u8>, String> {
     let rec = Arc::new(Recorder { provider: provider.clone(), seen: Mutex::new(None) });
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -154,7 +173,7 @@ fn handshake(host: &str, sock: &mut Until, provider: Arc<CryptoProvider>) -> Res
     // The protocols the browser offers (job-ppmv): without them a server could tell this connection from the browser's
     // by the missing ALPN alone and give the two different certificates. Other differences of the handshake remain;
     // the session checks the certificate the browser received when its page commits (`session.rs`).
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = of.protocols().iter().map(|p| p.to_vec()).collect();
     let name = ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
     let mut failed = None;

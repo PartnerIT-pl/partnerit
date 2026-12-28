@@ -6,6 +6,7 @@
 //! which TLS 1.2 sends in the clear. No key is agreed, nothing is verified and nothing else is sent. The answer is
 //! untrusted input: every length is checked against what is there, and what is read in all is limited.
 
+use crate::tls::Connection;
 use std::io::{Read, Write};
 use std::net::IpAddr;
 
@@ -33,8 +34,8 @@ const CERTIFICATE: u8 = 11;
 const TLS12: u16 = 0x0303;
 
 /// Asks the server for its certificate and gives the DER of the first one it sends. The stream ends the time.
-pub(crate) fn read_certificate(stream: &mut (impl Read + Write), host: &str, random: &[u8; 32]) -> Result<Vec<u8>, String> {
-    stream.write_all(&client_hello(host, random)).and_then(|()| stream.flush()).map_err(|e| e.to_string())?;
+pub(crate) fn read_certificate(stream: &mut (impl Read + Write), host: &str, of: Connection, random: &[u8; 32]) -> Result<Vec<u8>, String> {
+    stream.write_all(&client_hello(host, of, random)).and_then(|()| stream.flush()).map_err(|e| e.to_string())?;
     certificate_of(stream)
 }
 
@@ -50,7 +51,7 @@ fn numbers(list: &[u16]) -> Vec<u8> {
     sized(&list.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<_>>())
 }
 
-fn client_hello(host: &str, random: &[u8; 32]) -> Vec<u8> {
+fn client_hello(host: &str, of: Connection, random: &[u8; 32]) -> Vec<u8> {
     let mut extensions = Vec::new();
     let mut extension = |kind: u16, body: &[u8]| {
         extensions.extend_from_slice(&kind.to_be_bytes());
@@ -65,7 +66,8 @@ fn client_hello(host: &str, random: &[u8; 32]) -> Vec<u8> {
     extension(0xff01, &[0]); // renegotiation_info
     extension(10, &numbers(&GROUPS));
     extension(11, &[1, 0]); // ec_point_formats: uncompressed
-    extension(16, &sized(b"\x02h2\x08http/1.1")); // ALPN, as the first reading
+    let protocols: Vec<u8> = of.protocols().iter().flat_map(|p| [&[p.len() as u8], *p].concat()).collect();
+    extension(16, &sized(&protocols)); // ALPN, as the first reading
     extension(13, &numbers(&SIGNATURES));
 
     let mut body = TLS12.to_be_bytes().to_vec();
@@ -308,7 +310,7 @@ mod tests {
     #[test]
     fn the_hello_names_a_host_and_no_address() {
         let names = |host: &str| {
-            let h = client_hello(host, &[7; 32]);
+            let h = client_hello(host, Connection::Page, &[7; 32]);
             let mut r = Bytes(&h);
             assert_eq!(r.take(3).unwrap(), [HANDSHAKE, 3, 1]);
             assert_eq!(r.number(2).unwrap(), r.0.len());

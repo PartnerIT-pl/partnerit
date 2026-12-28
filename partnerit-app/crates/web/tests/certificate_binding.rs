@@ -36,7 +36,13 @@ struct Split {
     checked: Arc<CertifiedKey>,
     other: Arc<CertifiedKey>,
     split: Arc<AtomicBool>,
+    /// The other certificate for every client that offers http/1.1 alone, as a browser's WebSocket does.
+    split_sockets: Arc<AtomicBool>,
+    offers: Offers,
 }
+
+/// Of every connection: whether it was the browser's, and the protocols it offered.
+type Offers = Arc<Mutex<Vec<(bool, Vec<Vec<u8>>)>>>;
 
 fn grease(v: u16) -> bool {
     v & 0x0f0f == 0x0a0a && (v >> 8) == (v & 0xff)
@@ -45,7 +51,10 @@ fn grease(v: u16) -> bool {
 impl ResolvesServerCert for Split {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let browser = hello.cipher_suites().iter().any(|c| grease(u16::from(*c)));
-        Some(if browser && self.split.load(Ordering::SeqCst) { self.other.clone() } else { self.checked.clone() })
+        let offer: Vec<Vec<u8>> = hello.alpn().into_iter().flatten().map(<[u8]>::to_vec).collect();
+        let socket = offer == [b"http/1.1".to_vec()];
+        self.offers.lock().unwrap().push((browser, offer));
+        Some(if browser && self.split.load(Ordering::SeqCst) || socket && self.split_sockets.load(Ordering::SeqCst) { self.other.clone() } else { self.checked.clone() })
     }
 }
 
@@ -83,7 +92,7 @@ fn serve(resolver: Split) -> u16 {
                     }
                 }
                 REQUESTS.lock().unwrap().push(String::from_utf8_lossy(&got).lines().next().unwrap_or_default().to_owned());
-                let page = "<!doctype html><title>Bound page</title><h1>Virtual machines</h1><script>if (location.pathname === '/live') new WebSocket(`wss://${location.host}/socket`)</script>";
+                let page = "<!doctype html><title>Bound page</title><h1>Virtual machines</h1><script>if (location.pathname.startsWith('/live')) new WebSocket(`wss://${location.host}/socket${location.pathname}`)</script>";
                 let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
                 let _ = tls.write_all(reply.as_bytes());
                 tls.conn.send_close_notify();
@@ -137,6 +146,8 @@ struct Bound {
     checked: Cert,
     other: Cert,
     split: Arc<AtomicBool>,
+    split_sockets: Arc<AtomicBool>,
+    offers: Offers,
     origin: String,
     ws: WebSession,
     tab: String,
@@ -149,7 +160,8 @@ async fn bound() -> Bound {
     let (checked, other) = (cert(&provider), cert(&provider));
     assert_ne!(checked.fingerprint, other.fingerprint);
     let split = Arc::new(AtomicBool::new(false));
-    let port = serve(Split { checked: checked.key.clone(), other: other.key.clone(), split: split.clone() });
+    let (split_sockets, offers) = (Arc::new(AtomicBool::new(false)), Offers::default());
+    let port = serve(Split { checked: checked.key.clone(), other: other.key.clone(), split: split.clone(), split_sockets: split_sockets.clone(), offers: offers.clone() });
     let origin = format!("https://127.0.0.1:{port}");
 
     let profile_root = tempfile::tempdir().unwrap();
@@ -171,7 +183,7 @@ async fn bound() -> Bound {
             }
         });
     }
-    Bound { checked, other, split, origin, ws, tab, log, _dirs: [profile_root, downloads] }
+    Bound { checked, other, split, split_sockets, offers, origin, ws, tab, log, _dirs: [profile_root, downloads] }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -180,7 +192,7 @@ async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
         eprintln!("SKIPPED: no Chromium-family browser: {e}");
         return;
     }
-    let Bound { checked, other, split, origin, ws, tab, log, _dirs } = bound().await;
+    let Bound { checked, other, split, origin, ws, tab, log, _dirs, .. } = bound().await;
     // The checked certificate is known (as the application's known certificates are decided ahead).
     ws.decide_certificate(&origin, &checked.fingerprint, true);
     let navigate = |path: &str| {
@@ -321,7 +333,7 @@ async fn a_websocket_uses_the_decision_on_its_pages_certificate() {
         eprintln!("SKIPPED: no Chromium-family browser: {e}");
         return;
     }
-    let Bound { checked, origin, ws, tab, log, _dirs, .. } = bound().await;
+    let Bound { checked, origin, ws, tab, log, offers, _dirs, .. } = bound().await;
     let nav = {
         let (ws, tab, url) = (ws.clone(), tab.clone(), format!("{origin}/live"));
         tokio::spawn(async move { ws.navigate(&tab, &url, WAIT).await })
@@ -331,10 +343,37 @@ async fn a_websocket_uses_the_decision_on_its_pages_certificate() {
     ws.answer_certificate(q.id, true).unwrap();
     assert_eq!(nav.await.unwrap().expect("the navigation").title, "Bound page");
     let until = Instant::now() + WAIT;
-    while !REQUESTS.lock().unwrap().iter().any(|r| r.starts_with("GET /socket ")) {
+    while !REQUESTS.lock().unwrap().iter().any(|r| r.starts_with("GET /socket/live ")) {
         assert!(Instant::now() < until, "the WebSocket did not reach the server: {:?}", log.since(0));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(questions(&log.since(0)).len(), 1, "{:?}", log.since(0));
+    // The certificate was read with the same offer as the browser's WebSocket made.
+    let offers = offers.lock().unwrap().clone();
+    for browser in [true, false] {
+        assert!(offers.contains(&(browser, vec![b"http/1.1".to_vec()])), "{offers:?}");
+    }
+    let _ = ws.close().await;
+}
+
+/// Someone on the way who lets the page through and answers its WebSocket with a certificate of their own: the accepted
+/// certificate does not pass that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_with_another_certificate_is_asked_about() {
+    if let Err(e) = find_browser(None) {
+        eprintln!("SKIPPED: no Chromium-family browser: {e}");
+        return;
+    }
+    let Bound { checked, other, split_sockets, origin, ws, tab, log, _dirs, .. } = bound().await;
+    ws.decide_certificate(&origin, &checked.fingerprint, true);
+    split_sockets.store(true, Ordering::SeqCst);
+    let n = ws.navigate(&tab, &format!("{origin}/live-split"), WAIT).await.expect("the navigation");
+    assert_eq!(n.title, "Bound page", "{n:?}");
+    let q = log.certificate(0, "question about the WebSocket's certificate").await;
+    assert_eq!((q.origin, q.fingerprint), (origin, Some(other.fingerprint)));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    ws.answer_certificate(q.id, false).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!REQUESTS.lock().unwrap().iter().any(|r| r.starts_with("GET /socket/live-split ")), "the WebSocket reached the server");
     let _ = ws.close().await;
 }

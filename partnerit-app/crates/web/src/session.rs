@@ -298,7 +298,8 @@ pub(crate) struct State {
     /// The certificate accepted because the browser received it when this library's connection got another one: it is
     /// accepted beside the other, or the page would never load.
     cert_browser: HashMap<String, String>,
-    /// The certificate errors by the origin whose certificate is being read for them: one reading answers them all.
+    /// The certificate errors by the origin whose certificate is being read for them: one reading answers them all. A
+    /// WebSocket's (`wss://…`) has a reading of its own, made as the browser opens it.
     cert_reading: HashMap<String, Vec<i64>>,
     /// Origins whose page came with another certificate than the one decided on (job-ppmv): their certificate errors
     /// are refused without a question until the certificate the browser received is accepted.
@@ -2003,18 +2004,21 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
 }
 
 async fn certificate_error(ws: WebSession, event: i64, url: String, error: String) {
-    let origin = crate::origin::certificate_origin(origin_of(&url).unwrap_or_default());
+    let read_for = origin_of(&url).unwrap_or_default();
+    let of = if read_for.starts_with("wss://") { crate::tls::Connection::WebSocket } else { crate::tls::Connection::Page };
+    // The decision is one for both.
+    let origin = crate::origin::certificate_origin(read_for.clone());
     {
         let mut st = ws.inner.st();
         let readings = st.cert_reading.len();
-        match st.cert_reading.get_mut(&origin) {
+        match st.cert_reading.get_mut(&read_for) {
             // The certificate of this origin is being read: its answer is for this error too.
             Some(w) if w.len() < MAX_WAITING => {
                 w.push(event);
                 return;
             }
             None if readings < MAX_QUESTIONS => {
-                st.cert_reading.insert(origin.clone(), vec![event]);
+                st.cert_reading.insert(read_for.clone(), vec![event]);
             }
             _ => {
                 drop(st);
@@ -2029,7 +2033,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         // A tunnelled origin's certificate is read through the same tunnel as the browser's (job-vygv).
         Some((host, port)) => {
             let via = ws.inner.routes.find(&host, port).cloned();
-            tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint_via(&host, port, via.as_ref(), CERTIFICATE_READING))
+            tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint_via(&host, port, via.as_ref(), of, CERTIFICATE_READING))
                 .await
                 .ok()
                 .and_then(|r| r.map_err(|e| tracing::warn!("reading the certificate of {origin}: {e}")).ok())
@@ -2041,7 +2045,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
     let id = inner.id();
     let q = {
         let mut st = inner.st();
-        let events = st.cert_reading.remove(&origin).unwrap_or_default();
+        let events = st.cert_reading.remove(&read_for).unwrap_or_default();
         if st.cert_blocked.contains(&origin) {
             // Nothing passes. A question about it that nobody decided is put again after a navigation.
             let again = st.cert_blocked_left.get(&origin).cloned().filter(|_| !st.cert_undecided.contains(&origin)).and_then(|received| mismatch_question(&mut st, &origin, &received, id));
@@ -2167,7 +2171,11 @@ fn received_was_accepted(certs: &HashMap<(String, String), bool>, origin: &str, 
 ///
 /// Deliberately weaker than a decision on the browser's own connection, which the protocol does not allow: the request
 /// that brought the document has been sent by then (with the origin's cookies), and only a tab's own document is
-/// checked, not its frames, scripts or background requests.
+/// checked, not its frames, scripts, background requests or WebSockets. Of a WebSocket the browser reports its certificate
+/// nowhere, before or after (`Security.certificateError`, `Network.webSocket*` and `Network.getCertificate`, which answers
+/// with a page's resources only), so for its error the certificate is read with the protocols a WebSocket offers
+/// (`tls::Connection`) and compared with the accepted one. That finds a server, or someone on the way, that goes by the
+/// protocols, and not one that knows the browser's connection by another trait of its handshake.
 fn page_security_state(ws: &WebSession, s: String, p: &Value) {
     let Some(received) = received_certificate(p) else { return };
     let ws = ws.clone();

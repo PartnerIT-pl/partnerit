@@ -150,7 +150,7 @@ fn both_readings_go_through_the_tunnels_end() {
             });
         }
     });
-    let read = tls::fetch_fingerprint_via("panel.example.test", 443, Some(&route::LocalEnd::Unix(path)), Duration::from_secs(5));
+    let read = tls::fetch_fingerprint_via("panel.example.test", 443, Some(&route::LocalEnd::Unix(path)), tls::Connection::Page, Duration::from_secs(5));
     assert_eq!((read, *connections.lock().unwrap()), (Ok(fingerprint), 2));
 }
 
