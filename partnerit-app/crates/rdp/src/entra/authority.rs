@@ -148,12 +148,21 @@ fn valid_key_id(s: &str) -> bool {
     B64.decode(s).ok().and_then(|b| serde_json::from_slice::<Kid>(&b).ok()).is_some_and(|k| B64.decode(k.kid).is_ok_and(|t| t.len() == 32))
 }
 
+/// Whether an account is a Microsoft Entra user name, `user@example.com`.
+pub fn is_user_name(account: &str) -> bool {
+    account.split_once('@').is_some_and(|(user, org)| !user.is_empty() && !org.is_empty() && !org.contains('@'))
+}
+
 impl SignIn {
     /// `device`, `account` and `key_id` as the question of the RDP client gives them. They come from the core, so the
     /// window has to show the device to the person: the token opens that computer.
     pub fn new(client: &Client, device: &Device, account: &str, key_id: &str) -> Result<SignIn, EntraError> {
         if !valid_key_id(key_id) {
             return Err(EntraError::BadAnswer);
+        }
+        // Without a user name Microsoft would take whoever is signed in, not the account the person was shown.
+        if !is_user_name(account) {
+            return Err(EntraError::AccountNeeded);
         }
         let (state, verifier) = (random()?, random()?);
         let scope = format!("{}/user_impersonation", device.resource());
@@ -167,11 +176,15 @@ impl SignIn {
             .append_pair("scope", &scope)
             .append_pair("state", state.expose())
             .append_pair("code_challenge", &B64.encode(Sha256::digest(verifier.expose())))
-            .append_pair("code_challenge_method", "S256");
-        if account.contains('@') {
-            url.query_pairs_mut().append_pair("login_hint", account);
-        }
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("login_hint", account);
         Ok(SignIn { client: client.clone(), scope, key_id: key_id.to_owned(), state, verifier, url })
+    }
+
+    /// The same for the person's own browser, where another account may be signed in: Microsoft shows which one it takes.
+    pub fn in_own_browser(mut self) -> SignIn {
+        self.url.query_pairs_mut().append_pair("prompt", "select_account");
+        self
     }
 
     /// The page to open.

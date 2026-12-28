@@ -571,7 +571,7 @@ pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Lin
     let link = links.route(Some(&core))?;
     let prompts = links.shared().rdp().prompts().clone();
     let q = Question::find(&prompts, &link, &core, id).await?.as_shown(&shown)?;
-    let sign_in = SignIn::new(&client(), &q.device, &q.account, &q.req_cnf).map_err(refused)?;
+    let sign_in = SignIn::new(&client(), &q.device, &q.account, &q.req_cnf).map_err(refused)?.in_own_browser();
     let started = views.sign_in_in_browser(&prompts, &q, sign_in, start_browser);
     match &started {
         Ok(()) => window_log!("the Microsoft sign-in for {} goes on in the system browser", q.device.as_str()),

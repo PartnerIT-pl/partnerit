@@ -27,6 +27,7 @@ import base64
 import http.server
 import json
 import os
+import socket
 import socketserver
 import ssl
 import subprocess
@@ -303,6 +304,8 @@ document.getElementById('r').textContent = 'Cookie check: round={n} app={app} id
         raw = self.rfile.read(n).decode()
         if u.path == "/control/rotate-cert":
             Certs.rotate()
+            # As a panel that is started again with its new certificate: a browser's idle connection with the old one goes.
+            Tls.close_all()
             return self.send(json.dumps({"sha256": Certs.fingerprint()}), "application/json")
         form = urllib.parse.parse_qs(raw)
         ok = form.get("user", [""])[0] == FAKE_USER and form.get("password", [""])[0] == FAKE_PASSWORD
@@ -314,12 +317,37 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+class Tls(Server):
+    lock = threading.Lock()
+    connections = set()
+
+    def process_request_thread(self, request, client_address):
+        with Tls.lock:
+            Tls.connections.add(request)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with Tls.lock:
+                Tls.connections.discard(request)
+
+    @staticmethod
+    def close_all():
+        with Tls.lock:
+            for c in Tls.connections:
+                try:
+                    socket.socket.shutdown(c, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
 def main():
     plain = Server(("0.0.0.0", 8701), Handler)
-    tls = Server(("0.0.0.0", 8702), Handler)
+    tls = Tls(("0.0.0.0", 8702), Handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     # No session tickets: a resumed session would skip the certificate after `/control/rotate-cert`.
     ctx.options |= ssl.OP_NO_TICKET
+    # TLS 1.3 has them all the same, with the session kept here.
+    ctx.num_tickets = 0
     Certs.ctx = ctx
     ctx.load_cert_chain(*Certs.paths())
     # The handshake happens in the request's own thread, not in accept(): a client that connects and never speaks TLS (a plain

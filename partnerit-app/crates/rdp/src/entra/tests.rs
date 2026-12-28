@@ -412,6 +412,12 @@ fn the_page_asks_for_no_more_than_the_device_and_the_view_stops_at_the_redirect(
     let q = form(query);
     assert_eq!(q["scope"], "ms-device-service://termsrv.wvd.microsoft.com/name/srv01/user_impersonation", "no offline_access");
     assert_eq!((q["login_hint"].as_str(), q["code_challenge_method"].as_str(), q["response_type"].as_str()), (ACCOUNT, "S256", "code"));
+    assert!(!q.contains_key("prompt"));
+    let own = SignIn::new(&Client::default(), &Device::parse("srv01").unwrap(), ACCOUNT, key.id()).unwrap().in_own_browser();
+    assert_eq!(form(own.url().split_once('?').unwrap().1)["prompt"], "select_account");
+    for bad in ["", "admin", "@example.test", "a@", "a@b@c"] {
+        assert!(matches!(SignIn::new(&Client::default(), &Device::parse("srv01").unwrap(), bad, key.id()), Err(EntraError::AccountNeeded)), "{bad}");
+    }
     assert_eq!(s.redirect_uri(), "https://login.microsoftonline.com/common/oauth2/nativeclient");
 
     let state = &q["state"];

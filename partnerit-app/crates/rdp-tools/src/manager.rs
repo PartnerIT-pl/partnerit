@@ -48,6 +48,7 @@ use partnerit_gate::exec::BoxFuture;
 use partnerit_gate::{DesktopState, ExecError, ExecOutput, Executors, HoldItem, PosixExecutor, PowerShellExecutor};
 use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
+use partnerit_rdp::entra::authority::is_user_name;
 use partnerit_rdp::entra::{Device, EntraAnswer, EntraError, EntraRequest, EntraTarget};
 use partnerit_rdp::{
     AuthEvidence, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions,
@@ -2344,8 +2345,7 @@ enum SignIn<'a> {
 /// The Entra side of a connect: the device name given, or else the host. Checked before anything is connected.
 fn entra_target(target: &Target, account: &str, domain: Option<&str>, device: Option<&str>) -> Result<EntraTarget, Fail> {
     let refused = |e: EntraError| Fail::new(code::USAGE, e.code(), format!("{}. Nothing was done.", e.message()));
-    let upn = account.split_once('@').is_some_and(|(user, org)| !user.is_empty() && !org.is_empty() && !org.contains('@'));
-    if !upn || domain.is_some() {
+    if !is_user_name(account) || domain.is_some() {
         return Err(refused(EntraError::AccountNeeded));
     }
     let device = Device::parse(device.unwrap_or(&target.host)).map_err(refused)?;
