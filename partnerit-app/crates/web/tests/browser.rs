@@ -806,6 +806,22 @@ async fn certificate_asked_per_origin_and_fingerprint() {
     assert_eq!((q.origin.as_str(), q.fingerprint.as_deref()), (a.as_str(), Some(fp2.as_str())));
     h.ws.answer_certificate(q.id, true).unwrap();
     assert_eq!(nav.await.unwrap().unwrap().title, "Long page");
+    // Changed again, and nobody answers (job-lvkq): the page stays, and a reload asks again.
+    h.c.request("POST", "/control/rotate-cert").unwrap();
+    let m = h.mark();
+    let nav = question(&h, format!("{a}/table"));
+    let q = h.wait_event(m, "certificate question after the second change", cert_q).await;
+    h.ws.leave_certificate(q.id).unwrap();
+    assert_eq!(nav.await.unwrap().unwrap().refused_certificate.as_deref(), Some(a.as_str()));
+    assert_eq!(h.ws.page_without_certificate(&h.tab), Some(format!("{a}/table")));
+    let m = h.mark();
+    let (ws, tab) = (h.ws.clone(), h.tab.clone());
+    let nav = tokio::spawn(async move { ws.reload(&tab, WAIT).await });
+    let q2 = h.wait_event(m, "certificate question of the reload", cert_q).await;
+    assert_eq!((&q2.origin, &q2.fingerprint), (&q.origin, &q.fingerprint));
+    assert_eq!(h.ws.page_without_certificate(&h.tab), None);
+    h.ws.answer_certificate(q2.id, true).unwrap();
+    assert_eq!(nav.await.unwrap().unwrap().title, "Long page");
     h.finish().await;
 }
 

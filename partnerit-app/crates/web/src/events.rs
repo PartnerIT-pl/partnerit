@@ -42,7 +42,8 @@ pub enum SessionEvent {
     /// operator's computer `path` is `None`: the file is `<id>` in the window's download directory of the session.
     DownloadFinished { id: String, completed: bool, path: Option<PathBuf>, size: u64 },
     /// A certificate the browser does not trust. The browser's warning page is never shown: the request waits for
-    /// [`crate::WebSession::answer_certificate`]. A decision is remembered for the origin and the fingerprint.
+    /// [`crate::WebSession::answer_certificate`]. A decision is remembered for the origin and the fingerprint. When nobody
+    /// decided, [`crate::WebSession::leave_certificate`] ends the wait.
     Certificate(CertificateQuestion),
     /// The tab's renderer crashed.
     Crashed { tab: TabId },

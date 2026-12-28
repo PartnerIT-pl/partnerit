@@ -128,12 +128,19 @@ fn questions(events: &[SessionEvent]) -> Vec<CertificateQuestion> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
-    if let Err(e) = find_browser(None) {
-        eprintln!("SKIPPED: no Chromium-family browser: {e}");
-        return;
-    }
+/// A session with a server of two certificates; every new site is allowed.
+struct Bound {
+    checked: Cert,
+    other: Cert,
+    split: Arc<AtomicBool>,
+    origin: String,
+    ws: WebSession,
+    tab: String,
+    log: Log,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+async fn bound() -> Bound {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let (checked, other) = (cert(&provider), cert(&provider));
     assert_ne!(checked.fingerprint, other.fingerprint);
@@ -160,6 +167,16 @@ async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
             }
         });
     }
+    Bound { checked, other, split, origin, ws, tab, log, _dirs: [profile_root, downloads] }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
+    if let Err(e) = find_browser(None) {
+        eprintln!("SKIPPED: no Chromium-family browser: {e}");
+        return;
+    }
+    let Bound { checked, other, split, origin, ws, tab, log, _dirs } = bound().await;
     // The checked certificate is known (as the application's known certificates are decided ahead).
     ws.decide_certificate(&origin, &checked.fingerprint, true);
     let navigate = |path: &str| {
@@ -188,12 +205,49 @@ async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
     }
     let s = ws.snapshot(&tab).await.unwrap();
     assert!(!s.text.contains("Virtual machines"), "{}", s.text);
+    // Said after the empty page is there (job-grqo).
+    while ws.page_without_certificate(&tab).as_deref() != Some(format!("{origin}/split").as_str()) {
+        assert!(Instant::now() < until, "{:?}", ws.page_without_certificate(&tab));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // While unanswered, the origin's certificate errors are refused without a question, the known certificate too.
     let m = log.mark();
     let n = navigate("/again").await.unwrap().expect("the navigation");
     assert!(n.error.is_some() && n.title != "Bound page", "{n:?}");
     assert!(questions(&log.since(m)).is_empty(), "{:?}", log.since(m));
+    assert_eq!(ws.page_without_certificate(&tab), Some(format!("{origin}/again")));
+
+    // Nobody answers (job-lvkq): no decision, and no weaker block. A navigation does not ask, and the checked certificate,
+    // decided again meanwhile, does not pass either.
+    ws.leave_certificate(q.id).unwrap();
+    assert_eq!((ws.certificate_blocked(&origin), ws.certificate_decision(&origin, &other.fingerprint)), (true, None));
+    ws.decide_certificate(&origin, &checked.fingerprint, true);
+    split.store(false, Ordering::SeqCst);
+    let m = log.mark();
+    let n = navigate("/blocked").await.unwrap().expect("the navigation");
+    assert!(n.error.is_some() && n.title != "Bound page" && ws.certificate_blocked(&origin), "{n:?}");
+    assert!(questions(&log.since(m)).is_empty(), "{:?}", log.since(m));
+    let _ = ws.close().await;
+}
+
+/// The person's answer to that question.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_the_browsers_certificate_lifts_the_block() {
+    if let Err(e) = find_browser(None) {
+        eprintln!("SKIPPED: no Chromium-family browser: {e}");
+        return;
+    }
+    let Bound { checked, split, origin, ws, tab, log, _dirs, .. } = bound().await;
+    let navigate = |path: &str| {
+        let (ws, tab, url) = (ws.clone(), tab.clone(), format!("{origin}{path}"));
+        tokio::spawn(async move { ws.navigate(&tab, &url, WAIT).await })
+    };
+    ws.decide_certificate(&origin, &checked.fingerprint, true);
+    split.store(true, Ordering::SeqCst);
+    let nav = navigate("/split");
+    let q = log.certificate(0, "question about the browser's certificate").await;
+    let _ = nav.await;
 
     // Accepting the browser's certificate lifts the block. The checked certificate was decided on the library's
     // connection alone, so it is asked again; accepted, the browser's page (with the accepted certificate) stays.

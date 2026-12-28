@@ -979,6 +979,21 @@ export interface WebDialog {
   origin?: string | null
 }
 
+/** The page a web session's current tab did not get because of its certificate (`WebCertificateView`, sessions.rs). */
+export interface WebCertificateRefused {
+  origin: string
+  /** Origin and path of that page: `webUserNavigate` with it tries again. */
+  url: string
+  /** The browser's error name (`ERR_CERT_AUTHORITY_INVALID`), or `ERR_CERT_DIFFERS_FROM_CHECK`. */
+  error: string
+  /** `unreadable`: the core could not read it, nobody was asked; `timeout`: nobody answered; `refused`: the person refused
+   *  it, for the whole session; `no_window`: nobody could be asked; `differs`: the page came with another certificate than
+   *  the one checked. Trying again asks again after `timeout` and `no_window`, and reads it again after
+   *  `unreadable`; after `refused` and `differs` it is refused again without a question, and only a new session asks (after
+   *  `differs` first a question about it may still be open, and a yes to it helps). */
+  reason: 'unreadable' | 'timeout' | 'refused' | 'no_window' | 'differs' | string
+}
+
 /** The page of a web session. Titles, addresses, purposes and dialog texts are the page's own, redacted for secrets. */
 export interface WebPage {
   origin: string
@@ -988,6 +1003,8 @@ export interface WebPage {
   purpose: string
   tabs: WebTab[]
   dialog: WebDialog | null
+  /** Set while the current tab has no page because its certificate was not accepted; absent in older cores' rows. */
+  certificate_refused?: WebCertificateRefused | null
   /**
    * Where the session's browser runs: `core` on the core's computer (the default; the person sees it through the view),
    * `local` on this computer with every connection going through the core (the opt-in; agents' calls are refused with

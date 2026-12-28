@@ -57,7 +57,11 @@
 //!   view follows the panel after `web_view_resize`). `web` is the page: `origin`, `url` (origin and path, never a
 //!   query or a fragment), `title`, `purpose` (what the agent opened the session for), `tabs` (every tab with `tab` (an
 //!   identifier), `url`, `title` and `current`, which tab the agents act on and the view shows) and `dialog` (`{kind,
-//!   message, default_prompt}` while a script dialog waits for an answer, else null), `placement`, and `via` and
+//!   message, default_prompt}` while a script dialog waits for an answer, else null), `certificate_refused` (`{origin,
+//!   url, error, reason}` while the current tab has no page because its certificate was not accepted, else null; `reason`
+//!   is `unreadable` (the core could not read it, so nobody was asked), `timeout` (nobody answered), `refused` (the person
+//!   did), `no_window` (nobody could be asked) or `differs` (the page came with another certificate than the one checked);
+//!   it goes when a page is loaded or another one is asked for), `placement`, and `via` and
 //!   `via_remote` (job-vygv: `account@host:port` of the SSH host the panel is reached through and the panel's
 //!   `host:port` as that host sees it; null for a direct session), and `kubernetes` and `kubernetes_forward` (job-kps7:
 //!   the context and `<namespace>/<service|pod>/<name>:<port>` of the core's port-forward; null otherwise), and `aws_ssm`
@@ -238,6 +242,18 @@ pub struct WebDialogView {
     pub default_prompt: String,
 }
 
+/// The page a web session's current tab did not get because of its certificate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebCertificateView {
+    pub origin: String,
+    /// Origin and path of that page: what `web_user_navigate` opens to try again.
+    pub url: String,
+    /// The browser's error name (`ERR_CERT_AUTHORITY_INVALID`), or `ERR_CERT_DIFFERS_FROM_CHECK`.
+    pub error: String,
+    /// `unreadable`, `timeout`, `refused`, `no_window` or `differs`.
+    pub reason: &'static str,
+}
+
 /// The page of a web session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WebPageView {
@@ -247,6 +263,8 @@ pub struct WebPageView {
     pub purpose: String,
     pub tabs: Vec<WebTabView>,
     pub dialog: Option<WebDialogView>,
+    /// Set while the current tab has no page because its certificate was not accepted.
+    pub certificate_refused: Option<WebCertificateView>,
     /// Where the browser runs: `core` (the core's computer) or `local` (the window's computer, every connection through
     /// the core).
     pub placement: &'static str,
@@ -709,6 +727,12 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         }
         None => (Vec::new(), None),
     };
+    let certificate_refused = session.as_ref().and_then(|s| s.certificate_notice()).map(|n| WebCertificateView {
+        origin: said(&n.origin, REMOTE_TEXT_CHARS),
+        url: said(&n.url, REMOTE_TEXT_CHARS),
+        error: n.error,
+        reason: n.reason,
+    });
     let origin = said(&i.origin, REMOTE_TEXT_CHARS);
     let host = origin.split_once("://").map(|(_, h)| h).unwrap_or(&origin).to_string();
     SessionRow {
@@ -736,6 +760,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
             purpose: crate::handover::cut(&i.purpose, REMOTE_TEXT_CHARS),
             tabs,
             dialog,
+            certificate_refused,
             placement: i.placement,
             via: i.tunnel.as_ref().filter(|t| t.kind == "ssh").map(|t| t.via.clone()),
             via_remote: i.tunnel.as_ref().filter(|t| t.kind == "ssh").map(|t| t.remote.clone()),

@@ -268,8 +268,8 @@ pub struct Session {
     lines: Mutex<lines::Lines>,
     /// Downloads, HTTP logins and file questions of the page open now.
     page_questions: AtomicUsize,
-    /// Why the last certificate of an origin was not accepted, by origin (`certificate_text`). The session refuses the same
-    /// certificate again without a question, so the reason is kept.
+    /// Why the last certificate of an origin was not accepted, by origin (`certificate_text`, [`Session::certificate_notice`]).
+    /// The session can refuse the same certificate again without a question, so the reason is kept.
     certificates_refused: Mutex<HashMap<String, CertificateRefused>>,
     /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
     questions_open: AtomicUsize,
@@ -287,19 +287,36 @@ struct CertificateRefused {
 
 const CERTIFICATE_UNREADABLE: &str = "certificate_unreadable";
 
+/// The page the current tab did not get because of its certificate, for the person ([`Session::certificate_notice`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateNotice {
+    pub origin: String,
+    /// Origin and path of the page.
+    pub url: String,
+    /// The browser's error name, or [`partnerit_web::CERT_DIFFERS_FROM_CHECK`].
+    pub error: String,
+    /// `unreadable`, `timeout`, `refused`, `no_window` or `differs`.
+    pub reason: &'static str,
+}
+
 /// What an agent reads when a load ended because the certificate of `origin` was not accepted, instead of the browser's
 /// `net::ERR_ABORTED`: why, and what to do next. `blocked` as [`WebSession::certificate_blocked`].
 fn certificate_text(origin: &str, refused: Option<&CertificateRefused>, blocked: bool) -> String {
     let error = refused.map(|r| format!(" ({})", r.error)).unwrap_or_default();
     match refused.map(|r| r.why) {
+        // Nobody decided, but the origin is blocked: a navigation in this session does not ask again (job-ppmv), so unlike
+        // the two cases after it this one needs a new session.
+        Some("timeout" | NO_OPERATOR_WINDOW) if blocked => format!(
+            "The page was not loaded: {origin} came with another certificate than the one that was checked{error}, and nobody answered the question about it. The site stays refused in this session. Do not try to reach it another way. Tell the user; when they are at the window, close this session (tmux_web_close) and open the address again, and they are asked again."
+        ),
         Some(NO_OPERATOR_WINDOW) => refusal_text(&format!(
-            "The browser does not trust the certificate of {origin}{error}, so only the user can accept it. It was refused, the page was not loaded, and it stays refused until the session ends."
+            "The browser does not trust the certificate of {origin}{error}, so only the user can accept it. The page was not loaded, and nothing was decided about the certificate: when the user is at the window, call tmux_web_navigate again, and they are asked."
         )),
         Some(CERTIFICATE_UNREADABLE) => format!(
             "The page was not loaded: the browser does not trust the certificate of {origin}{error}, and the application could not read that certificate to show it to the user. A certificate that nobody has seen is never accepted. The server may have been too slow: call tmux_web_navigate once more. If the result is the same, stop, and tell the user that the server's TLS configuration or its certificate has to be renewed."
         ),
         Some("timeout") => format!(
-            "The page was not loaded: the browser does not trust the certificate of {origin}{error}, and nobody answered the question about it in time. It stays refused until the session ends. Tell the user; when they are at the window, close this session (tmux_web_close) and open the address again, and they are asked again."
+            "The page was not loaded: the browser does not trust the certificate of {origin}{error}, and nobody answered the question about it in time, so nothing was decided. Tell the user; when they are at the window, call tmux_web_navigate again, and they are asked again."
         ),
         Some(_) => format!(
             "The page was not loaded: the user refused the certificate of {origin}{error}. It stays refused until the session ends. Do not try to reach the site another way; tell the user what you need."
@@ -352,6 +369,26 @@ impl Session {
             Some(why) => drop(refused.insert(c.origin.clone(), CertificateRefused { why, error: c.error.clone() })),
             None => drop(refused.remove(&c.origin)),
         }
+    }
+
+    /// The page the current tab did not get because its certificate was not accepted, and why. `None` when it shows a page,
+    /// another one was asked for since, or the certificate has been accepted meanwhile.
+    pub fn certificate_notice(&self) -> Option<CertificateNotice> {
+        let url = self.web.page_without_certificate(&self.current_tab())?;
+        let origin = origin_of(&url)?;
+        let (reason, error) = if self.web.certificate_blocked(&origin) {
+            ("differs", partnerit_web::CERT_DIFFERS_FROM_CHECK.to_string())
+        } else {
+            let refused = self.certificates_refused.lock().unwrap_or_else(|p| p.into_inner()).get(&origin).cloned()?;
+            let reason = match refused.why {
+                "timeout" => "timeout",
+                NO_OPERATOR_WINDOW => "no_window",
+                CERTIFICATE_UNREADABLE => "unreadable",
+                _ => "refused",
+            };
+            (reason, refused.error)
+        };
+        Some(CertificateNotice { origin, url, error, reason })
     }
 
     /// The tab the agents act on.
@@ -1912,6 +1949,7 @@ impl WebManager {
             // remember, so it is refused (deliberate: accepting an unseen certificate would be a blind exception).
             s.certificate_refused(&c, Some(CERTIFICATE_UNREADABLE));
             let _ = s.web.answer_certificate(c.id, false);
+            self.bump();
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "error": c.error, "outcome": "refused", "by": "application", "reason": "no_fingerprint"}));
             return;
         };
@@ -1936,7 +1974,9 @@ impl WebManager {
         };
         // Before the answer: it ends the load the reason is for.
         s.certificate_refused(&c, (!accept).then_some(by));
-        let _ = s.web.answer_certificate(c.id, accept);
+        // No answer in time, or no window to ask in, is no decision: the next navigation asks again (job-lvkq).
+        let _ = if accept || by == "user" { s.web.answer_certificate(c.id, accept) } else { s.web.leave_certificate(c.id) };
+        self.bump();
         let mut remembered = false;
         if accept {
             remembered = self.known.set(&key, &fp).is_ok();

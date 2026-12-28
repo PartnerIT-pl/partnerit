@@ -69,7 +69,7 @@ pub use error::{Result, SecretKind, WebError};
 pub use events::*;
 pub use input::{KeyPress, MouseButton, UserInput};
 pub use origin::{origin_and_path, origin_of};
-pub use session::{SessionOptions, WebSession};
+pub use session::{SessionOptions, WebSession, CERT_DIFFERS_FROM_CHECK};
 pub use typed::Rect;
 pub use view::{png_size, Frame, FrameStream, Screencast, SETTLE};
 pub use window_channel::WindowChannel;

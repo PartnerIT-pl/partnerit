@@ -1111,6 +1111,64 @@ mod tests {
         page.abort();
     }
 
+    /// job-grqo: the session's row says that a page was not loaded because of its certificate, and stops when it is.
+    #[test]
+    fn the_row_says_that_a_certificate_was_not_accepted() {
+        if let Err(e) = partnerit_web::find_browser(None) {
+            println!("SKIP: no browser: {e}");
+            return;
+        }
+        if docker(&["version"]).map(|o| !o.status.success()).unwrap_or(true) {
+            println!("SKIP: docker is not available");
+            return;
+        }
+        let container = Container::start().expect("container");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(run_certificate_row(&container));
+    }
+
+    async fn run_certificate_row(c: &Container) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while tokio::net::TcpStream::connect(("127.0.0.1", c.https)).await.is_err() {
+            assert!(Instant::now() < deadline, "the test pages did not listen");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test-web-cert-row".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let mut st = settings(&dir.path().join("run"), &dir.path().join("data"), Some("user-test".into()));
+        st.question_timeout = Duration::from_secs(2);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WebPromptsView>();
+        let layer = Arc::new(WebLayer::new(audit, st, move |v| drop(tx.send(v))).unwrap());
+        let who = ConversationId::native("test-window-web-cert-row").unwrap();
+        let origin = format!("https://127.0.0.1:{}", c.https);
+        // Nobody answers the question.
+        let v = layer.mgr.open(&who, &format!("{origin}/table?view=FAKE-query"), "check the row", None).await.expect("open");
+        let name = v["session"].as_str().unwrap().to_string();
+        let row = || serde_json::to_value(&web_rows_with(&layer.mgr, other)[0]).unwrap()["web"]["certificate_refused"].clone();
+        let said = row();
+        assert_eq!(said, json!({"origin": origin, "url": format!("{origin}/table"), "error": "ERR_CERT_AUTHORITY_INVALID", "reason": "timeout"}));
+
+        // The person tries again with the row's address, and accepts.
+        assert!(layer.mgr.pause_by_user(&name, "user-test").await);
+        while rx.try_recv().is_ok() {}
+        let again = {
+            let (layer, name, url) = (layer.clone(), name.clone(), said["url"].as_str().unwrap().to_string());
+            tokio::spawn(async move { layer.mgr.user_navigate(&name, &url).await })
+        };
+        let q = loop {
+            let v = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("asked again").unwrap();
+            if let Some(q) = v.questions.into_iter().find(|q| q.kind == "certificate") {
+                break q;
+            }
+        };
+        assert!(row().is_null(), "gone with the new navigation: {}", row());
+        layer.prompts.answer(q.id, WebChoice::Accept, None, None).unwrap();
+        again.await.unwrap().expect("the page");
+        assert!(row().is_null(), "{}", row());
+        assert_eq!(layer.mgr.user_tabs(&name).unwrap().1[0].url, format!("{origin}/table"));
+        layer.end("login_ended", "test over").await;
+    }
+
     /// The reference of an element of the opened page, waited for (bounded); a failure says what the open gave and what the
     /// page shows (job-xbb4, job-3t4y: `expect` told neither).
     async fn element(mgr: &WebManager, who: &ConversationId, name: &str, role: &str, called: &str, opened: &serde_json::Value) -> String {

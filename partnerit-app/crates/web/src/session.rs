@@ -94,6 +94,12 @@ pub(crate) struct Tab {
     /// The origin of the tab's last top-level document request, when a certificate error of it was refused since the last
     /// navigation began ([`Navigated::refused_certificate`]).
     refused_certificate: Option<String>,
+    /// The tab's last top-level document request has brought no document yet and was not refused about its origin: a
+    /// certificate error of its origin may be the document's. Later ones are of what the shown page loads.
+    awaited: bool,
+    /// The address of the page the tab did not get because its certificate was not accepted
+    /// ([`WebSession::page_without_certificate`]).
+    refused_page: Option<String>,
     /// The tab's last top-level document request: its address without the fragment, and its method. (Its `networkId`, the
     /// loader of the document it brings, comes only with the `Network` domain on.)
     request: Option<(String, String)>,
@@ -294,6 +300,9 @@ pub(crate) struct State {
     /// Origins whose page came with another certificate than the one decided on (job-ppmv): their certificate errors
     /// are refused without a question until the certificate the browser received is accepted.
     cert_blocked: HashSet<String>,
+    /// Origins with a certificate question nobody decided ([`WebSession::leave_certificate`]): their certificate errors are
+    /// refused without a question until a navigation is asked for ([`WebSession::ask_again`]).
+    cert_undecided: HashSet<String>,
     auth: HashMap<u64, (String, String)>,
     choosers: HashMap<u64, (String, i64)>,
     downloads: HashMap<String, String>,
@@ -758,7 +767,23 @@ impl WebSession {
         if let Some(t) = self.inner.st().tabs.get_mut(tab) {
             t.refused = None;
             t.refused_certificate = None;
+            t.refused_page = None;
         }
+    }
+
+    /// The certificates nobody decided on may be asked about again. Called where this library is asked for a navigation
+    /// (navigate, back, reload: the agent's, the person's and the address bar's all come here) and nowhere else. What the
+    /// page does by itself (its frames, scripts and background requests, a script that loads it again in a loop) reaches the
+    /// session only as events and never comes here, so it cannot put the question before the person again and again. Every
+    /// origin, not only the address's: a redirect may lead to the one that waits.
+    fn ask_again(&self) {
+        self.inner.st().cert_undecided.clear();
+    }
+
+    /// The address (origin and path) of the page the tab did not get because its certificate was not accepted, or because it
+    /// came with another certificate than the one checked. `None` once another page is asked for or shown.
+    pub fn page_without_certificate(&self, tab: &str) -> Option<String> {
+        self.inner.st().tabs.get(tab).and_then(|t| t.refused_page.as_deref()).map(origin_and_path)
     }
 
     /// The tab's URL and title as the browser has them now. [`WebSession::tabs`] keeps what the last target event said,
@@ -821,6 +846,7 @@ impl WebSession {
         }
         self.refuse_if_dialog(tab)?;
         let s = self.tab_session(tab)?;
+        self.ask_again();
         let mut clock = Clock { page: wait, questions };
         let calling = Navigating::new(self, tab);
         let mut repeats = 0;
@@ -929,6 +955,7 @@ impl WebSession {
         let until = Instant::now() + wait;
         let nav0 = *self.seq_rx(tab, |t| &t.nav_seq)?.borrow();
         self.clear_refusal(tab);
+        self.ask_again();
         act.await?;
         let committed = self.wait_seq(tab, |t| &t.nav_seq, nav0, until).await;
         if let Some(d) = self.dialog(tab) {
@@ -1010,6 +1037,7 @@ impl WebSession {
         if let Some((tab, url)) = &h.top {
             if let Some(t) = self.inner.st().tabs.get_mut(tab) {
                 t.refused = Some(url.clone());
+                t.awaited = false;
             }
         }
         self.inner.conn.post("Fetch.failRequest", json!({"requestId": h.request, "errorReason": "Aborted"}), Some(&h.session));
@@ -1105,11 +1133,27 @@ impl WebSession {
     /// Answers a certificate question. With a fingerprint the decision is remembered for that origin and that
     /// certificate; another origin, or a changed certificate, is asked again.
     pub fn answer_certificate(&self, id: u64, accept: bool) -> Result<()> {
+        self.settle_certificate(id, Some(accept))
+    }
+
+    /// Ends a certificate question nobody decided (no answer in time, nobody to ask). What waits for it is refused, and
+    /// nothing is remembered about the certificate: the next navigation asked of this library asks again. The block of an
+    /// origin whose page came with another certificate than the one checked stays: only an acceptance lifts it.
+    pub fn leave_certificate(&self, id: u64) -> Result<()> {
+        self.settle_certificate(id, None)
+    }
+
+    /// `None`: nobody decided.
+    fn settle_certificate(&self, id: u64, decision: Option<bool>) -> Result<()> {
+        let accept = decision == Some(true);
         let q = {
             let mut st = self.inner.st();
             let q = st.cert_questions.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
             st.cert_by_key.remove(&(q.origin.clone(), q.fingerprint.clone()));
-            if let Some(fp) = &q.fingerprint {
+            if decision.is_none() {
+                st.cert_undecided.insert(q.origin.clone());
+            }
+            if let Some(fp) = q.fingerprint.as_ref().filter(|_| decision.is_some()) {
                 if accept {
                     if q.mismatch {
                         st.cert_browser.insert(q.origin.clone(), fp.clone());
@@ -1163,6 +1207,9 @@ impl WebSession {
             for t in self.inner.st().tabs.values_mut() {
                 if t.request.as_ref().is_some_and(|(url, _)| origin_of(url).as_deref() == Some(origin)) {
                     t.refused_certificate = Some(origin.to_owned());
+                    if std::mem::take(&mut t.awaited) {
+                        t.refused_page = t.request.as_ref().map(|(url, _)| url.clone());
+                    }
                 }
             }
         }
@@ -1279,6 +1326,8 @@ fn handle(ws: &WebSession, ev: Event) {
                     let changed = t.ready && t.url != url;
                     t.url = url;
                     t.loader = str_of(frame, "loaderId").to_owned();
+                    t.awaited = false;
+                    t.refused_page = None;
                     let lost = str_of(frame, "unreachableUrl");
                     let may_repeat = t.request.as_ref().is_some_and(|(u, method)| *u == without_fragment(lost) && repeatable(method));
                     t.repeat = None;
@@ -1661,6 +1710,8 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         documents: Default::default(),
                         refused: None,
                         refused_certificate: None,
+                        awaited: false,
+                        refused_page: None,
                         request: None,
                         navigating: 0,
                         reported: None,
@@ -1815,6 +1866,8 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
             let method = str_of(&p["request"], "method");
             if let Some(t) = st.tabs.get_mut(&tab) {
                 t.request = Some((without_fragment(str_of(&p["request"], "url")).to_owned(), method.to_owned()));
+                t.awaited = true;
+                t.refused_page = None;
                 // The repeated load would send again what a form sent: never, whatever the browser makes of the reload.
                 if t.repeat.as_ref().is_some_and(|r| r.sent) && !repeatable(method) {
                     tracing::warn!("a repeated load would send {method} again: refused");
@@ -1953,6 +2006,12 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
                 return;
             }
         }
+        if st.cert_undecided.contains(&origin) {
+            drop(st);
+            tracing::info!("a certificate error of {origin} refused: nobody answered the question about it, and no navigation was asked for since");
+            events.iter().for_each(|e| ws.answer_cert_event(&origin, *e, false));
+            return;
+        }
         let key = (origin.clone(), fingerprint.clone());
         if let Some(q) = st.cert_by_key.get(&key).copied() {
             if let Some(cq) = st.cert_questions.get_mut(&q).filter(|cq| cq.events.len() < MAX_WAITING) {
@@ -1970,7 +2029,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         CertificateQuestion { id, url: cut_address(&origin_and_path(&url)), origin, error, fingerprint }
     };
     if !inner.emit(SessionEvent::Certificate(q)) {
-        let _ = ws.answer_certificate(id, false);
+        let _ = ws.leave_certificate(id);
     }
 }
 
@@ -2075,9 +2134,21 @@ fn page_security_state(ws: &WebSession, s: String, p: &Value) {
         if suspects.is_empty() {
             return;
         }
-        ws.inner.conn.post("Page.navigate", json!({"url": "about:blank"}), Some(&s));
-        for origin in suspects {
-            block_certificate(&ws, origin, &received);
+        // The address of the page that is taken away, for `page_without_certificate`.
+        let address = suspects.iter().find(|o| origin_of(&url).as_ref() == Some(*o)).map_or_else(|| format!("{}/", suspects[0]), |_| url.clone());
+        // The first poll sends the order, so the tab is being emptied before the person is asked.
+        let (emptied, ()) = tokio::join!(ws.inner.conn.call("Page.navigate", json!({"url": "about:blank"}), Some(&s)), async {
+            for origin in suspects {
+                block_certificate(&ws, origin, &received);
+            }
+        });
+        // Kept only once the empty page is there, whose commit clears what was kept, and not when the tab went on since.
+        let Some(tab) = ws.inner.st().sessions.get(&s).map(|ts| ts.tab.clone()) else { return };
+        let Some(loader) = emptied.ok().and_then(|v| v["loaderId"].as_str().map(str::to_owned)) else { return };
+        if ws.wait_commit(&tab, &loader, Instant::now() + ws.inner.conn.default_timeout()).await {
+            if let Some(t) = ws.inner.st().tabs.get_mut(&tab).filter(|t| t.loader == loader && !t.awaited) {
+                t.refused_page = Some(address);
+            }
         }
     });
 }
@@ -2104,7 +2175,7 @@ fn block_certificate(ws: &WebSession, origin: String, received: &str) {
         tracing::warn!("the page of {origin} came with another certificate than the one checked; the tab is emptied and the origin's certificate errors refused");
         if let Some(q) = q {
             if !inner.emit(SessionEvent::Certificate(q)) {
-                let _ = ws.answer_certificate(id, false);
+                let _ = ws.leave_certificate(id);
             }
         }
     }
