@@ -506,6 +506,14 @@ async fn secret_hooks_through_the_bridge() {
     assert!(is_block(&out) && out.contains("text.secret.github.token") && !out.contains(&token[4..]), "{out}");
     let (out, _, _) = hook("copilot", "userPromptSubmitted", &s, &pk, &json!({"prompt":format!("use {token}")}), 3000).await;
     assert_eq!(out, "");
+    // The record of a prompt with a suspected secret, blocked or not, says nothing about its size (job-8l9p).
+    let prompts: Vec<Value> = app
+        .records()
+        .iter()
+        .filter_map(|r| matches!(r.event, Event::AgentHook { .. }).then(|| r.event.data()))
+        .filter(|d| d["event"] == "prompt")
+        .collect();
+    assert!(prompts.len() == 2 && prompts.iter().all(|d| d["secrets"] == 1 && d.get("prompt_bytes").is_none()), "{prompts:?}");
 
     let secrets: Vec<(Option<String>, Value)> = app
         .records()

@@ -951,11 +951,14 @@ impl Host {
                 decision.unwrap_or(Decision::Allow)
             }
             (Some(p), HookEventKind::Prompt) => {
-                // The prompt text is the user's: only its size is recorded.
+                // The prompt text is the user's: only its size is recorded, and not of one with a suspected secret,
+                // whose size may be the secret's.
                 let prompt = p.get("prompt").and_then(Value::as_str).unwrap_or("");
-                data.insert("prompt_bytes".into(), json!(prompt.len()));
                 let secret = self.secrets.prompt(&conversation, &self.who(&conversation), cli, prompt);
                 audit_fields(&secret, &mut data);
+                if secret.incidents.is_empty() && secret.passed.is_none() {
+                    data.insert("prompt_bytes".into(), json!(prompt.len()));
+                }
                 let blocked = secret.decision.clone();
                 self.record_incidents(secret.incidents);
                 // After the incidents: the window reads the text around the values from them.
