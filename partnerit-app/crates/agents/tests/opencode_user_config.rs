@@ -38,16 +38,16 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     let user = xdg.join("opencode");
     std::fs::create_dir_all(user.join("plugins")).unwrap();
     std::fs::create_dir_all(user.join("skills/userskill")).unwrap();
-    std::fs::create_dir_all(user.join("herdr-opencode")).unwrap();
+    std::fs::create_dir_all(user.join("person-plugin")).unwrap();
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(
         user.join("opencode.json"),
         r#"{"mcp": {"servers": {"usermcp": {"type": "local", "command": ["u"]}}},
             "instructions": ["NOTES.md", "/abs/own.md", "~/own.md", "{env:HOME}/own.md", "docs/[a-z]*.md", "../shared/rules.md"],
-            "plugins": ["-opencode.fork-notice", "-opencode.*", "./herdr-opencode", "-opencode.fork-notice"]}"#,
+            "plugins": ["-opencode.fork-notice", "-opencode.*", "./person-plugin", "-opencode.fork-notice"]}"#,
     )
     .unwrap();
-    std::fs::write(user.join("cli.json"), r#"{"plugins": ["./herdr-opencode"]}"#).unwrap();
+    std::fs::write(user.join("cli.json"), r#"{"plugins": ["./person-plugin"]}"#).unwrap();
     std::fs::write(user.join("tui.jsonc"), "// the user's TUI settings\n{}").unwrap();
     std::fs::write(user.join("AGENTS.md"), "USER-GLOBAL-AGENTS-MARKER").unwrap();
     std::fs::write(user.join("CLAUDE.md"), "USER-CLAUDE-MD-MARKER").unwrap();
@@ -109,7 +109,7 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
         assert_eq!(m.permissions().mode() & 0o777, 0o600, "{f}");
         assert_eq!(std::fs::read(cfg.join(f)).unwrap(), std::fs::read(user.join(f)).unwrap(), "{f}");
     }
-    for e in ["plugins", "skills", "herdr-opencode"] {
+    for e in ["plugins", "skills", "person-plugin"] {
         assert_eq!(std::fs::read_link(cfg.join(e)).unwrap(), user.join(e), "{e} is linked");
     }
     // Left out: the user's instructions and the shared service's password; the launch's own AGENTS.md is in place.
