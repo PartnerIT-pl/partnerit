@@ -562,5 +562,13 @@ async fn a_pages_questions_about_hosts_are_bounded() {
     s.relay_hosts.lock().unwrap().extend((0..MAX_ASKED_HOSTS).map(|i| (format!("a{i}.example.test"), false)));
     assert!(!m.ask_host(&s, "one-more.example.test", 443).await);
     assert_eq!(asked.hosts.load(Ordering::SeqCst), MAX_PAGE_QUESTIONS);
+    // A host nobody decided on is refused without a question until a navigation is asked for.
+    let public = ["8.8.8.8:443".parse().unwrap()];
+    let asks = || matches!(WebManager::relay_verdict(&s, "nobody.example.test", &public, false).0, crate::relay_rule::Verdict::Ask);
+    assert!(asks());
+    s.relay_undecided.lock().unwrap().insert("nobody.example.test".into(), s.web.navigations_asked());
+    assert!(!asks());
+    let _ = s.web.reload(&s.current_tab(), Duration::from_secs(10)).await;
+    assert!(asks());
     m.end_all("ended_all", "test finished").await;
 }

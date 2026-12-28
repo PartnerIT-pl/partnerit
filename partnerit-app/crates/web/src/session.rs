@@ -307,6 +307,8 @@ pub(crate) struct State {
     /// When the person accepted another certificate in place of this one: the browser's connections opened before may still
     /// bring pages with it ([`OLD_CONNECTION`]).
     cert_replaced: HashMap<(String, String), Instant>,
+    /// [`WebSession::navigations_asked`].
+    navigations_asked: u64,
     /// The certificate errors by the origin whose certificate is being read for them: one reading answers them all. A
     /// WebSocket's (`wss://…`) has a reading of its own, made as the browser opens it.
     cert_reading: HashMap<String, Vec<i64>>,
@@ -797,6 +799,12 @@ impl WebSession {
         let mut st = self.inner.st();
         st.cert_undecided.clear();
         st.origins_undecided.clear();
+        st.navigations_asked += 1;
+    }
+
+    /// How many navigations this library was asked for: a question left unanswered at this number may be put again once it grows.
+    pub fn navigations_asked(&self) -> u64 {
+        self.inner.st().navigations_asked
     }
 
     /// The address (origin and path) of the page the tab did not get because its certificate was not accepted, or because it

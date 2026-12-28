@@ -252,6 +252,8 @@ pub struct Session {
     local_token: Option<String>,
     /// The person's answers about hosts of the relay rule (local placement), and the questions open now.
     relay_hosts: Mutex<HashMap<String, bool>>,
+    /// The hosts nobody decided on, with [`WebSession::navigations_asked`] at that time: refused until the next navigation asked for.
+    relay_undecided: Mutex<HashMap<String, u64>>,
     /// What each host reached when the session's browser connected to it first (the relay rule).
     relay_first: Mutex<HashMap<String, Vec<crate::relay_rule::Reach>>>,
     relay_asks: Mutex<HashMap<String, watch::Receiver<Option<bool>>>>,
@@ -1606,6 +1608,7 @@ impl WebManager {
             placement,
             local_token,
             relay_hosts: Mutex::new(HashMap::new()),
+            relay_undecided: Mutex::new(HashMap::new()),
             relay_first: Mutex::new(HashMap::new()),
             relay_asks: Mutex::new(HashMap::new()),
             download_names: Mutex::new(HashMap::new()),
@@ -3654,7 +3657,10 @@ impl WebManager {
         let of_host = || approved.iter().filter(|(h, _)| h == host);
         let only_tunnelled = of_host().next().is_some() && of_host().all(|(h, p)| tunnelled(h, *p));
         let approved_hosts: Vec<String> = approved.iter().map(|(h, _)| h.clone()).collect();
-        let answered = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).get(host).copied();
+        let answered = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).get(host).copied().or_else(|| {
+            let undecided = s.relay_undecided.lock().unwrap_or_else(|p| p.into_inner()).get(host).copied();
+            undecided.filter(|n| *n == s.web.navigations_asked()).map(|_| false)
+        });
         let mut seen = s.relay_first.lock().unwrap_or_else(|p| p.into_inner());
         let first = seen.get(host).cloned().unwrap_or_default();
         let mut v = decide(&Facts { host, approved_hosts: &approved_hosts, only_tunnelled, first: &first, answered, addresses: &ips });
@@ -3695,8 +3701,8 @@ impl WebManager {
     }
 
     /// The per-host question of the relay rule; a second connection to a host already asked about waits for the same
-    /// answer. Every outcome is remembered for the session (a refusal and no answer in time as refused; unlike a new origin,
-    /// whose unanswered question is asked again).
+    /// answer. An answer is remembered for the session; without one the host stays refused until the next navigation asked for by
+    /// the agent or the person, as a new origin does, so that the page itself cannot put the question again and again.
     /// False, and nothing is remembered, when the page has too many questions open or the session has asked about too many hosts.
     async fn ask_host(&self, s: &Arc<Session>, host: &str, port: u16) -> bool {
         let open = s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).get(host).cloned();
@@ -3704,7 +3710,7 @@ impl WebManager {
             let _ = rx.wait_for(|v| v.is_some()).await;
             return true;
         }
-        let asked = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).len();
+        let asked = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).len() + s.relay_undecided.lock().unwrap_or_else(|p| p.into_inner()).len();
         let Some(_open) = (asked < MAX_ASKED_HOSTS).then(|| OpenQuestion::of(s)).flatten() else { return false };
         let (tx, rx) = watch::channel(None);
         s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), rx);
@@ -3723,7 +3729,15 @@ impl WebManager {
             Some(OriginAnswer::Refuse) => (false, "user"),
             None => (false, "timeout"),
         };
-        s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), allow);
+        if by == "user" {
+            s.relay_undecided.lock().unwrap_or_else(|p| p.into_inner()).remove(host);
+            s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), allow);
+        } else {
+            let now = s.web.navigations_asked();
+            let mut undecided = s.relay_undecided.lock().unwrap_or_else(|p| p.into_inner());
+            undecided.retain(|_, n| *n == now);
+            undecided.insert(host.to_string(), now);
+        }
         tx.send_replace(Some(allow));
         let kind = if allow { "web_host_allowed" } else { "web_host_refused" };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"host": host, "port": port, "by": by}));
