@@ -2216,7 +2216,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         if (!shown.textContent?.includes(moved)) throw new Error(`the bar shows "${shown.textContent?.trim()}", expected the directory ${moved}`)
         if (!shown.title.includes(tr('agent.startedIn', { directory: start }))) throw new Error(`the directory's tooltip reads "${shown.title}"`)
         const tip = byId(`tab-${tab.key}`)?.title
-        if (tip !== tr('agent.tabTip', { cli: tr('agent.cli.claude'), directory: moved })) throw new Error(`the tab's tooltip reads "${tip}"`)
+        // Where the agent works, then each state on a line of its own (job-5ur7): here the command that waits.
+        const tipLines = tip?.split('\n') ?? []
+        if (tipLines[0] !== tr('agent.tabTip', { cli: tr('agent.cli.claude'), directory: moved }) || !tipLines.includes(tr('tabNews.heldTip'))) throw new Error(`the tab's tooltip reads "${tip}"`)
         const hold = await waitForAsync('the measured hold', async () => {
           const h = (await api.approvalsPending()).find((x) => x.id === approval)
           return h && !h.measuring ? h : null
