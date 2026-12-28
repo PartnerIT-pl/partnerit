@@ -122,7 +122,8 @@ impl Question {
         if let Some(q) = prompts.core_question(core, id) {
             return Question::read(core, &q);
         }
-        prompts.pending(core, link.call_json("rdp_prompts_pending", json!({})).await)?;
+        let asked = prompts.asking(core);
+        prompts.pending(core, asked, link.call_json("rdp_prompts_pending", json!({})).await)?;
         Question::read(core, &prompts.core_question(core, id).ok_or_else(|| PageError::new("prompt_not_found"))?)
     }
 

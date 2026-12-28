@@ -232,6 +232,8 @@ pub struct RdpPrompts {
     open: Mutex<BTreeMap<u64, Open>>,
     /// The core's own open RDP questions per core, as its latest `rdp-prompts` event or `rdp_prompts_pending` gave them.
     from_cores: Mutex<BTreeMap<String, (Instant, Vec<Value>)>>,
+    /// How many times the list of a core changed other than by an answer to `rdp_prompts_pending`: see [`RdpPrompts::asking`].
+    told: Mutex<BTreeMap<String, u64>>,
     next: AtomicU64,
     /// See [`RdpPrompts::on_core_questions`].
     changed: std::sync::OnceLock<Box<dyn Fn(Option<&str>) + Send + Sync>>,
@@ -254,7 +256,7 @@ impl Drop for Asked {
 
 impl RdpPrompts {
     pub fn new(emit: Emit) -> Arc<RdpPrompts> {
-        Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), from_cores: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID), changed: std::sync::OnceLock::new() })
+        Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), from_cores: Mutex::new(BTreeMap::new()), told: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID), changed: std::sync::OnceLock::new() })
     }
 
     /// `f` runs after every change of the cores' own questions, and with a core's id when the link to that core broke
@@ -321,8 +323,23 @@ impl RdpPrompts {
         (self.emit)(PROMPTS_EVENT, json!({ "core": core, "payload": self.view(core) }));
     }
 
-    /// Keeps the core's own list of a core's `rdp-prompts` event or `rdp_prompts_pending` answer (`{questions}`).
-    fn keep_core_questions(&self, core: &str, payload: &Value) {
+    /// The mark to take before the core `core` is asked for its questions, for [`RdpPrompts::pending`]. The answer to a call and
+    /// the events come by two ways (`partnerit_link`: a call's answer goes out before waiting event lines, and each has its own
+    /// task here), so the event of a later question can arrive before an answer made without it.
+    pub fn asking(&self, core: &str) -> u64 {
+        lock(&self.told).get(core).copied().unwrap_or_default()
+    }
+
+    /// Keeps the core's own list of a core's `rdp-prompts` event (`asked`: `None`) or `rdp_prompts_pending` answer (`{questions}`)
+    /// to a call made at the mark `asked`. An answer that an event overtook is dropped: the event's list is a later one, and
+    /// a change after that has an event of its own.
+    fn keep_core_questions(&self, core: &str, payload: &Value, asked: Option<u64>) {
+        let mut told = lock(&self.told);
+        match asked {
+            Some(mark) if mark != told.get(core).copied().unwrap_or_default() => return,
+            Some(_) => {}
+            None => *told.entry(core.to_string()).or_default() += 1,
+        }
         let mut questions = payload.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
         // The numbers of the window's questions are the window's.
         questions.retain(|q| q["id"].as_u64().is_some_and(|id| id < FIRST_PROMPT_ID));
@@ -335,19 +352,22 @@ impl RdpPrompts {
             from_cores.insert(core.to_string(), (Instant::now(), questions));
         }
         drop(from_cores);
+        drop(told);
         self.core_questions_changed(None);
     }
 
     /// The core `core` sent its `rdp-prompts` event (the queue of its own RDP tools): the page gets it together with
     /// the window's questions of that core.
     pub fn core_event(&self, core: &str, payload: &Value) {
-        self.keep_core_questions(core, payload);
+        self.keep_core_questions(core, payload, None);
         self.publish(core);
     }
 
     /// The link of the core `core` ended: its questions cannot be answered over it, so they leave the page. The core
     /// still has them; the next link reads them again (`core-events-missed`, then `rdp_prompts_pending`).
     pub fn forget_core(&self, core: &str) {
+        // An answer that is still on its way is of the link that ended.
+        *lock(&self.told).entry(core.to_string()).or_default() += 1;
         let had = lock(&self.from_cores).remove(core).is_some();
         if had {
             self.publish(core);
@@ -355,13 +375,13 @@ impl RdpPrompts {
         }
     }
 
-    /// The page's `rdp_prompts_pending` for the core `core`: the core's answer `from_core` (`{questions}`) with the
-    /// window's questions added. A core that cannot answer (it is not linked yet, during the logon of its RDP link)
+    /// The page's `rdp_prompts_pending` for the core `core`: the core's answer `from_core` (`{questions}`) to a call made at the
+    /// mark `asked` ([`RdpPrompts::asking`]), or the later list of an event, with the window's questions added. A core that cannot answer (it is not linked yet, during the logon of its RDP link)
     /// gives the window's questions alone, when there are any.
-    pub fn pending(&self, core: &str, from_core: Result<Value, PageError>) -> Result<Value, PageError> {
+    pub fn pending(&self, core: &str, asked: u64, from_core: Result<Value, PageError>) -> Result<Value, PageError> {
         match from_core {
             Ok(mut v) => {
-                self.keep_core_questions(core, &v);
+                self.keep_core_questions(core, &v, Some(asked));
                 let mut questions = self.core_questions(core);
                 questions.extend(self.window_questions(core));
                 v["questions"] = Value::Array(questions);
@@ -1271,6 +1291,26 @@ pub fn window_command(prompts: &RdpPrompts, core: Option<&str>, command: &str, a
 pub(crate) mod tests {
     use super::*;
 
+    /// The core answers `rdp_prompts_pending`, then asks a question whose event comes first (job-isuz).
+    #[test]
+    fn an_answer_that_an_event_overtook_does_not_take_the_new_question_away() {
+        let prompts = RdpPrompts::new(Arc::new(|_: &str, _: Value| {}));
+        let list = |ids: &[u64]| json!({ "questions": ids.iter().map(|id| json!({ "id": id, "kind": "password" })).collect::<Vec<_>>() });
+        let shown = |v: Value| v["questions"].as_array().unwrap().iter().map(|q| q["id"].as_u64().unwrap()).collect::<Vec<_>>();
+        let mark = prompts.asking("a");
+        prompts.core_event("a", &list(&[1]));
+        assert_eq!(shown(prompts.pending("a", mark, Ok(list(&[]))).unwrap()), [1], "the page gets the later list too");
+        assert!(prompts.core_question("a", 1).is_some());
+        // The next answer counts, and another core's event does not matter to it.
+        let mark = prompts.asking("a");
+        prompts.core_event("b", &list(&[7]));
+        assert_eq!(shown(prompts.pending("a", mark, Ok(list(&[2]))).unwrap()), [2]);
+        // An answer of a link that ended meanwhile.
+        let mark = prompts.asking("a");
+        prompts.forget_core("a");
+        assert!(shown(prompts.pending("a", mark, Ok(list(&[2]))).unwrap()).is_empty());
+    }
+
     #[test]
     fn user_logoff_during_logon_is_rdp_logon_ended() {
         let e = ended_during_logon(&EndReason::UserLogoff);
@@ -1319,7 +1359,7 @@ pub(crate) mod tests {
         assert_eq!(ids(last()), vec![1, 2, w], "the core's new list did not replace the window's");
         prompts.core_event("rdp:other", &json!({ "questions": [{ "id": 9, "kind": "password" }] }));
         assert_eq!(ids(prompts.view("rdp:c")["questions"].clone()), vec![1, 2, w], "another core's list is its own");
-        assert_eq!(ids(prompts.pending("rdp:c", Ok(json!({ "questions": [{ "id": 2, "kind": "password" }] }))).unwrap()["questions"].clone()), vec![2, w]);
+        assert_eq!(ids(prompts.pending("rdp:c", prompts.asking("rdp:c"), Ok(json!({ "questions": [{ "id": 2, "kind": "password" }] }))).unwrap()["questions"].clone()), vec![2, w]);
         prompts.forget_core("rdp:c");
         assert_eq!(ids(last()), vec![w], "a link that ended takes the core's questions away, not the window's");
         drop(window);
@@ -1414,8 +1454,8 @@ pub(crate) mod tests {
             let id = prompts.view("rdp:c")["questions"][0]["id"].as_u64().unwrap();
             assert!(window_command(&prompts, Some("rdp:c"), "rdp_prompt_answer", &mut json!({ "id": 7, "choice": "cancel" })).is_none(), "a core's question id goes to the core");
             assert!(window_command(&prompts, Some("rdp:c"), "rdp_prompts_pending", &mut json!({})).is_none(), "the pending list goes to the core");
-            assert_eq!(prompts.pending("rdp:c", Err(PageError::new("core_not_linked"))).unwrap()["questions"][0]["id"], id, "a core not linked yet: the window's alone");
-            assert_eq!(prompts.pending("ssh:x", Err(PageError::new("core_not_linked"))).unwrap_err().code, "core_not_linked");
+            assert_eq!(prompts.pending("rdp:c", prompts.asking("rdp:c"), Err(PageError::new("core_not_linked"))).unwrap()["questions"][0]["id"], id, "a core not linked yet: the window's alone");
+            assert_eq!(prompts.pending("ssh:x", prompts.asking("ssh:x"), Err(PageError::new("core_not_linked"))).unwrap_err().code, "core_not_linked");
             let mut args = json!({ "id": id, "choice": "text", "value": "fake-rdp-password-0002" });
             window_command(&prompts, Some("rdp:c"), "rdp_prompt_answer", &mut args).unwrap().unwrap();
             assert!(args.get("value").is_none(), "the value left the arguments");
@@ -1438,7 +1478,7 @@ pub(crate) mod tests {
         prompts.core_event("rdp:other", &list);
         let shown: Vec<_> = prompts.view("rdp:other")["questions"].as_array().unwrap().iter().map(|q| q["id"].clone()).collect();
         assert_eq!(shown, [json!(3)], "the event's list");
-        let shown: Vec<_> = prompts.pending("rdp:other", Ok(list)).unwrap()["questions"].as_array().unwrap().iter().map(|q| q["id"].clone()).collect();
+        let shown: Vec<_> = prompts.pending("rdp:other", prompts.asking("rdp:other"), Ok(list)).unwrap()["questions"].as_array().unwrap().iter().map(|q| q["id"].clone()).collect();
         assert_eq!(shown, [json!(3)], "the answer's list");
         for other in [Some("rdp:other"), None] {
             let mut args = json!({ "id": id, "choice": "text", "value": "fake-rdp-password-0004" });

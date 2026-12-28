@@ -102,7 +102,7 @@ fn the_view_closes_with_its_question_and_only_with_it() {
         prompts.core_event("local", &list(vec![asked(1)]));
         prompts.core_event("other", &list(vec![]));
         // A page that starts, or another window, reads the list again.
-        prompts.pending("local", Ok(list(vec![asked(1)]))).unwrap();
+        prompts.pending("local", prompts.asking("local"), Ok(list(vec![asked(1)]))).unwrap();
         assert_eq!(view.counts().1, 0, "{how}");
         match gone {
             0 => prompts.core_event("local", &list(vec![asked(2)])),

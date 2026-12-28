@@ -116,12 +116,15 @@ async fn forward(link: &CoreLink, command: &str, mut args: Value) -> Result<Invo
 /// (`rdp_link::RdpPrompts`, one list per core on the page).
 async fn rdp_pending(links: &Links, core: Option<String>, args: Value) -> Result<InvokeResponseBody, PageError> {
     let prompts = links.shared().rdp().prompts().clone();
-    let (id, from_core) = match links.route(core.as_deref()) {
-        Ok(link) => (Some(link.core_id().to_string()), link.call_json("rdp_prompts_pending", args).await),
-        Err(e) => (core.or_else(|| links.active_id()), Err(e)),
+    let (id, asked, from_core) = match links.route(core.as_deref()) {
+        Ok(link) => {
+            let asked = prompts.asking(link.core_id());
+            (Some(link.core_id().to_string()), asked, link.call_json("rdp_prompts_pending", args).await)
+        }
+        Err(e) => (core.or_else(|| links.active_id()), 0, Err(e)),
     };
     let view = match id {
-        Some(id) => prompts.pending(&id, from_core)?,
+        Some(id) => prompts.pending(&id, asked, from_core)?,
         None => from_core?,
     };
     Ok(InvokeResponseBody::Json(view.to_string()))

@@ -437,7 +437,8 @@ pub(crate) mod tests {
             let window_q = both[1].0;
             assert!(both[0].1.starts_with("tmux_rdp_connect") && both[1].1.starts_with("PartnerIT link "), "{both:?}");
             assert_ne!(core_q, window_q);
-            let pending = prompts.pending(&id, link.call_json("rdp_prompts_pending", json!({})).await).unwrap();
+            let mark = prompts.asking(&id);
+            let pending = prompts.pending(&id, mark, link.call_json("rdp_prompts_pending", json!({})).await).unwrap();
             assert_eq!(pending["questions"].as_array().unwrap().len(), 2, "the page's pending list has both: {pending}");
 
             // The core's question is answered through the link: its tool gets the password, the window's stays.
