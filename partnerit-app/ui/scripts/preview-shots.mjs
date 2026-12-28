@@ -3793,7 +3793,11 @@ const inTerm = '#panel-1 .xterm-screen'
         for (const n of document.querySelectorAll('[data-testid=hold]:first-of-type .hold-cluster-name')) if (n.getBoundingClientRect().bottom > command.top) bad.push('the name of the cluster')
         const doubt = document.querySelector('[data-testid=hold-cluster-doubt]')?.getBoundingClientRect()
         if (doubt && doubt.top < command.bottom) bad.push('hold-cluster-doubt stands before the command')
-        if (command.top + 24 > decision.top) bad.push('hold-command')
+        // The first line of the command is read whole: above the row, and above the sign over it that says there is more (scroll-ends.ts).
+        const words = document.createRange()
+        words.selectNodeContents(document.querySelector('[data-testid=hold-command]'))
+        const line = words.getClientRects()[0], sign = getComputedStyle(document.querySelector('.hold-decision'), '::before')
+        if (line.bottom > decision.top - (sign.content === 'none' ? 0 : parseFloat(sign.height) || 0) + 1) bad.push('hold-command')
         for (const id of ['hold-summary', 'hold-cancel', 'hold-approve']) if (!box(id).height || box(id).bottom > p.bottom + 1) bad.push(id)
         return bad.join()
       })()`)

@@ -4046,6 +4046,12 @@
     order: 0;
   }
 
+  /* Close lines here and in the summary: what they save lets the first line of the command stand clear of the sign that there is
+     more (scroll-ends.ts). */
+  .hold .hold-where {
+    line-height: var(--leading-tight);
+  }
+
   .hold > .entry-line {
     order: 1;
   }
@@ -4067,6 +4073,7 @@
 
   .hold > .command {
     max-block-size: 5.5rem;
+    padding-block: var(--space-1);
     flex: none;
   }
 
@@ -4098,6 +4105,7 @@
 
   .entry .hold-summary {
     display: block;
+    line-height: var(--leading-tight);
   }
 
   /* The long summary of a command for a cluster stays over the buttons in two lines: what it does, cut at the end of its line, and
