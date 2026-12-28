@@ -125,6 +125,9 @@ pub struct CertificateQuestion {
     /// SHA-256 of the server's certificate as this application's own connection saw it (`AA:BB:…`); `None` when that
     /// connection failed. A question without a fingerprint cannot be remembered.
     pub fingerprint: Option<String>,
+    /// Whether the server proved that it holds the certificate's key. Without it a certificate accepted earlier must not be
+    /// accepted by itself: anybody can show a copy of it.
+    pub proved: bool,
 }
 
 /// How to answer an HTTP authentication.

@@ -12,12 +12,17 @@
 //! - when the server showed none, a second connection asks for it with the cipher suites the browser has and rustls
 //!   lacks (`tls12.rs`).
 //!
-//! In both cases nothing proves that the server holds the certificate's key. That proof would not say more about the browser's
-//! connection: whoever can answer the two connections differently can also pass this one on to the certificate's true
-//! owner. What binds the person's decision to the page is the session's own check: when the page commits, the
+//! A certificate is public, so whoever answers for a panel's address can show a copy of it. [`Certificate::proved`] says
+//! whether the server also proved that it holds the key; without it (an old key size, or the second connection, which ends
+//! before the proof) a certificate known from before is asked about again (`session.rs`). A wrong signature is no
+//! certificate: the reading fails, and there is no second one. The proof does not say more about the browser's connection:
+//! whoever can answer the two connections differently can also pass this one on to the certificate's true owner.
+//!
+//! What binds the person's decision to the page is the session's own check: when the page commits, the
 //! certificate the browser itself received is compared with the accepted one (`page_security_state` in `session.rs`,
 //! job-ppmv).
 
+use crate::possession::{judge, Proof};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -28,11 +33,34 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Accepts any certificate chain (the point is to read it) and keeps the server's certificate. The handshake's signature is
-/// checked, so a connection that is completed is a correct one, but the certificate counts without it (see above).
+/// checked, and what it proved is kept; a certificate whose key cannot be checked counts without it (see above).
 #[derive(Debug)]
 struct Recorder {
     provider: Arc<CryptoProvider>,
     seen: Mutex<Option<Vec<u8>>>,
+    proof: Mutex<Proof>,
+}
+
+impl Recorder {
+    fn checked(&self, webpki: Result<HandshakeSignatureValid, rustls::Error>, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct, tls13: bool) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let proof = match &webpki {
+            Ok(_) => Proof::Held,
+            // A scheme that TLS 1.3 does not have.
+            Err(rustls::Error::PeerMisbehaved(_)) => Proof::Unknown,
+            Err(_) => judge(message, cert, dss, &self.provider.signature_verification_algorithms, tls13),
+        };
+        *self.proof.lock().unwrap_or_else(|p| p.into_inner()) = proof;
+        if proof == Proof::Held { Ok(HandshakeSignatureValid::assertion()) } else { webpki }
+    }
+}
+
+/// What a reading found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificate {
+    /// SHA-256, as [`fingerprint_der`] writes it.
+    pub fingerprint: String,
+    /// Whether the server proved that it holds the certificate's key.
+    pub proved: bool,
 }
 
 impl ServerCertVerifier for Recorder {
@@ -48,10 +76,10 @@ impl ServerCertVerifier for Recorder {
         Ok(ServerCertVerified::assertion())
     }
     fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        self.checked(verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms), message, cert, dss, false)
     }
     fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        self.checked(verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms), message, cert, dss, true)
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.provider.signature_verification_algorithms.supported_schemes()
@@ -115,22 +143,23 @@ impl Connection {
     }
 }
 
-/// Connects to `host:port` and returns the fingerprint of the certificate the server shows a page; `timeout` is for all of
+/// Connects to `host:port` and returns the certificate the server shows a page; `timeout` is for all of
 /// it, the second connection included. Blocking; run it off the async runtime.
-pub fn fetch_fingerprint(host: &str, port: u16, timeout: Duration) -> Result<String, String> {
-    fetch_fingerprint_via(host, port, None, Connection::Page, timeout)
+pub fn fetch_certificate(host: &str, port: u16, timeout: Duration) -> Result<Certificate, String> {
+    fetch_certificate_via(host, port, None, Connection::Page, timeout)
 }
 
-/// [`fetch_fingerprint`] for an origin the session reaches through a tunnel (job-vygv): the TCP connections go to the
+/// [`fetch_certificate`] for an origin the session reaches through a tunnel (job-vygv): the TCP connections go to the
 /// tunnel's local end `via`, the handshake still names `host` (the server name the browser sends), so the certificate
 /// read is the one the browser gets through the same tunnel. Without `via`, the host itself.
-pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, of: Connection, timeout: Duration) -> Result<String, String> {
+pub fn fetch_certificate_via(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, of: Connection, timeout: Duration) -> Result<Certificate, String> {
     let end = Instant::now() + timeout;
     // The application's one provider (job-yd4.5 (3); this was `ring`, deprecated in rustls 0.23.48).
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut sock = connect(host, port, via, end)?;
     let first = match handshake(host, &mut sock, of, provider.clone()) {
-        Ok(der) => return Ok(fingerprint_der(&der)),
+        Ok((der, Proof::Wrong)) => return Err(format!("the server does not hold the key of the certificate it showed ({})", fingerprint_der(&der))),
+        Ok((der, proof)) => return Ok(Certificate { fingerprint: fingerprint_der(&der), proved: proof == Proof::Held }),
         Err(e) => e,
     };
     drop(sock);
@@ -138,7 +167,7 @@ pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::L
     provider.secure_random.fill(&mut random).map_err(|_| "no random numbers")?;
     connect(host, port, via, end)
         .and_then(|mut sock| crate::tls12::read_certificate(&mut sock, host, of, &random))
-        .map(|der| fingerprint_der(&der))
+        .map(|der| Certificate { fingerprint: fingerprint_der(&der), proved: false })
         .map_err(|second| format!("{first}; with the browser's older cipher suites: {second}"))
 }
 
@@ -161,9 +190,10 @@ fn connect(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, end: Ins
     Err(last)
 }
 
-/// A TLS handshake with rustls: the server's certificate, also when the handshake failed after the server showed it.
-fn handshake(host: &str, sock: &mut Until, of: Connection, provider: Arc<CryptoProvider>) -> Result<Vec<u8>, String> {
-    let rec = Arc::new(Recorder { provider: provider.clone(), seen: Mutex::new(None) });
+/// A TLS handshake with rustls: the server's certificate, also when the handshake failed after the server showed it, and
+/// what its signature proved.
+fn handshake(host: &str, sock: &mut Until, of: Connection, provider: Arc<CryptoProvider>) -> Result<(Vec<u8>, Proof), String> {
+    let rec = Arc::new(Recorder { provider: provider.clone(), seen: Mutex::new(None), proof: Mutex::new(Proof::Unknown) });
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
@@ -181,15 +211,16 @@ fn handshake(host: &str, sock: &mut Until, of: Connection, provider: Arc<CryptoP
         failed = conn.complete_io(sock).err();
     }
     let seen = rec.seen.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let proof = *rec.proof.lock().unwrap_or_else(|p| p.into_inner());
     match (seen, failed) {
         (Some(der), None) => {
             conn.send_close_notify();
             let _ = conn.complete_io(sock);
-            Ok(der)
+            Ok((der, proof))
         }
         (Some(der), Some(e)) => {
             tracing::info!("the certificate of {host} was read, though the connection failed after it: {e}");
-            Ok(der)
+            Ok((der, proof))
         }
         (None, Some(e)) => Err(e.to_string()),
         (None, None) => Err("the server sent no certificate".into()),
@@ -222,7 +253,7 @@ mod tests {
             }
         });
         let start = Instant::now();
-        assert!(fetch_fingerprint("127.0.0.1", port, Duration::from_millis(700)).is_err());
+        assert!(fetch_certificate("127.0.0.1", port, Duration::from_millis(700)).is_err());
         assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
     }
 
@@ -232,6 +263,6 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         drop(l);
-        assert!(fetch_fingerprint("127.0.0.1", port, Duration::from_secs(2)).is_err());
+        assert!(fetch_certificate("127.0.0.1", port, Duration::from_secs(2)).is_err());
     }
 }

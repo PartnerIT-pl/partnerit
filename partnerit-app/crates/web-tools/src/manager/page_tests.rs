@@ -478,7 +478,7 @@ async fn a_replaced_certificate_is_withdrawn_from_every_session() {
     fx.m.open(&fx.who, &format!("http://127.0.0.1:{}/", fx.port), "look at it again", Some("ai-second")).await.unwrap_or_else(|f| panic!("open: {}", f.message));
     let second = fx.m.by_name("ai-second").unwrap();
     assert_eq!(second.web.certificate_decision(origin, &old), Some(true));
-    let q = partnerit_web::CertificateQuestion { id: 9_999, url: format!("{origin}/"), origin: origin.into(), error: "ERR_CERT_AUTHORITY_INVALID".into(), fingerprint: Some(new.clone()) };
+    let q = partnerit_web::CertificateQuestion { id: 9_999, url: format!("{origin}/"), origin: origin.into(), error: "ERR_CERT_AUTHORITY_INVALID".into(), fingerprint: Some(new.clone()), proved: true };
     fx.m.ask_certificate(&fx.s, q).await;
     assert_eq!(fx.m.known.get(origin).unwrap(), Some(new));
     assert_eq!(second.web.certificate_decision(origin, &old), None);

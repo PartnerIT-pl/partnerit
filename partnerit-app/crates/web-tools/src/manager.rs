@@ -1966,12 +1966,15 @@ impl WebManager {
             // Said in the question: it cannot say that the certificate changed.
             Err(_) => (None, true),
         };
-        if known.as_deref() == Some(fp.as_str()) {
+        // Without the proof of its key a known certificate may be a copy: the person is asked, in this session once (`partnerit-web`).
+        if c.proved && known.as_deref() == Some(fp.as_str()) {
             s.certificate_refused(&c, None);
             let _ = s.web.answer_certificate(c.id, true);
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "fingerprint": fp, "changed": false, "outcome": "accepted", "by": "known_certificates"}));
             return;
         }
+        // The same certificate has not changed.
+        let known = known.filter(|k| *k != fp);
         let q = CertificateQuestion { session: s.name(), purpose: s.purpose.clone(), origin: c.origin.clone(), url: c.url.clone(), error: c.error.clone(), fingerprint: fp.clone(), known: known.clone(), unread, tunnel: s.reached_through(&c.origin) };
         let (accept, by) = match self.ask(self.responder.certificate(q)).await {
             Some(CertificateAnswer::Accept) => (true, "user"),
@@ -1997,7 +2000,7 @@ impl WebManager {
             &s.ctx.user_context(),
             &s.name(),
             "web_certificate",
-            json!({"origin": c.origin, "fingerprint": fp, "changed": known.is_some(), "error": c.error, "outcome": if accept { "accepted" } else { "refused" }, "by": by, "remembered": remembered}),
+            json!({"origin": c.origin, "fingerprint": fp, "changed": known.is_some(), "error": c.error, "outcome": if accept { "accepted" } else { "refused" }, "by": by, "remembered": remembered, "key_proved": c.proved}),
         );
     }
 

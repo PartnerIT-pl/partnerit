@@ -356,13 +356,19 @@ async fn a_certificate_is_remembered_with_the_end_that_presented_it() {
     m.open_through(&who, URL, "read the panel", Some("ai-panel"), None, Some(WebThrough::Ssh(via()))).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
     let s = m.by_name("ai-panel").unwrap();
     assert_eq!(s.web.certificate_decision(origin, &direct), None);
-    let shown = |fp: &str| partnerit_web::CertificateQuestion { id: 9_999, url: URL.into(), origin: origin.into(), error: "ERR_CERT_AUTHORITY_INVALID".into(), fingerprint: Some(fp.into()) };
+    let shown = |fp: &str| partnerit_web::CertificateQuestion { id: 9_999, url: URL.into(), origin: origin.into(), error: "ERR_CERT_AUTHORITY_INVALID".into(), fingerprint: Some(fp.into()), proved: true };
     m.ask_certificate(&s, shown(&tunnel)).await;
     let q = asked.certificates.lock().unwrap().pop().expect("asked");
     assert_eq!((q.known, q.unread, q.tunnel), (None, false, end()));
     assert_eq!(m.known.get(origin).unwrap(), Some(direct), "the address itself keeps its own");
     m.open_through(&who, URL, "read it again", Some("ai-again"), None, Some(WebThrough::Ssh(via()))).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
     assert_eq!(m.by_name("ai-again").unwrap().web.certificate_decision(origin, &tunnel), Some(true), "the same end");
+    // Known, and shown without a proof of its key: asked, and not as a changed one.
+    m.ask_certificate(&s, shown(&tunnel)).await;
+    assert!(asked.certificates.lock().unwrap().is_empty(), "known and proved");
+    m.ask_certificate(&s, partnerit_web::CertificateQuestion { proved: false, ..shown(&tunnel) }).await;
+    let q = asked.certificates.lock().unwrap().pop().expect("asked");
+    assert_eq!((q.known, q.unread, q.fingerprint), (None, false, tunnel.clone()));
     // A list that cannot be read: said in the question, beside the browser's own error.
     std::fs::write(dir.path().join("known-web-certificates"), [0xff, 0xfe]).unwrap();
     m.ask_certificate(&s, shown(&tunnel)).await;

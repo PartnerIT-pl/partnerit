@@ -109,9 +109,11 @@ fn each(mut run: impl FnMut(String, u16, String, bool)) {
 #[test]
 fn the_certificate_is_read_where_the_browser_would_open_the_page() {
     each(|name, port, fingerprint, opens| {
-        let read = tls::fetch_fingerprint("127.0.0.1", port, Duration::from_secs(5));
+        let read = tls::fetch_certificate("127.0.0.1", port, Duration::from_secs(5));
         if opens {
-            assert_eq!(read, Ok(fingerprint), "{name}");
+            // Not for a short key, and not where the second connection read it.
+            let proved = !name.starts_with("rsa-1024") && !name.contains("-cipher");
+            assert_eq!(read, Ok(tls::Certificate { fingerprint, proved }), "{name}");
         } else {
             assert!(read.is_err(), "{name}: {read:?}");
         }
@@ -150,8 +152,100 @@ fn both_readings_go_through_the_tunnels_end() {
             });
         }
     });
-    let read = tls::fetch_fingerprint_via("panel.example.test", 443, Some(&route::LocalEnd::Unix(path)), tls::Connection::Page, Duration::from_secs(5));
-    assert_eq!((read, *connections.lock().unwrap()), (Ok(fingerprint), 2));
+    let read = tls::fetch_certificate_via("panel.example.test", 443, Some(&route::LocalEnd::Unix(path)), tls::Connection::Page, Duration::from_secs(5));
+    assert_eq!((read, *connections.lock().unwrap()), (Ok(tls::Certificate { fingerprint, proved: false }), 2));
+}
+
+/// A copy of a panel's certificate, shown by a server that has another key: no certificate where the signature can be
+/// checked, and no proof where it cannot.
+#[test]
+fn a_copied_certificate_is_not_proved() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, args) in CERTIFICATES {
+        let Some(fingerprint) = certificate(dir.path(), name, args) else {
+            eprintln!("SKIPPED: {name}: this openssl does not make the certificate");
+            continue;
+        };
+        for version in [tls_copy::Version::Tls12, tls_copy::Version::Tls13] {
+            let port = tls_copy::serve(&dir.path().join(format!("{name}.crt")), if *name == "rsa-1024" { 1024 } else { 2048 }, version);
+            let read = tls::fetch_certificate("127.0.0.1", port, Duration::from_secs(5));
+            if *name == "rsa-1024" {
+                assert_eq!(read, Ok(tls::Certificate { fingerprint: fingerprint.clone(), proved: false }), "{name}");
+            } else {
+                assert!(read.as_ref().is_err_and(|e| e.contains("does not hold the key")), "{name}: {read:?}");
+            }
+        }
+    }
+}
+
+/// A server with a certificate that is not its key's.
+mod tls_copy {
+    use rustls::pki_types::CertificateDer;
+    use rustls::server::{ClientHello, ResolvesServerCert};
+    use rustls::sign::{CertifiedKey, Signer, SigningKey};
+    use rustls::{SignatureAlgorithm, SignatureScheme};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    pub enum Version {
+        Tls12,
+        Tls13,
+    }
+
+    /// Signs with bytes that are no signature, of the length of the certificate's key.
+    #[derive(Debug, Clone)]
+    struct Wrong(usize);
+
+    impl SigningKey for Wrong {
+        fn choose_scheme(&self, _offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+            Some(Box::new(self.clone()))
+        }
+        fn algorithm(&self) -> SignatureAlgorithm {
+            SignatureAlgorithm::RSA
+        }
+    }
+
+    impl Signer for Wrong {
+        fn sign(&self, _message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+            Ok(vec![7; self.0 / 8])
+        }
+        fn scheme(&self) -> SignatureScheme {
+            SignatureScheme::RSA_PSS_SHA256
+        }
+    }
+
+    #[derive(Debug)]
+    struct Only(Arc<CertifiedKey>);
+
+    impl ResolvesServerCert for Only {
+        fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+
+    pub fn serve(crt: &Path, bits: usize, version: Version) -> u16 {
+        let der = super::openssl(&["x509", "-in", &crt.display().to_string(), "-outform", "DER"]).unwrap();
+        let key = Arc::new(CertifiedKey::new(vec![CertificateDer::from(der)], Arc::new(Wrong(bits))));
+        let version = match version {
+            Version::Tls12 => &rustls::version::TLS12,
+            Version::Tls13 => &rustls::version::TLS13,
+        };
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Only(key)));
+        let config = Arc::new(config);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut conn = rustls::ServerConnection::new(config.clone()).unwrap();
+                while conn.is_handshaking() && conn.complete_io(&mut s).is_ok() {}
+            }
+        });
+        port
+    }
 }
 
 /// The whole way: one question with the certificate's fingerprint, and after a yes the page, which stays (the browser's
@@ -186,6 +280,12 @@ async fn the_page_opens_after_the_certificate_is_accepted() {
             runtime.block_on(async {
                 asked.lock().unwrap().clear();
                 let url = format!("https://127.0.0.1:{port}/");
+                // Known from before: enough where the server proves that it holds the key, and a question where it does not.
+                let proved = tls::fetch_certificate("127.0.0.1", port, Duration::from_secs(5)).is_ok_and(|c| c.proved);
+                let known = name.starts_with("ordinary") || name.starts_with("rsa-1024");
+                if known {
+                    session.decide_certificate(&format!("https://127.0.0.1:{port}"), &fingerprint, true);
+                }
                 let n = session.navigate(&tab, &url, Duration::from_secs(20)).await.unwrap_or_else(|e| panic!("{name}: {e}"));
                 if !opens {
                     assert!(n.error.is_some() && !n.loaded && asked.lock().unwrap().is_empty(), "{name}: {n:?}");
@@ -193,8 +293,13 @@ async fn the_page_opens_after_the_certificate_is_accepted() {
                 }
                 assert!(n.loaded && n.error.is_none() && n.refused_certificate.is_none(), "{name}: {n:?}");
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                assert_eq!(*asked.lock().unwrap(), [Some(fingerprint)], "{name}");
-                assert!(session.tabs().iter().any(|t| t.tab == tab && t.url == url), "{name}: the page did not stay: {:?}", session.tabs());
+                let questions = if known && proved { vec![] } else { vec![Some(fingerprint)] };
+                assert_eq!(*asked.lock().unwrap(), questions, "{name}");
+                // Once in a session, not at every connection.
+                let n = session.navigate(&tab, &format!("{url}again"), Duration::from_secs(20)).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert!(n.error.is_none(), "{name}: {n:?}");
+                assert_eq!(*asked.lock().unwrap(), questions, "{name}");
+                assert!(session.tabs().iter().any(|t| t.tab == tab && t.url == format!("{url}again")), "{name}: the page did not stay: {:?}", session.tabs());
             });
         });
     })

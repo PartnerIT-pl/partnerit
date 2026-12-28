@@ -271,6 +271,8 @@ struct NavQuestion {
 struct CertQuestion {
     origin: String,
     fingerprint: Option<String>,
+    /// [`CertificateQuestion::proved`].
+    proved: bool,
     events: Vec<i64>,
     /// Asked because the browser's own certificate for the origin differed from the one decided on (job-ppmv): no
     /// request waits for it, and an acceptance lifts the origin's block.
@@ -291,8 +293,12 @@ pub(crate) struct State {
     nav_by_origin: HashMap<String, u64>,
     frame_reasons: HashMap<String, (String, String)>,
     certs: HashMap<(String, String), bool>,
+    /// The certificates the person accepted in this session although the server did not prove that it holds the key: asked once,
+    /// not at every connection.
+    cert_unproved: HashSet<(String, String)>,
     cert_questions: HashMap<u64, CertQuestion>,
-    cert_by_key: HashMap<(String, Option<String>), u64>,
+    /// By origin, fingerprint and whether the key was proved: the answer to a proved one is not an answer for the other.
+    cert_by_key: HashMap<(String, Option<String>, bool), u64>,
     /// The origins whose certificate errors were passed lately.
     cert_passed: HashMap<String, Instant>,
     /// The certificate accepted because the browser received it when this library's connection got another one: it is
@@ -1195,7 +1201,7 @@ impl WebSession {
         let q = {
             let mut st = self.inner.st();
             let q = st.cert_questions.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
-            st.cert_by_key.remove(&(q.origin.clone(), q.fingerprint.clone()));
+            st.cert_by_key.remove(&(q.origin.clone(), q.fingerprint.clone(), q.proved));
             if decision.is_none() {
                 st.cert_undecided.insert(q.origin.clone());
             }
@@ -1208,6 +1214,9 @@ impl WebSession {
                     keep_only(&mut st.certs, &q.origin, &[Some(fp), st.cert_browser.get(&q.origin)]);
                 }
                 st.certs.insert((q.origin.clone(), fp.clone()), accept);
+                if accept && !q.proved {
+                    st.cert_unproved.insert((q.origin.clone(), fp.clone()));
+                }
             }
             if accept {
                 st.passed(&q.origin);
@@ -1229,7 +1238,8 @@ impl WebSession {
         Ok(())
     }
 
-    /// Records a decision about a certificate ahead of time (the application's known certificates).
+    /// Records a decision about a certificate ahead of time (the application's known certificates). It counts where the server
+    /// proves that it holds the certificate's key; elsewhere the question comes all the same.
     pub fn decide_certificate(&self, origin: &str, fingerprint: &str, accept: bool) {
         self.inner.st().certs.insert((origin.to_owned(), fingerprint.to_owned()), accept);
     }
@@ -2029,11 +2039,11 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         }
     }
     let reading = ws.inner.cert_reads.acquire().await;
-    let fingerprint = match host_port(&origin) {
+    let read = match host_port(&origin) {
         // A tunnelled origin's certificate is read through the same tunnel as the browser's (job-vygv).
         Some((host, port)) => {
             let via = ws.inner.routes.find(&host, port).cloned();
-            tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint_via(&host, port, via.as_ref(), of, CERTIFICATE_READING))
+            tokio::task::spawn_blocking(move || crate::tls::fetch_certificate_via(&host, port, via.as_ref(), of, CERTIFICATE_READING))
                 .await
                 .ok()
                 .and_then(|r| r.map_err(|e| tracing::warn!("reading the certificate of {origin}: {e}")).ok())
@@ -2041,6 +2051,8 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         None => None,
     };
     drop(reading);
+    let proved = read.as_ref().is_some_and(|c| c.proved);
+    let fingerprint = read.map(|c| c.fingerprint);
     let inner = &ws.inner;
     let id = inner.id();
     let q = {
@@ -2060,7 +2072,9 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
             return;
         }
         if let Some(fp) = &fingerprint {
-            if let Some(accept) = st.certs.get(&(origin.clone(), fp.clone())).copied() {
+            let key = (origin.clone(), fp.clone());
+            // A certificate accepted before, shown now without a proof of its key, is a question again: once.
+            if let Some(accept) = st.certs.get(&key).copied().filter(|accept| !accept || proved || st.cert_unproved.contains(&key)) {
                 if accept {
                     st.passed(&origin);
                 }
@@ -2075,7 +2089,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
             events.iter().for_each(|e| ws.answer_cert_event(&origin, *e, false));
             return;
         }
-        let key = (origin.clone(), fingerprint.clone());
+        let key = (origin.clone(), fingerprint.clone(), proved);
         if let Some(q) = st.cert_by_key.get(&key).copied() {
             if let Some(cq) = st.cert_questions.get_mut(&q).filter(|cq| cq.events.len() < MAX_WAITING) {
                 cq.events.extend(events);
@@ -2088,8 +2102,8 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
             return;
         }
         st.cert_by_key.insert(key, id);
-        st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: fingerprint.clone(), events, mismatch: false });
-        CertificateQuestion { id, url: cut_address(&origin_and_path(&url)), origin, error, fingerprint }
+        st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: fingerprint.clone(), proved, events, mismatch: false });
+        CertificateQuestion { id, url: cut_address(&origin_and_path(&url)), origin, error, fingerprint, proved }
     };
     if !inner.emit(SessionEvent::Certificate(q)) {
         let _ = ws.leave_certificate(id);
@@ -2223,13 +2237,14 @@ fn page_security_state(ws: &WebSession, s: String, p: &Value) {
 /// The question about the certificate the browser `received` for a blocked origin; `None` when it is open already. No
 /// request waits for it.
 fn mismatch_question(st: &mut State, origin: &str, received: &str, id: u64) -> Option<CertificateQuestion> {
-    let key = (origin.to_owned(), Some(received.to_owned()));
+    // The browser checked the signature of the connection it came on.
+    let key = (origin.to_owned(), Some(received.to_owned()), true);
     if st.cert_by_key.get(&key).is_some_and(|q| st.cert_questions.contains_key(q)) {
         return None;
     }
     st.cert_by_key.insert(key, id);
-    st.cert_questions.insert(id, CertQuestion { origin: origin.to_owned(), fingerprint: Some(received.to_owned()), events: Vec::new(), mismatch: true });
-    Some(CertificateQuestion { id, url: format!("{origin}/"), origin: origin.to_owned(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.to_owned()) })
+    st.cert_questions.insert(id, CertQuestion { origin: origin.to_owned(), fingerprint: Some(received.to_owned()), proved: true, events: Vec::new(), mismatch: true });
+    Some(CertificateQuestion { id, url: format!("{origin}/"), origin: origin.to_owned(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.to_owned()), proved: true })
 }
 
 /// Refuses an origin's certificate errors from now on and asks the person about the certificate the browser received.
