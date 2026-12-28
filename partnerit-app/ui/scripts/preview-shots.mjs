@@ -727,6 +727,9 @@ const VIEWS = [
   // the end), the five questions, the web row, no browser, the disconnect, and a click held with the element's picture.
   ['web-page-agent', 'desktop=web-agent'],
   ['web-page-user', 'desktop=web-user'],
+  ['web-clip-copy-large', 'desktop=web-user&webclip=copy-large'],
+  ['web-clip-copy-unavailable', 'desktop=web-user&webclip=copy-unavailable'],
+  ['web-clip-paste-large', 'desktop=web-user&webclip=paste-large'],
   ['web-page-tabs', 'desktop=web-tabs'],
   ['web-page-select', 'desktop=web-select'],
   ['web-page-select-more', 'desktop=web-select&selectmore=1'],

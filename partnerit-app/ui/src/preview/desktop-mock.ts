@@ -361,6 +361,11 @@ export function closeView(view: number): void {
   streams.delete(view)
 }
 
+/** The person copied in the page of a web session (`copied`). */
+export function copiedIn(name: string): void {
+  for (const s of streams.values()) if (s.name === name) s.sink({ type: 'copied' })
+}
+
 /** The session ended: every view of it gets `closed` as its last message. */
 export function endSession(name: string, reason: string, code = 'client_disconnected'): void {
   for (const [view, s] of streams) {

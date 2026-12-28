@@ -147,6 +147,8 @@
 //                         a question of a web session
 //   dialog=web-file|web-files|web-download  the page's file chooser (one file, several) and a download the page started
 //   files=chosen|sending|failed  with dialog=web-file(s): files named, the first being sent, or one refused as too large
+//   webclip=copy-large|copy-unavailable|paste-large   with desktop=web-user: a copy in the page, or a paste into it,
+//                         that failed (over the size limit, or this computer's clipboard could not be written)
 //   desktop=web-downloads the page with four kept downloads: not saved, being saved, saved, refused (already there);
 //                         save=1 saves the first through the system's save dialog (answered at once)
 //   display=tab|disconnected|here|ended  the display session of the Claude Code conversation in a tab: running, refused while
@@ -1402,6 +1404,12 @@ mockIPC(
         return browserMissing
           ? { browser: { available: false, error_code: 'no_browser', detail: 'Looked for google-chrome, chromium, chromium-browser and microsoft-edge on PATH.' } }
           : { browser: { available: true, kind: 'chromium', path: '/usr/bin/chromium' } }
+      case 'web_clipboard_get':
+        if (q.get('webclip') === 'copy-large') throw { code: 'clipboard_too_large', data: { limit: 1024 * 1024 } }
+        return { text: 'demo-user-07' }
+      case 'clipboard_write_text':
+        if (q.get('webclip') === 'copy-unavailable') throw { code: 'clipboard_unavailable', data: {} }
+        return null
       case 'web_view_resize':
         D.resizeWeb(String(args.name), Number(args.width), Number(args.height))
         return null
@@ -1875,6 +1883,23 @@ async function workspaceScenario(): Promise<void> {
       void emit('sessions', sessions)
       await until(() => workspace.desktops[0]?.desktop.state.status === 'ended')
     }
+  }
+  const webclip = q.get('webclip')
+  if (webclip) {
+    const { desktop } = workspace.desktops[0]
+    await until(() => desktop.interactive)
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-testid=desktop-canvas]')!
+    canvas.focus()
+    if (webclip === 'paste-large') {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', 'x'.repeat(1024 * 1024 + 1))
+      canvas.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    } else {
+      // A script's key is not a press of the person: `noteInput` stands in, as in the self-test.
+      desktop.copyGate.noteInput(performance.now())
+      D.copiedIn(shownDesktop.name)
+    }
+    await until(() => document.querySelector('[data-testid=desktop-problem]'))
   }
   // The downloads the web session keeps, in every state of a row: not saved, being saved, saved, refused because the
   // file is already there; save=1 saves the first one through the system's save dialog.

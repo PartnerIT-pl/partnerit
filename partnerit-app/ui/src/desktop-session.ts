@@ -31,6 +31,7 @@
 // text and the window process writes it. The core decides what is the person's copy, one a press (crates/web/src/clipboard.rs);
 // here it counts only shortly after the person's own press in this view, while the window has the keyboard, as in the terminals.
 // The errors shown as `problem`: `clipboard_too_large` (`limit`, both ways) and `clipboard_unavailable` (the write failed).
+// A copy that worked shows nothing, as in every other program and in the terminals: only a failure needs a word.
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened, type ViewShownNote } from './api'
 import { coreRow } from './cores'
