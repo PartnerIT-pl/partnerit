@@ -159,7 +159,7 @@ impl Source for WebSource {
     }
 
     fn damage(&self) -> Box<dyn Damage> {
-        Box::new(WebDamage { session: self.session.clone(), state: self.state.clone(), stream: None, tick: tokio::time::interval(TAB_TICK), decoding: None })
+        Box::new(WebDamage { session: self.session.clone(), state: self.state.clone(), stream: None, opening: None, tick: tokio::time::interval(TAB_TICK), decoding: None })
     }
 
     fn pointer(&self) -> (u16, u16, bool) {
@@ -190,12 +190,17 @@ impl Source for WebSource {
 
 }
 
+type Opening = Pin<Box<dyn Future<Output = Result<partnerit_web::FrameStream, WebError>> + Send>>;
+
 /// The screencast of the session's current tab, as the view's damage stream.
 struct WebDamage {
     session: Arc<Session>,
     state: Arc<ViewState>,
     /// Opened at the first call (the library's `view` is async).
     stream: Option<partnerit_web::FrameStream>,
+    /// The screencast being opened. Kept here for the reason `decoding` is: the forwarder drops `next` at every
+    /// tick of the pointer, and an opening that takes longer than a tick has to go on, not begin again.
+    opening: Option<Opening>,
     tick: tokio::time::Interval,
     /// The picture being decoded, with its tab. Kept here, not in `next`'s future: the forwarder polls `next` in a
     /// `select!` that drops it when the pointer's tick comes first, and a picture dropped mid-decode would never be
@@ -221,12 +226,16 @@ impl Damage for WebDamage {
                     }
                 }
                 if self.stream.is_none() {
-                    let tab = self.session.current_tab();
-                    let css = *locked(&self.state.css);
-                    // Before the call, so that an acknowledgement of the first picture finds its tab.
-                    *locked(&self.state.tab) = tab.clone();
-                    let cast = Screencast::default();
-                    match self.session.web().view(&tab, css, WINDOW, cast).await {
+                    let (session, state) = (&self.session, &self.state);
+                    let opening = self.opening.get_or_insert_with(|| {
+                        let (session, tab, css) = (session.clone(), session.current_tab(), *locked(&state.css));
+                        // Before the call, so that an acknowledgement of the first picture finds its tab.
+                        *locked(&state.tab) = tab.clone();
+                        Box::pin(async move { session.web().view(&tab, css, WINDOW, Screencast::default()).await })
+                    });
+                    let opened = opening.await;
+                    self.opening = None;
+                    match opened {
                         Ok(s) => self.stream = Some(s),
                         Err(_) => return None,
                     }

@@ -1269,4 +1269,101 @@ mod tests {
         watcher.abort();
         layer.mgr.close(&who, Some(&name)).await.ok();
     }
+
+    /// job-o4rp: the browser answers a new size only when the page has drawn at it, and a page that is on its way to another
+    /// one, busy or behind a script dialog may not for a long time. The view gets its picture all the same, opened and
+    /// resized as the window does it.
+    #[test]
+    fn a_page_that_does_not_answer_the_new_size_gives_the_view_a_picture() {
+        if let Err(e) = partnerit_web::find_browser(None) {
+            println!("SKIP: no browser: {e}");
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            // A server for each page: a panel has one session.
+            async fn serve() -> u16 {
+                let server = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                let port = server.local_addr().unwrap().port();
+                tokio::spawn(async move {
+                    while let Ok((mut c, _)) = server.accept().await {
+                        tokio::spawn(async move {
+                            let mut b = [0u8; 4096];
+                            let n = c.read(&mut b).await.unwrap_or(0);
+                            let request = String::from_utf8_lossy(&b[..n]).into_owned();
+                            let script = match request.split(' ').nth(1).unwrap_or_default() {
+                                "/still" => "",
+                                "/busy" => "setInterval(() => { const end = performance.now() + 350; while (performance.now() < end); }, 10)",
+                                "/leaves" => "setTimeout(() => { location.href = '/never' }, 1500)",
+                                "/asks" => "setTimeout(() => alert('FAKE'), 1500)",
+                                // The answer never comes.
+                                _ => return std::future::pending().await,
+                            };
+                            let page = format!("<!doctype html><title>A page</title><h1>A page</h1><script>{script}</script>");
+                            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).as_bytes()).await;
+                        });
+                    }
+                });
+                port
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test-web-size".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+            let st = settings(&dir.path().join("run"), &dir.path().join("data"), Some("user-test".into()));
+            let layer = Arc::new(WebLayer::new(audit, st, |_| {}).unwrap());
+            let cases = ["still", "busy", "leaves", "asks"].map(|path| {
+                let layer = layer.clone();
+                tokio::spawn(async move {
+                    let who = ConversationId::native(&format!("test-window-web-size-{path}")).unwrap();
+                    let port = serve().await;
+                    let v = layer.mgr.open(&who, &format!("http://127.0.0.1:{port}/{path}"), "a page", None).await.map_err(|e| println!("open failed: {} {}", e.kind, e.message)).unwrap();
+                    let name = v["session"].as_str().unwrap().to_string();
+                    let session = layer.mgr.session(&name).unwrap();
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let messages = Arc::new(Mutex::new(Vec::<String>::new()));
+                    let sink = {
+                        let messages = messages.clone();
+                        Arc::new(move |m: Frame| -> Result<(), SinkClosed> {
+                            messages.lock().unwrap().push(match m {
+                                Frame::Raw(_) => "picture".into(),
+                                Frame::Json(j) => j.to_string(),
+                            });
+                            Ok(())
+                        })
+                    };
+                    let started = Instant::now();
+                    layer.open_view(session, sink);
+                    // As the window: a moment after the view runs, the page gets the panel's size.
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    let resizing = {
+                        let (layer, name) = (layer.clone(), name.clone());
+                        tokio::spawn(async move { crate::web_view::resize(&layer, &name, 1500, 900).await })
+                    };
+                    // A size other than the one the browser starts with (a page with a dialog open gives a smaller one).
+                    let resized = || messages.lock().unwrap().iter().any(|m| m.contains("\"size\"") && !m.contains("1280"));
+                    let (mut first, mut sized) = (None, None);
+                    while started.elapsed() < Duration::from_secs(12) && (first.is_none() || sized.is_none()) {
+                        if first.is_none() && messages.lock().unwrap().iter().any(|m| m == "picture") {
+                            first = Some(started.elapsed());
+                        }
+                        if sized.is_none() && resized() {
+                            sized = Some(started.elapsed());
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    println!("{path}: first picture {first:?}, the panel's size {sized:?}, resize answered: {}, messages {:?}", resizing.is_finished(), messages.lock().unwrap().iter().filter(|m| *m != "picture").collect::<Vec<_>>());
+                    (path, first, sized)
+                })
+            });
+            let mut late = Vec::new();
+            for c in cases {
+                let (path, first, sized) = c.await.unwrap();
+                if [first, sized].iter().any(|t| t.is_none_or(|t| t > Duration::from_secs(5))) {
+                    late.push((path, first, sized));
+                }
+            }
+            layer.end("login_ended", "test over").await;
+            assert!(late.is_empty(), "no picture or not the panel's size, or late: {late:?}");
+        });
+    }
 }

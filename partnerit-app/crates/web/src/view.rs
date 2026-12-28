@@ -26,6 +26,11 @@
 //! over waiting for the new metrics before the screencast starts: the browser gives no event when its compositor has
 //! drawn at the new size, and a frame already in flight would come anyway.
 //!
+//! A screencast that sends nothing (job-o4rp): the browser sends its first frame by itself, but when it does not (the page
+//! has drawn nothing at the new size yet), the next one comes only when the page changes, and the view stayed grey until
+//! then, on a still page for good. So each start is watched: without a frame after [`QUIET`] it is started again, and from
+//! the second time the picture is taken with a screenshot, which makes the browser draw, until a frame comes.
+//!
 //! The screencast's parameters ([`Screencast`]: the share of the viewport's size the pictures are scaled to, every n-th
 //! frame) are the view's and may change while it runs ([`WebSession::set_screencast`]). A scaled picture is smaller
 //! than the viewport ([`Frame::view_width`]); the desktop view keeps the default, the whole viewport.
@@ -83,6 +88,17 @@ pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 /// How long after a new size frames of another viewport size are dropped (see the head).
 pub const RESIZE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long a started screencast may send nothing before the view helps itself (see the head).
+pub const QUIET: std::time::Duration = std::time::Duration::from_millis(700);
+/// How long a screenshot in place of a frame may take: a page behind a script dialog gives none.
+const SHOT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// In place of the browser's id for a picture that is no frame of the screencast: nothing to acknowledge.
+const NO_FRAME: i64 = i64::MIN;
+
+/// Tests: the frames of the browser are lost.
+#[cfg(test)]
+static SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Numbers the views, so that a stream that was replaced does not stop its successor when it is dropped.
 static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
 
@@ -105,6 +121,10 @@ pub(crate) struct View {
     settling: bool,
     /// When the view got its size, until a frame of that size came: frames of another size are dropped meanwhile.
     resized: Option<std::time::Instant>,
+    /// Counts the frames that came from the screencast, dropped ones too; a start is watched until it grows.
+    came: u64,
+    /// A start is being watched (at most one task at a time).
+    watched: bool,
 }
 
 /// The PNG signature.
@@ -124,6 +144,10 @@ pub fn png_size(b: &[u8]) -> Option<(u16, u16)> {
 pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
     let inner = &ws.inner;
     let id = p["sessionId"].as_i64().unwrap_or_default();
+    #[cfg(test)]
+    if SILENT.load(Ordering::Relaxed) {
+        return;
+    }
     let ack = |id: i64| inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(session));
     let mut st = inner.st();
     let Some((tab_id, tab)) = st.tabs.iter_mut().find(|(_, t)| t.session == session) else { return };
@@ -132,6 +156,7 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
         ack(id);
         return;
     };
+    view.came += 1;
     let Ok(png) = base64::engine::general_purpose::STANDARD.decode(p["data"].as_str().unwrap_or_default()) else {
         ack(id);
         return;
@@ -254,10 +279,12 @@ impl WebSession {
         {
             let mut st = self.inner.st();
             let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
-            t.view = Some(View { generation, tx, max, cast, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css, skipped: false, settling: false, resized: None });
+            t.view = Some(View { generation, tx, max, cast, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css, skipped: false, settling: false, resized: None, came: 0, watched: false });
         }
+        // Before the calls: when they fail, or the caller gives up while they run, its drop ends the view.
+        let stream = FrameStream { rx, tab: tab.to_owned(), generation, inner: std::sync::Arc::downgrade(&self.inner) };
         self.resize_view(tab, css).await?;
-        Ok(FrameStream { rx, tab: tab.to_owned(), generation, inner: std::sync::Arc::downgrade(&self.inner) })
+        Ok(stream)
     }
 
     /// Changes the parameters of the view's screencast; the screencast restarts with them when they differ. No error
@@ -303,8 +330,83 @@ impl WebSession {
         if restart {
             let _ = c.call("Page.stopScreencast", json!({}), Some(&s)).await;
         }
-        c.call("Emulation.setDeviceMetricsOverride", json!({"width": css.0, "height": css.1, "deviceScaleFactor": d, "mobile": false}), Some(&s)).await?;
-        self.start_screencast(&s, css, cast, max).await
+        // Not waited for: the browser answers once the page has drawn at the new size, which a page on its way to another
+        // one, a busy page or one behind a script dialog does late or never, while the screencast sends the picture there is
+        // (job-o4rp). The calls are taken in the order they are sent.
+        c.post("Emulation.setDeviceMetricsOverride", json!({"width": css.0, "height": css.1, "deviceScaleFactor": d, "mobile": false}), Some(&s));
+        self.start_screencast(&s, css, cast, max).await?;
+        self.watch_start(tab);
+        Ok(())
+    }
+
+    /// Watches the screencast that was started until its first frame (see the head).
+    fn watch_start(&self, tab: &str) {
+        let (generation, came) = {
+            let mut st = self.inner.st();
+            let Some(v) = st.tabs.get_mut(tab).and_then(|t| t.view.as_mut()) else { return };
+            if std::mem::replace(&mut v.watched, true) {
+                return;
+            }
+            (v.generation, v.came)
+        };
+        let (ws, tab) = (self.clone(), tab.to_owned());
+        tokio::spawn(async move {
+            let mut quiet = 0u32;
+            loop {
+                tokio::time::sleep(QUIET).await;
+                let (session, css, cast, max, idle) = {
+                    let mut st = ws.inner.st();
+                    let Some(t) = st.tabs.get_mut(&tab) else { return };
+                    let session = t.session.clone();
+                    let Some(v) = t.view.as_mut().filter(|v| v.generation == generation) else { return };
+                    if v.came != came {
+                        v.watched = false;
+                        return;
+                    }
+                    (session, v.css, v.cast, v.max, v.unacked.is_empty())
+                };
+                quiet += 1;
+                if quiet == 1 {
+                    let _ = ws.inner.conn.call("Page.stopScreencast", json!({}), Some(&session)).await;
+                    let _ = ws.start_screencast(&session, css, cast, max).await;
+                } else if idle {
+                    // The view has drawn the last picture (a hidden one draws none, and gets no more).
+                    if quiet == 2 {
+                        tracing::warn!("the screencast of a tab sends no picture: the view gets screenshots until it does");
+                    }
+                    let shot = ws.inner.conn.call_timeout("Page.captureScreenshot", json!({"format": "png"}), Some(&session), SHOT_WAIT).await;
+                    if let Ok(v) = shot {
+                        ws.show_screenshot(&tab, generation, came, &v);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Hands a screenshot to the view in place of a frame, unless a frame came meanwhile.
+    fn show_screenshot(&self, tab: &str, generation: u64, came: u64, answer: &Value) {
+        let Ok(png) = base64::engine::general_purpose::STANDARD.decode(answer["data"].as_str().unwrap_or_default()) else { return };
+        let Some((width, height)) = png_size(&png) else { return };
+        let mut st = self.inner.st();
+        let Some(v) = st.tabs.get_mut(tab).and_then(|t| t.view.as_mut()).filter(|v| v.generation == generation && v.came == came && v.unacked.is_empty()) else { return };
+        let of = |css: u32| (f64::from(css) * self.inner.dsf).round().clamp(1.0, f64::from(u16::MAX)) as u16;
+        let frame = Frame {
+            tab: tab.to_owned(),
+            png,
+            width,
+            height,
+            view_width: of(v.css.0),
+            view_height: of(v.css.1),
+            css_width: f64::from(v.css.0),
+            css_height: f64::from(v.css.1),
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            seq: v.seq + 1,
+        };
+        if v.tx.try_send(frame).is_ok() {
+            v.seq += 1;
+            v.unacked.push_back(NO_FRAME);
+        }
     }
 
     async fn start_screencast(&self, s: &str, css: (u32, u32), cast: Screencast, max: usize) -> Result<()> {
@@ -352,6 +454,9 @@ impl WebSession {
         let Some(v) = t.view.as_mut() else { return };
         for _ in 0..count {
             let Some(id) = v.unacked.pop_front() else { break };
+            if id == NO_FRAME {
+                continue;
+            }
             self.inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(&session));
         }
         while v.unacked.len() < v.max {
@@ -398,7 +503,7 @@ impl WebSession {
         let Some(v) = t.view.take() else { return };
         let s = t.session.clone();
         self.inner.conn.post("Page.stopScreencast", json!({}), Some(&s));
-        for id in v.unacked.into_iter().chain(v.held.into_iter().map(|h| h.0)) {
+        for id in v.unacked.into_iter().chain(v.held.into_iter().map(|h| h.0)).filter(|id| *id != NO_FRAME) {
             self.inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(&s));
         }
     }
@@ -464,5 +569,56 @@ mod tests {
         assert_eq!(png_size(b"not a png"), None);
         b[16..20].copy_from_slice(&70_000u32.to_be_bytes());
         assert_eq!(png_size(&b), None, "wider than a desktop can be");
+    }
+
+    /// job-o4rp: a browser whose screencast sends nothing gives the view its picture by screenshots, and the page's changes
+    /// after it; its own frames take over when they come.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_screencast_is_replaced_by_screenshots() {
+        if let Err(e) = crate::find_browser(None) {
+            println!("SKIP: no browser: {e}");
+            return;
+        }
+        let (profile, downloads) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (ws, _events) = WebSession::launch(crate::SessionOptions::new(profile.path(), downloads.path())).await.expect("the browser starts");
+        let tab = ws.first_tab().expect("a first tab");
+        let wait = std::time::Duration::from_secs(20);
+        SILENT.store(true, Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let mut view = ws.view(&tab, (900, 600), 3, Screencast::default()).await.unwrap();
+        let first = tokio::time::timeout(wait, view.next()).await.expect("a picture in time").unwrap();
+        println!("the first picture after {:?}", started.elapsed());
+        assert_eq!((first.width, first.height), (900, 600));
+        // Not acknowledged: a hidden view gets no more.
+        assert!(tokio::time::timeout(QUIET * 4, view.next()).await.is_err(), "no picture before the last one is drawn");
+        view.ack(1);
+        let session = ws.tab_session(&tab).unwrap();
+        ws.inner.conn.call("Runtime.evaluate", json!({"expression": "document.documentElement.style.background = 'red'"}), Some(&session)).await.unwrap();
+        let changed = async {
+            loop {
+                let f = view.next().await.unwrap();
+                view.ack(1);
+                if f.png != first.png {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(wait, changed).await.expect("the page's change");
+        // Frames again: the screenshots stop.
+        SILENT.store(false, Ordering::Relaxed);
+        ws.resize_view(&tab, (800, 500)).await.unwrap();
+        let resized = async {
+            loop {
+                let f = view.next().await.unwrap();
+                view.ack(1);
+                if (f.width, f.height) == (800, 500) {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(wait, resized).await.expect("a frame of the new size");
+        tokio::time::sleep(QUIET * 2).await;
+        assert!(!ws.inner.st().tabs[&tab].view.as_ref().unwrap().watched, "a frame ends the watch");
+        let _ = ws.close().await;
     }
 }
