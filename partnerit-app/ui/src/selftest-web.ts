@@ -247,17 +247,26 @@ export async function webCase(k: WebKit): Promise<void> {
     ctrl('KeyC', 'c')
     await sleep(1500)
     if ((await last()) !== before) throw new Error('a copy without a press of the person changed the clipboard')
-    tab.desktop.copyGate.noteInput(performance.now())
-    ctrl('KeyC', 'c')
-    for (let i = 0; i < 50 && (await last()) !== ACCOUNT; i++) await sleep(100)
-    if ((await last()) !== ACCOUNT) throw new Error(`the clipboard holds ${JSON.stringify(await last())}`)
-    // Over the selected account: signing in below shows that the page got it.
-    const data = new DataTransfer()
-    data.setData('text/plain', ACCOUNT)
-    const sent = tab.desktop.stats.sent
-    canvas()!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
-    if (tab.desktop.stats.sent !== sent + 1) throw new Error('the paste was not sent')
-    await sleep(500)
+    const copied = async (text: string) => {
+      tab.desktop.copyGate.noteInput(performance.now())
+      ctrl('KeyA', 'a')
+      ctrl('KeyC', 'c')
+      for (let i = 0; i < 50 && (await last()) !== text; i++) await sleep(100)
+      if ((await last()) !== text) throw new Error(`the clipboard holds ${JSON.stringify(await last())}, not ${JSON.stringify(text)}`)
+    }
+    // Over the selected text of the field.
+    const paste = (text: string) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', text)
+      canvas()!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }
+    await copied(ACCOUNT)
+    // Another text, copied back from the page: the page has it.
+    const other = 'pasted zażółć 1'
+    paste(other)
+    await copied(other)
+    paste(ACCOUNT)
+    await copied(ACCOUNT)
     if (tab.desktop.state.problem) throw new Error(`the clipboard failed: ${JSON.stringify(tab.desktop.state.problem)}`)
     return 'copied and pasted'
   })
