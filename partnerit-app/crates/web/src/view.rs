@@ -32,7 +32,7 @@
 
 use crate::error::{Result, WebError};
 use crate::input::{InputState, UserInput};
-use crate::session::{Inner, WebSession};
+use crate::session::{Inner, State, WebSession};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -407,22 +407,38 @@ impl WebSession {
     /// opened by a click would otherwise hold the call (spike 8.0).
     pub fn input_from_user(&self, tab: &str, events: &[UserInput]) -> Result<()> {
         let mut st = self.inner.st();
-        let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
-        let s = t.session.clone();
+        if !st.tabs.contains_key(tab) {
+            return Err(WebError::NoSuchTab(tab.to_owned()));
+        }
         for e in events {
-            let edits = t.input.can_edit(e);
-            let mut last = None;
-            for (m, p) in t.input.translate(e, self.inner.dsf) {
-                // Counted until the browser answers: a reading of the page waits for it (`typed.rs`).
-                last = Some(self.inner.conn.post_input(m, p, Some(&s)));
-            }
-            if let Some(c) = t.control.as_mut().filter(|_| edits) {
-                if c.note_input(last, InputState::can_leave(e), InputState::can_move_focus(e)) {
-                    self.follow_typing(tab.to_owned());
-                }
+            if !self.waits_for_paste(&mut st, tab, e) {
+                self.send_input(&mut st, tab, e);
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn send_input(&self, st: &mut State, tab: &str, e: &UserInput) {
+        let Some(t) = st.tabs.get_mut(tab) else { return };
+        let edits = t.input.can_edit(e);
+        let calls = t.input.translate(e, self.inner.dsf);
+        self.send_calls(st, tab, calls, edits, (InputState::can_leave(e), InputState::can_move_focus(e)));
+        self.pressed(st, e);
+    }
+
+    /// Sends the calls of one input of the person: whether it can change a field, make the page leave, and move the focus.
+    pub(crate) fn send_calls(&self, st: &mut State, tab: &str, calls: Vec<(&'static str, Value)>, edits: bool, (leaves, moves_focus): (bool, bool)) {
+        let Some(t) = st.tabs.get_mut(tab) else { return };
+        let mut last = None;
+        for (m, p) in calls {
+            // Counted until the browser answers: a reading of the page waits for it (`typed.rs`).
+            last = Some(self.inner.conn.post_input(m, p, Some(&t.session)));
+        }
+        if let Some(c) = t.control.as_mut().filter(|_| edits) {
+            if c.note_input(last, leaves, moves_focus) {
+                self.follow_typing(tab.to_owned());
+            }
+        }
     }
 
     /// The user's pointer in frame pixels.

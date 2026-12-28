@@ -9,7 +9,8 @@
 // checks the question and allows it. The sessions panel shows the web row (page title, address, purpose, tabs); "Show
 // page" opens the page in a tab that draws while the agents drive, sends nothing typed then (Rust refuses it too) and
 // shows the address read-only. The agent clicks the User field; the user takes control, types the account as key
-// events and gives control back with Ctrl+Shift+D; the agent's status lists the field as edited by the user. The agent
+// events, copies it to the clipboard (kept in memory by the self-test, never the desktop's) and pastes it back over
+// itself, and gives control back with Ctrl+Shift+D; the agent's status lists the field as edited by the user. The agent
 // then tries to type into the password field: the window asks the user, the case checks that the dialog says the value
 // goes to the page and not to the agent, types the password, and the field is cleared at once. The agent signs in and
 // the page answers "ok" (so the user's typed account and password reached the page). The user takes control again and
@@ -225,6 +226,34 @@ export async function webCase(k: WebKit): Promise<void> {
     if (sent < ACCOUNT.length * 2) throw new Error(`only ${sent} events were sent`)
     result.sent = sent
     return `${sent} events`
+  })
+
+  await step('Ctrl+C in the page fills the clipboard only after a press of the person, and a paste reaches the page', async () => {
+    const tab = page()!
+    const last = () => invoke<string | null>('selftest_clipboard_last')
+    const ctrl = (code: string, key: string) => press(canvas()!, code, key, { ctrlKey: true })
+    canvas()!.focus()
+    await waitFor('the window to have the keyboard', () => document.hasFocus(), 5000)
+    // The page counts the person's own presses from trusted events, which a script cannot make: `noteInput` stands in.
+    const before = await last()
+    tab.desktop.copyGate.reset()
+    ctrl('KeyA', 'a')
+    ctrl('KeyC', 'c')
+    await sleep(1500)
+    if ((await last()) !== before) throw new Error('a copy without a press of the person changed the clipboard')
+    tab.desktop.copyGate.noteInput(performance.now())
+    ctrl('KeyC', 'c')
+    for (let i = 0; i < 50 && (await last()) !== ACCOUNT; i++) await sleep(100)
+    if ((await last()) !== ACCOUNT) throw new Error(`the clipboard holds ${JSON.stringify(await last())}`)
+    // Over the selected account: signing in below shows that the page got it.
+    const data = new DataTransfer()
+    data.setData('text/plain', ACCOUNT)
+    const sent = tab.desktop.stats.sent
+    canvas()!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    if (tab.desktop.stats.sent !== sent + 1) throw new Error('the paste was not sent')
+    await sleep(500)
+    if (tab.desktop.state.problem) throw new Error(`the clipboard failed: ${JSON.stringify(tab.desktop.state.problem)}`)
+    return 'copied and pasted'
   })
 
   await step('Ctrl+Shift+D gives control back, and the agent sees the field as edited by the user', async () => {

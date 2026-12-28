@@ -1520,6 +1520,8 @@ export type RdpViewControl =
   | { type: 'size'; width: number; height: number }
   | { type: 'pointer'; x: number; y: number; visible: boolean }
   | { type: 'closed'; code: DesktopEndCode; reason: string }
+  /** Web: the person copied text in the page; `webClipboardGet` gives it once. */
+  | { type: 'copied' }
 
 export type RdpViewMessage = ArrayBuffer | RdpViewControl
 
@@ -1533,6 +1535,8 @@ export type RdpInput =
   | { type: 'wheel'; vertical: boolean; units: number }
   | { type: 'key'; code: string; key?: string; down: boolean }
   | { type: 'text'; text: string }
+  /** Web: the person's paste, at most 1 MiB of UTF-8. The core reports no refusal, so the page checks the size. */
+  | { type: 'paste'; text: string }
   | { type: 'combo'; name: string }
   /** Not the user's input: the page lost picture messages and asks the core for a key picture (taken whoever has control). */
   | { type: 'refresh' }
@@ -1963,6 +1967,9 @@ export const api = {
   vncClipboardGet: (name: string, core?: string | null) => invoke<{ text: string | null }>('vnc_clipboard_get', { name, ...on(core) }),
   displayClipboardSet: (name: string, text: string, core?: string | null) => invoke<ClipboardSent>('display_clipboard_set', { name, text, ...on(core) }),
   displayClipboardGet: (name: string, core?: string | null) => invoke<{ text: string | null }>('display_clipboard_get', { name, ...on(core) }),
+  /** The text the person just copied in a web session's page, once; `null` when there is none. `clipboard_too_large`, and
+   *  `session_failed` kind `not_paused`. The way to the page is the input event `paste`. */
+  webClipboardGet: (name: string, core?: string | null) => invoke<{ text: string | null }>('web_clipboard_get', { name, ...on(core) }),
   /** The PNG picture of the element a held web call is about. */
   approvalPicture: (id: string, core?: string) => invoke<ArrayBuffer>('approval_picture', { id, ...on(core) }),
   // The user's own navigation while in control (work package job-z9y; refused with `not_in_control` otherwise).

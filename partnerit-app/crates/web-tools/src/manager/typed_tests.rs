@@ -561,3 +561,57 @@ async fn what_a_page_prefilled_is_not_the_persons() {
     assert!(seen.contains("MTU\\\" edited-by-user") && seen.contains("value=\\\"root\\\""), "{seen}");
     fx.m.end_all("ended_all", "test finished").await;
 }
+
+const CLIPBOARD: Pages = &[(
+    "/",
+    "<!doctype html><title>Clipboard</title><button onclick=\"t.value='FAKE-copied';t.select();document.execCommand('copy');t.value=''\">Copy it</button>\
+     <button onclick=\"t.value='x'.repeat(1100000);t.select();document.execCommand('copy');t.value=''\">Huge</button><textarea id=t aria-label=Hidden></textarea>\
+     <input aria-label=Field>",
+)];
+
+/// What the page copies reaches the window only by the person's own press, and neither a copy nor a paste is in anything an
+/// agent or a reader of the audit log sees.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_clipboard_is_only_the_persons() {
+    let Some(fx) = fx(CLIPBOARD, "/").await else { return };
+    let name = fx.s.name();
+    let (copy, huge, field) = (at(&fx, &fx.reference("button \"Copy it\"").await).await, at(&fx, &fx.reference("button \"Huge\"").await).await, at(&fx, &fx.reference("textbox \"Field\"").await).await);
+    let click = |(x, y)| {
+        let press = |down| UserInput::Button { button: MouseButton::Left, down };
+        fx.m.user_input(&name, &[UserInput::Move { x, y }, press(true), press(false)]).unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    };
+    let wait = || tokio::time::sleep(Duration::from_millis(1200));
+    let paste = |text: String| fx.m.user_input(&name, &[UserInput::Paste { text }]);
+
+    // An agent's click on the page's copy button, and the person takes control right after it.
+    fx.press_button("Copy it").await;
+    assert_eq!(fx.m.user_clipboard_get(&name).unwrap_err().kind, "not_paused");
+    assert_eq!(paste("FAKE-pasted".into()).unwrap_err().kind, "not_paused");
+    assert!(fx.m.pause_by_user(&name, "user-test").await);
+    wait().await;
+    assert_eq!(fx.m.user_clipboard_get(&name).unwrap(), None);
+
+    click(copy);
+    wait().await;
+    assert_eq!(fx.m.user_clipboard_get(&name).unwrap().as_deref(), Some("FAKE-copied"));
+    assert_eq!(fx.m.user_clipboard_get(&name).unwrap(), None, "given once");
+    click(huge);
+    wait().await;
+    let f = fx.m.user_clipboard_get(&name).unwrap_err();
+    assert_eq!((f.kind, &f.data["limit"]), ("too_large", &json!(1 << 20)));
+    let f = paste("x".repeat((1 << 20) + 1)).unwrap_err();
+    assert_eq!((f.kind, &f.data["limit"]), ("too_large", &json!(1 << 20)));
+    click(field);
+    paste("FAKE-pasted".into()).unwrap();
+    // Copied and not fetched: control given back takes it away.
+    click(copy);
+    assert_eq!(fx.m.resume_by_user(&name).await.unwrap(), 1, "the paste counts as the person's edit");
+    assert_eq!(fx.m.user_clipboard_get(&name).unwrap_err().kind, "not_paused");
+
+    let seen = fx.seen().await;
+    assert!(!seen.contains("FAKE") && seen.contains("Field\\\" edited-by-user"), "{seen}");
+    let audit = fx.audit();
+    assert!(!audit.iter().any(|l| l.to_string().contains("FAKE")), "{audit:?}");
+    let lengths = |kind: &str| audit.iter().filter(|l| l["kind"] == kind).map(|l| l["data"]["length"].clone()).collect::<Vec<_>>();
+    assert_eq!((lengths("clipboard_read"), lengths("clipboard_set")), (vec![json!(11)], vec![json!(11)]));
+}

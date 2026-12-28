@@ -40,6 +40,9 @@
 //! The `pointer` message: `visible` is true while the user has control (the browser draws no cursor into its pictures,
 //! so the page draws a marker); `x`, `y` are the user's last pointer position in picture pixels.
 //!
+//! The message `{"type":"copied"}`: the person copied text in the page within five seconds of a press, by the browser's own
+//! copying or a button of the page; one a press. `web_clipboard_get` (`clipboard.rs`) gives the text once.
+//!
 //! The `closed` message's codes are those of `desktop_view.rs`: who or what ended the session, as for RDP and VNC, and
 //! `browser_ended` when the browser died by itself. When the whole login ends the views are closed first and get no
 //! message.
@@ -72,7 +75,9 @@
 //!   right Alt key (AltGr) is not a modifier for the browser;
 //! - `{"type":"text","text":"zażółć"}`: inserted into the focused field as text, at most 4096 characters. The page
 //!   sends a character as text when it is not the plain result of a key press: an AltGr character (`ł`, `@` on a
-//!   Polish layout), an input method's result, a paste.
+//!   Polish layout), an input method's result;
+//! - `{"type":"paste","text":"..."}`: the person's paste, at most 1 MiB of UTF-8 (the window checks it too, since a refusal
+//!   on the stream is not reported): the page gets a real `paste` event with it, and the events after it wait until it has.
 //!
 //! At most 1024 events a call; a longer list or a longer text refuses the call with `session_failed`, `kind`
 //! `bad_input`.
@@ -161,6 +166,10 @@ impl Source for WebSource {
         let tab = locked(&self.state.tab).clone();
         let (x, y) = self.session.web().pointer(&tab);
         (x.clamp(0.0, f64::from(u16::MAX)) as u16, y.clamp(0.0, f64::from(u16::MAX)) as u16, self.session.paused())
+    }
+
+    fn copies(&self) -> u64 {
+        self.session.web().copies()
     }
 
     fn end_message(&self) -> Option<String> {
@@ -476,9 +485,11 @@ mod tests {
             {"type": "key", "code": "KeyA", "key": "A", "down": true},
             {"type": "key", "code": "Enter", "down": false},
             {"type": "text", "text": "zażółć gęślą jaźń @"},
+            {"type": "paste", "text": "FAKE line 1\nline 2"},
         ]))
         .unwrap();
-        assert_eq!(input.len(), 7);
+        assert_eq!(input.len(), 8);
+        assert_eq!(input[7], UserInput::Paste { text: "FAKE line 1\nline 2".into() });
         assert_eq!(input[6], UserInput::Text { text: "zażółć gęślą jaźń @".into() });
         for bad in [json!([{"type": "button", "button": "thumb", "down": true}]), json!([{"type": "combo", "name": "ctrl+c"}])] {
             assert!(serde_json::from_value::<Vec<UserInput>>(bad).is_err());

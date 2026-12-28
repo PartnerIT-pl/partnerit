@@ -34,6 +34,9 @@
 //! frame once the client asks for the shape, so the page draws a marker; the shape itself is not sent yet).
 
 //!
+//! A web session's `{"type":"copied"}` says that the person copied text in the page: the page asks for it with
+//! `web_clipboard_get` (`clipboard.rs`).
+//!
 //! The last message is `{"type":"closed","code":"<code>","reason":"<English detail>"}`. The page shows its own text for
 //! the `code` (the `reason` is the library's English text, for a detail line or a log). The codes, stable:
 //!
@@ -84,6 +87,8 @@ enum Control {
     Size { width: u16, height: u16 },
     Pointer { x: u16, y: u16, visible: bool },
     Closed { code: &'static str, reason: String },
+    /// The person copied text in the session; the page fetches it (`web_clipboard_get`). Never the text.
+    Copied,
 }
 
 fn json_message(c: &Control) -> Frame {
@@ -117,6 +122,10 @@ pub trait Source: Send + Sync + 'static {
     fn damage(&self) -> Box<dyn Damage>;
     /// `(x, y, visible)`.
     fn pointer(&self) -> (u16, u16, bool);
+    /// How many copies of the person there were, for a source that tells ([`Control::Copied`]); looked at with the pointer.
+    fn copies(&self) -> u64 {
+        0
+    }
     /// Why the session ended, in English, once it has.
     fn end_message(&self) -> Option<String>;
     /// The stable code of the end (see the table at the top), once it has ended.
@@ -427,6 +436,7 @@ impl Forward {
         let mut size = (0u16, 0u16);
         let mut encoder: Option<Box<Encoder>> = None;
         let mut pointer: Option<(u16, u16, bool)> = None;
+        let mut copies = session.copies();
         let mut tick = tokio::time::interval(POINTER_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let send_pointer = |pointer: &mut Option<(u16, u16, bool)>| -> bool {
@@ -443,6 +453,10 @@ impl Forward {
                 _ = self.cancelled.changed() => return,
                 _ = tick.tick() => {
                     if !send_pointer(&mut pointer) {
+                        return;
+                    }
+                    let now = session.copies();
+                    if std::mem::replace(&mut copies, now) != now && ch.send(json_message(&Control::Copied)).is_err() {
                         return;
                     }
                     // The link may allow a better level than the one the window's picture was sent at in part: an
@@ -558,6 +572,7 @@ mod tests {
         noise: bool,
         still: bool,
         drawn: Arc<Mutex<usize>>,
+        copies: Arc<std::sync::atomic::AtomicU64>,
     }
 
     impl Source for Fake {
@@ -599,6 +614,9 @@ mod tests {
         fn pointer(&self) -> (u16, u16, bool) {
             (0, 0, false)
         }
+        fn copies(&self) -> u64 {
+            self.copies.load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn end_message(&self) -> Option<String> {
             None
         }
@@ -613,13 +631,14 @@ mod tests {
 
     fn fake(n: usize, noise: bool, still: bool) -> (Fake, Arc<Mutex<usize>>) {
         let drawn = Arc::new(Mutex::new(0));
-        (Fake { n, noise, still, drawn: drawn.clone() }, drawn)
+        (Fake { n, noise, still, drawn: drawn.clone(), copies: Default::default() }, drawn)
     }
 
     /// A sink that records the binary messages and answers the level it is told.
     #[derive(Default)]
     struct Sink {
         raw: Mutex<Vec<Vec<u8>>>,
+        json: Mutex<Vec<String>>,
         adapted: Mutex<Option<(usize, usize)>>,
         sizes: Mutex<Vec<Vec<f64>>>,
         level: Mutex<Option<usize>>,
@@ -627,8 +646,9 @@ mod tests {
 
     impl FrameSink for Sink {
         fn send(&self, frame: Frame) -> Result<(), crate::ui::SinkClosed> {
-            if let Frame::Raw(b) = frame {
-                self.raw.lock().unwrap().push(b);
+            match frame {
+                Frame::Raw(b) => self.raw.lock().unwrap().push(b),
+                Frame::Json(j) => self.json.lock().unwrap().push(j),
             }
             Ok(())
         }
@@ -655,6 +675,23 @@ mod tests {
 
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_told_once_and_not_to_a_view_opened_later() {
+        let views = Views::default();
+        let (source, _) = fake(1, false, false);
+        let copies = source.copies.clone();
+        copies.store(4, std::sync::atomic::Ordering::SeqCst);
+        let sink = Arc::new(Sink::default());
+        let opened = views.open(source, false, sink.clone());
+        let told = || sink.json.lock().unwrap().iter().filter(|j| *j == r#"{"type":"copied"}"#).count();
+        settle().await;
+        assert_eq!(told(), 0, "copies made before the view was opened");
+        copies.store(5, std::sync::atomic::Ordering::SeqCst);
+        settle().await;
+        assert_eq!(told(), 1);
+        views.close(opened.view);
     }
 
     #[tokio::test]

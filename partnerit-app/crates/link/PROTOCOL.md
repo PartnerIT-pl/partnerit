@@ -505,6 +505,12 @@ are paused (`session_failed`, `data.kind` `not_paused`); a text above the sessio
 text's length, never the text; the text is in these commands' arguments and results and nowhere else. The RDP worker's
 drive is not a clipboard and is not reachable.
 
+A **web** session has `web_clipboard_get` (`{name}`, answering `{text}`, once; `null` when there is none), which gives
+what the person copied in the page. The core's control message `copied` on the view's stream says when, without the text:
+only for a copy that follows the person's own press, one a press. The person's paste is the view's input event
+`{"type":"paste","text":...}` (at most 1 MiB), so it keeps its place among the keys. It does not pass secret detection: a
+person pastes passwords into a page's login form, and what they enter is withheld from the agents.
+
 The **PowerShell of an RDP session** for the person: `rdp_powershell_view` (`{name, after?, limit?}`: its state and its
 commands with their redacted output, all or those that changed since `after`), `rdp_powershell_start` (`{name}`),
 `rdp_powershell_run` (`{name, command}`, answering `{job}`) and `rdp_powershell_password` (`{name, variable, account?,
@@ -569,7 +575,7 @@ view, size, control). `kind` is `rdp`, `vnc`, `web` or `display` (a display sess
 `display-<conversation>` from the `display_sessions` command and event, followed by `-2`, `-3` and so on while the
 programs of an ended agent hold that name); without it the core tries them in that order
 and opens the first that has a session of that name. A display session's view opens with control `user`. The core sends the messages of `desktop_view.rs` unchanged: its JSON control messages (`size`,
-`pointer`, `closed`) as TEXT, its binary messages (below) as DATA, or, when longer than 4 KiB, as PART frames and a
+`pointer`, `copied`, `closed`) as TEXT, its binary messages (below) as DATA, or, when longer than 4 KiB, as PART frames and a
 final DATA frame that the window joins. The window sends its input events as TEXT and ACK after it has drawn binary
 messages. CLOSE from the core carries a JSON reason; CLOSE from the window leaves the view.
 

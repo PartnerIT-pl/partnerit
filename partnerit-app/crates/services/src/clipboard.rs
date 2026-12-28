@@ -1,4 +1,5 @@
 //! The clipboard text of RDP, VNC and display sessions between the window's person and the session (work package 9.11).
+//! A web session has a part of this too, see `web_clipboard_get` below.
 //! The commands travel over the link as `ui.call` like every other command; the text is in their arguments and results
 //! and nowhere else: never in an event, an audit record, a log or a tool result.
 //!
@@ -11,6 +12,11 @@
 //!   (RFB cut text is Latin-1, so a VNC or display session gets `?` for each other character); 0 for RDP.
 //! - `rdp_clipboard_get({name})`, `vnc_clipboard_get({name})`, `display_clipboard_get({name})`: the text the session
 //!   last copied: `{text}`, `null` when it has copied none.
+//!
+//! - `web_clipboard_get({name})`: the text the person just copied in the page: `{text}`, once; `null` when there is none.
+//!   The view says when to ask (its message `{"type":"copied"}`, without the text). Only while the person has control
+//!   (`session_failed`, kind `not_paused`); above 1 MiB: `clipboard_too_large` with the `limit`. The way to the page is an
+//!   input event of the view, `paste` (`web_view.rs`), so that it stays in order with the keys around it.
 //!
 //! The audit records (`clipboard_set`, `clipboard_blocked`, `clipboard_read`) hold the length of the text, never the
 //! text (`partnerit-desktop-tools`, `clipboard.rs`). The RDP worker's drive (`\\tsclient\ai`) is not a clipboard and is
@@ -65,4 +71,9 @@ pub async fn vnc_clipboard_set(services: &Arc<Services>, name: String, text: Str
 pub async fn vnc_clipboard_get(services: &Arc<Services>, name: String) -> Result<ClipboardText, ApiError> {
     let r = services.require()?;
     Ok(ClipboardText { text: r.vnc.mgr.user_clipboard_get(&name).map_err(failed)? })
+}
+
+pub async fn web_clipboard_get(services: &Arc<Services>, name: String) -> Result<ClipboardText, ApiError> {
+    let r = services.require()?;
+    Ok(ClipboardText { text: r.web.mgr.user_clipboard_get(&name).map_err(failed)? })
 }

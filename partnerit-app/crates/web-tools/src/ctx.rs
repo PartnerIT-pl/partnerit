@@ -27,6 +27,7 @@
 //! | `web_file_chooser`, `web_download` | the answer to a file chooser or a download | outcome, origin; file chooser: of the document that got the files, with page_origin and sandboxed as above |
 //! | `web_tab` | a tab was opened, switched to or closed | action, by |
 //! | `web_paused`, `web_resumed` | the user took control, or gave it back | by, user, edited_fields |
+//! | `clipboard_set`, `clipboard_read` | the person pasted into the page, or their copy in it went to their computer | direction, length (never the text) |
 //! | `web_user_asked` | `tmux_web_ask_user` | message, outcome |
 //! | `web_input_blocked` | the guard refused an input (secret, or the gate not available) | tool, category, rule |
 //! | `web_lease_refused` | another conversation holds the session | holder, idle_secs |

@@ -180,6 +180,8 @@ pub enum UserInput {
     Wheel { vertical: bool, units: f64 },
     Key { code: String, #[serde(default)] key: Option<String>, down: bool },
     Text { text: String },
+    /// The person pastes: the page gets the text as a paste (`clipboard.rs`).
+    Paste { text: String },
 }
 
 /// The user's input state of one tab (pointer, buttons held, modifiers held, the last press for double clicks).
@@ -199,7 +201,7 @@ impl InputState {
         match e {
             UserInput::Move { .. } => self.buttons != 0,
             UserInput::Button { down, .. } | UserInput::Key { down, .. } => *down,
-            UserInput::Text { .. } => true,
+            UserInput::Text { .. } | UserInput::Paste { .. } => true,
             UserInput::Wheel { .. } => false,
         }
     }
@@ -331,6 +333,12 @@ impl InputState {
                         p["text"] = json!("\r");
                     } else {
                         p["type"] = json!("rawKeyDown");
+                        // Command+C and Command+X of a Mac: only a browser on a Mac knows them by itself.
+                        match key.as_str() {
+                            "c" if self.modifiers == META => p["commands"] = json!(["copy"]),
+                            "x" if self.modifiers == META => p["commands"] = json!(["cut"]),
+                            _ => {}
+                        }
                     }
                 } else {
                     p["type"] = json!("keyUp");
@@ -338,6 +346,8 @@ impl InputState {
                 vec![("Input.dispatchKeyEvent", p)]
             }
             UserInput::Text { text } => vec![("Input.insertText", json!({"text": text}))],
+            // Not one call: `WebSession::waits_for_paste` takes it before.
+            UserInput::Paste { .. } => vec![],
         }
     }
 

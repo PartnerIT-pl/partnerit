@@ -133,6 +133,7 @@ pub const COMMANDS: &[&str] = &[
     "vnc_clipboard_get",
     "display_clipboard_set",
     "display_clipboard_get",
+    "web_clipboard_get",
     "approval_picture",
     "web_view_open",
     "web_view_ack",
@@ -732,6 +733,7 @@ impl Commands {
                 done(display::display_clipboard_set(s, a.name, a.text).await)
             }
             "display_clipboard_get" => done(display::display_clipboard_get(s, args::<Name>(raw)?.name).await),
+            "web_clipboard_get" => done(crate::clipboard::web_clipboard_get(s, args::<Name>(raw)?.name).await),
             "approval_picture" => {
                 let png = web::approval_picture(s, args::<Id>(raw)?.id)?;
                 ok(json!({ "png": base64::engine::general_purpose::STANDARD.encode(png) }))
@@ -1353,9 +1355,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 193);
+        assert_eq!(COMMANDS.len(), 194);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 193);
+        assert_eq!(unique.len(), 194);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

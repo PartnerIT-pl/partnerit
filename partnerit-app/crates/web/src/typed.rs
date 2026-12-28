@@ -154,6 +154,10 @@ pub(crate) fn new_fields(first: &[SessionFields], then: &[SessionFields]) -> boo
 }
 
 impl Person {
+    pub(crate) fn in_control(&self) -> bool {
+        self.in_control
+    }
+
     /// The person has had control of the session, so a page can show what they typed.
     pub(crate) fn ever(&self) -> bool {
         self.ever
@@ -198,7 +202,7 @@ pub(crate) struct SessionFields {
 }
 
 /// Runs the futures, at most [`AT_ONCE`] at a time, and gives their results in order.
-async fn all<T>(mut futures: impl Iterator<Item = impl Future<Output = T>>) -> Vec<T> {
+pub(crate) async fn all<T>(mut futures: impl Iterator<Item = impl Future<Output = T>>) -> Vec<T> {
     let mut out = Vec::new();
     loop {
         let mut part: Vec<(Pin<Box<_>>, Option<T>)> = futures.by_ref().take(AT_ONCE).map(|f| (Box::pin(f), None)).collect();
@@ -366,6 +370,8 @@ impl WebSession {
     /// The person's input that was sent has been handled by the page. The calls of a reading go another way through the
     /// browser than input does, so they could come before the last keys.
     async fn input_arrived(&self, tab: &str) -> Result<()> {
+        // A paste and what waits behind it are input that was taken and not sent yet.
+        let _ = tokio::time::timeout(INPUT_ARRIVES, self.pasted(tab)).await;
         let mut rx = self.inner.conn.unanswered_input();
         let r = match tokio::time::timeout(INPUT_ARRIVES, rx.wait_for(|i| i.is_empty())).await {
             Ok(_) => Ok(()),
@@ -501,6 +507,7 @@ impl WebSession {
                 n += 1;
             }
         }
+        self.clipboard_opens().await;
         n
     }
 
@@ -605,6 +612,7 @@ impl WebSession {
     pub async fn end_user_control(&self) -> Vec<ElementInfo> {
         let open: Vec<String> = self.inner.st().tabs.keys().cloned().collect();
         for tab in open {
+            let _ = tokio::time::timeout(INPUT_ARRIVES, self.pasted(&tab)).await;
             self.read_opened(&tab).await;
         }
         let tabs: Vec<String> = {
@@ -624,6 +632,7 @@ impl WebSession {
                 out.extend(self.describe(&reference).await.ok());
             }
         }
+        self.clipboard_closes().await;
         out
     }
 

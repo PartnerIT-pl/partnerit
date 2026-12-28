@@ -17,7 +17,7 @@
 //!   [`WebSession::type_text`] which refuses secret fields, [`WebSession::fill_secret`] for the window's password
 //!   question), user-edited fields ([`WebSession::begin_user_control`], [`WebSession::end_user_control`]), screenshots,
 //!   questions for script dialogs, HTTP authentication, file choosers, downloads and certificates ([`SessionEvent`]),
-//!   the view source ([`WebSession::view`], [`WebSession::input_from_user`]) and the `<select>` options
+//!   the text the person copies and pastes ([`WebSession::take_copy`], `clipboard.rs`), the view source ([`WebSession::view`], [`WebSession::input_from_user`]) and the `<select>` options
 //!   ([`WebSession::focused_select`]).
 //! - [`WebError`]: one enum with stable codes.
 //!
@@ -34,6 +34,7 @@
 //! them (it already holds its own field values).
 
 mod activation;
+mod clipboard;
 pub mod browser;
 #[cfg(windows)]
 mod win;
@@ -61,6 +62,7 @@ pub mod window_channel;
 pub mod local;
 
 pub use browser::{find_browser, sweep, Browser, BrowserExe, BrowserKind, LaunchOptions, SweepReport};
+pub use clipboard::{Copied, MAX_BYTES as MAX_CLIPBOARD_BYTES};
 pub use dom::{FrameKind, ShadowKind};
 pub use error::{Result, SecretKind, WebError};
 pub use events::*;

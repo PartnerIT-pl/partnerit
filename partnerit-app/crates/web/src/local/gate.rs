@@ -2,8 +2,9 @@
 //! the operator's computer, and how it rewrites it.
 //!
 //! An allow-list of method names alone would let the core read the workstation's files (`Page.navigate file://…`,
-//! `DOM.setFileInputFiles` with a workstation path, `Target.createTarget file://…`), so six methods also have
+//! `DOM.setFileInputFiles` with a workstation path, `Target.createTarget file://…`), so seven methods also have
 //! parameter rules:
+//! - `Browser.setPermission`: only `clipboard-write`, and only `denied`: nothing is ever granted;
 //! - `Page.navigate`: only `http` and `https` URLs with a host, and `about:blank`;
 //! - `Target.createTarget`: only `about:blank`;
 //! - `Fetch.continueRequest`: only `requestId` (a rewritten URL, method, body or headers would bypass the
@@ -33,7 +34,9 @@ pub const ALLOW: &[&str] = &[
     "Browser.cancelDownload",
     "Browser.close",
     "Browser.getVersion",
+    "Browser.resetPermissions",
     "Browser.setDownloadBehavior",
+    "Browser.setPermission",
     "DOM.describeNode",
     "DOM.disable",
     "DOM.focus",
@@ -91,7 +94,10 @@ pub const ALLOW: &[&str] = &[
 /// executable, profile path and command line. Without that tab, `Target.attachToTarget` would only let the core attach
 /// to targets that are not the session's auto-attached tabs (the browser target, workers, the window's own check tabs
 /// of `egress.rs` while they live), and `Target.getTargets` would list them.
-pub const CORE_BROWSER_ONLY: &[&str] = &["Target.attachToTarget", "Target.getTargets"];
+///
+/// `Target.createBrowserContext` holds the tab that reads the browser's own clipboard (`clipboard.rs`). Here the clipboard
+/// is the person's: the core must not read it.
+pub const CORE_BROWSER_ONLY: &[&str] = &["Target.attachToTarget", "Target.createBrowserContext", "Target.getTargets"];
 
 /// The events the core's web layer handles (informational: the window forwards every event but its own proxy's
 /// authentication challenge).
@@ -219,6 +225,15 @@ impl Gate {
                 }
                 params.retain(|k, _| k == "userAgent" || k == "userAgentMetadata");
             }
+            "Browser.setPermission" => {
+                // The pages' writing to the clipboard is closed while an agent acts (`clipboard.rs`); after that
+                // `Browser.resetPermissions` gives it back to the browser's own rules. Nothing is ever granted.
+                if params.get("permission").is_none_or(|p| p["name"] != "clipboard-write") || str_of(&params, "setting") != "denied" {
+                    return refuse("Browser.setPermission only denies the pages' clipboard-write");
+                }
+                params = serde_json::Map::from_iter([("permission".into(), json!({"name": "clipboard-write"})), ("setting".into(), json!("denied"))]);
+            }
+            "Browser.resetPermissions" => params = serde_json::Map::new(),
             "Browser.setDownloadBehavior" => {
                 params = serde_json::Map::new();
                 params.insert("behavior".into(), json!("allowAndName"));
@@ -321,7 +336,7 @@ mod tests {
     #[test]
     fn a_method_outside_the_allow_list_is_refused() {
         let (_d, g) = gate();
-        for m in ["Network.getCookies", "Storage.getCookies", "Page.printToPDF", "Page.addScriptToEvaluateOnNewDocument", "Fetch.fulfillRequest", "IO.read", "Target.attachToTarget", "Page.setDownloadBehavior", "Browser.setPermission"] {
+        for m in ["Network.getCookies", "Storage.getCookies", "Page.printToPDF", "Page.addScriptToEvaluateOnNewDocument", "Fetch.fulfillRequest", "IO.read", "Target.attachToTarget", "Page.setDownloadBehavior", "Browser.grantPermissions"] {
             let e = g.check(&cmd(m, json!({}))).unwrap_err();
             assert!(e.0.contains("allow-list"), "{m}: {e:?}");
         }
@@ -404,6 +419,16 @@ mod tests {
         for bad in [json!({}), json!({"userAgent": ""}), json!({"userAgent": 3}), json!({"userAgent": "a\nb"}), json!({"userAgent": ua, "userAgentMetadata": "x"})] {
             assert!(g.check(&cmd("Emulation.setUserAgentOverride", bad.clone())).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_permission_is_never_granted() {
+        let (_d, g) = gate();
+        let p = |name: &str, setting: &str| cmd("Browser.setPermission", json!({"permission": {"name": name, "allowWithoutSanitization": true}, "setting": setting, "origin": "http://a.test"}));
+        for (name, setting) in [("clipboard-write", "granted"), ("clipboard-read", "denied"), ("clipboard-read", "granted"), ("clipboard-write", "prompt"), ("geolocation", "denied"), ("", "")] {
+            assert!(g.check(&p(name, setting)).is_err(), "{name} {setting}");
+        }
+        assert_eq!(g.check(&p("clipboard-write", "denied")).unwrap()["params"], json!({"permission": {"name": "clipboard-write"}, "setting": "denied"}));
     }
 
     #[test]

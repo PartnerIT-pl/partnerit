@@ -99,6 +99,20 @@ impl WebSession {
         }
     }
 
+    /// Runs a function in the page's own world of the frame whose world of ours is `world`, with one argument.
+    pub(crate) async fn in_main_world(&self, session: &str, world: i64, function: &str, argument: Value) -> Result<()> {
+        let (c, group) = (&self.inner.conn, crate::typed::own_group());
+        let r = async {
+            let d = c.call("Runtime.evaluate", json!({"expression": "document", "contextId": world, "objectGroup": group}), Some(session)).await?;
+            let (backend, _) = self.node_of(session, d["result"]["objectId"].as_str().unwrap_or_default()).await?;
+            let document = self.node_object(session, backend, None, &group).await?;
+            c.call("Runtime.callFunctionOn", json!({"objectId": document, "functionDeclaration": function, "arguments": [{"value": argument}]}), Some(session)).await
+        };
+        let r = r.await;
+        self.release_group(session, &group);
+        r.map(|_| ())
+    }
+
     /// Lets the script objects of a group go. Every reading has a group of its own ([`own_group`]): they run beside each other,
     /// and a release takes the objects of every call of the group.
     pub(crate) fn release_group(&self, session: &str, group: &str) {

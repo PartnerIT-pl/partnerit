@@ -25,11 +25,18 @@
 // the agents); the core drops them otherwise as well. They travel on the view's stream of the link, which has no
 // answer, so a drop is not reported back; the input call fails only when the view is not open. What is typed is never
 // kept or logged: it may be a password.
+//
+// The clipboard of a web session: a paste goes to the page as one input event, in order with the keys around it. When the
+// person copied in the page (its own button, Ctrl+C), the core says so on the stream (`copied`), this file fetches the
+// text and the window process writes it. The core decides what is the person's copy, one a press (crates/web/src/clipboard.rs);
+// here it counts only shortly after the person's own press in this view, while the window has the keyboard, as in the terminals.
+// The errors shown as `problem`: `clipboard_too_large` (`limit`, both ways) and `clipboard_unavailable` (the write failed).
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened, type ViewShownNote } from './api'
 import { coreRow } from './cores'
 import { CanvasSurface, PictureDecoder } from './desktop-picture'
 import { inputQueue, type InputQueue } from './input-queue'
+import { CopyGate, MAX_TEXT_BYTES, writeClipboard } from './terminal-clipboard'
 
 export interface DesktopState {
   status: 'starting' | 'running' | 'ended' | 'error'
@@ -67,7 +74,7 @@ export interface DesktopStats {
   sent: number
 }
 
-type Queued = ArrayBuffer | { type: 'size'; width: number; height: number } | { type: 'closed'; code: DesktopEndCode; reason: string }
+type Queued = Exclude<RdpViewMessage, { type: 'pointer' } | { type: 'copied' }>
 
 /**
  * The keys of Microsoft's own Remote Desktop client for what the local system would catch: Ctrl+Alt+End is
@@ -121,9 +128,12 @@ function altGraphText(e: KeyboardEvent): string | null {
   return altGraph ? e.key : null
 }
 
-/** Ctrl+V or Shift+Insert: the user pastes the window's clipboard into the page (the browser's own clipboard is empty). */
+/**
+ * Ctrl+V, Ctrl+Shift+V (the paste of terminals, also of those in a page) or Shift+Insert: the user pastes the window's
+ * clipboard into the page (the browser's own clipboard is empty).
+ */
 const isPaste = (e: KeyboardEvent) =>
-  (e.code === 'KeyV' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) || (e.code === 'Insert' && e.shiftKey && !e.ctrlKey && !e.altKey)
+  (e.code === 'KeyV' && (e.ctrlKey || e.metaKey) && !e.altKey) || (e.code === 'Insert' && e.shiftKey && !e.ctrlKey && !e.altKey)
 
 type Button = 'left' | 'middle' | 'right' | 'back' | 'forward'
 const BUTTONS: Record<number, Button> = { 0: 'left', 1: 'middle', 2: 'right', 3: 'back', 4: 'forward' }
@@ -165,6 +175,8 @@ export class DesktopSession {
   /** Keys and buttons the session has as pressed: released when the view loses the keyboard or the control. */
   private keys = new Map<string, string>()
   private buttons = new Set<Button>()
+  /** Whether a copy in the page may replace the clipboard now. */
+  readonly copyGate = new CopyGate()
   private readonly detach: (() => void)[] = []
 
   constructor(name: string, protocol: DesktopProtocol = 'rdp', core: string | null = shownCore()) {
@@ -296,9 +308,33 @@ export class DesktopSession {
     this.canvas?.focus({ preventScroll: true })
   }
 
-  /** Inserts text into the page's focused field (web only; cut to the view's limit). */
-  text(text: string): void {
-    if (this.protocol === 'web' && text && this.live()) this.send({ type: 'text', text: text.slice(0, MAX_TEXT) })
+  /** Pastes text into the page (web only). */
+  private paste(text: string): void {
+    if (!text || !this.live()) return
+    this.clipboardProblem(null)
+    if (text.length > MAX_TEXT_BYTES || new TextEncoder().encode(text).length > MAX_TEXT_BYTES) {
+      this.clipboardProblem({ code: 'clipboard_too_large', data: { limit: MAX_TEXT_BYTES } })
+      return
+    }
+    this.send({ type: 'paste', text })
+  }
+
+  /** The person copied in the page: the text goes to the clipboard of this computer. */
+  private async copied(): Promise<void> {
+    if (!this.live() || !this.copyGate.accepts(performance.now(), document.hasFocus())) return
+    try {
+      const { text } = await api.webClipboardGet(this.name, this.core)
+      if (!text) return
+      await writeClipboard(text)
+      this.clipboardProblem(null)
+    } catch (e) {
+      this.clipboardProblem(asApiError(e))
+    }
+  }
+
+  /** Shows a clipboard problem; `null` takes only an earlier one of the clipboard away. */
+  private clipboardProblem(problem: ApiError | null): void {
+    if (problem || this.state.problem?.code.startsWith('clipboard_')) this.state.problem = problem
   }
 
   /** The user has control and the view runs: what the user does goes to the session. */
@@ -327,6 +363,9 @@ export class DesktopSession {
     else if (m.type === 'pointer') {
       // Not queued: it changes often and is not acknowledged, so it is applied at once (a hidden view would pile them).
       this.state.pointer = { x: m.x, y: m.y, visible: m.visible }
+      return
+    } else if (m.type === 'copied') {
+      void this.copied()
       return
     } else this.queue.push(m)
     void this.drain()
@@ -441,6 +480,11 @@ export class DesktopSession {
     if (this.live()) this.send({ type: 'combo', name })
   }
 
+  /** The person's own press: a script's event does not count. */
+  private notePress(e: Event): void {
+    if (e.isTrusted) this.copyGate.noteInput(performance.now())
+  }
+
   private listen(c: HTMLCanvasElement): void {
     const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, options?: AddEventListenerOptions) => {
       c.addEventListener(type, fn as EventListener, options)
@@ -461,6 +505,7 @@ export class DesktopSession {
       this.focus()
       const button = BUTTONS[e.button]
       if (!this.live() || !button) return
+      this.notePress(e)
       e.preventDefault()
       // The release then comes here even outside the canvas. A pointer the platform does not know (a pen that left)
       // throws; the press is sent all the same.
@@ -477,6 +522,7 @@ export class DesktopSession {
       if (!button || !this.buttons.has(button)) return
       e.preventDefault()
       this.buttons.delete(button)
+      this.notePress(e)
       if (this.live()) this.send({ type: 'move', ...this.toDesktop(e) }, { type: 'button', button, down: false })
       if (button === 'left' && this.live()) this.onClick?.()
     })
@@ -503,6 +549,7 @@ export class DesktopSession {
     on('keydown', (e) => {
       // The window's own shortcuts ran before (keyboard.ts, capture phase) and stopped the event.
       if (!this.live() || e.isComposing) return
+      this.notePress(e)
       if (this.protocol === 'web') {
         // The paste event that follows carries the window's clipboard (below); the key itself is not sent.
         if (isPaste(e)) return
@@ -540,17 +587,17 @@ export class DesktopSession {
     })
     on('contextrestored', () => this.askKey())
     if (this.protocol !== 'web') return
-    // What an input method composed, and a paste: inserted as text. The canvas is not editable, so the paste event goes
-    // to the focused canvas or to the document; either way it is taken while the canvas has the keyboard.
+    // What an input method composed is inserted as text; a paste is a paste for the page. The canvas is not editable, so
+    // the paste event goes to the focused canvas or to the document; either way it is taken while the canvas has the keyboard.
     on('compositionend', (e) => {
       if (this.live() && e.data) this.send({ type: 'text', text: e.data.slice(0, MAX_TEXT) })
     })
-    const paste = (e: ClipboardEvent) => {
+    const onPaste = (e: ClipboardEvent) => {
       if (document.activeElement !== c || !this.live()) return
       e.preventDefault()
-      this.text(e.clipboardData?.getData('text/plain') ?? '')
+      this.paste(e.clipboardData?.getData('text/plain') ?? '')
     }
-    document.addEventListener('paste', paste)
-    this.detach.push(() => document.removeEventListener('paste', paste))
+    document.addEventListener('paste', onPaste)
+    this.detach.push(() => document.removeEventListener('paste', onPaste))
   }
 }

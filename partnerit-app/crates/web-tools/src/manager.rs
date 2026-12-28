@@ -631,6 +631,12 @@ fn with_destination(mut detail: Value, (origin, page, sandboxed): &Destination) 
     detail
 }
 
+/// A copy or a paste above the clipboard's limit: nothing was moved.
+fn clipboard_too_large() -> Fail {
+    let limit = partnerit_web::MAX_CLIPBOARD_BYTES;
+    Fail::new(code::USAGE, "too_large", format!("The clipboard text is larger than the limit of {limit} bytes. Nothing was copied.")).with("limit", json!(limit))
+}
+
 impl WebManager {
     /// The manager; sweeps the browser profiles left by earlier runs of the application (a killed window leaves its
     /// profile, spike 8.0) before the first session.
@@ -3255,7 +3261,9 @@ impl WebManager {
 
     /// The user's mouse and keyboard from the window's view, to the current tab. Only while the user has control;
     /// otherwise refused with `not_paused`. Counts as input to the session (an approval held before it can no longer be
-    /// redeemed). Not recorded: what the user types may be a password.
+    /// redeemed). Not recorded: what the user types may be a password. Of a paste the length is recorded, as for the other
+    /// sessions' clipboards; unlike theirs it is not refused for a secret in it: the person pastes passwords into the
+    /// page's own login form, and what they enter is withheld from the agents (`typed.rs` of `partnerit-web`).
     pub fn user_input(&self, name: &str, events: &[UserInput]) -> Result<(), Fail> {
         let Some(s) = self.by_name(name) else {
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session '{}'.", shown(name))));
@@ -3270,12 +3278,39 @@ impl WebManager {
         if !*open {
             return Err(Fail::new(code::BUSY, "control_changes", "The control of the page is just changing hands: nothing was sent. Try again in a moment.").with("session", json!(s.name())));
         }
+        let pastes = || events.iter().filter_map(|e| if let UserInput::Paste { text } = e { Some(text) } else { None });
+        if pastes().any(|t| t.len() > partnerit_web::MAX_CLIPBOARD_BYTES) {
+            return Err(clipboard_too_large());
+        }
+        for t in pastes() {
+            record_with(&self.audit, &s.ctx.user_context(), &s.name(), "clipboard_set", json!({"direction": "to_session", "length": t.chars().count()}));
+        }
         s.ctx.note_send();
         if events.iter().any(|e| !matches!(e, UserInput::Move { .. } | UserInput::Wheel { .. })) {
             s.person_used_the_page();
         }
         let tab = s.current_tab();
         s.web.input_from_user(&tab, events).map_err(|e| self.fail(&s, e))
+    }
+
+    /// What the person copied in the session's page last, for the clipboard of their computer; once, and only while they
+    /// have control. `None` when there is nothing (`partnerit_web::WebSession::take_copy` has the rules). Recorded by its
+    /// length.
+    pub fn user_clipboard_get(&self, name: &str) -> Result<Option<String>, Fail> {
+        let Some(s) = self.by_name(name) else {
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session '{}'.", shown(name))));
+        };
+        if !s.paused() {
+            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: its clipboard is not read.").with("session", json!(s.name())));
+        }
+        match s.web.take_copy() {
+            None => Ok(None),
+            Some(partnerit_web::Copied::TooLarge(_)) => Err(clipboard_too_large()),
+            Some(partnerit_web::Copied::Text(t)) => {
+                partnerit_desktop_tools::clipboard::record_from_session(&self.audit, &s.ctx, t.chars().count());
+                Ok(Some(t))
+            }
+        }
     }
 
     // ---- the user's navigation (the window's address bar and tab strip)

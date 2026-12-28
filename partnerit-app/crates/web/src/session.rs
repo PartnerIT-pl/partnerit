@@ -311,6 +311,7 @@ pub(crate) struct State {
     pub person: crate::typed::Person,
     /// The dialogs opened in the session.
     pub dialogs: u64,
+    pub clip: crate::clipboard::Clip,
 }
 
 pub(crate) struct Inner {
@@ -329,7 +330,10 @@ pub(crate) struct Inner {
     st: Mutex<State>,
     events: mpsc::Sender<SessionEvent>,
     ended: watch::Sender<Option<EndReason>>,
-    tabs_seq: watch::Sender<u64>,
+    pub(crate) tabs_seq: watch::Sender<u64>,
+    /// One use of the browser's own clipboard at a time, and the count of the person's copies (`clipboard.rs`).
+    pub(crate) clip_lock: tokio::sync::Mutex<()>,
+    pub(crate) copies: watch::Sender<u64>,
     next_id: AtomicU64,
     closing: AtomicBool,
 }
@@ -400,6 +404,8 @@ impl WebSession {
             events: tx,
             ended: watch::channel(None).0,
             tabs_seq: watch::channel(0).0,
+            clip_lock: tokio::sync::Mutex::new(()),
+            copies: watch::channel(0).0,
             next_id: AtomicU64::new(1),
             closing: AtomicBool::new(false),
         });
@@ -621,6 +627,7 @@ impl WebSession {
     /// A call that the page may hold with a script dialog (input, navigation): returns early with the dialog when one
     /// opens on the tab meanwhile (the call itself is answered after the dialog closes, and that answer is dropped).
     pub(crate) async fn call_or_dialog(&self, tab: &str, method: &str, params: Value, session: &str, timeout: Duration) -> Result<(Option<Value>, Option<DialogInfo>)> {
+        self.close_clipboard(tab, method, &params).await;
         let mut rx = self.seq_rx(tab, |t| &t.dialog_seq)?;
         let start = *rx.borrow_and_update();
         let conn = self.inner.conn.clone();
@@ -1172,6 +1179,7 @@ fn handle(ws: &WebSession, ev: Event) {
         "Target.detachedFromTarget" => {
             let s = str_of(p, "sessionId");
             let mut st = inner.st();
+            st.clip.session_gone(s);
             if let Some(ts) = st.sessions.remove(s) {
                 if !ts.is_frame && st.tabs.get(&ts.tab).is_some_and(|t| t.session == s) {
                     drop(st);
@@ -1215,6 +1223,7 @@ fn handle(ws: &WebSession, ev: Event) {
             let Some(s) = from else { return };
             let frame = &p["frame"];
             let fid = str_of(frame, "id");
+            ws.frame_opened(&s, fid);
             let mut st = inner.st();
             let st = &mut *st;
             let Some(ts) = st.sessions.get_mut(&s) else { return };
@@ -1563,6 +1572,7 @@ fn tab_gone(ws: &WebSession, tab: &str) {
             return;
         }
         st.sessions.retain(|_, s| s.tab != tab);
+        st.clip.tab_gone(tab);
         st.refs.retire_tab(tab);
     }
     Inner::bump(&inner.tabs_seq);
@@ -1581,6 +1591,9 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
         inner.conn.post("Target.detachFromTarget", json!({"sessionId": s}), parent.as_deref());
     };
     match kind {
+        "page" if inner.st().clip.is_reader(info) => {
+            tokio::spawn(ws.clone().reader_attached(s));
+        }
         "page" => {
             {
                 let mut st = inner.st();
@@ -1634,9 +1647,9 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                 leave(inner);
                 return;
             };
-            inner.st().sessions.insert(s.clone(), TargetSession { target, tab, parent: parent.clone(), is_frame: true, epoch: 0, navigations: 0, from_cache: false });
+            inner.st().sessions.insert(s.clone(), TargetSession { target: target.clone(), tab, parent: parent.clone(), is_frame: true, epoch: 0, navigations: 0, from_cache: false });
             let ws = ws.clone();
-            tokio::spawn(async move { setup_frame(ws, s, waiting).await });
+            tokio::spawn(async move { setup_frame(ws, target, s, waiting).await });
         }
         _ => leave(inner),
     }
@@ -1717,9 +1730,10 @@ async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
         t.set_up = true;
     }
     Inner::bump(&ws.inner.tabs_seq);
+    ws.frame_opened(&s, &target);
 }
 
-async fn setup_frame(ws: WebSession, s: String, waiting: bool) {
+async fn setup_frame(ws: WebSession, frame: String, s: String, waiting: bool) {
     let c = ws.inner.conn.clone();
     override_user_agent(&ws, &s);
     if !run_steps(&c, &s, "a frame", before_resume(), true).await {
@@ -1730,6 +1744,7 @@ async fn setup_frame(ws: WebSession, s: String, waiting: bool) {
         let _ = c.call("Runtime.runIfWaitingForDebugger", json!({}), Some(&s)).await;
     }
     run_steps(&c, &s, "a frame", vec![("Page.enable", json!({})), ("Page.setInterceptFileChooserDialog", json!({"enabled": true}))], false).await;
+    ws.frame_opened(&s, &frame);
 }
 
 /// A document request held at the request stage.
