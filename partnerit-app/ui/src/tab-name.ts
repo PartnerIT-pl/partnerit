@@ -22,6 +22,9 @@ export const VIEW_ENTRY: Record<ViewName, { label: string; icon: IconName }> = {
 /** A session's name, with its address where the Sessions panel shows it (session-title.ts). */
 const named = (kind: 'ssh' | 'console' | 'rdp' | 'vnc' | 'display', name: string, core: string | null) => namedWithAddress(name, sessionOf(name, kind, core), services.sessions)
 
+/** The view of an agent's session that the person has taken control of. */
+export const viewControlled = (tab: AnyTab): boolean => !isDesktop(tab) && Boolean(tab.view && sessionOf(tab.view, terminalKind(tab), tab.session.core)?.paused)
+
 /** The name the window gives the tab. An agent's tab is named with the title the agent gives its terminal, a few words
  *  about its work; until it gives one, after the folder it was started in, then the CLI (agent-name.ts). The folder is
  *  the one of the start, so the name stays while the agent works in others (the tooltip says where). */
@@ -31,7 +34,11 @@ export function automaticTitle(t: T, tab: AnyTab): string {
     return t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.kind === 'web' ? tab.name : named(tab.kind, tab.name, tab.desktop.core) })
   }
   if (tab.person) return tab.person.name ? named(terminalKind(tab), tab.person.name, tab.session.core) : tab.person.host
-  if (tab.view) return t('sessions.view.title', { name: named(terminalKind(tab), tab.view, tab.session.core) })
+  if (tab.view) {
+    const name = named(terminalKind(tab), tab.view, tab.session.core)
+    // A view the person types in is no view: the tab's mark says who has control, as a desktop's does.
+    return viewControlled(tab) ? name : t('sessions.view.title', { name })
+  }
   return tab.agent ? agentAutomaticName(t, tab) : t('terminal.tabTitle')
 }
 
@@ -48,7 +55,7 @@ export const tabDetail = (t: T, tab: AnyTab): string | null => shellTitle(tab) |
 export const tabTitle = (t: T, tab: StripTab): string => (isViewTab(tab) ? t(VIEW_ENTRY[tab.page].label) : (nameOf(tab) ?? automaticTitle(t, tab)))
 
 export const tabIcon = (tab: StripTab): IconName =>
-  isViewTab(tab) ? VIEW_ENTRY[tab.page].icon : isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : tab.kind === 'display' ? 'appWindow' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal'
+  isViewTab(tab) ? VIEW_ENTRY[tab.page].icon : isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : tab.kind === 'display' ? 'appWindow' : 'monitor') : tab.view ? (viewControlled(tab) ? 'terminal' : 'eye') : tab.agent ? 'agent' : 'terminal'
 
 /** The CLI of an agent's tab, whose mark stands in place of the agent icon (cli-marks.ts); the name says it as text. */
 export const tabCli = (tab: StripTab) => (isViewTab(tab) || isDesktop(tab) || tab.person || tab.view ? undefined : tab.agent)

@@ -25,7 +25,7 @@ import { useI18n } from 'vue-i18n'
 import { userHasControl } from '../services'
 import { asApiError } from '../api'
 import { errorText } from '../text'
-import { keysOf, withKeys } from '../keyboard'
+import { keysBack, keysOf, withKeys } from '../keyboard'
 import { mayTakeKeyboard } from '../pane-keyboard'
 import { useRoving } from '../roving'
 import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
@@ -60,6 +60,8 @@ const byAgent = computed(() => row.value?.paused?.by === 'agent')
 // The person's own desktop (design direct-connect.md 6.4): theirs from the start, with nobody to give control back to;
 // once handed over, like an agent's, plus Take back. An agent's question for it waits under the bar.
 const personHeld = computed(() => heldByPerson(row.value))
+/** The keyboard is in the other of two tabs: the shortcut that brings it here. */
+const back = computed(() => keysBack(props.tab.key))
 const personDelegated = computed(() => delegated(row.value))
 const personAgent = computed(() => holderWords(t, personDelegated.value ? row.value?.person?.delegate : row.value?.person?.request, desktop.core))
 const personAsked = computed(() => (props.tab.kind === 'display' ? undefined : questionFor(props.tab.kind, props.tab.name, desktop.core)))
@@ -306,8 +308,10 @@ function sendCombo(name: string): void {
           ? t('rdp.view.sizeScaled', { width: state.width, height: state.height, percent })
           : t('rdp.view.size', { width: state.width, height: state.height })
       }}</span>
-      <span v-if="control === 'user'">{{ personHeld ? t('rdp.view.hintOwn', { leave: keysOf('nextRegion') }) : t('rdp.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
-      <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
+      <!-- With the keyboard in the other of two tabs neither the keys nor the shortcut of the control come here. -->
+      <span v-if="back && control === 'user'" data-testid="desktop-keyboard-other">{{ t('split.keyboardOther', { back }) }}</span>
+      <span v-else-if="control === 'user'">{{ personHeld ? t('rdp.view.hintOwn', { leave: keysOf('nextRegion') }) : t('rdp.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
+      <span v-else-if="control === 'agent' && !back">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
       <LinkState v-if="!ended" variant="foot" :core="desktop.core" />
     </p>
   </section>

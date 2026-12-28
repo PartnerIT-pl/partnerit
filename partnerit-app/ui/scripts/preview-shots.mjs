@@ -2379,6 +2379,7 @@ async function keyChecks(mode, extra) {
   // A pane that is not worked in goes on: its picture, its question, and the keys that act on the other one.
   await group(mode, 'a session beside an agent', async (ok) => {
     const keyboard = `document.activeElement?.closest('.deck > .term-panel')?.id.slice(6) ?? 'nowhere'`
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.trim() ?? ''`)
     await open(`desktop=agent&pair=2,last${extra}`)
     const key5 = await evaluate(`document.querySelector('.desktop-panel').id.slice(6)`)
     ok((await evaluate(keyboard)) === '2', 'the desktop beside the agent does not take the keyboard', await evaluate(keyboard))
@@ -2392,6 +2393,18 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('.desktop-panel [data-testid=desktop-bar] button').focus()`)
     await sleep(300)
     ok((await evaluate(keyboard)) === key5 && (await evaluate(`document.activeElement.tagName`)) === 'BUTTON', 'a button of the other pane keeps the keyboard when it is reached', `${await evaluate(keyboard)} ${await active()}`)
+    // A session the person controls, while the keyboard is in the other pane: no words say that the keys go to it, and the
+    // shortcut they name brings the keyboard there. The tab says who has control, whichever kind the session is.
+    for (const [query, words, kind] of [['pair=2,4', 'view-writable', 'an SSH session'], ['desktop=user&pair=2,last', 'desktop-foot', 'a desktop']]) {
+      await open(`${query}${extra}`)
+      const other = await evaluate(`[...document.querySelectorAll('.deck > [data-pane]')].map((p) => p.id.slice(6)).find((k) => k !== '2')`)
+      const said = await text(words)
+      ok(said.includes('The keyboard is in the other tab') && said.includes('Ctrl+Page Down') && !/your keys|Every key/.test(said), `${kind} under the person's control beside the pane with the keyboard says where the keyboard is`, said)
+      ok(await shown(`tab-control-${other}`) && !(await evaluate(`document.querySelector('#tabbtn-${other}').textContent`)).includes('(view)'), 'its tab has the mark of the control and is called no view', await evaluate(`document.querySelector('#tabbtn-${other}').textContent.trim()`))
+      await key('PageDown', CTRL)
+      await sleep(300)
+      ok((await evaluate(keyboard)) === other && /your keys|Every key/.test(await text(words)), 'the key it names brings the keyboard there, and the words change', `${await evaluate(keyboard)}: ${await text(words)}`)
+    }
   })
 
   // An ssh question of the pane beside the one worked in: it stands in its own pane and does not take the keys, which

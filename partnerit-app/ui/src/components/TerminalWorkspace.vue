@@ -20,7 +20,7 @@ import { useI18n } from 'vue-i18n'
 import { vMore } from '../scroll-ends'
 import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, partnerOf, shownKeys, split, splitLayout, twoShown, type AnyTab, type StripTab, type Tab, type ViewTab } from '../workspace'
 import { clampShare, inPair } from '../split'
-import { automaticTitle, shellTitle, tabCli, tabDetail, tabIcon, tabTitle, VIEW_ENTRY } from '../tab-name'
+import { automaticTitle, shellTitle, tabCli, tabDetail, tabIcon, tabTitle, VIEW_ENTRY, viewControlled } from '../tab-name'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app, isStandalone } from '../state'
 import { api } from '../api'
@@ -132,10 +132,11 @@ const waitingOf = (tab: AnyTab) => {
 /** How many warnings the launch's preparation reported (job-3o6); the bar above the terminal lists them. */
 const warningsOf = (tab: AnyTab) => (started(tab) ? (agentOf(tab.session.id, tab.session.core)?.launch_warnings.length ?? 0) : 0)
 const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
-/** A desktop tab whose session the user controls: the agents are paused there, which the strip keeps in sight. */
+/** A desktop, or the view of an agent's session, that the user controls: the agents are paused there, which the strip keeps in sight. */
 // A person's own desktop is under the person's control from the start: nothing for the strip to keep in sight there.
 const controlled = (tab: AnyTab) => {
-  if (!isDesktop(tab) || tab.desktop.state.status !== 'running') return false
+  if (!isDesktop(tab)) return tab.session.state.status === 'running' && viewControlled(tab)
+  if (tab.desktop.state.status !== 'running') return false
   const row = sessionOf(tab.name, tab.kind, tab.desktop.core)
   return userHasControl(row) && !heldByPerson(row)
 }

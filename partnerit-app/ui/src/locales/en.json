@@ -1081,6 +1081,7 @@
       "title": "{name} (view)",
       "readonly": "Read-only: agents may be using {name}, so the keys you type are not sent. Take control to type in it.",
       "writable": "You have control of {name}: your keys reach it, and the agents wait until you give control back.",
+      "writableAside": "You have control of {name}, and the agents wait.",
       "scrolls": "The arrow keys scroll to the rest of the screen.",
       "frame": "The screen of {name}, larger than the tab: the arrow keys scroll it",
       "gone": "The session {name} has ended."
@@ -1924,6 +1925,7 @@
       "one": "No room for two panes now: only one is shown."
     },
     "keyboard": "Keyboard here",
+    "keyboardOther": "The keyboard is in the other tab; a click or {back} brings it here.",
     "withOther": "together with {name}",
     "dividerLabel": "Divider between the two panes",
     "dividerValue": "{first}: {a} %, {second}: {b} %",
@@ -4744,6 +4746,7 @@
       },
       "requestedTitle": "A question about this session is waiting below.",
       "requested": "Nothing changes until you answer.",
+      "pausedAside": "You have control, and the agent waits.",
       "delegatedTitle": "With {agent}.",
       "delegated": {
         "ssh": "You handed {name} over: the agent types in it and you watch.",

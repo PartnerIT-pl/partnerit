@@ -7,7 +7,7 @@ import { refusalTexts, warningParts } from '../launch-texts.ts'
 import { agentOf, endedOf, sessionOf } from '../services'
 import CoreElsewhere from './CoreElsewhere.vue'
 import { agentEndText, closeText, errorText, notGuardedWhy } from '../text'
-import { withKeys } from '../keyboard'
+import { keysBack, withKeys } from '../keyboard'
 import { vMore } from '../scroll-ends'
 import { closeTab, elsewhere, setTerminalControl, terminalKind, type Tab } from '../workspace'
 import CodeText from './ui/CodeText.vue'
@@ -79,6 +79,8 @@ const endedText = computed(() => (ended.value ? agentEndText(t, t(`agent.cli.${e
 // while the user has paused it. The keys are refused in Rust as well (`terminal_input`).
 const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view, terminalKind(props.tab), session.core) : undefined))
 const paused = computed(() => Boolean(viewed.value?.paused))
+/** The keyboard is in the other of two tabs: no words here may say that the keys come to this one. */
+const back = computed(() => keysBack(props.tab.key))
 // What the core answered when the control could not change hands, also by the shortcut (workspace.ts).
 const problem = computed(() => (session.state.problem ? errorText(t, te, session.state.problem) : null))
 // The question of ssh that this tab's session caused, when it is its turn (question-turn.ts): over the terminal, which
@@ -303,7 +305,7 @@ watch(
       </template>
       <template v-else-if="paused">
         <Icon name="keyboard" />
-        <span class="term-bar-text" data-testid="view-writable">{{ t('sessions.view.writable', { name: tab.view }) }}</span>
+        <span class="term-bar-text" data-testid="view-writable" :data-aside="back ? 'true' : undefined">{{ back ? `${t('sessions.view.writableAside', { name: tab.view })} ${t('split.keyboardOther', { back })}` : t('sessions.view.writable', { name: tab.view }) }}</span>
         <ConsoleTools v-if="consoleRow" :row="consoleRow" :types="consoleTypes" @failed="(e) => (session.state.problem = e)" @sent="session.focus()" />
         <button type="button" v-tip="withKeys(t('sessions.control.giveBack'), 'desktopControl')" class="btn btn-sm btn-primary term-bar-end" data-testid="view-hand-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
           <Icon name="play" />{{ t('sessions.control.giveBack') }}
@@ -334,6 +336,7 @@ watch(
         v-else-if="personSession && !consoleOver"
         :row="personSession"
         :kind="terminalKind(tab)"
+        :back="back"
         @pause="take()"
         @resume="giveBack()"
         @returned="session.focus()"

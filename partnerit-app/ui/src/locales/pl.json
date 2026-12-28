@@ -1081,6 +1081,7 @@
       "title": "{name} (podgląd)",
       "readonly": "Tylko do odczytu: agenci mogą używać {name}, więc to, co wpisujesz, nie jest wysyłane. Przejmij kontrolę, żeby w niej pisać.",
       "writable": "Sterujesz sesją {name}: trafiają do niej Twoje klawisze, a agenci czekają, aż oddasz kontrolę.",
+      "writableAside": "Sterujesz sesją {name}, a agenci czekają.",
       "scrolls": "Strzałki przewijają do reszty ekranu.",
       "frame": "Ekran {name}, większy niż karta: przewijają go strzałki",
       "gone": "Sesja {name} się zakończyła."
@@ -1924,6 +1925,7 @@
       "one": "Teraz nie ma miejsca na dwie karty: widać tylko jedną."
     },
     "keyboard": "Klawiatura tutaj",
+    "keyboardOther": "Klawiatura jest w drugiej karcie; przeniesie ją tu kliknięcie albo {back}.",
     "withOther": "razem z: {name}",
     "dividerLabel": "Podział między dwiema kartami",
     "dividerValue": "{first}: {a}%, {second}: {b}%",
@@ -4744,6 +4746,7 @@
       },
       "requestedTitle": "Poniżej czeka pytanie o tę sesję.",
       "requested": "Nic się nie zmieni, dopóki nie odpowiesz.",
+      "pausedAside": "Sterujesz Ty, a agent czeka.",
       "delegatedTitle": "Przekazana: {agent}.",
       "delegated": {
         "ssh": "Sesja {name} jest przekazana: agent w niej pisze, a Ty patrzysz.",

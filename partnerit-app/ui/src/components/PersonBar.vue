@@ -14,7 +14,8 @@ import { errorText } from '../text'
 import { withKeys } from '../keyboard'
 import Icon from './ui/Icon.vue'
 
-const props = defineProps<{ row: SessionRow; kind: PersonKind; embedded?: boolean }>()
+/** `back`: the keyboard is in the other of two tabs, and the shortcut that brings it here. */
+const props = defineProps<{ row: SessionRow; kind: PersonKind; embedded?: boolean; back?: string | null }>()
 const emit = defineEmits<{ pause: []; resume: []; returned: [] }>()
 const { t, te } = useI18n()
 const state = computed(() => personState(props.row))
@@ -48,7 +49,7 @@ async function takeBack(): Promise<void> {
       <Icon name="agent" />
       <span class="term-bar-text" data-testid="person-delegated">
         <strong>{{ t('person.bar.delegatedTitle', { agent }) }}</strong>
-        {{ row.paused ? t(`person.bar.paused.${kind}`) : t(`person.bar.delegated.${kind}`, { name: row.name }) }}
+        {{ row.paused ? (back ? `${t('person.bar.pausedAside')} ${t('split.keyboardOther', { back })}` : t(`person.bar.paused.${kind}`)) : t(`person.bar.delegated.${kind}`, { name: row.name }) }}
       </span>
       <span class="term-bar-end person-bar-actions">
         <slot />

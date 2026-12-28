@@ -10,7 +10,7 @@
 // While a modal dialog is open, no shortcut runs: the dialog has the keyboard. Only Ctrl+F6 opens the question that the dialog
 // says waits (ModalDialog.vue).
 import { closeTabByPerson } from './agent-programs'
-import { activate, activateNeighbour, desktopControllable, focusActiveTerminal, isShown, openTab, shownKeys, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
+import { activate, activateNeighbour, desktopControllable, focusActiveTerminal, isShown, openTab, shownKeys, split, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
 import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
@@ -90,6 +90,11 @@ export const shortcutsAvailable = (): Shortcut[] => SHORTCUTS.filter((s) => s.av
 export function keysOf(id: string): string {
   return SHORTCUTS.find((s) => s.id === id)?.keys.join('+') ?? ''
 }
+
+/** Of two tabs on screen, the one without the keyboard: the shortcut that brings the keyboard to it, for the words that say where
+ *  the keyboard is. Null for the pane that is worked in and for a tab shown alone. */
+export const keysBack = (key: number): string | null =>
+  twoShown() && isShown(key) && key !== workspace.activeKey ? keysOf(split.pair?.first === key ? 'previousTab' : 'nextTab') : null
 
 /** The label with its shortcut, as a tooltip shows it. */
 export const withKeys = (label: string, id: string) => `${label} (${keysOf(id)})`
