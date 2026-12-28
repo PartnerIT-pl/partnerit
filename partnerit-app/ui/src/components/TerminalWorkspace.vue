@@ -134,6 +134,8 @@ function longTitle(tab: AnyTab): { start: string; end: string } | null {
   const m = /^(.+?)(.{8}(?: \([^()]{1,16}\))?)$/u.exec(whole)
   return m ? { start: m[1], end: m[2] } : null
 }
+/** A name as short as "Terminal", which every new terminal has: it is never cut (components.css), since it would save a few pixels. */
+const shortTitle = (tab: AnyTab) => [...title(tab)].length <= 8 && !tagOf(tab)
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
 // both are asked only once the tab's state (which is reactive) says it has started.
 const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
@@ -892,6 +894,7 @@ watch(
           :data-person-asks="personAsks(tab) ? 'true' : undefined"
           :data-wants="wants(tab) || undefined"
           :data-slot="hasSlot(tab) || undefined"
+          :data-short="shortTitle(tab) || undefined"
           :data-flagged="Boolean(askingOf(tab)) || Boolean(personAsks(tab)) || Boolean(connectAsks(tab)) || personWith(tab) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"

@@ -422,6 +422,11 @@
   min-inline-size: 7rem;
 }
 
+/* A short name is whole however many tabs there are: the longer ones give up their width. */
+.tab[data-short='true'] {
+  flex-shrink: 0;
+}
+
 @media (hover: hover) {
   .tab:hover {
     background: var(--surface-2);

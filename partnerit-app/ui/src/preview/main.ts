@@ -73,7 +73,7 @@
 //   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
 //   pair=2,last           two tabs shown together, by their places in the order they were opened; layout=rows one above the
 //                         other; share=0.6 the first one's part; work=second the keyboard in the second; then=3 a third tab selected
-//   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; news=1 an agent finished and terminals wrote behind the shown tab; team=claude:working,codex:done agents and what they do; find=error the search in the terminal, findsteps=3 so many matches earlier, findcase=1 by case, findalt=1 in a program on the whole screen; splitmenu=1
+//   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; news=1 an agent finished and terminals wrote behind the shown tab; team=claude:working,codex:done agents and what they do (or `held`: a command waits for approval); find=error the search in the terminal, findsteps=3 so many matches earlier, findcase=1 by case, findalt=1 in a program on the whole screen; splitmenu=1
 //                         the menu beside the "+"
 //   window=tab, away=…, drag=…  tabs in windows of their own: tab-windows-mock.ts lists them
 //   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
@@ -529,7 +529,7 @@ incidents = [...heldMessagesMock.incidents, ...incidents]
 if (more) incidents = incidents.map((i, k) => (k === 1 ? { ...i, more_secrets: more, occurrences: more, excerpt: undefined, excerpt_missing: 'too_many' } : i))
 const agentParam = new Set((q.get('agent') ?? '').split(','))
 /** team=claude:working,codex:done: one agent of each CLI, after a terminal and before another one, with what it does and the title it gives. */
-const team = (q.get('team') ?? '').split(',').filter(Boolean).map((x) => x.split(':') as [AgentCli, AgentActivity['state']])
+const team = (q.get('team') ?? '').split(',').filter(Boolean).map((x) => x.split(':') as [AgentCli, AgentActivity['state'] | 'held'])
 let agents: AgentView[] = empty
   ? []
   : team.length
@@ -2521,7 +2521,9 @@ async function pairScenario(): Promise<void> {
     for (const tab of workspace.tabs) if (tab.agent && team.length) tab.session.term.write(`\x1b]0;${F.TEAM[tab.agent].title}\x07`)
     for (const [terminal] of does) await activity(terminal, 'working', 30)
     await new Promise((r) => setTimeout(r, 1300))
-    for (const [terminal, state, minutes] of does) await activity(terminal, state, minutes)
+    for (const [terminal, state, minutes] of does) await activity(terminal, state === 'held' ? 'working' : state, minutes)
+    holds = [...holds, ...team.filter(([, state]) => state === 'held').map(([cli]) => ({ ...F.hold, id: `hold-team-${cli}`, conversation: `conv-team-${cli}`, asker: { kind: 'agent' as const, id: 'conv-tea', cli, terminal: `term-team-${cli}` } }))]
+    if (holds.length) await emit('approvals', holds)
     if (q.get('news') === '1') for (const tab of workspace.tabs) if (tab.key !== workspace.activeKey && !tab.agent) tab.session.term.write('\r\nBackup finished: 12 files\r\n')
     await new Promise((r) => setTimeout(r, 400))
   }

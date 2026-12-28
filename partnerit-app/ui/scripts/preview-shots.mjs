@@ -732,9 +732,9 @@ const VIEWS = [
   ['tab-news-list', 'tab=1&tabs=crowd&news=1&tablist=1'],
   ['tab-news-pair', 'pair=1,2&tab=1&news=1'],
   // Several agents: what each does, and their titles without what the CLIs say of it.
-  ['tab-team', 'team=claude:working,codex:working,grok:needs_person,copilot:done,opencode:working&tab=2&news=1'],
+  ['tab-team', 'team=claude:working,codex:working,grok:needs_person,copilot:done,opencode:held,pi:none&tab=2&news=1'],
   ['tab-team-few', 'team=claude:working,codex:done&tab=2&news=1'],
-  ['tab-team-list', 'team=claude:working,codex:working,grok:needs_person,copilot:done,opencode:working,pi:none&tab=2&news=1&tablist=1'],
+  ['tab-team-list', 'team=claude:working,codex:working,grok:needs_person,copilot:done,opencode:held,pi:none&tab=2&news=1&tablist=1'],
   ['terminal-search', 'tab=1&find=error&findsteps=2'],
   ['terminal-search-none', 'tab=1&find=refused&findcase=1'],
   ['terminal-search-screen', 'tab=1&find=error&findalt=1'],
@@ -2811,6 +2811,16 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(`document.querySelector('[data-testid=tab-elsewhere-working]')?.textContent.trim()`)) === 'Working', 'the list of tabs in other windows says that the agent works', 'not said')
     await says('needs_person')
     ok((await evaluate(`document.querySelector('[data-testid=tab-elsewhere-needs]')?.textContent.trim()`)) === 'Waiting for you', 'and that it waits for the person', 'not said')
+    // Every state in one strip: each tab is in it, or the list of all tabs is offered; and "Terminal" is never cut.
+    for (const width of [1280, 1000, 800]) {
+      await setup({ width })
+      await open(`team=claude:working,codex:working,grok:needs_person,copilot:done,opencode:held,pi:none&tab=2&news=1${extra}`)
+      const all = JSON.parse(await evaluate(`(() => { const s = document.querySelector('.tabstrip'); const box = s.getBoundingClientRect(); const tabs = [...s.querySelectorAll('.tab')]; const cut = tabs.filter((x) => { const t = x.querySelector('.tab-title'); return x.dataset.short && t.scrollWidth > t.clientWidth + 1 }); return JSON.stringify({ n: tabs.length, outside: tabs.filter((x) => { const r = x.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1 }).length, listed: document.querySelector('[data-testid=tab-list]')?.textContent.trim() ?? '', cut: cut.length, short: tabs.filter((x) => x.dataset.short).length, marks: tabs.map((x) => x.querySelector('.badge.tab-flag')?.dataset.mark ?? 'none').join() }) })()`))
+      ok(all.n === 8 && (all.outside > 0) === (all.listed === '8'), `at ${width} px no tab is out of view without the list of all tabs`, JSON.stringify(all))
+      ok(all.short === 2 && all.cut === 0, `at ${width} px "Terminal" is whole`, JSON.stringify(all))
+      ok(all.marks === 'output,working,working,needs,finished,held,none,output', `at ${width} px every state has its mark`, all.marks)
+    }
+    await setup({})
     // Several agents; no title has words for the state. Moving, unlike every other page here.
     await setup({ motion: true })
     await open(`team=claude:working,codex:working,grok:needs_person,copilot:done&tab=1${extra}`)
