@@ -21,8 +21,8 @@
 //! The view needs no command and gets none. Two controls refuse them, each on its own: the view's label is in no
 //! capability file (`capabilities/`; the commands of the window and of the core are declared there as the permission
 //! `page-commands`, `build.rs`), and no `remote.urls` names the server; and the window's command handler refuses every
-//! webview that is not one of the application's own pages (`caller.rs`). The bridge object exists in the view. A test build (`ui-selftest`) adds the script that fills in the
-//! server's page (`selftest_tools.rs`); no other build injects anything.
+//! webview that is not one of the application's own pages (`caller.rs`). The bridge object exists in the view. One script is injected, [`NO_BROWSER_KEYS`]; a test build
+//! (`ui-selftest`) adds the one that fills in the server's page (`selftest_tools.rs`).
 
 use crate::log_file::window_log;
 use crate::core_link::{CoreLink, PageError};
@@ -47,6 +47,21 @@ fn proxy_texts() -> ProxyTexts {
 
 /// The login view's window label. No capability names it.
 pub const LABEL: &str = "login";
+
+/// Keeps the WebView's own menu (Back, Forward, Stop, Reload) and the keys and mouse buttons that do the same out of the view, as
+/// `ui/src/webview-defaults.ts` does in the application's pages: a reload or a step back would break the login that was begun.
+/// A field keeps the menu, for pasting. It reads nothing and calls nothing.
+const NO_BROWSER_KEYS: &str = r#"(() => {
+  const field = (e) => e.target instanceof Element && e.target.closest('textarea, input:not([type=button], [type=checkbox], [type=radio], [type=submit], [type=reset])')
+  const mac = /Mac/.test(navigator.platform)
+  addEventListener('contextmenu', (e) => { if (!field(e)) e.preventDefault() })
+  addEventListener('keydown', (e) => {
+    const reload = e.key === 'F5' || (e.code === 'KeyR' && !e.altKey && (mac ? e.metaKey : e.ctrlKey))
+    const step = /^Browser(Back|Forward|Refresh|Stop|Home)$/.test(e.key) || (mac ? e.metaKey && /^Bracket(Left|Right)$/.test(e.code) : e.altKey && !e.ctrlKey && /^Arrow(Left|Right)$/.test(e.key))
+    if (reload || step) e.preventDefault()
+  }, true)
+  for (const type of ['mousedown', 'mouseup', 'auxclick']) addEventListener(type, (e) => { if (e.button === 3 || e.button === 4) e.preventDefault() }, true)
+})()"#;
 
 /// How a login in the view ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -238,6 +253,7 @@ impl LoginView {
             .focused(true)
             .incognito(true)
             .proxy_url(proxy_url)
+            .initialization_script(NO_BROWSER_KEYS)
             .on_navigation(handler)
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
         let builder = match app.get_webview_window("main") {

@@ -56,6 +56,7 @@ macro_rules! window_commands {
             ssh_link::ssh_link_prompts_open,
             system_browser::open_in_system_browser,
             clipboard::clipboard_write_text,
+            clipboard::clipboard_read_text,
             updates::update_status,
             updates::update_check,
             updates::update_core_status,
