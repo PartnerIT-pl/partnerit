@@ -685,6 +685,8 @@ Section Uninstall
   ; Remove shortcuts if not updating
   ${If} $UpdateMode <> 1
     !insertmacro DeleteAppUserModelId
+    ; PartnerIT: the sender's name and icon of the notifications, written by the window (approval_notice/windows.rs).
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
 
     ; Remove start menu shortcut
     !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
