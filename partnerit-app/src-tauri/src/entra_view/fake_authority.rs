@@ -1,6 +1,5 @@
 //! A fake of Microsoft's sign-in authority at 127.0.0.1, for the unit tests and the window's self-test. Its page signs the
-//! "person" in by itself: a script leaves it after a moment, and the server's redirect carries the code, as Microsoft's
-//! does. It checks PKCE and gives a visibly fake token. Not in a release build (`entra_view.rs`).
+//! "person" in by itself after a moment, in one of the two ways Microsoft's pages end ([`Page`]). It checks PKCE and gives a visibly fake token. Not in a release build (`entra_view.rs`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -15,20 +14,32 @@ pub const CODE: &str = "FAKE-ENTRA-CODE";
 /// The page's stay, long enough to read the window's title.
 const PAGE_MS: u32 = 1500;
 
+/// How the page ends the sign-in.
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Page {
+    /// It waits for a person.
+    Stays,
+    /// It sends a form, and the server's 302 carries the code.
+    Post,
+    /// Its script goes to the redirect address itself.
+    Script,
+}
+
 #[derive(Default)]
 struct Seen {
     challenge: String,
 }
 
-/// Starts one that lives as long as the process; returns its port. `stays`: its page does not sign in by itself.
-pub fn start(stays: bool) -> u16 {
+/// Starts one that lives as long as the process; returns its port.
+pub fn start(page: Page) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port at 127.0.0.1");
     let port = listener.local_addr().expect("bound").port();
     let seen = Arc::new(Mutex::new(Seen::default()));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let seen = seen.clone();
-            std::thread::spawn(move || serve(stream, port, stays, &seen));
+            std::thread::spawn(move || serve(stream, port, page, &seen));
         }
     });
     port
@@ -39,8 +50,8 @@ pub fn start(stays: bool) -> u16 {
 static RUNNING: Mutex<Option<u16>> = Mutex::new(None);
 
 #[cfg(feature = "ui-selftest")]
-pub fn run(stays: bool) {
-    *RUNNING.lock().unwrap() = Some(start(stays));
+pub fn run(page: Page) {
+    *RUNNING.lock().unwrap() = Some(start(page));
 }
 
 #[cfg(feature = "ui-selftest")]
@@ -53,7 +64,7 @@ fn form(s: &str) -> HashMap<String, String> {
 }
 
 /// One request per connection.
-fn serve(mut s: TcpStream, port: u16, stays: bool, seen: &Mutex<Seen>) {
+fn serve(mut s: TcpStream, port: u16, page: Page, seen: &Mutex<Seen>) {
     let mut got = Vec::new();
     let (head, body) = loop {
         let mut b = [0; 4096];
@@ -74,10 +85,14 @@ fn serve(mut s: TcpStream, port: u16, stays: bool, seen: &Mutex<Seen>) {
     let (status, more, answer) = match (method, path) {
         ("GET", "/common/oauth2/v2.0/authorize") => {
             seen.lock().unwrap().challenge = form(query).remove("code_challenge").unwrap_or_default();
-            let script = if stays { String::new() } else { format!("<script>setTimeout(() => location.assign('/signed-in' + location.search), {PAGE_MS})</script>") };
-            ("200 OK", "Content-Type: text/html\r\n".to_string(), format!("<!doctype html><title>Fake sign-in</title><p>Fake sign-in page{script}"))
+            let leave = match page {
+                Page::Stays => String::new(),
+                Page::Post => "const f = document.forms[0]; f.action = '/signed-in' + location.search; f.submit()".to_string(),
+                Page::Script => format!("location.assign('/common/oauth2/nativeclient?code={CODE}&state=' + new URLSearchParams(location.search).get('state'))"),
+            };
+            ("200 OK", "Content-Type: text/html\r\n".to_string(), format!("<!doctype html><title>Fake sign-in</title><p>Fake sign-in page<form method=post></form><script>setTimeout(() => {{ {leave} }}, {PAGE_MS})</script>"))
         }
-        ("GET", "/signed-in") => {
+        ("GET" | "POST", "/signed-in") => {
             let state = form(query).remove("state").unwrap_or_default();
             ("302 Found", format!("Location: http://127.0.0.1:{port}/common/oauth2/nativeclient?code={CODE}&state={state}\r\n"), String::new())
         }

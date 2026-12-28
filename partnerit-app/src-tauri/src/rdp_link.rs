@@ -326,6 +326,8 @@ impl RdpPrompts {
         let mut questions = payload.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
         // The numbers of the window's questions are the window's.
         questions.retain(|q| q["id"].as_u64().is_some_and(|id| id < FIRST_PROMPT_ID));
+        #[cfg(feature = "ui-selftest")]
+        questions.extend(crate::selftest_tools::entra_question(core));
         let mut from_cores = lock(&self.from_cores);
         if questions.is_empty() {
             from_cores.remove(core);

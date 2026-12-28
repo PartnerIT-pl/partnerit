@@ -101,6 +101,8 @@ fn the_view_closes_with_its_question_and_only_with_it() {
         let (_, view) = open(&views, &question(1));
         prompts.core_event("local", &list(vec![asked(1)]));
         prompts.core_event("other", &list(vec![]));
+        // A page that starts, or another window, reads the list again.
+        prompts.pending("local", Ok(list(vec![asked(1)]))).unwrap();
         assert_eq!(view.counts().1, 0, "{how}");
         match gone {
             0 => prompts.core_event("local", &list(vec![asked(2)])),
@@ -158,7 +160,7 @@ async fn redirect_of(s: &SignIn) -> Url {
 async fn the_redirect_closes_the_view_and_the_answer_is_sent_once() {
     let (emit, log) = sink();
     let views = EntraViews::new(emit);
-    let s = sign_in(fake_authority::start(false));
+    let s = sign_in(fake_authority::start(fake_authority::Page::Post));
     let redirect = redirect_of(&s).await;
     let slot = Mutex::new(Some(s));
     let (generation, view) = open(&views, &question(1));
@@ -198,7 +200,7 @@ async fn a_failure_is_an_answer_too_and_a_cancel_stops_the_exchange() {
             Ok(())
         }
     };
-    views.redirected(generation, sign_in(fake_authority::start(false)), Err(EntraError::Declined), send(sent.clone()));
+    views.redirected(generation, sign_in(fake_authority::start(fake_authority::Page::Post)), Err(EntraError::Declined), send(sent.clone()));
     until("the answer", || !lock(&sent).is_empty()).await;
     assert!(matches!(EntraAnswer::from_value(&lock(&sent)[0]), Some(EntraAnswer::Failed(EntraError::Declined))));
     // Answered: it waits for the question to go, and nothing else can begin.

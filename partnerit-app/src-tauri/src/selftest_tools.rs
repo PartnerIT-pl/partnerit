@@ -31,7 +31,7 @@
 //! * `selftest_display_windows` lists the separate windows of display sessions with their titles and inner sizes, and
 //!   `selftest_display_window_close` closes one as the person's close button does (the display-window case).
 //! * `selftest_entra_ask` puts a question for a Microsoft sign-in on the list of the active core's questions, with a fake
-//!   authority at 127.0.0.1 behind it, or takes it off again; `selftest_entra_seen` says how the sign-in views are titled
+//!   authority at 127.0.0.1 behind it, or takes it off again (without `page`); `selftest_entra_seen` says how the sign-in views are titled
 //!   and what answer the last sign-in had (the entra case). The core itself has no such question, so the answer ends here.
 //! * `selftest_core_children` lists the running child processes of the self-test's core (its terminals, sessions and
 //!   agents): the core outlives a logout, what it ran must not.
@@ -369,24 +369,33 @@ pub fn entra_answered(value: &partnerit_rdp::Secret) {
     });
 }
 
-/// `ask`: a new question for the active core, which has the number 900000; `stays`: the fake page waits for a person.
+/// The question of the entra case and the core it is of. The core does not know it, so every list of that core's questions
+/// gets it (`rdp_link.rs`): the page reads the list while it starts, and the core's answer would end the question.
+static ENTRA_QUESTION: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
+
+pub fn entra_question(core: &str) -> Option<Value> {
+    ENTRA_QUESTION.lock().unwrap().as_ref().filter(|(c, _)| c == core).map(|(_, q)| q.clone())
+}
+
+/// `page`: a new question for the active core, which has the number 900000, and what the fake page does; without it the
+/// question goes.
 #[tauri::command]
-pub fn selftest_entra_ask(links: State<'_, Arc<Links>>, ask: bool, stays: bool) -> Result<u64, ApiError> {
+pub fn selftest_entra_ask(links: State<'_, Arc<Links>>, page: Option<crate::entra_view::fake_authority::Page>) -> Result<u64, ApiError> {
     enabled()?;
     const ID: u64 = 900_000;
     let core = links.active_id().ok_or_else(|| ApiError::new("core_not_linked"))?;
-    let mut questions = Vec::new();
-    if ask {
-        crate::entra_view::fake_authority::run(stays);
+    let question = page.map(|page| {
+        crate::entra_view::fake_authority::run(page);
         *ENTRA_ANSWER.lock().unwrap() = None;
-        questions.push(json!({
+        json!({
             "id": ID, "kind": crate::entra_view::KIND, "session": "user-srv01", "opened_by": "user", "purpose": "RDP tester@example.test@192.0.2.20:3389",
             "target": "192.0.2.20:3389", "fingerprint": "SHA256:00", "known_fingerprint": null, "server_name": null, "chain_valid": false,
             "account": "tester@example.test", "domain": null, "device_name": "srv01", "answerWithinMs": 300_000,
             "req_cnf": "eyJraWQiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIn0",
-        }));
-    }
-    links.shared().rdp().prompts().core_event(&core, &json!({ "questions": questions }));
+        })
+    });
+    *ENTRA_QUESTION.lock().unwrap() = question.map(|q| (core.clone(), q));
+    links.shared().rdp().prompts().core_event(&core, &json!({ "questions": [] }));
     Ok(ID)
 }
 
