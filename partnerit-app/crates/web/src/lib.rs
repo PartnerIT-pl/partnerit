@@ -55,6 +55,7 @@ pub mod route;
 mod session;
 pub mod snapshot;
 pub mod tls;
+mod tls12;
 mod typed;
 mod view;
 pub mod window_channel;

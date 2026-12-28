@@ -91,6 +91,9 @@ pub(crate) struct Tab {
     documents: std::collections::VecDeque<(String, Instant)>,
     /// The address of the tab's last top-level document request that the session refused (job-4wo).
     pub refused: Option<String>,
+    /// The origin of the tab's last top-level document request, when a certificate error of it was refused since the last
+    /// navigation began ([`Navigated::refused_certificate`]).
+    refused_certificate: Option<String>,
     /// The tab's last top-level document request: its address without the fragment, and its method. (Its `networkId`, the
     /// loader of the document it brings, comes only with the `Network` domain on.)
     request: Option<(String, String)>,
@@ -221,6 +224,8 @@ const MAX_HELD: usize = 200;
 /// The certificate errors that wait for one reading, and the readings at once.
 const MAX_WAITING: usize = 200;
 const CERTIFICATE_READS: usize = 4;
+/// How long the reading of a certificate may take, with its second connection (`tls.rs`).
+const CERTIFICATE_READING: Duration = Duration::from_secs(8);
 /// The longest address of a page's request kept with a question or told to the owner.
 const MAX_ADDRESS: usize = 2048;
 
@@ -745,9 +750,14 @@ impl WebSession {
         Some(WebError::NavigationRefused(origin_and_path(&url)))
     }
 
+    fn take_refused_certificate(&self, tab: &str) -> Option<String> {
+        self.inner.st().tabs.get_mut(tab).and_then(|t| t.refused_certificate.take())
+    }
+
     fn clear_refusal(&self, tab: &str) {
         if let Some(t) = self.inner.st().tabs.get_mut(tab) {
             t.refused = None;
+            t.refused_certificate = None;
         }
     }
 
@@ -781,6 +791,7 @@ impl WebSession {
             title: ti["title"].as_str().unwrap_or_default().to_owned(),
             loaded,
             error,
+            refused_certificate: None,
             dialog: None,
         })
     }
@@ -876,7 +887,12 @@ impl WebSession {
         } else {
             true
         };
-        self.navigated(tab, loaded, error).await
+        let failed = error.is_some();
+        let mut n = self.navigated(tab, loaded, error).await?;
+        if failed {
+            n.refused_certificate = self.take_refused_certificate(tab);
+        }
+        Ok(n)
     }
 
     /// Remembers the history entry of the error page a lost load left, when the tab shows it. Without the answer Back only goes
@@ -924,8 +940,10 @@ impl WebSession {
             if let Some(e) = self.take_refusal(tab) {
                 return Err(e);
             }
-            // Held for an answer about the origin, or slow.
-            return self.navigated(tab, false, None).await;
+            // Held for an answer about the origin, or slow, or ended because a certificate was refused.
+            let mut n = self.navigated(tab, false, None).await?;
+            n.refused_certificate = self.take_refused_certificate(tab);
+            return Ok(n);
         }
         let left = until.saturating_duration_since(Instant::now());
         let loaded = self.wait_for_load(tab, left).await.unwrap_or(false);
@@ -1110,7 +1128,7 @@ impl WebSession {
             q
         };
         for ev in q.events {
-            self.answer_cert_event(ev, accept);
+            self.answer_cert_event(&q.origin, ev, accept);
         }
         Ok(())
     }
@@ -1125,6 +1143,12 @@ impl WebSession {
         self.inner.st().certs.get(&(origin.to_owned(), fingerprint.to_owned())).copied()
     }
 
+    /// Whether the origin's certificate errors are refused without a question, because its page came with another certificate
+    /// than the one checked and nobody has accepted that one.
+    pub fn certificate_blocked(&self, origin: &str) -> bool {
+        self.inner.st().cert_blocked.contains(origin)
+    }
+
     /// The person accepted `fingerprint` for the origin in another session: every other certificate accepted for it
     /// before is asked about again.
     pub fn withdraw_certificates(&self, origin: &str, fingerprint: &str) {
@@ -1133,7 +1157,15 @@ impl WebSession {
         keep_only(&mut st.certs, origin, &[Some(&fingerprint.to_owned())]);
     }
 
-    fn answer_cert_event(&self, event: i64, accept: bool) {
+    /// Answers one certificate error of the browser. A refusal is recorded on the tabs whose document it may have been.
+    fn answer_cert_event(&self, origin: &str, event: i64, accept: bool) {
+        if !accept {
+            for t in self.inner.st().tabs.values_mut() {
+                if t.request.as_ref().is_some_and(|(url, _)| origin_of(url).as_deref() == Some(origin)) {
+                    t.refused_certificate = Some(origin.to_owned());
+                }
+            }
+        }
         self.inner.conn.post("Security.handleCertificateError", json!({"eventId": event, "action": if accept {"continue"} else {"cancel"}}), None);
     }
 }
@@ -1628,6 +1660,7 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         loader: String::new(),
                         documents: Default::default(),
                         refused: None,
+                        refused_certificate: None,
                         request: None,
                         navigating: 0,
                         reported: None,
@@ -1881,7 +1914,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
             _ => {
                 drop(st);
                 tracing::warn!("a page causes more certificate errors than may wait: refused");
-                ws.answer_cert_event(event, false);
+                ws.answer_cert_event(&origin, event, false);
                 return;
             }
         }
@@ -1891,7 +1924,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         // A tunnelled origin's certificate is read through the same tunnel as the browser's (job-vygv).
         Some((host, port)) => {
             let via = ws.inner.routes.find(&host, port).cloned();
-            tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint_via(&host, port, via.as_ref(), Duration::from_secs(5)))
+            tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint_via(&host, port, via.as_ref(), CERTIFICATE_READING))
                 .await
                 .ok()
                 .and_then(|r| r.map_err(|e| tracing::warn!("reading the certificate of {origin}: {e}")).ok())
@@ -1907,7 +1940,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         if st.cert_blocked.contains(&origin) {
             drop(st);
             tracing::info!("a certificate error of {origin} refused: its page came with another certificate than the one checked");
-            events.iter().for_each(|e| ws.answer_cert_event(*e, false));
+            events.iter().for_each(|e| ws.answer_cert_event(&origin, *e, false));
             return;
         }
         if let Some(fp) = &fingerprint {
@@ -1916,7 +1949,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
                     st.passed(&origin);
                 }
                 drop(st);
-                events.iter().for_each(|e| ws.answer_cert_event(*e, accept));
+                events.iter().for_each(|e| ws.answer_cert_event(&origin, *e, accept));
                 return;
             }
         }
@@ -1929,7 +1962,7 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         }
         if st.cert_questions.len() >= MAX_QUESTIONS {
             drop(st);
-            events.iter().for_each(|e| ws.answer_cert_event(*e, false));
+            events.iter().for_each(|e| ws.answer_cert_event(&origin, *e, false));
             return;
         }
         st.cert_by_key.insert(key, id);

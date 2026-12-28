@@ -695,7 +695,8 @@ async fn certificate_asked_with_fingerprint_accepted_and_remembered_for_its_orig
     assert_eq!(known.lines().collect::<Vec<_>>(), vec![format!("{https} {fp}")]);
     // Another origin with the same certificate: asked again (refused by the script), not remembered.
     let v = fx.ok(fx.m.navigate(&a, None, &format!("{other}/login")).await);
-    assert!(v["load_error"].is_string() || v["page"]["title"] == "Virtual machines", "{v}");
+    let said = v["load_error"].as_str().unwrap_or_default();
+    assert!(said.contains("the user refused the certificate") && said.contains(&other), "{v}");
     assert_eq!(fx.script.asked(|q| q.certificates.len()), 2);
     assert_eq!(std::fs::read_to_string(fx.dir.path().join("known-web-certificates")).unwrap(), known);
     // A new session to the remembered origin: not asked.

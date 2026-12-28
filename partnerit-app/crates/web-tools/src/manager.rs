@@ -268,10 +268,47 @@ pub struct Session {
     lines: Mutex<lines::Lines>,
     /// Downloads, HTTP logins and file questions of the page open now.
     page_questions: AtomicUsize,
+    /// Why the last certificate of an origin was not accepted, by origin (`certificate_text`). The session refuses the same
+    /// certificate again without a question, so the reason is kept.
+    certificates_refused: Mutex<HashMap<String, CertificateRefused>>,
     /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
     questions_open: AtomicUsize,
     /// The SSH tunnel the panel is reached through (`via`, job-vygv, `tunnelled.rs`); `None` for a direct session.
     tunnel: Option<Arc<tunnelled::SessionTunnel>>,
+}
+
+/// Why a certificate was not accepted: `user`, `timeout`, [`NO_OPERATOR_WINDOW`] or [`CERTIFICATE_UNREADABLE`], and the
+/// browser's error.
+#[derive(Debug, Clone)]
+struct CertificateRefused {
+    why: &'static str,
+    error: String,
+}
+
+const CERTIFICATE_UNREADABLE: &str = "certificate_unreadable";
+
+/// What an agent reads when a load ended because the certificate of `origin` was not accepted, instead of the browser's
+/// `net::ERR_ABORTED`: why, and what to do next. `blocked` as [`WebSession::certificate_blocked`].
+fn certificate_text(origin: &str, refused: Option<&CertificateRefused>, blocked: bool) -> String {
+    let error = refused.map(|r| format!(" ({})", r.error)).unwrap_or_default();
+    match refused.map(|r| r.why) {
+        Some(NO_OPERATOR_WINDOW) => refusal_text(&format!(
+            "The browser does not trust the certificate of {origin}{error}, so only the user can accept it. It was refused, the page was not loaded, and it stays refused until the session ends."
+        )),
+        Some(CERTIFICATE_UNREADABLE) => format!(
+            "The page was not loaded: the browser does not trust the certificate of {origin}{error}, and the application could not read that certificate to show it to the user. A certificate that nobody has seen is never accepted. The server may have been too slow: call tmux_web_navigate once more. If the result is the same, stop, and tell the user that the server's TLS configuration or its certificate has to be renewed."
+        ),
+        Some("timeout") => format!(
+            "The page was not loaded: the browser does not trust the certificate of {origin}{error}, and nobody answered the question about it in time. It stays refused until the session ends. Tell the user; when they are at the window, close this session (tmux_web_close) and open the address again, and they are asked again."
+        ),
+        Some(_) => format!(
+            "The page was not loaded: the user refused the certificate of {origin}{error}. It stays refused until the session ends. Do not try to reach the site another way; tell the user what you need."
+        ),
+        None if blocked => format!(
+            "The page was not loaded: {origin} came with another certificate than the one that was checked, and the user has not accepted it. Do not try to reach the site another way; tell the user, who is asked about it in the application's window."
+        ),
+        None => format!("The page was not loaded: the certificate of {origin} was not accepted in this session. Tell the user what you need."),
+    }
 }
 
 impl Session {
@@ -306,6 +343,15 @@ impl Session {
     /// The browser session, for the window's view (`view`, `input_from_user` go through [`WebManager::user_input`]).
     pub fn web(&self) -> &WebSession {
         &self.web
+    }
+
+    /// Keeps why a certificate was not accepted, for the agent's answer; `None`: it was.
+    fn certificate_refused(&self, c: &partnerit_web::CertificateQuestion, why: Option<&'static str>) {
+        let mut refused = self.certificates_refused.lock().unwrap_or_else(|p| p.into_inner());
+        match why {
+            Some(why) => drop(refused.insert(c.origin.clone(), CertificateRefused { why, error: c.error.clone() })),
+            None => drop(refused.remove(&c.origin)),
+        }
     }
 
     /// The tab the agents act on.
@@ -1342,8 +1388,10 @@ impl WebManager {
         // limit for both, an answer after it gave the agent an empty tab as the opened page (job-xbb4).
         let nav = web.navigate_asking(&tab, url, self.settings.load_wait, self.settings.question_timeout).await;
         let mut v = json!({"session": s.name(), "state": "READY", "purpose": purpose, "placement": placement.as_str()});
+        let mut readable = true;
         match nav {
             Ok(n) => {
+                readable = n.refused_certificate.is_none();
                 self.navigated_json(&s, &mut v, &n);
             }
             Err(e) => {
@@ -1360,7 +1408,10 @@ impl WebManager {
             ));
         }
         self.after(&s, &mut v, None, None, &notes).await;
-        v["next"] = json!("Take a snapshot (tmux_web_snapshot) to read the page and get the references of its elements.");
+        // Without a page because of its certificate, `load_error` says what to do.
+        if readable {
+            v["next"] = json!("Take a snapshot (tmux_web_snapshot) to read the page and get the references of its elements.");
+        }
         Ok(v)
     }
 
@@ -1528,6 +1579,7 @@ impl WebManager {
             lines: Mutex::default(),
             page_records: Mutex::new(PageRecords { since: Instant::now(), written: 0, left_out: 0 }),
             page_questions: AtomicUsize::new(0),
+            certificates_refused: Mutex::default(),
             questions_open: AtomicUsize::new(0),
             tunnel,
         });
@@ -1606,7 +1658,13 @@ impl WebManager {
     fn navigated_json(&self, s: &Session, v: &mut Value, n: &Navigated) {
         s.ctx.set_host(&s.origin_of_tab(&n.tab));
         v["loaded"] = json!(n.loaded);
-        if let Some(e) = &n.error {
+        if let Some(origin) = &n.refused_certificate {
+            let refused = s.certificates_refused.lock().unwrap_or_else(|p| p.into_inner()).get(origin).cloned();
+            v["load_error"] = json!(certificate_text(&s.web.without_secrets(origin), refused.as_ref(), s.web.certificate_blocked(origin)));
+            if refused.is_some_and(|r| r.why == NO_OPERATOR_WINDOW) {
+                v[operator::FIELD] = json!("none");
+            }
+        } else if let Some(e) = &n.error {
             v["load_error"] = json!(e);
         }
     }
@@ -1852,6 +1910,7 @@ impl WebManager {
         let Some(fp) = c.fingerprint.clone() else {
             // The application's own connection could not read the certificate: nothing to show the user or to
             // remember, so it is refused (deliberate: accepting an unseen certificate would be a blind exception).
+            s.certificate_refused(&c, Some(CERTIFICATE_UNREADABLE));
             let _ = s.web.answer_certificate(c.id, false);
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "error": c.error, "outcome": "refused", "by": "application", "reason": "no_fingerprint"}));
             return;
@@ -1863,6 +1922,7 @@ impl WebManager {
             Err(_) => (None, true),
         };
         if known.as_deref() == Some(fp.as_str()) {
+            s.certificate_refused(&c, None);
             let _ = s.web.answer_certificate(c.id, true);
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "fingerprint": fp, "changed": false, "outcome": "accepted", "by": "known_certificates"}));
             return;
@@ -1874,6 +1934,8 @@ impl WebManager {
             Some(CertificateAnswer::Refuse) => (false, "user"),
             None => (false, "timeout"),
         };
+        // Before the answer: it ends the load the reason is for.
+        s.certificate_refused(&c, (!accept).then_some(by));
         let _ = s.web.answer_certificate(c.id, accept);
         let mut remembered = false;
         if accept {
@@ -3672,6 +3734,8 @@ pub use person::{PersonInfo, PersonOpen, PersonOpened};
 
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod certificate_tests;
 
 #[cfg(test)]
 mod page_tests;

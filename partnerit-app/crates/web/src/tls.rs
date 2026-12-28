@@ -4,6 +4,19 @@
 //! built from this.
 //!
 //! Nothing is sent on the connection after the handshake; it is closed at once.
+//!
+//! The browser is more tolerant than rustls (job-6e5j), and a certificate that cannot be read is refused without a
+//! question, so a panel the browser would open stayed closed. Therefore:
+//! - the certificate counts from the moment the server showed it, also when the handshake fails after it: webpki refuses
+//!   the signature of a 1024-bit RSA key and every X.509 v1 certificate;
+//! - when the server showed none, a second connection asks for it with the cipher suites the browser has and rustls
+//!   lacks (`tls12.rs`).
+//!
+//! In both cases nothing proves that the server holds the certificate's key. That proof would not say more about the browser's
+//! connection: whoever can answer the two connections differently can also pass this one on to the certificate's true
+//! owner. What binds the person's decision to the page is the session's own check: when the page commits, the
+//! certificate the browser itself received is compared with the accepted one (`page_security_state` in `session.rs`,
+//! job-ppmv).
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
@@ -14,8 +27,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Accepts any certificate chain (the point is to read it), but checks the handshake's signatures, so the certificate
-/// read is the one whose key the server holds.
+/// Accepts any certificate chain (the point is to read it) and keeps the server's certificate. The handshake's signature is
+/// checked, so a connection that is completed is a correct one, but the certificate counts without it (see above).
 #[derive(Debug)]
 struct Recorder {
     provider: Arc<CryptoProvider>,
@@ -83,20 +96,54 @@ impl std::io::Write for Until {
     }
 }
 
-/// Connects to `host:port`, completes a TLS handshake and returns the server certificate's fingerprint; `timeout` is for all
-/// of it. Blocking; run it off the async runtime.
+/// Connects to `host:port` and returns the fingerprint of the certificate the server shows; `timeout` is for all of it, the
+/// second connection included. Blocking; run it off the async runtime.
 pub fn fetch_fingerprint(host: &str, port: u16, timeout: Duration) -> Result<String, String> {
     fetch_fingerprint_via(host, port, None, timeout)
 }
 
-/// [`fetch_fingerprint`] for an origin the session reaches through a tunnel (job-vygv): the TCP connection goes to the
+/// [`fetch_fingerprint`] for an origin the session reaches through a tunnel (job-vygv): the TCP connections go to the
 /// tunnel's local end `via`, the handshake still names `host` (the server name the browser sends), so the certificate
 /// read is the one the browser gets through the same tunnel. Without `via`, the host itself.
 pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, timeout: Duration) -> Result<String, String> {
     let end = Instant::now() + timeout;
-    let left = || end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
     // The application's one provider (job-yd4.5 (3); this was `ring`, deprecated in rustls 0.23.48).
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut sock = connect(host, port, via, end)?;
+    let first = match handshake(host, &mut sock, provider.clone()) {
+        Ok(der) => return Ok(fingerprint_der(&der)),
+        Err(e) => e,
+    };
+    drop(sock);
+    let mut random = [0u8; 32];
+    provider.secure_random.fill(&mut random).map_err(|_| "no random numbers")?;
+    connect(host, port, via, end)
+        .and_then(|mut sock| crate::tls12::read_certificate(&mut sock, host, &random))
+        .map(|der| fingerprint_der(&der))
+        .map_err(|second| format!("{first}; with the browser's older cipher suites: {second}"))
+}
+
+/// A connection to the host, or to the tunnel's local end, that ends at `end`.
+fn connect(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, end: Instant) -> Result<Until, String> {
+    let left = || end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+    if let Some(local) = via {
+        let sock = local.connect_blocking(left()).map_err(|e| format!("the tunnel's local end {local}: {e}"))?;
+        return Ok(Until { sock, end });
+    }
+    // Every address of the name in turn, as the browser does (`localhost` gives `::1` first, and a server may
+    // listen on 127.0.0.1 only).
+    let mut last = "no address".to_owned();
+    for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
+        match TcpStream::connect_timeout(&addr, left()) {
+            Ok(s) => return Ok(Until { sock: Box::new(s), end }),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(last)
+}
+
+/// A TLS handshake with rustls: the server's certificate, also when the handshake failed after the server showed it.
+fn handshake(host: &str, sock: &mut Until, provider: Arc<CryptoProvider>) -> Result<Vec<u8>, String> {
     let rec = Arc::new(Recorder { provider: provider.clone(), seen: Mutex::new(None) });
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -110,33 +157,24 @@ pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::L
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let name = ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
-    let sock: Box<dyn crate::route::ReadWrite> = match via {
-        Some(end) => end.connect_blocking(timeout).map_err(|e| format!("the tunnel's local end {end}: {e}"))?,
-        None => {
-            // Every address of the name in turn, as the browser does (`localhost` gives `::1` first, and a server may
-            // listen on 127.0.0.1 only).
-            let mut last = "no address".to_owned();
-            let mut sock = None;
-            for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
-                match TcpStream::connect_timeout(&addr, left()) {
-                    Ok(s) => {
-                        sock = Some(s);
-                        break;
-                    }
-                    Err(e) => last = e.to_string(),
-                }
-            }
-            Box::new(sock.ok_or(last)?)
-        }
-    };
-    let mut sock = Until { sock, end };
-    while conn.is_handshaking() {
-        conn.complete_io(&mut sock).map_err(|e| e.to_string())?;
+    let mut failed = None;
+    while failed.is_none() && conn.is_handshaking() {
+        failed = conn.complete_io(sock).err();
     }
-    let der = rec.seen.lock().unwrap_or_else(|p| p.into_inner()).take().ok_or("the server sent no certificate")?;
-    conn.send_close_notify();
-    let _ = conn.complete_io(&mut sock);
-    Ok(fingerprint_der(&der))
+    let seen = rec.seen.lock().unwrap_or_else(|p| p.into_inner()).take();
+    match (seen, failed) {
+        (Some(der), None) => {
+            conn.send_close_notify();
+            let _ = conn.complete_io(sock);
+            Ok(der)
+        }
+        (Some(der), Some(e)) => {
+            tracing::info!("the certificate of {host} was read, though the connection failed after it: {e}");
+            Ok(der)
+        }
+        (None, Some(e)) => Err(e.to_string()),
+        (None, None) => Err("the server sent no certificate".into()),
+    }
 }
 
 #[cfg(test)]

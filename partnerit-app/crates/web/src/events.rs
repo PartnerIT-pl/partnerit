@@ -234,6 +234,9 @@ pub struct Navigated {
     pub loaded: bool,
     /// The browser's network error (`net::ERR_CONNECTION_REFUSED`, `net::ERR_CERT_AUTHORITY_INVALID`, …).
     pub error: Option<String>,
+    /// The origin whose certificate was not accepted, when that ended the load (`error` is then only `net::ERR_ABORTED`;
+    /// going back gives no error at all).
+    pub refused_certificate: Option<String>,
     /// A dialog (`beforeunload`) holds the navigation.
     pub dialog: Option<DialogInfo>,
 }
