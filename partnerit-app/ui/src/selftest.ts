@@ -2176,6 +2176,33 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         impact = hold.summary
         await api.approvalDecide(approval, 'cancel')
 
+        // job-wp5f: the person's own message that looks like it holds a secret is blocked; the panel asks, a refusal keeps it
+        // blocked, an approval lets the same value pass when it is sent again, and another value is still blocked.
+        const answers = () => bufferLines(tab.session.term).filter((l) => l.startsWith('PARTNERIT-HOOK: UserPromptSubmit')).map((l) => l.trim().split('decision=')[1])
+        const send = async (n: number, text: string) => {
+          type(tab.session, `/prompt ${text}\r`)
+          return waitFor(`the answer to message ${n}`, () => answers()[n - 1], 45000)
+        }
+        const asksInPanel = async () => {
+          const q = await waitFor('the message among the questions', () => services.messages[0], 10000)
+          if (JSON.stringify(q).includes(one)) throw new Error('the question carries the value')
+          if (!services.panelOpen) pressBeside('bar-approvals')
+          return waitFor('the message in the approvals panel', () => document.querySelector<HTMLElement>('[data-testid=approvals-panel] [data-testid=hold-message]'))
+        }
+        const { fakeToken } = await import('./selftest-scope-kit')
+        const one = fakeToken('wp5fOne')
+        if ((await send(1, 'an ordinary message')) !== 'allow') throw new Error('an ordinary message was blocked')
+        if ((await send(2, `use ${one}`)) !== 'block') throw new Error('the message with a token was not blocked')
+        ;(await asksInPanel()).querySelector<HTMLButtonElement>('[data-testid=hold-message-cancel]')!.click()
+        await waitFor('the refused message to leave the panel', () => !services.messages.length)
+        if ((await send(3, `use ${one}`)) !== 'block') throw new Error('a refused message passed')
+        await approve((await asksInPanel()).querySelector<HTMLElement>('[data-testid=hold-message-approve]'))
+        await waitFor('the approved message to leave the panel', () => !services.messages.length)
+        if ((await send(4, `use ${one}`)) !== 'allow') throw new Error('the approved message was blocked again')
+        if ((await send(5, `use ${fakeToken('wp5fTwo')}`)) !== 'block') throw new Error('another value passed with the approval of the first')
+        ;(await asksInPanel()).querySelector<HTMLButtonElement>('[data-testid=hold-message-cancel]')!.click()
+        await waitFor('the panel to be empty', () => !services.messages.length && !services.panelOpen)
+
         type(tab.session, '/exit 3\r')
         const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 45000)
         if (ended.reason !== 'exited' || ended.exit_code !== 3 || ended.conversation !== view.conversation) throw new Error(`the end is ${JSON.stringify(ended)}`)
