@@ -121,7 +121,7 @@
 //   status=network        a failed login renewal in the status bar
 //   dialog=rdp-unknown|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
 //   dialog=rdp-entra|rdp-entra-agent  the sign-in with a Microsoft Entra account, of the person or of an agent;
-//                         entrawin=open|finishing: Microsoft's window is open, or has answered; entrabusy=1: it is open for
+//                         entrawin=open|browser|finishing: Microsoft's window is open, the sign-in is in the browser, or it has answered; entrabusy=1: it is open for
 //                         another question
 //   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
 //                         control, the user has control, or the session has just ended
@@ -915,7 +915,7 @@ mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
-    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'console_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer' && cmd !== 'rdp_powershell_password')
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'rdp_entra_paste' && cmd !== 'vnc_prompt_answer' && cmd !== 'console_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer' && cmd !== 'rdp_powershell_password')
       // A pairing code is a credential: the call is noted without its arguments.
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd.startsWith('core_install_view_') || cmd === 'core_register_wss' ? {} : args })
     if (cmd === 'display_places' && q.get('slowstart') === '1') await new Promise((r) => window.addEventListener('preview-start-on', r, { once: true }))
@@ -1315,6 +1315,18 @@ mockIPC(
       case 'rdp_entra_sign_in':
         if (q.get('entrabusy') === '1') throw { code: 'entra_view_busy' }
         void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'open' })
+        return null
+      case 'rdp_entra_browser':
+        void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'browser' })
+        if (q.get('entrabrowser') === 'failed') throw { code: 'entra_browser_failed' }
+        return null
+      case 'rdp_entra_address':
+        return 'https://login.example.test/authorize?client_id=fake'
+      case 'rdp_entra_paste':
+        // Only that it came: never the address. The preview takes one with `code=` in it.
+        calls.push({ cmd, args: { id: args.id } })
+        if (!String(args.address).includes('code=')) throw { code: 'entra_paste_not_the_address' }
+        void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'finishing' })
         return null
       case 'rdp_entra_cancel':
         void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'closed' })

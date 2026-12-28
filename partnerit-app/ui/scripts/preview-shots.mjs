@@ -703,6 +703,8 @@ const VIEWS = [
   ['entra-question-remote', 'dialog=rdp-entra-agent&cores=ssh'],
   ['entra-question-busy', 'dialog=rdp-entra&entrabusy=1'],
   ['entra-open', 'dialog=rdp-entra&entrawin=open'],
+  ['entra-browser', 'dialog=rdp-entra&entrawin=browser'],
+  ['entra-browser-agent', 'dialog=rdp-entra-agent&entrawin=browser'],
   ['entra-finishing', 'dialog=rdp-entra-agent&entrawin=finishing'],
   ['entra-running', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectwait=slow&connectgo=1'],
   ['entra-fail-required', 'connectaddr=tester@192.0.2.60:3389&connectfail=entra_required&connectgo=1'],
@@ -4965,6 +4967,83 @@ const inTerm = '#panel-1 .xterm-screen'
       const again = await waits()
       await key('Enter')
       ok(ready && again && (await count('rdp_entra_sign_in')) === signIns, `another ${what} in the same question: the sign-in waits again, and Enter pressed at once does nothing`, `ready ${ready}, waits ${again}, ${await count('rdp_entra_sign_in')} sign-ins`)
+    }
+    // The second way: the person's own browser. The address at which it ended is pasted into a hidden field.
+    const press = (id) => evaluate(`document.querySelector('[data-testid=${id}]').click()`)
+    const state = () => evaluate(`document.querySelector('[data-testid=rdp-prompt-signing]').dataset.state`)
+    const paste = async (v) => {
+      await evaluate(`document.querySelector('[data-testid=rdp-entra-address]').value = ${JSON.stringify(v)}`)
+      await key('Enter')
+      await sleep(200)
+    }
+    await open(`dialog=rdp-entra${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-browser]')`)
+    await sleep(900)
+    ok(/security key/.test(await text('rdp-prompt-browser-help')) && (await active()) === 'rdp-prompt-entra', 'the browser is offered with the words that say when it helps, and the keyboard stays on the main way', await active())
+    await press('rdp-prompt-browser')
+    await sleep(300)
+    const start = await call('rdp_entra_browser')
+    ok(start?.shown?.device_name === 'srv01' && start.shown.account === 'tester@example.test' && (await state()) === 'browser' && (await active()) === 'rdp-entra-address', 'it goes with the question as it was read; the steps are there and the keyboard is in the field', `${JSON.stringify(start)} ${await active()}`)
+    ok((await evaluate(`document.querySelector('[data-testid=rdp-entra-address]').type + document.querySelector('[data-testid=rdp-entra-address]').autocomplete`)) === 'passwordoff' && (await evaluate(`document.querySelectorAll('.entra-steps li').length`)) === 3, 'the field hides what is in it, under three steps', '')
+    await key('Enter')
+    await sleep(150)
+    ok((await count('rdp_entra_paste')) === 0 && /first/.test(await text('rdp-entra-address-error')), 'an empty field is said at the field and sends nothing', await text('rdp-entra-address-error'))
+    await paste('https://example.test/fake')
+    ok((await count('rdp_entra_paste')) === 1 && /not the address/.test(await text('rdp-entra-address-error')) && (await value('rdp-entra-address')) === '' && (await active()) === 'rdp-entra-address' && (await state()) === 'browser' && (await evaluate(`document.querySelector('[data-testid=rdp-entra-address]').getAttribute('aria-describedby').includes('error')`)), 'a refused address is said at the field, which is empty and has the keyboard for another try', await text('rdp-entra-address-error'))
+    await press('rdp-entra-copy')
+    await sleep(200)
+    ok((await text('rdp-entra-copy')) === 'Copied' && /^https:/.test((await call('clipboard_write_text'))?.text ?? ''), "the page's address is copied through the window process", await text('rdp-entra-copy'))
+    await press('rdp-entra-again')
+    await sleep(150)
+    ok((await count('rdp_entra_browser')) === 2 && (await state()) === 'browser', 'the page can be opened again', `${await count('rdp_entra_browser')}`)
+    await press('rdp-entra-window')
+    await sleep(300)
+    ok((await state()) === 'open' && !(await shown('rdp-entra-address')) && (await evaluate(`Boolean(document.activeElement?.closest('dialog'))`)), "back to Microsoft's window: the steps go and the keyboard stays in the question", `${await state()} ${await active()}`)
+    await press('rdp-prompt-browser')
+    await sleep(900)
+    ok((await state()) === 'browser', "from Microsoft's open window the browser is one press away", await state())
+    await key('Escape')
+    await sleep(200)
+    await key('Escape')
+    await sleep(200)
+    ok((await state()) === 'closed' && (await answers()) === '[]' && (await shown('rdp-prompt')), 'Escape ends the wait for the browser, not the connection', `${await state()} ${await answers()}`)
+    await sleep(900)
+    await press('rdp-prompt-browser')
+    await sleep(300)
+    await paste('https://example.test/fake?code=fake')
+    ok((await state()) === 'finishing' && (await active()) === 'rdp-prompt-cancel' && !(await evaluate(`JSON.stringify(window.__preview.calls).includes('code=')`)), 'the right address finishes the sign-in, and the keyboard is on Cancel', `${await state()} ${await active()}`)
+    // The core changes the question while the sign-in runs: the window process ends it, and the question says why.
+    await open(`dialog=rdp-entra${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-browser]')`)
+    await sleep(900)
+    for (const order of ['before', 'after']) {
+      await press('rdp-prompt-browser')
+      await sleep(300)
+      if (order === 'after') await evaluate(`window.__preview.entra('closed')`)
+      await evaluate(`window.__preview.changeRdp({ device_name: 'srv-${order}' })`)
+      if (order === 'before') await evaluate(`window.__preview.entra('closed')`)
+      const sent = await count('rdp_entra_sign_in')
+      await evaluate(`document.querySelector('[data-testid=rdp-prompt-entra]').focus()`)
+      await key('Enter')
+      ok(/changed while/.test(await text('rdp-prompt-problem')) && (await count('rdp_entra_sign_in')) === sent, `the question changed during the sign-in (its end heard ${order === 'before' ? 'after' : 'before'} the change): it says so, and also the person's own question waits before a new try`, await text('rdp-prompt-problem'))
+      await sleep(900)
+    }
+    await open(`dialog=rdp-entra&entrabrowser=failed${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-browser]')`)
+    await sleep(900)
+    await press('rdp-prompt-browser')
+    await sleep(300)
+    ok(/Copy the address/.test(await text('rdp-prompt-problem')) && (await shown('rdp-entra-copy')), 'no browser could be started: it says so and what to copy, and the sign-in waits all the same', await text('rdp-prompt-problem'))
+    for (const lang of ['en', 'pl']) {
+      await page('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false })
+      await setup({ width: 800, height: 600, scale: 2 })
+      await open(`dialog=rdp-entra&entrawin=browser&lang=${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=rdp-entra-address]')`)
+      await paste('https://example.test/fake')
+      await sleep(300)
+      const hidden = await evaluate(`(() => { const row = document.querySelector('[data-testid=rdp-prompt] .actions').getBoundingClientRect(); return ['rdp-entra-address', 'rdp-entra-address-error'].filter((id) => { const r = document.querySelector('[data-testid=' + id + ']').getBoundingClientRect(); return r.top < 0 || r.bottom > row.top + 1 }).join() })()`)
+      ok(!hidden && (await shown('rdp-entra-paste')), `800 x 600 at 200 % (${lang}): the field, why it was refused and the button are in view together`, hidden)
+      await setup({})
     }
     await page('Emulation.setDeviceMetricsOverride', { width: 800, height: 420, deviceScaleFactor: 1, mobile: false })
     await open(`dialog=rdp-entra&entrabusy=1${extra}`)

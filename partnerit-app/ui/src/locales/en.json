@@ -2883,7 +2883,24 @@
       "close": "Close Microsoft's window",
       "state": {
         "open": "Microsoft's page is open in a separate window. Finish signing in there.",
+        "browser": "Waiting for the address from your browser.",
         "finishing": "Microsoft has answered. Finishing the connection…"
+      },
+      "changed": "The question changed while you were signing in, so the sign-in ended. Read it again: it may name another computer or account.",
+      "browser": {
+        "help": "If Microsoft's window does not work for you, for example with a passkey or a security key, sign in in your own browser. At the end you copy an address from there and paste it here.",
+        "use": "Use my browser",
+        "step1": "Sign in on the page that opened in your browser.",
+        "step2": "At the end the page is empty or says nothing useful. That is expected.",
+        "step3": "Copy the whole address from the browser's address bar and paste it here.",
+        "field": "Address from the browser",
+        "secret": "It holds a one-time sign-in code. Paste it only here, not in a chat or a message. PartnerIT does not store it.",
+        "empty": "Paste the address from the browser first.",
+        "again": "Open the page again",
+        "copy": "Copy the page's address",
+        "window": "Use Microsoft's window",
+        "stop": "Stop the sign-in",
+        "send": "Finish the sign-in"
       },
       "timeUp": "The sign-in was not finished in time, so the connection ended. Connect again and sign in within 5 minutes.",
       "number": "Error number: {number}.",

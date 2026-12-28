@@ -2883,7 +2883,24 @@
       "close": "Zamknij okno Microsoftu",
       "state": {
         "open": "Strona Microsoftu jest otwarta w osobnym oknie. Dokończ tam logowanie.",
+        "browser": "Czekam na adres z przeglądarki.",
         "finishing": "Microsoft odpowiedział. Kończę łączenie…"
+      },
+      "changed": "Pytanie zmieniło się w trakcie logowania, więc logowanie przerwano. Przeczytaj je ponownie: może dotyczyć innego komputera albo konta.",
+      "browser": {
+        "help": "Jeśli okno Microsoftu u Ciebie nie działa, na przykład z kluczem dostępu (passkey) albo kluczem bezpieczeństwa, zaloguj się we własnej przeglądarce. Na końcu skopiujesz z niej adres i wkleisz go tutaj.",
+        "use": "Użyj przeglądarki",
+        "step1": "Zaloguj się na stronie, która otworzyła się w przeglądarce.",
+        "step2": "Na końcu strona będzie pusta albo nie powie nic przydatnego. Tak ma być.",
+        "step3": "Skopiuj cały adres z paska adresu przeglądarki i wklej go tutaj.",
+        "field": "Adres z przeglądarki",
+        "secret": "Zawiera jednorazowy kod logowania. Wklej go tylko tutaj, nie do czatu ani wiadomości. PartnerIT go nie zapisuje.",
+        "empty": "Najpierw wklej adres z przeglądarki.",
+        "again": "Otwórz stronę ponownie",
+        "copy": "Skopiuj adres strony",
+        "window": "Użyj okna Microsoftu",
+        "stop": "Przerwij logowanie",
+        "send": "Dokończ logowanie"
       },
       "timeUp": "Logowanie nie zostało dokończone na czas, więc połączenie się zakończyło. Połącz się ponownie i zaloguj w ciągu 5 minut.",
       "number": "Numer błędu: {number}.",

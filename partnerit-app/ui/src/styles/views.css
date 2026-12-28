@@ -5766,3 +5766,29 @@
   font: inherit;
   outline: none;
 }
+
+/* The Microsoft sign-in in the person's own browser (EntraBrowserSteps.vue): the steps, the field, the other ways on; and the offer
+   of that way in the question. */
+.entra-browser-offer > .btn {
+  margin-block-start: var(--space-2);
+}
+
+.entra-browser {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.entra-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.entra-browser-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

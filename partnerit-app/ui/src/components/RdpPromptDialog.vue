@@ -15,8 +15,10 @@
 //     opens and who connects. Microsoft's page opens in a window of its own, and only when the person presses the button: an
 //     agent can cause this question, so for an agent's connection the keyboard is on Cancel and the button waits as every
 //     approving one does. While that window is open the same two buttons bring it back and close it (then the question is
-//     as before); once Microsoft has answered, the question says that the connection is being finished. The sign-in goes
-//     from the window process to the core: this page never has any of it.
+//     as before); once Microsoft has answered, the question says that the connection is being finished. The second, quieter way is
+//     the person's own browser, for what Microsoft's window cannot do (passkeys and security keys on Linux); its last address is
+//     pasted here (EntraBrowserSteps.vue). The sign-in goes from the window process to the core; this page has none of it but
+//     that address, for as long as it takes to hand it over.
 // Closing the dialog (Escape) cancels the connection attempt; with Microsoft's window open it closes that window first, as the
 // button in the place of Cancel does.
 //
@@ -31,7 +33,7 @@
 // The typed password is read from the field when it is sent, the field is cleared at once, and the value goes to Rust
 // only (`rdp_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
 // keep it.
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { deadlineOf } from '../question-deadlines'
 import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
@@ -44,6 +46,7 @@ import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '..
 import { showWhole } from '../scroll-ends'
 import { errorText } from '../text'
 import ApproveButton from './ui/ApproveButton.vue'
+import EntraBrowserSteps from './EntraBrowserSteps.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreLabel, coreRow, coreTag, itemKey } from '../cores'
@@ -85,8 +88,8 @@ const windowsSessionAsk = computed(() => {
 /** The suffix of the text that says who connects: the person, an agent, or (a core that does not say) neither. */
 const who = (q: RdpQuestion) => (q.opened_by === 'user' ? 'User' : q.opened_by === 'agent' ? 'Agent' : 'Neutral')
 const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
-/** What signing in with Microsoft stands for: the computer, its address and the account. The core can change them in the same question. */
-const signsIn = (q: RdpQuestion) => JSON.stringify([q.device_name, q.target, account(q)])
+/** What signing in with Microsoft stands for: the facts the window process compares (entra_view.rs). The core can change them in the same question. */
+const signsIn = (q: RdpQuestion) => JSON.stringify([q.device_name, q.target, account(q), q.session, q.opened_by, q.server_name, q.fingerprint, q.req_cnf])
 
 watch(
   () => currentKey.value,
@@ -103,47 +106,79 @@ const signing = computed(() => (current.value?.kind === 'entra' ? entraState(cur
 /** The core runs on another computer: Microsoft's page still opens on this one. */
 const remote = computed(() => (coreRow(current.value?.core ?? null)?.transport ?? 'local') !== 'local')
 const cancelButton = ref<HTMLButtonElement | null>(null)
+/** The question as it is on the page, not as the core has changed it since: what the person read (`rdpEntraSignIn`). */
+const shown = shallowRef<RdpQuestion | null>(null)
+watch(current, (q) => (shown.value = q ? { ...q } : null), { flush: 'post', immediate: true })
+/** How often the facts of this question changed. From the first time on the buttons that sign in wait also in the person's own question. */
+const changes = ref(0)
+const changedText = ref(false)
+watch(
+  () => [currentKey.value, current.value ? signsIn(current.value) : ''] as const,
+  ([key], [before]) => {
+    changedText.value = false
+    if (key !== before) return void (changes.value = 0)
+    changes.value++
+    // The window process ends a sign-in that was started for other facts; its word of that can come before this or after it.
+    if (current.value?.kind !== 'entra') return
+    if (signing.value !== 'closed') changedText.value = true
+    else if (ended && performance.now() - changedAt < SETTLE_MS) problem.value = t('rdp.entra.changed')
+  },
+  { flush: 'sync' },
+)
+const after = computed(() => (current.value ? `${signsIn(current.value)} ${changes.value}` : ''))
+const own = computed(() => current.value?.opened_by === 'user' && !changes.value)
+/** The last change of `signing` was the end of a sign-in. */
+let ended = false
 /** When the two buttons last changed what they do: a second press meant for what they did before does nothing. */
 let changedAt = -Infinity
 watch(
   signing,
   (now, before) => {
     changedAt = performance.now()
-    problem.value = null
-    // The button that opens Microsoft's window goes; the keyboard stays in the question.
-    if (now === 'finishing') void nextTick(() => cancelButton.value?.focus())
+    ended = now === 'closed'
+    // (That no browser could be started is said by the answer to the command, which can come before this.)
+    if (now !== 'browser') problem.value = null
+    if (ended && changedText.value) problem.value = t('rdp.entra.changed')
+    changedText.value = false
+    // What had the keyboard goes with the way it belonged to; the keyboard stays in the question.
+    if (now === 'finishing' || before === 'browser') void nextTick(() => (now === 'finishing' || !document.activeElement || document.activeElement === document.body) && cancelButton.value?.focus())
     // The same question again after Microsoft had answered (entra-sign-in.ts): the answer did not get through.
     if (before === 'finishing' && now === 'closed' && current.value?.kind === 'entra') problem.value = t('rdp.entra.notSent')
   },
   { flush: 'sync' },
 )
 
-/** Opens Microsoft's window or brings it back (`open`), or closes it, and the question stays. */
-async function microsoft(key: string, open: boolean): Promise<void> {
-  const q = current.value
+/** Opens Microsoft's window or brings it back, opens the page in the browser, or ends either way; the question stays. */
+async function microsoft(key: string, what: 'window' | 'browser' | 'end'): Promise<void> {
+  const q = shown.value
   if (!q || itemKey(q.core, q.id) !== key || sending.value === key || justShown()) return
   sending.value = key
   problem.value = null
   try {
-    await (open ? api.rdpEntraSignIn(q) : api.rdpEntraCancel(q.id, q.core))
+    await (what === 'window' ? api.rdpEntraSignIn(q) : what === 'browser' ? api.rdpEntraBrowser(q) : api.rdpEntraCancel(q.id, q.core))
   } catch (e) {
-    if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
+    if (currentKey.value !== key) return
+    const error = asApiError(e)
+    if (error.code === 'entra_question_changed') changes.value++
+    problem.value = errorText(t, te, error)
   } finally {
     if (sending.value === key) sending.value = null
   }
 }
-/** Escape and the first button: they close Microsoft's window while it is open, else they cancel the connection. */
+/** Escape and the first button: they end a sign-in that is under way in Microsoft's window or in the browser, else they cancel the connection. */
 function back(key: string): void {
   if (current.value?.kind === 'entra' && performance.now() - changedAt < SETTLE_MS) return
-  if (signing.value === 'open') void microsoft(key, false)
+  if (under.value) void microsoft(key, 'end')
   else void send(key, 'cancel')
 }
+/** A sign-in the person can end without ending the connection. */
+const under = computed(() => signing.value === 'open' || signing.value === 'browser')
 /** Counts the times the question was put back. */
 const again = ref(0)
-/** The browser closed the dialog by itself (Chromium on a second Escape in a row). When Microsoft's window is open or has just
- *  been closed, that Escape was not meant for the connection: the question is put back. */
+/** The browser closed the dialog by itself (Chromium on a second Escape in a row). When a sign-in is under way or has just
+ *  been ended, that Escape was not meant for the connection: the question is put back. */
 function dismissed(key: string): void {
-  if (current.value?.kind !== 'entra' || (signing.value !== 'open' && performance.now() - changedAt >= SETTLE_MS)) return void send(key, 'cancel')
+  if (current.value?.kind !== 'entra' || (!under.value && performance.now() - changedAt >= SETTLE_MS)) return void send(key, 'cancel')
   back(key)
   again.value++
 }
@@ -186,6 +221,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
         <Icon :name="ICON[current.kind]" />
         <h2 id="rdp-prompt-title" data-testid="rdp-prompt-title">{{ t(`rdp.prompt.kind.${current.kind}`) }}</h2>
       </div>
+      <EntraBrowserSteps v-if="signing === 'browser'" :q="current" :busy="busy" @browser="microsoft(currentKey!, 'browser')" @window="microsoft(currentKey!, 'window')" />
       <!-- A changed certificate is said first and plainly, before anything else. -->
       <p v-if="current.kind === 'certificate_changed'" id="rdp-prompt-changed" class="message" data-tone="danger" data-testid="rdp-prompt-changed">
         <Icon name="alert" /><span><PlainText :text="t('rdp.prompt.changed', { target: current.target })" /></span>
@@ -193,7 +229,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <!-- A fact about the certificate, not advice: the help and the main button stay as they are. It is read with the
            sentence above it, so it stays in view with it and does not scroll away with the fingerprints (job-2lid). -->
       <p v-if="current.kind === 'certificate_changed' && current.chain_valid" data-testid="rdp-prompt-vouched">{{ t('rdp.prompt.changedVouched') }}</p>
-      <p v-else id="rdp-prompt-text" class="field-hint">
+      <p v-else id="rdp-prompt-text" class="field-hint" :hidden="signing === 'browser'">
         {{
           current.kind === 'password'
             ? installAsk
@@ -252,7 +288,16 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           <dt>{{ t('rdp.prompt.label.certificate') }}</dt>
           <dd><code class="fingerprint-inline" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code></dd>
         </dl>
-        <p v-if="current.kind === 'entra'" class="field-hint" data-testid="rdp-prompt-page">{{ t(remote ? 'rdp.entra.pageRemote' : 'rdp.entra.page') }}</p>
+        <template v-if="current.kind === 'entra'">
+          <template v-if="signing !== 'browser'">
+            <p class="field-hint" data-testid="rdp-prompt-page">{{ t(remote ? 'rdp.entra.pageRemote' : 'rdp.entra.page') }}</p>
+            <!-- The second way, beside the words that say when it helps: the row below keeps one main button. -->
+            <div v-if="signing !== 'finishing'" class="entra-browser-offer">
+              <p class="field-hint" data-testid="rdp-prompt-browser-help">{{ t('rdp.entra.browser.help') }}</p>
+              <ApproveButton follows :own="own" :when="signing === 'closed'" :after="after" class="btn btn-sm" data-testid="rdp-prompt-browser" :busy="busy" @approve="microsoft(currentKey!, 'browser')"><Icon name="globe" />{{ t('rdp.entra.browser.use') }}</ApproveButton>
+            </div>
+          </template>
+        </template>
         <dl v-else class="facts">
           <template v-if="linkCore && !installAsk">
             <dt>{{ t('cores.tag.label') }}</dt>
@@ -298,12 +343,13 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <template v-else-if="current.kind === 'entra'">
         <div class="actions">
           <!-- In the row that stays in view; always there, so that what it says is read out. -->
-          <div role="status" class="actions-state" :class="{ 'visually-hidden': signing === 'closed' }" data-testid="rdp-prompt-signing" :data-state="signing">
-            <p v-if="signing !== 'closed'" class="connect-running"><progress v-if="signing === 'finishing'" class="spinner" aria-hidden="true"></progress><Icon v-else name="appWindow" /><span>{{ t(`rdp.entra.state.${signing}`) }}</span></p>
+          <div role="status" class="actions-state" :class="{ 'visually-hidden': signing === 'closed' || signing === 'browser' }" data-testid="rdp-prompt-signing" :data-state="signing">
+            <p v-if="signing !== 'closed'" class="connect-running"><progress v-if="signing === 'finishing'" class="spinner" aria-hidden="true"></progress><Icon v-else :name="signing === 'browser' ? 'globe' : 'appWindow'" /><span>{{ t(`rdp.entra.state.${signing}`) }}</span></p>
           </div>
           <TimeLeft :until="until" testid="rdp-prompt-time" />
-          <button ref="cancelButton" type="button" class="btn" data-testid="rdp-prompt-cancel" :autofocus="current.opened_by !== 'user'" :aria-disabled="busy" @click="back(currentKey!)">{{ t(signing === 'open' ? 'rdp.entra.close' : 'prompt.cancel') }}</button>
-          <ApproveButton v-if="signing !== 'finishing'" :own="current.opened_by === 'user'" :when="signing === 'closed'" :after="signsIn(current)" class="btn btn-primary" data-testid="rdp-prompt-entra" :autofocus="current.opened_by === 'user'" :busy="busy" @approve="microsoft(currentKey!, true)"><Icon name="appWindow" />{{ t(signing === 'open' ? 'rdp.entra.show' : 'rdp.entra.signIn') }}</ApproveButton>
+          <button ref="cancelButton" type="button" class="btn" data-testid="rdp-prompt-cancel" :autofocus="current.opened_by !== 'user'" :aria-disabled="busy" @click="back(currentKey!)">{{ t(signing === 'open' ? 'rdp.entra.close' : signing === 'browser' ? 'rdp.entra.browser.stop' : 'prompt.cancel') }}</button>
+          <button v-if="signing === 'browser'" type="submit" form="rdp-entra-form" class="btn btn-primary" data-testid="rdp-entra-paste">{{ t('rdp.entra.browser.send') }}</button>
+          <ApproveButton v-else-if="signing !== 'finishing'" :own="own" :when="signing === 'closed'" :after="after" class="btn btn-primary" data-testid="rdp-prompt-entra" :autofocus="current.opened_by === 'user'" :busy="busy" @approve="microsoft(currentKey!, 'window')"><Icon name="appWindow" />{{ t(signing === 'open' ? 'rdp.entra.show' : 'rdp.entra.signIn') }}</ApproveButton>
         </div>
       </template>
       <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
