@@ -54,14 +54,14 @@ agent what a Windows window or a switch's console shows. It works there itself.
 | Connection | For example |
 |---|---|
 | **SSH** | find out why a service does not start, run an update in the background, compare the configuration of two servers |
-| **RDP** | check the event log or a service on Windows Server, with PowerShell and with the mouse and keyboard on the desktop |
+| **RDP** | check the event log or a service on Windows Server, with PowerShell and with the mouse and keyboard on the desktop, also with a Microsoft Entra account |
 | **VNC** | work in a program that exists only on a graphical desktop |
 | **Telnet and serial console** | read the configuration of a switch or a router over the network, or watch a board start over a cable plugged into the computer |
 | **Web panels** | go through the administration page of a device or a service, also one behind an SSH, Kubernetes or cloud tunnel |
 | **Kubernetes, AWS, Azure, Google Cloud** | find out what runs where, and for what Argo CD or Flux manages, which repository defines it |
 
 You can open the same sessions yourself, without an agent. In the tab of a session an agent is using, press Ctrl+Shift+D to take
-control, do your part, and give it back.
+control, do your part, and give it back. Put two tabs side by side, or drag one into a window of its own.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
@@ -90,7 +90,8 @@ versions, dependencies, ways in, notes and open issues, each fact with its sourc
 
 `rm -r`, `git reset --hard`, `kubectl delete`, `aws ec2 terminate-instances` or erasing a switch's configuration waits for your
 answer. Where PartnerIT can measure the effect, you see it first, for example "Files to delete: 1284, about 312.0 MB". Approve lets
-the command run once; without an answer it is refused after 10 minutes.
+the command run once; without an answer it is refused after 10 minutes. While you work in another program, your operating system
+tells you that a command waits.
 
 [All features, and what works on which system](https://github.com/PartnerIT-pl/partnerit/wiki/Features)
 
@@ -98,12 +99,13 @@ the command run once; without an answer it is refused after 10 minutes.
 
 - **No telemetry.** PartnerIT collects nothing about you, your computer or your systems, and sends nothing home.
 - **Nothing goes to us.** There is no PartnerIT cloud and no account to create. The application connects only to your own
-  systems: the hosts, clusters and cloud accounts in it, and your own PartnerIT server if you run one. It asks
-  GitHub about releases only when you press **Check for updates** or **What's new?**.
+  systems: the hosts, clusters and cloud accounts in it, and your own PartnerIT server if you run one. It goes
+  to GitHub only when you press **Check for updates** or **What's new?**, start an update or let it install a core.
   Microsoft's sign-in page opens only when you choose a Microsoft Entra account for a remote desktop.
 - **Works in an air-gapped network.** With an agent that uses a model on your own computer or network, nothing has to
   leave it. With a hosted model, the agent sends its conversation to the provider you chose, as it does without PartnerIT.
 - **Passwords never reach the agent.** You type them in the window, and they go straight to `ssh`, the RDP or the VNC client, or the device.
+  A Microsoft Entra password you type on Microsoft's own page.
   They are not stored. SSH keys work too: PartnerIT runs your system's `ssh`, which uses your keys, your `~/.ssh/config` and an
   `ssh-agent` running in your session. If a key has a passphrase, you type it in the window as well.
 - **Secrets are hidden from the model.** Keys, tokens and passwords that PartnerIT recognises in the output of its sessions, and of
@@ -187,7 +189,7 @@ their effect is not measured.
 
 ## Status
 
-PartnerIT is in pre-release (v0.3.2): details still change between versions. There has been no independent security audit; the
+PartnerIT is in pre-release (v0.4.0): details still change between versions. There has been no independent security audit; the
 security audit named in the release notes is the project's own, done with AI agents.
 Most of the code is written with Claude Code; the author, a system administrator, decides what is built and tests it.
 

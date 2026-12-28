@@ -1212,7 +1212,8 @@ async fn an_action_that_closes_the_page_ends_at_once() {
         } else {
             h.ws.click(&button).await
         };
-        assert!(r.is_ok() || name == "Hold" && matches!(r, Err(WebError::TargetGone(_) | WebError::NoSuchTab(_))), "{name}: {r:?}");
+        // Closed at the press already ("Press", "Hold"): the browser may not answer even that, and whether it arrived is not known.
+        assert!(r.is_ok() || name != "Done" && matches!(r, Err(WebError::TargetGone(_) | WebError::NoSuchTab(_))), "{name}: {r:?}");
         assert!(at.elapsed() < Duration::from_secs(5), "{name}: {:?}", at.elapsed());
         h.wait_event(m, "the popup closed", |e| matches!(e, SessionEvent::TabClosed { tab, .. } if *tab == popup).then_some(())).await;
         assert!(h.snap().await.contains("Open"), "the other tab is read as before");
