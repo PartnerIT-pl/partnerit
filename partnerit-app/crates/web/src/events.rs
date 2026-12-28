@@ -72,6 +72,9 @@ pub struct NavigationRequest {
     pub question: bool,
     /// The origin was refused earlier in this session, and so was this request with it: it never left the browser.
     pub refused: bool,
+    /// The question about the origin ended without a decision and no navigation was asked for since: this request was
+    /// refused without a new question.
+    pub unanswered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

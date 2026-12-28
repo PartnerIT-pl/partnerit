@@ -311,7 +311,7 @@ async fn an_agents_tunnel_that_ends_elsewhere_than_the_address_says_waits_for_th
         cause: Some("anchorClick".into()),
         redirect: false,
         question: true,
-        refused: false,
+        unanswered: false, refused: false,
     };
     m.ask_origin(&s, other_scheme).await;
     let q = asked.origins.lock().unwrap().pop().expect("asked");

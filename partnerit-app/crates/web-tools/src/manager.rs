@@ -1211,16 +1211,21 @@ impl WebManager {
             WebError::UnknownReference(_) | WebError::StaleReference(_) => {
                 Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done; take a new snapshot (tmux_web_snapshot) and use its references."))
             }
-            WebError::NavigationRefused(_) if self.no_operator() => Fail::new(
-                code::BLOCKED,
-                NO_OPERATOR_WINDOW,
-                refusal_text("A new site needs the user's permission, so it was refused for this session (it stays refused until the session ends)."),
-            )
-            .with(operator::FIELD, json!("none")),
             WebError::NavigationRefused(_) => Fail::new(
                 code::BLOCKED,
                 "origin_refused",
-                "The user refused this site for this session (or did not answer in time); it stays refused until the session ends. Do not try to reach it another way; tell the user what you need.",
+                "The user refused this site; it stays refused until the session ends. Do not try it again and do not try to reach it another way; tell the user what you need.",
+            ),
+            WebError::NavigationUnanswered(_) if self.no_operator() => Fail::new(
+                code::BLOCKED,
+                NO_OPERATOR_WINDOW,
+                refusal_text("A new site needs the user's permission. The page was not loaded, and nothing was decided about the site: when the user is at the window, call tmux_web_navigate again, and they are asked."),
+            )
+            .with(operator::FIELD, json!("none")),
+            WebError::NavigationUnanswered(url) => Fail::new(
+                code::TIMEOUT,
+                "origin_unanswered",
+                format!("The page was not loaded: {} is new to this session and nobody answered the question about it, so nothing was decided. Tell the user; when they are at the window, call tmux_web_navigate again, and they are asked again.", origin_of(url).unwrap_or_else(|| "the site".into())),
             ),
             // Waiting for the user's answer, not a failure (job-mltw).
             WebError::NavigationPending(_) => Fail::new(code::TIMEOUT, "origin_pending", "The navigation still waits for the server, or for the user's answer about the new site or its certificate. Wait, then take a snapshot.")
@@ -1813,9 +1818,10 @@ impl WebManager {
                 } else if n.top_level {
                     let api = n.cause.as_deref() == Some("api");
                     let ctx = if s.paused() { s.ctx.user_context() } else { s.ctx.audit_context() };
-                    if n.refused {
-                        // The user's earlier refusal decided it: nothing was opened (job-96pk).
-                        let data = json!({"origin": n.origin, "by": "remembered", "cause": n.cause, "top_level": true, "url": recorded_address(s, &n.url)});
+                    if n.refused || n.unanswered {
+                        // The user's earlier refusal, or a question nobody answered, decided it: nothing was opened (job-96pk).
+                        let by = if n.refused { "remembered" } else { "unanswered" };
+                        let data = json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": true, "url": recorded_address(s, &n.url)});
                         if api {
                             self.record_actor(s, "web_origin_refused", data);
                         } else {
@@ -1933,7 +1939,8 @@ impl WebManager {
             Some(OriginAnswer::Refuse) => (false, "user"),
             None => (false, "timeout"),
         };
-        let _ = s.web.answer_navigation(n.id, allow);
+        // No answer in time, or no window to ask in, is no decision: the next navigation asks again (job-2fww).
+        let _ = if allow || by == "user" { s.web.answer_navigation(n.id, allow) } else { s.web.leave_navigation(n.id) };
         let kind = if allow { "web_origin_allowed" } else { "web_origin_refused" };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": n.top_level, "url": recorded_address(s, &n.url)}));
         if allow && n.top_level {
@@ -3685,7 +3692,8 @@ impl WebManager {
     }
 
     /// The per-host question of the relay rule; a second connection to a host already asked about waits for the same
-    /// answer. Every outcome is remembered for the session (a refusal and no answer in time as refused, as for origins).
+    /// answer. Every outcome is remembered for the session (a refusal and no answer in time as refused; unlike a new origin,
+    /// whose unanswered question is asked again).
     /// False, and nothing is remembered, when the page has too many questions open or the session has asked about too many hosts.
     async fn ask_host(&self, s: &Arc<Session>, host: &str, port: u16) -> bool {
         let open = s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).get(host).cloned();
@@ -3776,6 +3784,8 @@ pub use person::{PersonInfo, PersonOpen, PersonOpened};
 mod gate_tests;
 #[cfg(test)]
 mod certificate_tests;
+#[cfg(test)]
+mod origin_tests;
 
 #[cfg(test)]
 mod page_tests;

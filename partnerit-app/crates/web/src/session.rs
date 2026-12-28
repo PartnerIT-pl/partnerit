@@ -90,7 +90,7 @@ pub(crate) struct Tab {
     /// The `https` origins of the documents the tab committed lately, at most [`MAX_DOCUMENTS`].
     documents: std::collections::VecDeque<(String, Instant)>,
     /// The address of the tab's last top-level document request that the session refused (job-4wo).
-    pub refused: Option<String>,
+    pub refused: Option<(String, bool)>,
     /// The origin of the tab's last top-level document request, when a certificate error of it was refused since the last
     /// navigation began ([`Navigated::refused_certificate`]).
     refused_certificate: Option<String>,
@@ -284,6 +284,9 @@ pub(crate) struct State {
     order: u64,
     pub refs: RefTable,
     origins: HashMap<String, bool>,
+    /// New origins whose question nobody decided ([`WebSession::leave_navigation`]): their requests are refused without
+    /// a question until a navigation is asked for ([`WebSession::ask_again`]).
+    origins_undecided: HashSet<String>,
     nav_questions: HashMap<u64, NavQuestion>,
     nav_by_origin: HashMap<String, u64>,
     frame_reasons: HashMap<String, (String, String)>,
@@ -755,8 +758,9 @@ impl WebSession {
 
     /// The refusal recorded on the tab since `refused` was cleared, as the error of the navigation that caused it.
     fn take_refusal(&self, tab: &str) -> Option<WebError> {
-        let url = self.inner.st().tabs.get_mut(tab).and_then(|t| t.refused.take())?;
-        Some(WebError::NavigationRefused(origin_and_path(&url)))
+        let (url, undecided) = self.inner.st().tabs.get_mut(tab).and_then(|t| t.refused.take())?;
+        let url = origin_and_path(&url);
+        Some(if undecided { WebError::NavigationUnanswered(url) } else { WebError::NavigationRefused(url) })
     }
 
     fn take_refused_certificate(&self, tab: &str) -> Option<String> {
@@ -771,13 +775,15 @@ impl WebSession {
         }
     }
 
-    /// The certificates nobody decided on may be asked about again. Called where this library is asked for a navigation
+    /// The new origins and the certificates nobody decided on may be asked about again. Called where this library is asked for a navigation
     /// (navigate, back, reload: the agent's, the person's and the address bar's all come here) and nowhere else. What the
     /// page does by itself (its frames, scripts and background requests, a script that loads it again in a loop) reaches the
     /// session only as events and never comes here, so it cannot put the question before the person again and again. Every
     /// origin, not only the address's: a redirect may lead to the one that waits.
     fn ask_again(&self) {
-        self.inner.st().cert_undecided.clear();
+        let mut st = self.inner.st();
+        st.cert_undecided.clear();
+        st.origins_undecided.clear();
     }
 
     /// The address (origin and path) of the page the tab did not get because its certificate was not accepted, or because it
@@ -1025,6 +1031,23 @@ impl WebSession {
         Ok(())
     }
 
+    /// Ends a navigation question nobody decided (no answer in time, nobody to ask). The requests held for it are
+    /// refused, and no decision is remembered: the next navigation asked of this library asks again (as for a
+    /// certificate, [`WebSession::leave_certificate`]).
+    pub fn leave_navigation(&self, id: u64) -> Result<()> {
+        let q = {
+            let mut st = self.inner.st();
+            let q = st.nav_questions.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
+            st.nav_by_origin.remove(&q.origin);
+            st.origins_undecided.insert(q.origin.clone());
+            q
+        };
+        for h in q.held {
+            self.release_request(&h, false);
+        }
+        Ok(())
+    }
+
     /// Lets a held request go on, or refuses it. A refusal aborts the request (`Aborted`, not `BlockedByClient`): the
     /// browser then keeps the document the tab or frame had, where `BlockedByClient` committed the browser's own error
     /// page, in the system's language, which the agent then read as the page (job-4wo). A refused top-level request is
@@ -1035,8 +1058,11 @@ impl WebSession {
             return;
         }
         if let Some((tab, url)) = &h.top {
-            if let Some(t) = self.inner.st().tabs.get_mut(tab) {
-                t.refused = Some(url.clone());
+            let mut st = self.inner.st();
+            // Without a decision about the origin nobody refused it.
+            let undecided = !st.origins.contains_key(&origin_of(url).unwrap_or_else(|| "invalid:".into()));
+            if let Some(t) = st.tabs.get_mut(tab) {
+                t.refused = Some((url.clone(), undecided));
                 t.awaited = false;
             }
         }
@@ -1901,8 +1927,9 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
             }
         }
         let decision = st.origins.get(&origin).copied();
-        let req = NavigationRequest { id, tab, url: short, origin: origin.clone(), top_level, frame_id, cause, redirect, question: decision.is_none(), refused: decision == Some(false) };
-        if decision.is_none() {
+        let unanswered = decision.is_none() && st.origins_undecided.contains(&origin);
+        let req = NavigationRequest { id, tab, url: short, origin: origin.clone(), top_level, frame_id, cause, redirect, question: decision.is_none() && !unanswered, refused: decision == Some(false), unanswered };
+        if req.question {
             if let Some(q) = st.nav_by_origin.get(&origin).copied() {
                 // A question about this origin is open: the request waits for the same answer.
                 match st.nav_questions.get_mut(&q) {
@@ -1927,14 +1954,14 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
         ws.release_request(&h, false);
     }
     let Some((req, decision, held)) = judged else { return };
-    match decision {
-        Some(allow) => {
+    match req.question {
+        false => {
             if let Some(h) = held {
-                ws.release_request(&h, allow);
+                ws.release_request(&h, decision == Some(true));
             }
             inner.emit(SessionEvent::Navigation(req));
         }
-        None => {
+        true => {
             if !inner.emit(SessionEvent::Navigation(req)) {
                 // Nobody to ask: refused, and not remembered.
                 let q = {

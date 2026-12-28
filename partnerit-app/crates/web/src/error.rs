@@ -35,6 +35,8 @@ pub enum WebError {
     RefusedField(SecretKind),
     /// The navigation was refused (by the caller's decision or the browser's error text).
     NavigationRefused(String),
+    /// The navigation was refused because nobody decided about its new origin (the URL).
+    NavigationUnanswered(String),
     /// The navigation is still held for an answer about its origin after the time given (the URL).
     NavigationPending(String),
     /// There is no earlier page in the tab's history.
@@ -99,6 +101,7 @@ impl WebError {
             WebError::StaleReference(_) => "stale_reference",
             WebError::RefusedField(_) => "refused_field",
             WebError::NavigationRefused(_) => "navigation_refused",
+            WebError::NavigationUnanswered(_) => "navigation_unanswered",
             WebError::NavigationPending(_) => "navigation_pending",
             WebError::NoHistory => "no_history",
             WebError::DialogOpen => "dialog_open",
@@ -133,6 +136,7 @@ impl fmt::Display for WebError {
             WebError::StaleReference(r) => write!(f, "stale reference {r}: the page changed or was loaded again; take a new snapshot"),
             WebError::RefusedField(k) => write!(f, "the element is a {} field: only the user enters its value", k.as_str()),
             WebError::NavigationRefused(d) => write!(f, "the navigation was refused: {d}"),
+            WebError::NavigationUnanswered(u) => write!(f, "the navigation to {u} was refused: nobody decided about its origin"),
             WebError::NavigationPending(u) => write!(f, "the navigation to {u} is still waiting for an answer about its origin"),
             WebError::NoHistory => write!(f, "there is no earlier page in this tab"),
             WebError::DialogOpen => write!(f, "a script dialog is open on the page and must be answered first"),

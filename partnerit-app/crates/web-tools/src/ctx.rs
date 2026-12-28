@@ -17,7 +17,7 @@
 //! |---|---|---|
 //! | `web_opened` + `session_opened` | `tmux_web_open` started the browser | url, origin, purpose, browser, version |
 //! | `web_navigated` | a top-level document was requested (agent or page) and not refused | url (cut when long), cause, redirect, by; `left_out`: how many records of the page above 60 a minute (refused ones too) are only counted |
-//! | `web_origin_allowed` / `web_origin_refused` | the starting origin, the user's answer about a new one, or a later top-level request for a refused one | origin, by (`agent`, `user`, `timeout`, `no_operator_window`; `remembered`: the earlier refusal), cause, top_level |
+//! | `web_origin_allowed` / `web_origin_refused` | the starting origin, the user's answer about a new one, or a later top-level request for a refused one | origin, by (`agent`, `user`, `timeout`, `no_operator_window`; `remembered`: the earlier refusal; `unanswered`: an earlier question nobody decided), cause, top_level |
 //! | `web_click`, `web_key` | an agent's click or key | tab, origin (of the element's own document), `page_origin` for a frame of another site, role, name (key: the key), `activates`: the elements it acted on besides (role, name) |
 //! | `web_text` | an agent typed into a field | role, name, length (never the text) |
 //! | `web_select` | an agent chose an option | role, name, option |
