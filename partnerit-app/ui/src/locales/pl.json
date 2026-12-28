@@ -939,7 +939,7 @@
       "codexKeyring": "Codex przechowuje logowanie w systemowym pęku kluczy, do którego uruchomiony agent nie ma dostępu, więc agenta nie uruchomiono.",
       "codexKeyringFix": "Przełącz Codex na zapis w pliku ustawieniem {setting} w swoim pliku {file} Codex i zaloguj się ponownie albo ustaw {variable} w środowisku rdzenia PartnerIT.",
       "codexHooks": "Codex nie uruchomiłby hooków ochronnych aplikacji ({problems}), więc agent nie byłby chroniony i nie został uruchomiony.",
-      "codexHooksFix": "Codex pomija takie hooki bez ostrzeżenia. Hook niezaufany lub zmieniony oznacza, że ta wersja Codex inaczej wylicza zaufanie do hooków niż wersja znana PartnerIT (Codex CLI {version}); hook niewczytany lub wyłączony wyłącza ustawienie zarządzane albo inne.",
+      "codexHooksFix": "Codex pomija takie hooki bez ostrzeżenia. Hook niezaufany lub zmieniony oznacza, że ten Codex wylicza zaufanie do hooków inaczej, niż zna to PartnerIT; hook niewczytany lub wyłączony wyłącza ustawienie zarządzane albo inne.",
       "codexSaid": "Komunikat Codex: {notes}",
       "codexHookCheck": "PartnerIT nie mógł sprawdzić, czy Codex uruchomi hooki ochronne ({why}), więc agenta nie uruchomiono.",
       "codexHookCheckFix": "Sprawdź, czy Codex CLI działa na komputerze rdzenia ({command}), i uruchom agenta ponownie.",

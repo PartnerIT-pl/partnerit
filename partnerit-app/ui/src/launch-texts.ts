@@ -93,7 +93,7 @@ const WARNINGS: [RegExp, string][] = [
 /** The refusals of a launch (`agent_start_failed`'s `detail`), crates/agents/src/lib.rs, codex.rs, opencode_project.rs, grok.rs and antigravity.rs. */
 const REFUSALS: [RegExp, string][] = [
   [/^your Codex login is kept in the system keyring \(cli_auth_credentials_store\), which a launch cannot reach/s, 'codexKeyring'],
-  [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?\(Codex CLI (?<version>[^)]+)\);.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
+  [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
   [/^the launch was refused because PartnerIT could not check that Codex will run its guard hooks: (?<why>.*)\. Check that Codex CLI is installed and works/s, 'codexHookCheck'],
   [/^the project's (?<path>.+) defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start Codex CLI here/s, 'codexMcpTaken'],
   [/^the project defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start (?<cli>Claude Code|Copilot CLI) here/s, 'mcpTaken'],
@@ -240,7 +240,7 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
         fix: codeParts(t, 'agent.refusal.codexKeyringFix', { setting: 'cli_auth_credentials_store = "file"', file: 'config.toml', variable: 'CODEX_API_KEY' }),
       }
     case 'codexHooks': {
-      const fix = codeParts(t, 'agent.refusal.codexHooksFix', {}, { version: g.version ?? '' })
+      const fix = codeParts(t, 'agent.refusal.codexHooksFix', {})
       if (g.notes) fix.push({ text: ` ${t('agent.refusal.codexSaid', { notes: g.notes })}` })
       return { text: t('agent.refusal.codexHooks', { problems: g.problems ?? '' }), fix }
     }

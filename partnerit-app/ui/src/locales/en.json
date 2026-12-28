@@ -939,7 +939,7 @@
       "codexKeyring": "Codex keeps its login in the system keyring, which a launch cannot reach, so the agent was not started.",
       "codexKeyringFix": "Switch Codex to the file store with {setting} in your Codex {file} and log in again, or set {variable} in the environment of the PartnerIT core.",
       "codexHooks": "Codex would not run the application's guard hooks ({problems}), so the agent would not be guarded and was not started.",
-      "codexHooksFix": "Codex skips such hooks without a word. An untrusted or modified hook means this Codex computes hook trust differently from the version PartnerIT knows (Codex CLI {version}); a hook that is not loaded or disabled is turned off by a managed or other setting.",
+      "codexHooksFix": "Codex skips such hooks without a word. An untrusted or modified hook means this Codex computes hook trust differently from what PartnerIT knows; a hook that is not loaded or disabled is turned off by a managed or other setting.",
       "codexSaid": "Codex said: {notes}",
       "codexHookCheck": "PartnerIT could not check that Codex will run its guard hooks ({why}), so the agent was not started.",
       "codexHookCheckFix": "Check that Codex CLI works on the core's computer ({command}), then start the agent again.",

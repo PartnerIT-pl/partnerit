@@ -1188,7 +1188,7 @@ export const CODEX_REFUSALS: Record<string, string> = {
   projectmcp:
     "the project's MCP configuration could not be read (/home/fake-user/projects/demo-infra/.codex/config.toml, /home/fake-user/projects/demo-infra/services/.codex/config.toml), so PartnerIT cannot tell which servers it would start, and does not start Codex CLI here; correct the file or remove it",
   codexhooks:
-    "Codex would not run the application's guard hooks (session_start: untrusted, pre_tool_use: modified), and it skips such hooks without a word, so the agent would not be guarded; the launch was refused. A hook that is untrusted or modified means this Codex computes hook trust differently from what PartnerIT knows (Codex CLI 0.177.4); one that is not loaded or disabled means a managed or other setting turns it off. Codex said: hooks.json: 1 hook skipped",
+    "Codex would not run the application's guard hooks (session_start: untrusted, pre_tool_use: modified), and it skips such hooks without a word, so the agent would not be guarded; the launch was refused. A hook that is untrusted or modified means this Codex computes hook trust differently from what PartnerIT knows; one that is not loaded or disabled means a managed or other setting turns it off. Codex said: hooks.json: 1 hook skipped",
   codexcheck:
     'the launch was refused because PartnerIT could not check that Codex will run its guard hooks: Codex did not answer hooks/list in 10 s. Check that Codex CLI is installed and works (`codex --version`), then start the agent again.',
 }
