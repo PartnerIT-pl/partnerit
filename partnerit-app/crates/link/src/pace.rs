@@ -10,9 +10,12 @@
 //!   link), and without new samples the last rate stays.
 //! - **Held acknowledgements** (job-7yv9): a window acknowledges a message when it has drawn it, and a hidden view draws
 //!   nothing until it is shown. So the core also asks with a PING behind the last piece of every message that can give a
-//!   sample; its PONG says when the message was there. A message acknowledged more than [`HELD`] after that counts as
+//!   sample, and behind small messages once they are as many bytes together; its PONG says when the message was there, and
+//!   the messages of its view before it. A message acknowledged more than [`HELD`] after that counts as
 //!   delivered at the PONG. An acknowledgement sooner than that is taken as it is, so a window that draws slowly
-//!   still slows the rate as before.
+//!   still slows the rate as before. A small one that comes late with no arrival known gives no sample (job-2ulq: small messages a
+//!   hidden view held for minutes gave a rate of some hundred bytes a second, and every view of the link waited).
+//!   What the window holds is not on its way, so it counts neither against the frame byte window nor for the pacing.
 //! - **The frame byte window**: the bytes of binary messages that are written and not acknowledged, over all views of
 //!   the link. A view with nothing in flight may always start one message; another message starts only while the bytes
 //!   in flight are under `max(`[`MIN_FRAME_WINDOW`]`, rate x (base round trip + `[`QUEUE_TIME`]`))`. On a transport whose
@@ -64,6 +67,9 @@ pub const QUEUE_TIME: Duration = Duration::from_millis(30);
 /// a key echo under a scroll of 85 against 71 ms median at 2 Mbit/s and 20 ms, 65 against 45 at 5 Mbit/s and 20 ms,
 /// and an RDP scroll of 14.7 against 11.2 Mbit/s at 20 Mbit/s and 80 ms.
 pub const PACING_GAIN: f64 = 2.0;
+/// The longest wait after one piece, whatever rate was measured: a rate measured wrong must not hold the pictures for minutes
+/// (job-2ulq). It is a piece of 4 KiB at 16 KB a second.
+pub const MAX_PIECE_WAIT: Duration = Duration::from_millis(250);
 /// How late the pacing may fall behind its schedule and still catch up in a burst. More than the timer's step: a writer
 /// woken later than this starts its schedule anew, and on Windows, whose timer steps by 15.6 ms, the 10 ms of the other
 /// systems held every picture beyond the byte window to one piece a step, about 260 KB/s on any link (job-bnb).
@@ -201,7 +207,10 @@ impl Meter {
             // Saturating: messages of other views that were held at the mark may be acknowledged after this one.
             None => (self.delivered.saturating_sub(mark.delivered), now),
         };
-        if got >= RATE_SAMPLE_MIN {
+        // Late, and nobody knows whether the link or the window took the time. A message of a sample's size is always asked
+        // about: with no PONG yet its acknowledgement was the faster one.
+        let unknown = arrived.is_none() && (bytes as u64) < RATE_SAMPLE_MIN && now.saturating_duration_since(mark.from) > HELD;
+        if got >= RATE_SAMPLE_MIN && !unknown {
             // At least a millisecond: an ACK that comes sooner than expected (the clock's resolution, a round trip
             // measured long) must not give an endless rate.
             let secs = end.saturating_duration_since(mark.from).as_secs_f64().max(0.001);
@@ -217,7 +226,7 @@ impl Meter {
 
     /// How long the frames tier waits after writing `bytes` of a picture: `None` before the first rate is measured.
     pub(crate) fn pace(&self, bytes: usize) -> Option<Duration> {
-        self.rate.filter(|r| *r > 0.0).map(|r| Duration::from_secs_f64(bytes as f64 / (r * PACING_GAIN)))
+        self.rate.filter(|r| *r > 0.0).map(|r| Duration::from_secs_f64((bytes as f64 / (r * PACING_GAIN)).min(MAX_PIECE_WAIT.as_secs_f64())))
     }
 
     /// The frame byte window of the link.

@@ -85,7 +85,8 @@ struct InFlight {
     /// It is the last message of its update (or the last one sent of an update whose rest a whole picture replaced).
     ends_update: bool,
     mark: SentMark,
-    /// When its PONG said that the window has it (only messages of at least [`RATE_SAMPLE_MIN`] bytes are asked about).
+    /// When the window had it at the latest: the PONG of its PING, or of a later message of the view (a PING goes behind every
+    /// [`RATE_SAMPLE_MIN`] bytes of messages).
     arrived: Option<Instant>,
 }
 
@@ -108,6 +109,17 @@ struct ViewQueue {
     adapt: Option<Adapt>,
 }
 
+impl State {
+    /// What the window has and holds.
+    fn held(&self, now: Instant) -> HeldBytes {
+        let mut held = HeldBytes::default();
+        for m in self.views.values().flat_map(|q| &q.inflight) {
+            held.add(now, m.len, m.arrived);
+        }
+        held
+    }
+}
+
 impl ViewQueue {
     fn level(&self) -> usize {
         self.adapt.as_ref().map_or(0, Adapt::level)
@@ -123,6 +135,8 @@ struct State {
     /// Bytes of binary messages started and not acknowledged, all channels.
     frame_bytes: usize,
     meter: Meter,
+    /// Bytes of the messages written since the last PING behind one.
+    unasked: u64,
     /// The frames tier writes nothing before this time (pacing, `pace.rs`).
     paced_until: Option<Instant>,
     /// No more frames are accepted; the writer ends once the tiers are empty.
@@ -164,6 +178,7 @@ impl Out {
             turn: 0,
             frame_bytes: 0,
             meter: Meter::new(),
+            unasked: 0,
             paced_until: None,
             closing: false,
             dead: false,
@@ -314,8 +329,16 @@ impl Out {
     pub(crate) fn on_arrived(&self, no: u64) {
         let mut s = self.lock();
         // Not found when its acknowledgement came first or its view is gone.
-        if let Some(m) = s.views.values_mut().flat_map(|q| q.inflight.iter_mut()).find(|m| m.mark.no == no) {
-            m.arrived = Some(Instant::now());
+        for q in s.views.values_mut() {
+            if let Some(at) = q.inflight.iter().position(|m| m.mark.no == no) {
+                let now = Instant::now();
+                q.inflight[at].arrived = Some(now);
+                // The messages of a view arrive in order.
+                for m in q.inflight.range_mut(..at) {
+                    m.arrived.get_or_insert(now);
+                }
+                return;
+            }
         }
     }
 
@@ -371,20 +394,25 @@ impl Out {
         let turn = s.turn;
         let order: Vec<u32> = s.views.range(turn.wrapping_add(1)..).map(|(c, _)| *c).chain(s.views.range(..=turn).map(|(c, _)| *c)).collect();
         let window = s.meter.frame_window();
-        let mut held = HeldBytes::default();
-        for m in s.views.values().flat_map(|q| &q.inflight) {
-            held.add(now, m.len, m.arrived);
-        }
+        let held = s.held(now);
         for ch in order {
             let State { views, meter, frame_bytes, .. } = &mut *s;
             let q = views.get_mut(&ch).expect("listed channel");
             if let Some(o) = next_of_view(ch, q, meter, frame_bytes, window, held) {
-                // Right behind the last piece of a message that can give a rate sample: when is it there?
-                let ask = (o.bytes[4] == frame::DATA).then(|| q.inflight.back()).flatten().filter(|m| m.len as u64 >= RATE_SAMPLE_MIN).map(|m| m.mark.no);
+                // Right behind the last piece of a message that can give a rate sample, alone or with those before it: when is
+                // it there?
+                let whole = (o.bytes[4] == frame::DATA).then(|| q.inflight.back()).flatten().map(|m| (m.len as u64, m.mark.no));
                 let finished = q.closing && q.items.is_empty() && q.current.is_none();
+                let ask = whole.and_then(|(len, no)| {
+                    s.unasked += len;
+                    (s.unasked >= RATE_SAMPLE_MIN).then(|| {
+                        s.unasked = 0;
+                        no
+                    })
+                });
                 // Only beyond the byte window (a message that started on the one-message rule): within it the window
                 // bounds the queue, and pacing there held the rate estimate down (measured at 20 Mbit/s and 80 ms).
-                let beyond = s.frame_bytes > window;
+                let beyond = s.frame_bytes.saturating_sub(held.bytes) > window;
                 if let Some(d) = s.meter.pace(o.bytes.len()).filter(|_| beyond) {
                     s.paced_until = Some(crate::pace::next_piece_at(s.paced_until, now, d, crate::pace::PACE_SLACK));
                 }
@@ -521,7 +549,7 @@ fn next_of_view(ch: u32, q: &mut ViewQueue, meter: &mut Meter, frame_bytes: &mut
         return Some(Outgoing::plain(f));
     }
     match q.items.front()? {
-        Queued::Binary(_) if !may_start(q, *frame_bytes, window) => None,
+        Queued::Binary(_) if !may_start(q, frame_bytes.saturating_sub(held.bytes), window) => None,
         _ => match q.items.pop_front()? {
             Queued::Text(t) => Some(Outgoing::plain(frame::encode(ch, frame::TEXT, t.as_bytes()))),
             Queued::Close(r) => Some(Outgoing::plain(frame::encode(ch, frame::CLOSE, &r))),
@@ -598,7 +626,12 @@ pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) -> bo
                 // `notify_one` stores a permit when the writer is not waiting yet, so a frame queued between `next`
                 // and here is not missed.
                 if !out.next_ready() {
-                    out.wake.notified().await;
+                    if out.pictures_wait() {
+                        // Bytes the window holds stop counting after a while, which wakes nobody.
+                        let _ = tokio::time::timeout(crate::pace::HELD, out.wake.notified()).await;
+                    } else {
+                        out.wake.notified().await;
+                    }
                 }
             }
             Next::End => {
@@ -628,9 +661,15 @@ impl Out {
         }
     }
 
+    /// Whether a picture waits for room in the byte window, not only for its own view to draw.
+    fn pictures_wait(&self) -> bool {
+        self.lock().views.values().any(|q| matches!(q.items.front(), Some(Queued::Binary(_))) && (q.open_update || q.updates < VIEW_WINDOW))
+    }
+
     /// Whether anything is ready, without taking it (the writer's check before it sleeps).
     fn next_ready(&self) -> bool {
         let s = self.lock();
+        let counted = s.frame_bytes.saturating_sub(s.held(Instant::now()).bytes);
         let window = s.meter.frame_window();
         s.dead
             || s.closing
@@ -639,7 +678,7 @@ impl Out {
             || s.views.values().any(|q| {
                 q.current.is_some()
                     || matches!(q.items.front(), Some(Queued::Text(_) | Queued::Close(_)))
-                    || (matches!(q.items.front(), Some(Queued::Binary(_))) && may_start(q, s.frame_bytes, window))
+                    || (matches!(q.items.front(), Some(Queued::Binary(_))) && may_start(q, counted, window))
             })
     }
 }
@@ -889,6 +928,80 @@ mod tests {
         let rate = out.lock().meter.rate().unwrap();
         // 80 KB in the 700 ms of the holding would be 0.11 MB/s.
         assert!(rate > 1_000_000.0, "{rate}");
+    }
+
+    /// Answers the PINGs of the messages written.
+    fn arrive(out: &Out, frames: &[frame::Frame]) {
+        for f in frames.iter().filter(|f| f.kind == frame::PING) {
+            out.on_arrived(frame::arrived(&f.payload).expect("the ping of a message"));
+        }
+    }
+
+    /// job-2ulq: a hidden view that holds many small messages says nothing about the link either.
+    #[test]
+    fn small_messages_a_hidden_view_held_do_not_lower_the_rate() {
+        for whole in [true, false] {
+            let out = Out::new(false);
+            out.on_rtt(Duration::from_millis(1));
+            let (tx, _rx) = mpsc::unbounded_channel();
+            out.view_open(5, tx);
+            for i in 0..30 {
+                out.view_push(5, Queued::Binary(rect(i % 10 == 9, 2000)));
+            }
+            let frames = out.written();
+            assert_eq!(messages(&frames), 30);
+            // With and without the answers to the PINGs.
+            if whole {
+                arrive(&out, &frames);
+            }
+            std::thread::sleep(crate::pace::HELD + Duration::from_millis(200));
+            out.view_ack(5, 30);
+            // 60 KB in the 700 ms of the holding would be 86 KB/s, and in minutes some hundred bytes a second.
+            let rate = out.lock().meter.rate();
+            assert!(rate.is_none_or(|r| r > 1_000_000.0), "{rate:?}");
+        }
+    }
+
+    /// job-2ulq: what a hidden view holds is not on its way, so it neither paces nor stops the pictures of the other views.
+    #[test]
+    fn what_a_hidden_view_holds_does_not_slow_another_view() {
+        let out = Out::new(false);
+        out.on_rtt(Duration::from_millis(1));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        out.view_open(5, tx.clone());
+        out.view_open(6, tx);
+        for i in 0..40 {
+            out.view_push(5, Queued::Binary(rect(i % 20 == 19, 2000)));
+        }
+        let frames = out.written();
+        arrive(&out, &frames);
+        std::thread::sleep(crate::pace::HELD + Duration::from_millis(100));
+        // However low the rate was measured.
+        out.lock().meter.set_rate(1000.0);
+        for i in 0..5 {
+            out.view_push(6, Queued::Binary(rect(i == 4, 5000)));
+        }
+        let mut got = 0;
+        while got < 5 {
+            match out.next() {
+                Next::Write(o) => got += usize::from(o.bytes[0] == 6 && o.bytes[4] == frame::DATA),
+                Next::Wait(t) => panic!("message {got} waits {:?}", t.duration_since(Instant::now())),
+                _ => panic!("message {got} does not start"),
+            }
+        }
+    }
+
+    /// job-2ulq: a rate measured too low must not hold a picture for minutes.
+    #[test]
+    fn a_piece_never_waits_long() {
+        let out = Out::new(false);
+        out.lock().meter.set_rate(50.0);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        out.view_open(5, tx);
+        out.view_push(5, Queued::Binary(rect(true, PIECE * 20)));
+        let Next::Write(_) = out.next() else { panic!() };
+        let Next::Wait(until) = out.next() else { panic!("the next piece waits") };
+        assert!(until.duration_since(Instant::now()) <= crate::pace::MAX_PIECE_WAIT);
     }
 
     #[test]
