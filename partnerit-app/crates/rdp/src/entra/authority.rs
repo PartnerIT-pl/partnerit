@@ -52,6 +52,8 @@ const REDIRECT_PATH: &str = "/common/oauth2/nativeclient";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ANSWER: usize = 256 * 1024;
+/// The most bytes of a pasted address. Microsoft's codes have one or two thousand.
+const MAX_PASTED: usize = 16 * 1024;
 
 /// The application that asks for the sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +92,28 @@ pub enum Navigation {
     Block,
     /// The redirect came: stop the navigation, close the view and pass the code to [`SignIn::finish`].
     Finished(Result<Secret, EntraError>),
+}
+
+/// Why a pasted text is not the end of a sign-in. The sign-in goes on, and the person can paste again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteError {
+    /// Not the address at which Microsoft ends (or far too long for it).
+    NotTheAddress,
+    /// That address, but of another sign-in: an earlier attempt, or somebody else's.
+    OtherSignIn,
+    /// That address without all of the answer: no `state`, or not one code.
+    Incomplete,
+}
+
+impl PasteError {
+    /// Stable, for the window. Nothing of the text is in it.
+    pub fn code(self) -> &'static str {
+        match self {
+            PasteError::NotTheAddress => "entra_paste_not_the_address",
+            PasteError::OtherSignIn => "entra_paste_other_sign_in",
+            PasteError::Incomplete => "entra_paste_incomplete",
+        }
+    }
 }
 
 /// One sign-in. `state` and the PKCE verifier stay here; dropping it makes a late redirect useless.
@@ -161,7 +185,6 @@ impl SignIn {
     }
 
     /// Decides on a navigation of the web view (a server's redirect included; frames too, where the web view reports them).
-    /// Also reads a redirect address the person copied from another browser.
     pub fn navigation(&self, url: &str) -> Navigation {
         if matches!(url, "about:blank" | "about:srcdoc") {
             return Navigation::Allow;
@@ -174,6 +197,23 @@ impl SignIn {
             Navigation::Allow
         } else {
             Navigation::Block
+        }
+    }
+
+    /// Reads the address the person copied from the system browser, by the rule of [`SignIn::navigation`]. It holds the
+    /// one-time code, so it comes as a [`Secret`]. `Ok` is for [`SignIn::finish`], Microsoft's own refusal too.
+    pub fn pasted(&self, text: &Secret) -> Result<Result<Secret, EntraError>, PasteError> {
+        let text = text.expose().trim();
+        if text.len() > MAX_PASTED {
+            return Err(PasteError::NotTheAddress);
+        }
+        match self.navigation(text) {
+            Navigation::Finished(Err(EntraError::BadRedirect)) => {
+                let other = Url::parse(text).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "state" && v != self.state.expose()));
+                Err(if other { PasteError::OtherSignIn } else { PasteError::Incomplete })
+            }
+            Navigation::Finished(code) => Ok(code),
+            Navigation::Allow | Navigation::Block => Err(PasteError::NotTheAddress),
         }
     }
 

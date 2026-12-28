@@ -1359,11 +1359,12 @@ export interface RdpQuestion {
   device_name?: string
 }
 
-/** `rdp-entra`: Microsoft's window of an `entra` question opened, has answered, or closed (entra-sign-in.ts). */
+/** `rdp-entra`: the Microsoft sign-in of an `entra` question (entra-sign-in.ts): `open` in Microsoft's window, `browser` in the
+ *  system browser (its last address has to be pasted), `finishing` after Microsoft's answer, `closed`. */
 export interface RdpEntraEvent {
   core: string
   id: number
-  state: 'open' | 'finishing' | 'closed'
+  state: 'open' | 'browser' | 'finishing' | 'closed'
 }
 
 export interface RdpPromptsView {
@@ -1946,7 +1947,16 @@ export const api = {
   /** An `entra` question: opens Microsoft's window, or brings it to the front (`entra_view_busy`: it is open for another
    *  question). Its result goes to the core without this page. */
   rdpEntraSignIn: (id: number, core?: string) => invoke<void>('rdp_entra_sign_in', { id, ...on(core) }),
-  /** Closes Microsoft's window; the question stays. */
+  /** An `entra` question: starts the sign-in in the system browser, or opens the same page there again; Microsoft's window
+   *  closes. With `entra_browser_failed` the sign-in waits all the same: the person can open `rdpEntraAddress` by hand.
+   *  `entra_browser_busy`: a sign-in in the browser waits for another question. */
+  rdpEntraBrowser: (id: number, core?: string) => invoke<void>('rdp_entra_browser', { id, ...on(core) }),
+  /** The page of the waiting sign-in in the system browser, for copying. No secret, but it names the account. */
+  rdpEntraAddress: (id: number, core?: string) => invoke<string>('rdp_entra_address', { id, ...on(core) }),
+  /** The address at which the browser ended. It holds a one-time code: like a password, it is read from its field when it is
+   *  sent and kept nowhere. After an `entra_paste_…` error the sign-in still waits, and the person can paste again. */
+  rdpEntraPaste: (id: number, address: string, core?: string) => invoke<void>('rdp_entra_paste', { id, address, ...on(core) }),
+  /** Closes Microsoft's window or stops waiting for the browser; the question stays. */
   rdpEntraCancel: (id: number, core?: string) => invoke<void>('rdp_entra_cancel', { id, ...on(core) }),
   /** The user takes control of an RDP session: the agents' input is refused until the user gives it back. */
   rdpSessionPause: (name: string, core?: string | null) => invoke<void>('rdp_session_pause', { name, ...on(core) }),

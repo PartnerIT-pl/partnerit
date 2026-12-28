@@ -126,7 +126,7 @@ mod tests {
             assert!(call(&login, command, APP).unwrap_err().contains(REFUSED), "{command}");
         }
         let entra = webview(&app, &format!("{}1", crate::entra_view::LABEL_PREFIX), "https://login.example.test");
-        for command in ["rdp_entra_sign_in", "rdp_prompt_answer", "get_locale"] {
+        for command in ["rdp_entra_sign_in", "rdp_entra_browser", "rdp_entra_address", "rdp_entra_paste", "rdp_prompt_answer", "get_locale"] {
             assert!(call(&entra, command, APP).unwrap_err().contains(REFUSED), "{command}");
         }
         // The login view on a page of the application, and an application's webview that shows another page.
@@ -159,7 +159,9 @@ mod tests {
         }
         let entra = webview(&app, &format!("{}1", crate::entra_view::LABEL_PREFIX), "https://login.example.test");
         for origin in [APP, "https://login.example.test"] {
-            assert!(call(&entra, "rdp_prompt_answer", origin).is_err() && call(&entra, "rdp_entra_sign_in", origin).is_err(), "{origin}");
+            for command in ["rdp_prompt_answer", "rdp_entra_sign_in", "rdp_entra_browser", "rdp_entra_address", "rdp_entra_paste"] {
+                assert!(call(&entra, command, origin).is_err(), "{command} from {origin}");
+            }
         }
         assert!(call(&webview(&app, "tab-1", APP), "logout", APP).is_err(), "a tab window has the permission tab-commands only");
         assert!(call(&webview(&app, "other-1", APP), "terminal_open", APP).is_err());
@@ -215,7 +217,7 @@ mod tests {
         for command in ["login_start", "logout", "server_url_set", "work_mode_set", "window_key", "core_register_wss", "core_unregister", "core_install_run", "core_question_answer", "ssh_link_prompt_answer", "core_end_all_and_stop", "update_window_start", "display_window_info", "display_window_fit", "selftest_report"] {
             assert!(without.contains(command), "{command}");
         }
-        for command in ["app_state", "cores_list", "terminal_subscribe", "terminal_input", "rdp_view_open", "rdp_entra_sign_in", "rdp_entra_cancel", "web_files_answer", "files_put", "prompt_answer", "approval_decide", "tab_accept", "question_claim", "clipboard_write_text", "session_pause", "core_activate"] {
+        for command in ["app_state", "cores_list", "terminal_subscribe", "terminal_input", "rdp_view_open", "rdp_entra_sign_in", "rdp_entra_browser", "rdp_entra_address", "rdp_entra_paste", "rdp_entra_cancel", "web_files_answer", "files_put", "prompt_answer", "approval_decide", "tab_accept", "question_claim", "clipboard_write_text", "session_pause", "core_activate"] {
             assert!(tab.contains(command), "{command}");
         }
         assert!(without.iter().all(|c| not_for_tab_windows(c)));

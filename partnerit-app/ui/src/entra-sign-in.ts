@@ -1,16 +1,19 @@
-// Microsoft's window of an RDP question of the kind `entra` (src-tauri, job-eblc): whether it is open for a question of this
-// window's cores. Every window hears it, so a question that moves with its tab keeps its state. The page only opens that
-// window, brings it back and closes it; what comes out of it goes from the window process to the core, never through here.
+// The Microsoft sign-in of an RDP question of the kind `entra` (src-tauri, job-eblc): whether it is under way for a question of
+// this window's cores, in Microsoft's window or in the system browser (job-jbtm). Every window hears it, so a question that
+// moves with its tab keeps its state. The page only starts and ends it, and hands in the address the person copied from the
+// browser; what comes out of it goes from the window process to the core, never through here.
 import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
 import type { RdpEntraEvent } from './api'
 import { itemKey } from './cores'
 import { heard } from './services'
 
-/** `open`: Microsoft's window is there; `finishing`: it has answered, and the connection is being finished. */
-const table = reactive(new Map<string, 'open' | 'finishing'>())
+/** `open`: Microsoft's window is there; `browser`: the sign-in is in the system browser, and its last address has to be pasted;
+ *  `finishing`: Microsoft has answered, and the connection is being finished. The two ways follow each other directly. */
+export type EntraState = RdpEntraEvent['state']
+const table = reactive(new Map<string, Exclude<EntraState, 'closed'>>())
 
-export const entraState = (q: { core?: string; id: number }): 'open' | 'finishing' | 'closed' => table.get(itemKey(q.core, q.id)) ?? 'closed'
+export const entraState = (q: { core?: string; id: number }): EntraState => table.get(itemKey(q.core, q.id)) ?? 'closed'
 
 const NOT_SENT_MS = 1500
 const ending = new Map<string, number>()

@@ -59,6 +59,21 @@ pub fn running() -> Option<u16> {
     *RUNNING.lock().unwrap()
 }
 
+/// Signs in at the page `url` as a browser with a person does, and returns the address at which it ends.
+pub fn browse(url: &str) -> String {
+    let page = url::Url::parse(url).expect("an address");
+    // Never another host, whatever the address says.
+    assert_eq!(page.host_str(), Some("127.0.0.1"), "only the fake authority is asked");
+    let mut answer = String::new();
+    for path in [page.path(), "/signed-in"] {
+        let mut s = TcpStream::connect(("127.0.0.1", page.port().expect("a port"))).expect("the fake authority");
+        s.write_all(format!("GET {path}?{} HTTP/1.1\r\n\r\n", page.query().unwrap_or_default()).as_bytes()).expect("a request");
+        answer.clear();
+        s.read_to_string(&mut answer).expect("an answer");
+    }
+    answer.lines().find_map(|l| l.strip_prefix("Location: ")).expect("a redirect").trim().to_string()
+}
+
 fn form(s: &str) -> HashMap<String, String> {
     url::form_urlencoded::parse(s.as_bytes()).into_owned().collect()
 }

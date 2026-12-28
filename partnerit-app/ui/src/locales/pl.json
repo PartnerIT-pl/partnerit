@@ -161,6 +161,12 @@
     "question_not_found": "To pytanie nie jest już otwarte.",
     "entra_view_busy": "Okno Microsoftu jest już otwarte dla innego połączenia. Dokończ albo zamknij tamto logowanie i spróbuj ponownie.",
     "entra_view_failed": "Okno Microsoftu się nie otworzyło: {detail}. Spróbuj ponownie.",
+    "entra_browser_busy": "Logowanie Microsoft w przeglądarce czeka jeszcze na inne połączenie. Najpierw dokończ je albo anuluj, a potem spróbuj ponownie.",
+    "entra_browser_failed": "Nie udało się uruchomić przeglądarki. Skopiuj adres strony logowania i otwórz go w przeglądarce samodzielnie.",
+    "entra_browser_not_waiting": "Żadne logowanie w przeglądarce nie czeka na to połączenie. Zacznij je od nowa.",
+    "entra_paste_not_the_address": "To nie jest adres, na którym kończy się logowanie Microsoft. Zaloguj się do końca, a potem skopiuj cały adres z paska adresu przeglądarki.",
+    "entra_paste_other_sign_in": "Ten adres należy do innego logowania, na przykład do wcześniejszej próby. Skopiuj adres ze strony otwartej jako ostatnia.",
+    "entra_paste_incomplete": "Ten adres jest niepełny. Skopiuj cały adres z paska adresu przeglądarki.",
     "session_failed_kind": {
       "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie.",
       "no_session": "Ta sesja już nie istnieje.",

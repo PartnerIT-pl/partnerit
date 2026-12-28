@@ -161,6 +161,12 @@
     "question_not_found": "This question is no longer open.",
     "entra_view_busy": "Microsoft's window is already open for another connection. Finish or close that sign-in first, then try again.",
     "entra_view_failed": "Microsoft's window did not open: {detail}. Try again.",
+    "entra_browser_busy": "A Microsoft sign-in in your browser is still waiting for another connection. Finish or cancel that one first, then try again.",
+    "entra_browser_failed": "Your browser could not be started. Copy the address of the sign-in page and open it in a browser yourself.",
+    "entra_browser_not_waiting": "No sign-in in your browser is waiting for this connection. Start it again.",
+    "entra_paste_not_the_address": "This is not the address at which Microsoft's sign-in ends. Sign in to the end, then copy the whole address from the browser's address bar.",
+    "entra_paste_other_sign_in": "This address belongs to another sign-in, for example an earlier try. Copy the address from the page that was opened last.",
+    "entra_paste_incomplete": "This address is not complete. Copy the whole address from the browser's address bar.",
     "session_failed_kind": {
       "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again.",
       "no_session": "This session no longer exists.",

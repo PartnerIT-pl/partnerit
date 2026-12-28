@@ -29,7 +29,12 @@ fn checked(raw: &str) -> Result<Url, &'static str> {
 /// `open_failed` (no browser could be started).
 #[tauri::command]
 pub fn open_in_system_browser(url: String) -> Result<(), ApiError> {
-    let url = checked(&url).map_err(ApiError::new)?;
+    launch(&url)
+}
+
+/// The same for an address of the window's own (`entra_view.rs`).
+pub fn launch(url: &str) -> Result<(), ApiError> {
+    let url = checked(url).map_err(ApiError::new)?;
     open::that_detached(url.as_str()).map_err(|_| ApiError::new("open_failed"))
 }
 

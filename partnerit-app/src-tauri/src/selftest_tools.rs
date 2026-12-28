@@ -369,6 +369,26 @@ pub fn entra_answered(value: &partnerit_rdp::Secret) {
     });
 }
 
+/// The address the last sign-in in the system browser would have opened.
+static ENTRA_BROWSER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Takes the place of the system browser while a self-test runs (`entra_view.rs`): the owner's browser stays closed.
+pub fn entra_browser_started(url: &str) -> Option<bool> {
+    enabled().ok()?;
+    *ENTRA_BROWSER.lock().unwrap() = Some(url.to_string());
+    Some(true)
+}
+
+/// Does in the system browser's place what the person does there: signs in at the fake authority. Returns the address the
+/// browser would have opened and the one at which it would end.
+#[tauri::command]
+pub fn selftest_entra_browse() -> Result<Value, ApiError> {
+    enabled()?;
+    let opened = ENTRA_BROWSER.lock().unwrap().take().ok_or_else(|| ApiError::new("no_browser_started"))?;
+    let ended = crate::entra_view::fake_authority::browse(&opened);
+    Ok(json!({ "opened": opened, "ended": ended }))
+}
+
 /// The question of the entra case and the core it is of. The core does not know it, so every list of that core's questions
 /// gets it (`rdp_link.rs`): the page reads the list while it starts, and the core's answer would end the question.
 static ENTRA_QUESTION: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
@@ -387,6 +407,7 @@ pub fn selftest_entra_ask(links: State<'_, Arc<Links>>, page: Option<crate::entr
     let question = page.map(|page| {
         crate::entra_view::fake_authority::run(page);
         *ENTRA_ANSWER.lock().unwrap() = None;
+        *ENTRA_BROWSER.lock().unwrap() = None;
         json!({
             "id": ID, "kind": crate::entra_view::KIND, "session": "user-srv01", "opened_by": "user", "purpose": "RDP tester@example.test@192.0.2.20:3389",
             "target": "192.0.2.20:3389", "fingerprint": "SHA256:00", "known_fingerprint": null, "server_name": null, "chain_valid": false,
