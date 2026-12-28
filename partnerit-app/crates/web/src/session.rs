@@ -304,6 +304,9 @@ pub(crate) struct State {
     /// The certificate accepted because the browser received it when this library's connection got another one: it is
     /// accepted beside the other, or the page would never load.
     cert_browser: HashMap<String, String>,
+    /// When the person accepted another certificate in place of this one: the browser's connections opened before may still
+    /// bring pages with it ([`OLD_CONNECTION`]).
+    cert_replaced: HashMap<(String, String), Instant>,
     /// The certificate errors by the origin whose certificate is being read for them: one reading answers them all. A
     /// WebSocket's (`wss://…`) has a reading of its own, made as the browser opens it.
     cert_reading: HashMap<String, Vec<i64>>,
@@ -930,11 +933,29 @@ impl WebSession {
             true
         };
         let failed = error.is_some();
+        if error.as_deref() == Some("net::ERR_ABORTED") {
+            self.settled_after_abort(tab, &s).await;
+        }
         let mut n = self.navigated(tab, loaded, error).await?;
         if failed {
             n.refused_certificate = self.take_refused_certificate(tab);
         }
         Ok(n)
+    }
+
+    /// Waits, for a moment at most, until the browser names the page the tab shows again: right after a navigation was aborted it
+    /// still gives the address that was not opened, and a reload would go there.
+    async fn settled_after_abort(&self, tab: &str, s: &str) {
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            let Ok(h) = self.call_tab("Page.getNavigationHistory", json!({}), s, ERROR_PAGE_WAIT).await else { return };
+            let shown = h["currentIndex"].as_u64().map(|i| str_of(&h["entries"][i as usize], "url").to_owned());
+            let Ok(info) = self.inner.conn.call("Target.getTargetInfo", json!({"targetId": tab}), None).await else { return };
+            if shown.is_none_or(|u| info["targetInfo"]["url"] == u.as_str()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Remembers the history entry of the error page a lost load left, when the tab shows it. Without the answer Back only goes
@@ -1211,8 +1232,11 @@ impl WebSession {
                         st.cert_browser.insert(q.origin.clone(), fp.clone());
                     }
                     let st = &mut *st;
+                    let before: Vec<_> = st.certs.iter().filter(|((o, _), accepted)| *o == q.origin && **accepted).map(|(k, _)| k.clone()).collect();
                     keep_only(&mut st.certs, &q.origin, &[Some(fp), st.cert_browser.get(&q.origin)]);
+                    st.cert_replaced.extend(before.into_iter().filter(|k| !st.certs.contains_key(k)).map(|k| (k, Instant::now())));
                 }
+                st.cert_replaced.remove(&(q.origin.clone(), fp.clone()));
                 st.certs.insert((q.origin.clone(), fp.clone()), accept);
                 if accept && !q.proved {
                     st.cert_unproved.insert((q.origin.clone(), fp.clone()));
@@ -1241,7 +1265,9 @@ impl WebSession {
     /// Records a decision about a certificate ahead of time (the application's known certificates). It counts where the server
     /// proves that it holds the certificate's key; elsewhere the question comes all the same.
     pub fn decide_certificate(&self, origin: &str, fingerprint: &str, accept: bool) {
-        self.inner.st().certs.insert((origin.to_owned(), fingerprint.to_owned()), accept);
+        let mut st = self.inner.st();
+        st.cert_replaced.remove(&(origin.to_owned(), fingerprint.to_owned()));
+        st.certs.insert((origin.to_owned(), fingerprint.to_owned()), accept);
     }
 
     /// The session's decision about a certificate of an origin, if any.
@@ -2134,6 +2160,11 @@ fn keep_only(certs: &mut HashMap<(String, String), bool>, origin: &str, fingerpr
 /// came with.
 const CERTIFICATE_OF: Duration = Duration::from_secs(30);
 
+/// How long a page may still come with a certificate the person has replaced. The browser keeps an idle connection for about
+/// five minutes and takes it for the next page, also right after the new certificate was accepted. That connection was
+/// opened while the old certificate was accepted; a new one with it is a certificate error, and asked about.
+const OLD_CONNECTION: Duration = Duration::from_secs(5 * 60);
+
 impl State {
     /// Whether the page waits for an answer of the owner.
     fn asking(&self) -> bool {
@@ -2210,7 +2241,9 @@ fn page_security_state(ws: &WebSession, s: String, p: &Value) {
             let last = t.documents.back().map(|(o, _)| o.clone());
             let before: Vec<String> = t.documents.iter().filter(|(_, at)| recent(at)).map(|(o, _)| o.clone()).chain(last).collect();
             let passed: Vec<String> = st.cert_passed.iter().filter(|(_, at)| recent(at)).map(|(o, _)| o.clone()).collect();
-            certificate_suspects(&st.certs, &received, origin_of(&url).as_deref(), &before, &passed)
+            let suspects = certificate_suspects(&st.certs, &received, origin_of(&url).as_deref(), &before, &passed);
+            let of_old_connection = |o: &String| st.cert_replaced.get(&(o.clone(), received.clone())).is_some_and(|at| at.elapsed() < OLD_CONNECTION);
+            if suspects.iter().any(of_old_connection) { Vec::new() } else { suspects }
         };
         if suspects.is_empty() {
             return;
@@ -2258,6 +2291,7 @@ fn block_certificate(ws: &WebSession, origin: String, received: &str) {
             // The accepted certificates of the origin were decided on this library's connection, which no longer
             // speaks for the browser's.
             st.certs.retain(|(o, _), accept| o != &origin || !*accept);
+            st.cert_replaced.retain(|(o, _), _| o != &origin);
             mismatch_question(&mut st, &origin, received, id)
         };
         tracing::warn!("the page of {origin} came with another certificate than the one checked; the tab is emptied and the origin's certificate errors refused");
