@@ -4327,7 +4327,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-agents"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -4349,7 +4349,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-app"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -4395,7 +4395,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-approvals"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-audit",
  "partnerit-classify",
@@ -4407,7 +4407,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-audit"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "partnerit-identity",
@@ -4421,7 +4421,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-auth"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
@@ -4442,7 +4442,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-beads"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-audit",
  "partnerit-identity",
@@ -4460,7 +4460,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-classify"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-patterns",
  "serde_json",
@@ -4468,7 +4468,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-console"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "partnerit-approvals",
@@ -4496,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
@@ -4528,7 +4528,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-core-client"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-pty",
  "serde",
@@ -4541,14 +4541,14 @@ dependencies = [
 
 [[package]]
 name = "partnerit-credentials"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "partnerit-desktop-tools"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "jpeg-encoder",
  "partnerit-approvals",
@@ -4568,7 +4568,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-display"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -4584,7 +4584,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-display-tools"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-approvals",
  "partnerit-audit",
@@ -4602,7 +4602,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-feed"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "partnerit-audit",
@@ -4620,7 +4620,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-gate"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "partnerit-classify",
@@ -4633,7 +4633,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-i18n"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde_json",
  "sys-locale",
@@ -4641,14 +4641,14 @@ dependencies = [
 
 [[package]]
 name = "partnerit-identity"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "partnerit-install"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4656,7 +4656,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-kb"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.3.4",
@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-kb-tools"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "partnerit-audit",
@@ -4701,14 +4701,14 @@ dependencies = [
 
 [[package]]
 name = "partnerit-lease"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-identity",
 ]
 
 [[package]]
 name = "partnerit-link"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
@@ -4735,7 +4735,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-local-owner"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "partnerit-pipe",
@@ -4746,7 +4746,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-mcp"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -4769,11 +4769,11 @@ dependencies = [
 
 [[package]]
 name = "partnerit-osc"
-version = "0.3.2"
+version = "0.3.3"
 
 [[package]]
 name = "partnerit-patterns"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "regex",
  "serde_json",
@@ -4781,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-picture"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "flate2",
  "jpeg-encoder",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-pipe"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "tokio",
@@ -4799,7 +4799,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-pty"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "memchr",
@@ -4814,7 +4814,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-rdp"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -4852,7 +4852,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-rdp-tools"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -4877,7 +4877,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-secrets"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aho-corasick",
  "flate2",
@@ -4901,7 +4901,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-services"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.3.4",
@@ -4949,7 +4949,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-sidecar"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4960,7 +4960,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-ssh"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -4989,7 +4989,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-sync"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "partnerit-audit",
@@ -5005,7 +5005,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-systems"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "partnerit-beads",
@@ -5020,7 +5020,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-term-proto"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "getrandom 0.3.4",
  "partnerit-core-client",
@@ -5036,7 +5036,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-test-driver"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-agents",
  "partnerit-approvals",
@@ -5068,7 +5068,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-test-window"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-link",
  "partnerit-ssh",
@@ -5080,7 +5080,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-tool-common"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-audit",
  "partnerit-identity",
@@ -5095,7 +5095,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-vnc"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-credentials",
  "partnerit-local-owner",
@@ -5108,7 +5108,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-vnc-rs"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aes 0.8.4",
  "flate2",
@@ -5126,7 +5126,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-vnc-tools"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-approvals",
  "partnerit-audit",
@@ -5145,7 +5145,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-web"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -5166,7 +5166,7 @@ dependencies = [
 
 [[package]]
 name = "partnerit-web-tools"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "partnerit-approvals",
  "partnerit-audit",
