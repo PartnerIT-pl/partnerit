@@ -304,10 +304,10 @@ pub struct CertificateNotice {
 fn certificate_text(origin: &str, refused: Option<&CertificateRefused>, blocked: bool) -> String {
     let error = refused.map(|r| format!(" ({})", r.error)).unwrap_or_default();
     match refused.map(|r| r.why) {
-        // Nobody decided, but the origin is blocked: a navigation in this session does not ask again (job-ppmv), so unlike
-        // the two cases after it this one needs a new session.
+        // Nobody decided, but the origin is blocked (job-ppmv): no request waits for the question, so unlike the two cases
+        // after it the page needs one more call after the answer.
         Some("timeout" | NO_OPERATOR_WINDOW) if blocked => format!(
-            "The page was not loaded: {origin} came with another certificate than the one that was checked{error}, and nobody answered the question about it. The site stays refused in this session. Do not try to reach it another way. Tell the user; when they are at the window, close this session (tmux_web_close) and open the address again, and they are asked again."
+            "The page was not loaded: {origin} came with another certificate than the one that was checked{error}, and nobody answered the question about it, so nothing was accepted. Do not try to reach the site another way. Tell the user; when they are at the window, call tmux_web_navigate again, which asks them again, and after they accept the certificate call it once more."
         ),
         Some(NO_OPERATOR_WINDOW) => refusal_text(&format!(
             "The browser does not trust the certificate of {origin}{error}, so only the user can accept it. The page was not loaded, and nothing was decided about the certificate: when the user is at the window, call tmux_web_navigate again, and they are asked."

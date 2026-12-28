@@ -303,6 +303,9 @@ pub(crate) struct State {
     /// Origins whose page came with another certificate than the one decided on (job-ppmv): their certificate errors
     /// are refused without a question until the certificate the browser received is accepted.
     cert_blocked: HashSet<String>,
+    /// The blocked origins whose question nobody decided, with the certificate the browser received: it is asked about
+    /// again when a certificate error of the origin comes after a navigation was asked for.
+    cert_blocked_left: HashMap<String, String>,
     /// Origins with a certificate question nobody decided ([`WebSession::leave_certificate`]): their certificate errors are
     /// refused without a question until a navigation is asked for ([`WebSession::ask_again`]).
     cert_undecided: HashSet<String>,
@@ -1164,7 +1167,8 @@ impl WebSession {
 
     /// Ends a certificate question nobody decided (no answer in time, nobody to ask). What waits for it is refused, and
     /// nothing is remembered about the certificate: the next navigation asked of this library asks again. The block of an
-    /// origin whose page came with another certificate than the one checked stays: only an acceptance lifts it.
+    /// origin whose page came with another certificate than the one checked stays (only an acceptance lifts it), and the
+    /// next navigation that meets it puts that question again.
     pub fn leave_certificate(&self, id: u64) -> Result<()> {
         self.settle_certificate(id, None)
     }
@@ -1191,6 +1195,12 @@ impl WebSession {
             }
             if accept {
                 st.passed(&q.origin);
+            }
+            if q.mismatch {
+                match (decision, &q.fingerprint) {
+                    (None, Some(fp)) => drop(st.cert_blocked_left.insert(q.origin.clone(), fp.clone())),
+                    _ => drop(st.cert_blocked_left.remove(&q.origin)),
+                }
             }
             if q.mismatch && accept {
                 st.cert_blocked.remove(&q.origin);
@@ -2018,9 +2028,16 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         let mut st = inner.st();
         let events = st.cert_reading.remove(&origin).unwrap_or_default();
         if st.cert_blocked.contains(&origin) {
+            // Nothing passes. A question about it that nobody decided is put again after a navigation.
+            let again = st.cert_blocked_left.get(&origin).cloned().filter(|_| !st.cert_undecided.contains(&origin)).and_then(|received| mismatch_question(&mut st, &origin, &received, id));
             drop(st);
             tracing::info!("a certificate error of {origin} refused: its page came with another certificate than the one checked");
             events.iter().for_each(|e| ws.answer_cert_event(&origin, *e, false));
+            if let Some(q) = again {
+                if !inner.emit(SessionEvent::Certificate(q)) {
+                    let _ = ws.leave_certificate(id);
+                }
+            }
             return;
         }
         if let Some(fp) = &fingerprint {
@@ -2180,6 +2197,18 @@ fn page_security_state(ws: &WebSession, s: String, p: &Value) {
     });
 }
 
+/// The question about the certificate the browser `received` for a blocked origin; `None` when it is open already. No
+/// request waits for it.
+fn mismatch_question(st: &mut State, origin: &str, received: &str, id: u64) -> Option<CertificateQuestion> {
+    let key = (origin.to_owned(), Some(received.to_owned()));
+    if st.cert_by_key.get(&key).is_some_and(|q| st.cert_questions.contains_key(q)) {
+        return None;
+    }
+    st.cert_by_key.insert(key, id);
+    st.cert_questions.insert(id, CertQuestion { origin: origin.to_owned(), fingerprint: Some(received.to_owned()), events: Vec::new(), mismatch: true });
+    Some(CertificateQuestion { id, url: format!("{origin}/"), origin: origin.to_owned(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.to_owned()) })
+}
+
 /// Refuses an origin's certificate errors from now on and asks the person about the certificate the browser received.
 fn block_certificate(ws: &WebSession, origin: String, received: &str) {
     {
@@ -2191,13 +2220,7 @@ fn block_certificate(ws: &WebSession, origin: String, received: &str) {
             // The accepted certificates of the origin were decided on this library's connection, which no longer
             // speaks for the browser's.
             st.certs.retain(|(o, _), accept| o != &origin || !*accept);
-            let key = (origin.clone(), Some(received.to_owned()));
-            let asked = st.cert_by_key.get(&key).is_some_and(|q| st.cert_questions.contains_key(q));
-            if !asked {
-                st.cert_by_key.insert(key, id);
-                st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: Some(received.to_owned()), events: Vec::new(), mismatch: true });
-            }
-            (!asked).then(|| CertificateQuestion { id, url: format!("{origin}/"), origin: origin.clone(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.to_owned()) })
+            mismatch_question(&mut st, &origin, received, id)
         };
         tracing::warn!("the page of {origin} came with another certificate than the one checked; the tab is emptied and the origin's certificate errors refused");
         if let Some(q) = q {

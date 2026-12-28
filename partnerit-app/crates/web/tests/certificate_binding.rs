@@ -222,8 +222,8 @@ async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
     assert!(questions(&log.since(m)).is_empty(), "{:?}", log.since(m));
     assert_eq!(ws.page_without_certificate(&tab), Some(format!("{origin}/again")));
 
-    // Nobody answers (job-lvkq): no decision, and no weaker block. A navigation does not ask, and the checked certificate,
-    // decided again meanwhile, does not pass either.
+    // Nobody answers (job-lvkq): no decision, and no weaker block. The next navigation asks again (job-ce2c), and the
+    // checked certificate, decided again meanwhile, does not pass either.
     ws.leave_certificate(q.id).unwrap();
     assert_eq!((ws.certificate_blocked(&origin), ws.certificate_decision(&origin, &other.fingerprint)), (true, None));
     ws.decide_certificate(&origin, &checked.fingerprint, true);
@@ -231,6 +231,16 @@ async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
     let m = log.mark();
     let n = navigate("/blocked").await.unwrap().expect("the navigation");
     assert!(n.error.is_some() && n.title != "Bound page" && ws.certificate_blocked(&origin), "{n:?}");
+    let q = log.certificate(m, "the same question again").await;
+    assert_eq!((q.fingerprint.as_deref(), q.error.as_str()), (Some(other.fingerprint.as_str()), "ERR_CERT_DIFFERS_FROM_CHECK"));
+    assert_eq!(questions(&log.since(m)).len(), 1, "{:?}", log.since(m));
+
+    // The person refuses: it stays refused, and nothing is asked any more.
+    ws.answer_certificate(q.id, false).unwrap();
+    let m = log.mark();
+    let n = navigate("/refused").await.unwrap().expect("the navigation");
+    assert!(n.error.is_some() && n.title != "Bound page" && ws.certificate_blocked(&origin), "{n:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(questions(&log.since(m)).is_empty(), "{:?}", log.since(m));
     let _ = ws.close().await;
 }

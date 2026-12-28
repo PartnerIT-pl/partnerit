@@ -187,11 +187,11 @@ fn a_blocked_certificate_is_said_too() {
     let said = certificate_text("https://panel.example.test", None, true);
     assert!(said.contains("another certificate than the one that was checked") && said.contains("tell the user"), "{said}");
     assert!(certificate_text("https://panel.example.test", None, false).contains("was not accepted"));
-    // Nobody answered the question about it: the block stays, so navigating again would not ask.
+    // Nobody answered the question about it: the block stays until they accept, and navigating again asks them.
     for why in ["timeout", NO_OPERATOR_WINDOW] {
         let refused = CertificateRefused { why, error: partnerit_web::CERT_DIFFERS_FROM_CHECK.into() };
         let said = certificate_text("https://panel.example.test", Some(&refused), true);
-        assert!(said.contains("another certificate") && said.contains("stays refused in this session") && !said.contains("tmux_web_navigate"), "{said}");
+        assert!(said.contains("another certificate") && said.contains("nothing was accepted") && said.contains("tmux_web_navigate again") && !said.contains("tmux_web_close"), "{said}");
     }
 }
 
