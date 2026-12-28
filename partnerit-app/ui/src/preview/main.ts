@@ -24,6 +24,8 @@
 //   screen=core-failed    the core could not be linked: link=<code> says why (default core_link_lost, a lost link)
 //   dialog=core-question  the linked core asks to confirm another window's pairing; questions=2 queues a second one
 //   modeerror=1           PARTNERIT_WORK_MODE held something that is not a mode and was ignored
+//   notices=off           the system's notifications about waiting commands are switched off; noticesfail=1: the
+//                         application cannot save a change of them
 //   modefail=1            the application refuses a change of the mode (the settings file cannot be written)
 //   choice=standalone|server|none  on screen=mode-choice: a tile chosen, or the form sent with nothing chosen
 //   submit=1              on screen=mode-choice: the choice sent, so the "restarting" state is shown
@@ -414,7 +416,7 @@ const connectCores = new Map<string, string>()
 /** The window's setting of the agent started last per core (`agent_choice_get`, `agent_choice_set`). */
 const agentChoices = new Map<string, { cli: string; directory: string }>()
 /** The window's setting of the system's notifications (`approval_notifications_get`, `approval_notifications_set`). */
-let approvalNotifications = 'on'
+let approvalNotifications = q.get('notices') === 'off' ? 'off' : 'on'
 let winState: 'opening' | 'open' | 'closed' = 'closed'
 /** Answers the RDP question of the opening: the person's choice. */
 let winAnswer: ((choice: string) => void) | null = null
@@ -1215,6 +1217,7 @@ mockIPC(
       case 'approval_notifications_get':
         return approvalNotifications
       case 'approval_notifications_set':
+        if (q.get('noticesfail') === '1') throw { code: 'settings_not_saved', data: { detail: 'Permission denied (os error 13)' } }
         approvalNotifications = String(args.value)
         return null
       case 'agent_directory_check': {

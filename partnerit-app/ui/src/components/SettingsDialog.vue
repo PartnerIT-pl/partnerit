@@ -13,12 +13,16 @@
 //
 // Then the PartnerIT cores the window links (CoresSetting.vue): the list, the core in use, adding and removing.
 //
+// Then the operating system's notifications that a command waits for approval: a switch like the theme's below. The value
+// is read when the settings open (nothing reports a change), and the section waits for it, so that the switch never shows
+// a state it does not have. The line under it says where to look when no notification comes, which PartnerIT cannot see.
+//
 // The last setting, shown only where the window found an Omarchy desktop, is following its theme: a switch (forms/
 // switch: a native checkbox with the `switch` attribute, `role="switch"` where the WebView does not know it) that takes
 // effect at once, with a line under it that says what the window shows now (desktop-theme.ts, `inForce`).
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError, type WorkMode } from '../api'
+import { api, asApiError, type ApprovalNotifications, type WorkMode } from '../api'
 import { desktopTheme, setDesktopThemeEnabled, themeTitle } from '../desktop-theme'
 import { WORK_MODES } from '../mode'
 import { app } from '../state'
@@ -43,6 +47,32 @@ const envError = computed(() => (work.value.error ? errorText(t, te, { code: wor
 
 function submit(): void {
   if (work.value.editable && changed.value) asking.value = selected.value
+}
+
+/** The setting in force; `null` until it has been read. */
+const notifications = ref<ApprovalNotifications | null>(null)
+const notificationsError = ref<string | null>(null)
+
+onMounted(async () => {
+  try {
+    notifications.value = await api.approvalNotifications()
+  } catch (err) {
+    notificationsError.value = errorText(t, te, asApiError(err))
+  }
+})
+
+async function toggleNotifications(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement
+  const value = input.checked ? 'on' : 'off'
+  notificationsError.value = null
+  try {
+    await api.approvalNotificationsSet(value)
+    notifications.value = value
+  } catch (err) {
+    // The switch shows the state in force again.
+    input.checked = notifications.value === 'on'
+    notificationsError.value = errorText(t, te, asApiError(err))
+  }
 }
 
 const themeError = ref<string | null>(null)
@@ -127,10 +157,32 @@ async function cancelled(): Promise<void> {
         <p v-if="envError" class="quiet-note" data-testid="work-mode-env-error"><Icon name="info" /><span>{{ envError }}</span></p>
       </form>
       <CoresSetting @under="coresUnder = $event" />
+      <section v-if="notifications || notificationsError" class="setting" data-testid="notifications-setting" :data-value="notifications" aria-labelledby="notifications-legend">
+        <h3 id="notifications-legend" class="setting-legend">{{ t('settings.notifications.legend') }}</h3>
+        <template v-if="notifications">
+          <div class="setting-choice">
+            <label class="choice setting-switch">
+              <input
+                type="checkbox"
+                switch
+                role="switch"
+                :checked="notifications === 'on'"
+                aria-describedby="notifications-hint notifications-state"
+                data-testid="notifications-switch"
+                @change="toggleNotifications"
+              />
+              <span>{{ t('settings.notifications.approvals') }}</span>
+            </label>
+            <p id="notifications-hint" class="field-hint">{{ t('settings.notifications.hint') }}</p>
+          </div>
+          <p id="notifications-state" class="setting-state" data-testid="notifications-state">{{ t(`settings.notifications.${notifications}`) }}</p>
+        </template>
+        <p v-if="notificationsError" class="message" data-tone="danger" role="alert" data-testid="notifications-error"><Icon name="alert" /><span>{{ notificationsError }}</span></p>
+      </section>
       <section v-if="desktopTheme.settings.detected" class="setting" data-testid="desktop-theme-setting" :data-enabled="desktopTheme.settings.enabled" :data-in-force="desktopTheme.inForce" aria-labelledby="desktop-theme-legend">
         <h3 id="desktop-theme-legend" class="setting-legend">{{ t('settings.theme.legend') }}</h3>
         <div class="setting-choice">
-          <label class="choice">
+          <label class="choice setting-switch">
             <input
               type="checkbox"
               switch

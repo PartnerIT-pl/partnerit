@@ -567,6 +567,10 @@ const VIEWS = [
   ['login-settings', 'screen=login&dialog=settings'],
   ['settings', 'dialog=settings'],
   ['settings-pinned', 'mode=standalone&pinned=1&dialog=settings'],
+  // The system's notifications about waiting commands: on, off, and a change that could not be saved.
+  ['settings-notices', 'dialog=settings'],
+  ['settings-notices-off', 'dialog=settings&notices=off'],
+  ['settings-notices-fail', 'dialog=settings&noticesfail=1'],
   ['mode-confirm', 'dialog=mode-confirm'],
   ['mode-confirm-standalone', 'mode=standalone&dialog=mode-confirm'],
   ['mode-confirm-refused', 'dialog=mode-restarting&modefail=1'],
@@ -1755,6 +1759,16 @@ if (!args.includes('--no-shots')) {
         await sleep(300)
         await evaluate(`document.querySelector('[data-testid=kb-system-delete]')?.click()`)
         await waitFor(`document.querySelector('[data-testid=system-delete]')`)
+        await sleep(200)
+      }
+      // The switch of the notifications, below the cores; the failed save is the switch pressed.
+      if (view.startsWith('settings-notices')) {
+        await waitFor(`document.querySelector('[data-testid=notifications-switch]')`)
+        if (view === 'settings-notices-fail') {
+          await evaluate(`document.querySelector('[data-testid=notifications-switch]').click()`)
+          await waitFor(`document.querySelector('[data-testid=notifications-error]')`)
+        }
+        await evaluate(`document.querySelector('[data-testid=notifications-setting]').scrollIntoView({ block: 'end' })`)
         await sleep(200)
       }
       // The marked row of the list of cores in the middle of the settings.
@@ -6306,6 +6320,36 @@ const inTerm = '#panel-1 .xterm-screen'
     ok(whys === JSON.stringify(['web_window_detached:why', 'web_files_local:why', 'relay_refused:why', 'relay_refused:why', 'web_host:-']), 'the refused steps of the local-browser mode say why in words', whys)
     const reason = await evaluate(`document.querySelector('[data-testid=core-refused-step][data-kind=relay_refused] [data-testid=core-refused-why]').textContent`)
     ok(/private or local address|adres prywatny lub lokalny/.test(reason), 'a refused connection names its reason in words', reason)
+  })
+
+  // The system's notifications about waiting commands: the switch in the settings, with the keyboard, and a failed save.
+  await group(mode, 'the notifications about waiting commands', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    const on = () => evaluate(`document.querySelector('[data-testid=notifications-switch]')?.checked ?? null`)
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.trim() ?? null`)
+    const reach = async () => {
+      await waitFor(`document.querySelector('[data-testid=notifications-switch]')`)
+      for (let i = 0; i < 12 && (await active()) !== 'notifications-switch'; i++) await key('Tab')
+    }
+    await open(`dialog=settings${extra}`)
+    await reach()
+    ok((await active()) === 'notifications-switch' && (await on()) === true, 'Tab reaches the switch, and it is on', `${await active()} ${await on()}`)
+    const before = await text('notifications-state')
+    await key('Space')
+    await sleep(300)
+    ok((await calls('approval_notifications_set')) === JSON.stringify([{ value: 'off' }]) && (await on()) === false, 'Space turns it off, once', `${await calls('approval_notifications_set')} ${await on()}`)
+    ok((await text('notifications-state')) !== before && (await active()) === 'notifications-switch', 'the line under it follows, and the keyboard stays on the switch', `${await text('notifications-state')} ${await active()}`)
+    await key('Space')
+    await sleep(300)
+    ok((await on()) === true && (await text('notifications-state')) === before, 'Space turns it on again', `${await on()} ${await text('notifications-state')}`)
+    await open(`dialog=settings&notices=off${extra}`)
+    await reach()
+    ok((await on()) === false, 'a stored "off" is shown when the settings open', `${await on()}`)
+    await open(`dialog=settings&noticesfail=1${extra}`)
+    await reach()
+    await key('Space')
+    await sleep(300)
+    ok((await on()) === true && /Permission denied/.test((await text('notifications-error')) ?? '') && (await text('notifications-state')) === before, 'a change that was not saved leaves the switch as it was and says why', `${await on()} ${await text('notifications-error')}`)
   })
 
   // Following the Omarchy theme (desktop-theme.ts): the switch in the settings, reached and turned with the keyboard.

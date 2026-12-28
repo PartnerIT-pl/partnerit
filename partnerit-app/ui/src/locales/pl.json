@@ -436,6 +436,13 @@
       "pinned": "Tryb pracy tej instalacji ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić.",
       "pinnedCore": "Tryb pracy ustala konfiguracja rdzenia PartnerIT na tym komputerze (blokuje go plik systemowy rdzenia albo ustawia jego wiersz poleceń), więc nie można go tu zmienić."
     },
+    "notifications": {
+      "legend": "Powiadomienia",
+      "approvals": "Powiadamiaj, gdy polecenie czeka na zatwierdzenie",
+      "hint": "Gdy pracujesz w innym programie, system pokazuje, na którym hoście czeka polecenie, ale nie jego treść. Kliknięcie otwiera zatwierdzenia; w samym powiadomieniu nie można niczego zatwierdzić.",
+      "on": "Jeśli powiadomienia się nie pojawiają, sprawdź ustawienia systemu. Może je blokować, a PartnerIT tego nie widzi.",
+      "off": "Wyłączone: o czekającym poleceniu informuje tylko okno PartnerIT."
+    },
     "theme": {
       "legend": "Wygląd",
       "follow": "Używaj motywu Omarchy",

@@ -436,6 +436,13 @@
       "pinned": "The work mode of this installation is set by the PARTNERIT_WORK_MODE environment variable and cannot be changed here.",
       "pinnedCore": "The work mode is set by the configuration of the PartnerIT core on this computer (its system file locks it, or its command line sets it), so it cannot be changed here."
     },
+    "notifications": {
+      "legend": "Notifications",
+      "approvals": "Notify me when a command waits for approval",
+      "hint": "While you work in another program, the system tells you on which host a command waits, but not what it is. Clicking the notification opens the approvals; it cannot approve anything itself.",
+      "on": "If no notification appears, check your system's settings. It may block them, and PartnerIT cannot see that.",
+      "off": "Off: only the PartnerIT window shows that a command is waiting."
+    },
     "theme": {
       "legend": "Appearance",
       "follow": "Follow the Omarchy theme",
