@@ -1,6 +1,7 @@
 //! Who may call the window's commands: the application's own pages, that is the webviews `main`, `display-<n>`
 //! and `tab-<n>` while they show the page built into the application. A tab window (`tab_windows.rs`) may call only what a tab
-//! needs (`not_for_tab_windows` lists the rest). The login view shows the pages of a server and calls nothing.
+//! needs (`not_for_tab_windows` lists the rest). The login view and the Microsoft sign-in view
+//! (`entra_view.rs`) show the pages of a server and call nothing.
 //!
 //! This is the second of two controls that do not depend on each other. The first is Tauri's: the permission
 //! `page-commands` (`build.rs`) is granted to the first two only (`capabilities/commands.json`), `tab-commands` to the tab
@@ -124,6 +125,10 @@ mod tests {
         for command in ["terminal_open", "approval_decide", "get_locale", "no_such_command"] {
             assert!(call(&login, command, APP).unwrap_err().contains(REFUSED), "{command}");
         }
+        let entra = webview(&app, &format!("{}1", crate::entra_view::LABEL_PREFIX), "https://login.example.test");
+        for command in ["rdp_entra_sign_in", "rdp_prompt_answer", "get_locale"] {
+            assert!(call(&entra, command, APP).unwrap_err().contains(REFUSED), "{command}");
+        }
         // The login view on a page of the application, and an application's webview that shows another page.
         assert!(call(&webview(&app, "login-2", APP), "terminal_open", APP).unwrap_err().contains(REFUSED));
         assert!(call(&webview(&app, "display-9", SERVER), "terminal_open", APP).unwrap_err().contains(REFUSED));
@@ -152,6 +157,10 @@ mod tests {
                 assert!(call(&login, command, origin).is_err(), "{command} from {origin}");
             }
         }
+        let entra = webview(&app, &format!("{}1", crate::entra_view::LABEL_PREFIX), "https://login.example.test");
+        for origin in [APP, "https://login.example.test"] {
+            assert!(call(&entra, "rdp_prompt_answer", origin).is_err() && call(&entra, "rdp_entra_sign_in", origin).is_err(), "{origin}");
+        }
         assert!(call(&webview(&app, "tab-1", APP), "logout", APP).is_err(), "a tab window has the permission tab-commands only");
         assert!(call(&webview(&app, "other-1", APP), "terminal_open", APP).is_err());
         for label in ["main", "display-1", "tab-1"] {
@@ -173,7 +182,7 @@ mod tests {
         for label in ["main", "display-1", "display-42", "tab-1", "tab-70"] {
             assert!(own_label(label), "{label}");
         }
-        for label in ["login", "", "Main", "main2", "display-", "display-x", "display-1x", "tab-", "tab-x", "tab1", "tab-1 "] {
+        for label in ["login", "entra-1", "", "Main", "main2", "display-", "display-x", "display-1x", "tab-", "tab-x", "tab1", "tab-1 "] {
             assert!(!own_label(label), "{label}");
         }
         let url = |u: &str| Url::parse(u).unwrap();
@@ -206,7 +215,7 @@ mod tests {
         for command in ["login_start", "logout", "server_url_set", "work_mode_set", "window_key", "core_register_wss", "core_unregister", "core_install_run", "core_question_answer", "ssh_link_prompt_answer", "core_end_all_and_stop", "update_window_start", "display_window_info", "display_window_fit", "selftest_report"] {
             assert!(without.contains(command), "{command}");
         }
-        for command in ["app_state", "cores_list", "terminal_subscribe", "terminal_input", "rdp_view_open", "web_files_answer", "files_put", "prompt_answer", "approval_decide", "tab_accept", "question_claim", "clipboard_write_text", "session_pause", "core_activate"] {
+        for command in ["app_state", "cores_list", "terminal_subscribe", "terminal_input", "rdp_view_open", "rdp_entra_sign_in", "rdp_entra_cancel", "web_files_answer", "files_put", "prompt_answer", "approval_decide", "tab_accept", "question_claim", "clipboard_write_text", "session_pause", "core_activate"] {
             assert!(tab.contains(command), "{command}");
         }
         assert!(without.iter().all(|c| not_for_tab_windows(c)));

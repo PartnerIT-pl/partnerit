@@ -56,7 +56,7 @@ impl std::error::Error for Lost {}
 #[derive(Debug, Clone, Deserialize)]
 pub struct Question {
     pub id: String,
-    /// `ssh_password`, `host_key`, `su_password`, `rdp_certificate`, `rdp_password`, `vnc_password`, `console_password`, the web kinds,
+    /// `ssh_password`, `host_key`, `su_password`, `rdp_certificate`, `rdp_password`, `rdp_entra`, `vnc_password`, `console_password`, the web kinds,
     /// `approval`, `pairing`.
     pub kind: String,
     /// The core that asks (its instance id), when the core names it.

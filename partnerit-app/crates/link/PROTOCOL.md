@@ -643,7 +643,8 @@ level is `1 - f + f * q`, `q` the quality's relative JPEG size (`crates/services
 ```
 
 The core asks; `id` is unique on the link, `kind` is one of `ssh_password`, `host_key`, `su_password`,
-`rdp_certificate`, `rdp_password`, `vnc_password`, `console_password`, the web kinds, `session_handover` (an agent's `session_request`
+`rdp_certificate`, `rdp_password`, `rdp_entra` (sign in to Microsoft for a remote desktop: the window opens Microsoft's page and
+sends the result itself, as the `value` of the choice `text`), `vnc_password`, `console_password`, the web kinds, `session_handover` (an agent's `session_request`
 for a session the person opened: the payload is the question of the services' `sessions-prompts` queue, the choices
 are `grant` and `refuse`; a grant that lets the agent see earlier terminal lines is sent as the `ui.call` command
 `sessions_prompt_answer {id, choice, shareLines}` instead, since an answer carries no number), `workspace_connect` (an

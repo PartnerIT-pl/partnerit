@@ -30,6 +30,9 @@
 //! * `selftest_pids_alive` says which of the given processes still run.
 //! * `selftest_display_windows` lists the separate windows of display sessions with their titles and inner sizes, and
 //!   `selftest_display_window_close` closes one as the person's close button does (the display-window case).
+//! * `selftest_entra_ask` puts a question for a Microsoft sign-in on the list of the active core's questions, with a fake
+//!   authority at 127.0.0.1 behind it, or takes it off again; `selftest_entra_seen` says how the sign-in views are titled
+//!   and what answer the last sign-in had (the entra case). The core itself has no such question, so the answer ends here.
 //! * `selftest_core_children` lists the running child processes of the self-test's core (its terminals, sessions and
 //!   agents): the core outlives a logout, what it ran must not.
 //! * `selftest_core_token` says where the core keeps its refresh token and whether it holds one (no token).
@@ -351,6 +354,49 @@ pub async fn selftest_display_window_close(app: tauri::AppHandle, label: String)
     }
     let window = app.get_webview_window(&label).ok_or_else(|| ApiError::new("not_a_display_window"))?;
     window.close().map_err(|e| ApiError::with("window_failed", json!({ "detail": e.to_string() })))
+}
+
+/// What the last sign-in of the entra case would have told the core: `signed_in` or an error's code.
+static ENTRA_ANSWER: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// Notes the answer of a Microsoft sign-in (`entra_view.rs`), without its token.
+pub fn entra_answered(value: &partnerit_rdp::Secret) {
+    use partnerit_rdp::entra::EntraAnswer;
+    *ENTRA_ANSWER.lock().unwrap() = Some(match EntraAnswer::from_value(value) {
+        Some(EntraAnswer::SignedIn(_)) => "signed_in",
+        Some(EntraAnswer::Failed(e)) => e.code(),
+        _ => "unreadable",
+    });
+}
+
+/// `ask`: a new question for the active core, which has the number 900000; `stays`: the fake page waits for a person.
+#[tauri::command]
+pub fn selftest_entra_ask(links: State<'_, Arc<Links>>, ask: bool, stays: bool) -> Result<u64, ApiError> {
+    enabled()?;
+    const ID: u64 = 900_000;
+    let core = links.active_id().ok_or_else(|| ApiError::new("core_not_linked"))?;
+    let mut questions = Vec::new();
+    if ask {
+        crate::entra_view::fake_authority::run(stays);
+        *ENTRA_ANSWER.lock().unwrap() = None;
+        questions.push(json!({
+            "id": ID, "kind": crate::entra_view::KIND, "session": "user-srv01", "opened_by": "user", "purpose": "RDP tester@example.test@192.0.2.20:3389",
+            "target": "192.0.2.20:3389", "fingerprint": "SHA256:00", "known_fingerprint": null, "server_name": null, "chain_valid": false,
+            "account": "tester@example.test", "domain": null, "device_name": "srv01", "answerWithinMs": 300_000,
+            "req_cnf": "eyJraWQiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIn0",
+        }));
+    }
+    links.shared().rdp().prompts().core_event(&core, &json!({ "questions": questions }));
+    Ok(ID)
+}
+
+/// `{titles, answer}` of the Microsoft sign-in.
+#[tauri::command]
+pub async fn selftest_entra_seen(app: tauri::AppHandle) -> Result<Value, ApiError> {
+    enabled()?;
+    use tauri::Manager as _;
+    let titles: Vec<String> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(crate::entra_view::LABEL_PREFIX)).filter_map(|(_, w)| w.title().ok()).collect();
+    Ok(json!({ "titles": titles, "answer": *ENTRA_ANSWER.lock().unwrap() }))
 }
 
 fn pid_runs(pid: u32) -> bool {

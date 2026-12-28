@@ -86,7 +86,7 @@ built_binary() {
 }
 
 check_package() {
-  local pkg=$1 binary=${2:-} tree features own enabled
+  local pkg=$1 binary=${2:-} tree features rdp own enabled
   tree="$(cd "$here" && cargo tree -p "$pkg" -e normal,features --target all --prefix none 2>&1)" || {
     echo "FAIL: cargo tree for $pkg failed:" >&2
     printf '%s\n' "$tree" | tail -5 >&2
@@ -112,6 +112,18 @@ check_package() {
   # The points where the tests stop the audit log's writer (partnerit-audit's `test-sync`).
   if printf '%s\n' "$tree" | grep -q 'feature "test-sync"'; then
     echo "FAIL: the release graph of $pkg turns on the test-sync feature of partnerit-audit"
+    bad=1
+  fi
+  # The fake Microsoft sign-in authority of the tests (partnerit-rdp's `test-authority`, crates/rdp/src/entra/authority.rs):
+  # a release signs in at Microsoft only. The question is asked of the inverted tree: the package's own feature
+  # (`ui-selftest`) can turn it on, and the plain tree does not show a feature turned on that way.
+  rdp="$(cd "$here" && cargo tree -p "$pkg" -e normal,features --target all --prefix none -i partnerit-rdp 2>&1)" || {
+    echo "FAIL: cargo tree -i partnerit-rdp for $pkg failed:" >&2
+    printf '%s\n' "$rdp" | tail -5 >&2
+    exit 2
+  }
+  if printf '%s\n' "$rdp" | grep -q 'feature "test-authority"'; then
+    echo "FAIL: the release graph of $pkg turns on the test-authority feature of partnerit-rdp"
     bad=1
   fi
   # The package's own test features must be off in a default-feature build. Its own features show up only in the
@@ -146,6 +158,10 @@ check_package() {
     echo "FAIL: the executable $binary contains the fence of the tests (PARTNERIT_TEST_ROOT)"
     bad=1
   fi
+  if grep -a -q -e 'FAKE-ENTRA-' "$binary"; then
+    echo "FAIL: the executable $binary contains the fake Microsoft sign-in authority of the tests"
+    bad=1
+  fi
   # The window client and its scripted answers: its program name, its askpass-answer option and the variables its tests use.
   if grep -a -q -e 'partnerit-test-window' -e 'askpass-answer' -e 'PARTNERIT_TEST_SSH_PASSWORD' -e 'PARTNERIT_TEST_TARGET_PASSWORD' "$binary"; then
     echo "FAIL: the executable $binary contains text of the headless window client (partnerit-test-window)"
@@ -155,7 +171,7 @@ check_package() {
     partnerit-app)
       if grep -a -q -e 'selftest_tool_call' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' \
         -e 'selftest_agent_start' -e 'selftest_agent_state' -e 'selftest_observe_host' -e 'selftest_link_gap' \
-        -e 'selftest_display_windows' -e 'selftest_display_window_close' "$binary"; then
+        -e 'selftest_entra_ask' -e 'selftest_entra_seen' -e 'selftest_display_windows' -e 'selftest_display_window_close' "$binary"; then
         echo "FAIL: the executable $binary contains the test-only direct tool call of the self-test"
         bad=1
       fi

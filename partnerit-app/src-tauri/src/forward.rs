@@ -19,6 +19,8 @@
 //! - The window's own RDP questions (the logon of an RDP link, `rdp_link.rs`) use the commands of a core's RDP
 //!   questions: `rdp_prompt_answer` for one of their ids is answered in the window, for a question of the named core
 //!   only, and the window adds them to the core's answer to `rdp_prompts_pending` (the page keeps one list per core).
+//! - The result of a Microsoft sign-in (an RDP question of the kind `entra`) is sent by the window (`entra_view.rs`). The
+//!   page can only cancel such a question; a text from it is refused.
 
 use crate::core_link::{CoreLink, PageError};
 use crate::links::Links;

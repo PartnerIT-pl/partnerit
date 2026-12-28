@@ -17,6 +17,7 @@ mod core_link;
 mod cores;
 mod desktop_theme;
 mod display_windows;
+mod entra_view;
 mod error;
 mod files;
 mod forward;
@@ -178,6 +179,10 @@ fn main() {
             let updates = updates::Updates::new(emit.clone(), &config_dir);
             updates.start();
             app.manage(updates);
+            // The Microsoft sign-in of a core's RDP connection: its view closes with the core's question.
+            let entra = entra_view::EntraViews::new(emit.clone());
+            entra.follow(shared.rdp().prompts());
+            app.manage(entra);
             // The RDP connections that open the Windows sessions of WSS-linked cores use the RDP links' questions.
             app.manage(windows_session::WindowsSessions::new(shared.rdp().clone(), emit));
             let links = links::Links::new(shared);

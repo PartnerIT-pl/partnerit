@@ -233,6 +233,8 @@ pub struct RdpPrompts {
     /// The core's own open RDP questions per core, as its latest `rdp-prompts` event or `rdp_prompts_pending` gave them.
     from_cores: Mutex<BTreeMap<String, (Instant, Vec<Value>)>>,
     next: AtomicU64,
+    /// See [`RdpPrompts::on_core_questions`].
+    changed: std::sync::OnceLock<Box<dyn Fn(Option<&str>) + Send + Sync>>,
 }
 
 /// A question asked: dropped when its connection attempt ends, which takes it away from the page.
@@ -252,7 +254,30 @@ impl Drop for Asked {
 
 impl RdpPrompts {
     pub fn new(emit: Emit) -> Arc<RdpPrompts> {
-        Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), from_cores: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID) })
+        Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), from_cores: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID), changed: std::sync::OnceLock::new() })
+    }
+
+    /// `f` runs after every change of the cores' own questions, and with a core's id when the link to that core broke
+    /// (`entra_view.rs`; the first caller only).
+    pub fn on_core_questions(&self, f: impl Fn(Option<&str>) + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(f));
+    }
+
+    fn core_questions_changed(&self, lost: Option<&str>) {
+        if let Some(f) = self.changed.get() {
+            f(lost);
+        }
+    }
+
+    /// The link of the core `core` broke. Its questions stay on the list: when the link is resumed without a missed event,
+    /// nothing would bring them back.
+    pub fn link_lost(&self, core: &str) {
+        self.core_questions_changed(Some(core));
+    }
+
+    /// The core's own open question `id`, as it was kept.
+    pub fn core_question(&self, core: &str, id: u64) -> Option<Value> {
+        lock(&self.from_cores).get(core)?.1.iter().find(|q| q["id"] == id).cloned()
     }
 
     /// The open RDP questions of the core `core` as the page gets them: the core's own, then the window's.
@@ -307,6 +332,8 @@ impl RdpPrompts {
         } else {
             from_cores.insert(core.to_string(), (Instant::now(), questions));
         }
+        drop(from_cores);
+        self.core_questions_changed(None);
     }
 
     /// The core `core` sent its `rdp-prompts` event (the queue of its own RDP tools): the page gets it together with
@@ -319,8 +346,10 @@ impl RdpPrompts {
     /// The link of the core `core` ended: its questions cannot be answered over it, so they leave the page. The core
     /// still has them; the next link reads them again (`core-events-missed`, then `rdp_prompts_pending`).
     pub fn forget_core(&self, core: &str) {
-        if lock(&self.from_cores).remove(core).is_some() {
+        let had = lock(&self.from_cores).remove(core).is_some();
+        if had {
             self.publish(core);
+            self.core_questions_changed(None);
         }
     }
 

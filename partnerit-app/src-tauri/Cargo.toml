@@ -17,7 +17,8 @@ custom-protocol = ["tauri/custom-protocol"]
 # src/selftest_tools.rs) and a core of its own under PARTNERIT_SELFTEST_DIR. It implies the embedded page, so a plain
 # `cargo build --release --features ui-selftest` is self-contained. It does not imply dev-no-login. The self-test
 # fills in the server's login page inside the login view and computes the test account's TOTP code (hmac, sha1).
-ui-selftest = ["custom-protocol", "dep:hmac", "dep:sha1"]
+# Its Microsoft sign-in goes to a fake authority at 127.0.0.1 (src/entra_view/fake_authority.rs).
+ui-selftest = ["custom-protocol", "dep:hmac", "dep:sha1", "partnerit-rdp/test-authority"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -122,6 +123,8 @@ partnerit-core = { path = "../../partnerit-core" }
 partnerit-services = { path = "../crates/services" }
 # A core's own RDP question, asked through its RDP tools' responder, beside the window's of the same core (src/links.rs).
 partnerit-rdp-tools = { path = "../crates/rdp-tools" }
+# The Microsoft sign-in against a fake authority (src/entra_view/tests.rs). Dev-dependencies only, so no release has it.
+partnerit-rdp = { path = "../crates/rdp", features = ["test-authority"] }
 # The in-process fake of the server's OAuth endpoints (crates/auth/tests/common), which src/sso.rs includes for the
 # single sign-on between two cores.
 ed25519-dalek = "3"

@@ -598,6 +598,9 @@ const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
 /// The link question of a held command (`partnerit-core/src/link_ui.rs`); its payload is the hold as the panel shows it.
 const APPROVAL_QUESTION: &str = "approval";
 
+/// The link question of a Microsoft sign-in (`partnerit-core/src/link_ui.rs`).
+const ENTRA_QUESTION: &str = "rdp_entra";
+
 /// A question as the page sees it (inside the event's `{core, payload}`).
 fn shown_question(q: &Question) -> Value {
     json!({ "id": q.id, "kind": q.kind, "instance": q.core, "session": q.session, "payload": q.payload })
@@ -1491,6 +1494,7 @@ impl CoreLink {
         if !current {
             return;
         }
+        self.shared.rdp().prompts().link_lost(&self.core);
         match closing {
             Some(c) if c.reason == "taken_over" => {
                 self.set_state(LinkState::taken_over(&c.data));
@@ -1621,10 +1625,26 @@ impl CoreLink {
     /// `item` the queue's id, `value` the typed answer. `Ok(false)` when no such question is open and the command
     /// carries no value (the caller then sends the command itself); a typed value never goes anywhere but a question's
     /// answer.
+    ///
+    /// These are the page's answers. The result of a Microsoft sign-in is not one: it holds an access token, which the page
+    /// never has ([`CoreLink::answer_entra`]).
     pub async fn answer_queue(&self, queue: &str, item: &Value, choice: &str, value: Option<Secret>) -> Result<bool, PageError> {
+        self.answer_item(queue, item, choice, value, false).await
+    }
+
+    /// The window's own answer to a core's RDP question of the kind `entra` (`entra_view.rs`).
+    pub async fn answer_entra(&self, item: u64, value: Secret) -> Result<(), PageError> {
+        self.answer_item("rdp", &json!(item), "text", Some(value), true).await.map(|_| ())
+    }
+
+    async fn answer_item(&self, queue: &str, item: &Value, choice: &str, value: Option<Secret>, entra: bool) -> Result<bool, PageError> {
         let end = self.end_now()?;
         match self.find(queue, item).await {
             Some(id) => {
+                let asked = lock(&self.inner).questions.get(&id).is_some_and(|o| o.question.kind == ENTRA_QUESTION);
+                if choice == "text" && asked != entra {
+                    return Err(PageError::new("prompt_answer_kind"));
+                }
                 end.answer(&id, choice, value.as_ref()).map_err(|_| PageError::new("core_not_linked"))?;
                 lock(&self.inner).questions.remove(&id);
                 self.shared.waiting_changed();
@@ -1688,7 +1708,7 @@ pub fn queue_of(kind: &str) -> Option<&'static str> {
     match kind {
         "ssh_password" | "su_password" | "host_key" => Some("ssh"),
         "ssh_notice" => Some("ssh_notice"),
-        "rdp_certificate" | "rdp_password" => Some("rdp"),
+        "rdp_certificate" | "rdp_password" | ENTRA_QUESTION => Some("rdp"),
         "vnc_password" => Some("vnc"),
         "console_password" => Some("console"),
         APPROVAL_QUESTION => Some("approvals"),
@@ -1864,7 +1884,7 @@ mod tests {
 
     #[test]
     fn link_questions_belong_to_the_queues_the_page_answers() {
-        for (kind, queue) in [("ssh_password", Some("ssh")), ("host_key", Some("ssh")), ("su_password", Some("ssh")), ("ssh_notice", Some("ssh_notice")), ("rdp_certificate", Some("rdp")), ("vnc_password", Some("vnc")), ("console_password", Some("console")), ("web_sign_in", Some("web")), ("approval", Some("approvals")), ("session_handover", Some("sessions")), ("workspace_connect", Some("sessions")), ("pairing", None), ("refresh_token", None)] {
+        for (kind, queue) in [("ssh_password", Some("ssh")), ("host_key", Some("ssh")), ("su_password", Some("ssh")), ("ssh_notice", Some("ssh_notice")), ("rdp_certificate", Some("rdp")), ("rdp_entra", Some("rdp")), ("vnc_password", Some("vnc")), ("console_password", Some("console")), ("web_sign_in", Some("web")), ("approval", Some("approvals")), ("session_handover", Some("sessions")), ("workspace_connect", Some("sessions")), ("pairing", None), ("refresh_token", None)] {
             assert_eq!(queue_of(kind), queue, "{kind}");
         }
     }

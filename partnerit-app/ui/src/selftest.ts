@@ -126,6 +126,8 @@
 //            an agent's display session shown in a real window display-<n> with its program in the title, the window
 //            following the desktop's size and display_window_fit, display_move to a tab and back, and the person's close
 //            (free, no agent, no container): see selftest-display.ts
+//   entra    start with the stored login; the Microsoft sign-in view of an RDP connection (src-tauri/src/entra_view.rs) against a
+//            fake authority at 127.0.0.1 (free, no agent, no container): see selftest-entra.ts
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
 import { machinesCase, type MachinesKit } from './selftest-machines'
@@ -155,6 +157,7 @@ import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
 import { displayCase } from './selftest-display'
+import { entraCase } from './selftest-entra'
 import { directCase } from './selftest-direct'
 import { clusterCase } from './selftest-cluster'
 import { issuesCase } from './selftest-issues'
@@ -3602,6 +3605,9 @@ Then report the exact output of step 2.`
     }
     case 'display-window':
       await displayCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
+      break
+    case 'entra':
+      await entraCase({ step, waitFor, waitForAsync, report, workspaceOpens })
       break
     default:
       await step('the case is known', async () => {

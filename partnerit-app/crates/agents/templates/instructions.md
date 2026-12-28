@@ -96,6 +96,9 @@ in this build of the application; do not look for another route to the server.
 1. Ask the user for the host, the RDP port (3389 by default), the account name and, for a domain account, the domain.
    Do not ask for a password. `tmux_rdp_connect` opens the session; the user accepts the server's certificate and
    types the password in the application's window; it never passes through you.
+   A computer joined to Microsoft Entra (often a virtual machine in Azure) can take a Microsoft account instead: give
+   `sign_in` `"entra"` and the account as `user@example.com`, without a domain, and the user signs in on Microsoft's page.
+   When the host is an IP address or a tunnel's local address, also give `device_name`, the computer's host name in Entra.
 2. Prefer `tmux_rdp_exec` to reading the screen: it runs a PowerShell command through the application's worker in the
    session and returns its output and exit code as text. `tmux_rdp_log` shows your earlier commands; `tmux_rdp_put`
    and `tmux_rdp_read` exchange files through the share `\\tsclient\ai`.

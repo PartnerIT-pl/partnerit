@@ -30,6 +30,8 @@ macro_rules! window_commands {
             views::rdp_view_ack,
             views::rdp_view_close,
             views::rdp_view_input,
+            entra_view::rdp_entra_sign_in,
+            entra_view::rdp_entra_cancel,
             views::vnc_view_open,
             views::vnc_view_ack,
             views::vnc_view_close,
@@ -126,7 +128,7 @@ macro_rules! window_commands {
 #[cfg(feature = "ui-selftest")]
 macro_rules! build_commands {
     ($with:ident) => {
-        window_commands!($with, selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_vnc_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state, selftest_tools::selftest_pids_alive, selftest_tools::selftest_display_windows, selftest_tools::selftest_display_window_close, selftest_tools::selftest_core_token, selftest_tools::selftest_core_children, selftest_tools::selftest_observe_host, selftest_tools::selftest_link_gap, selftest_tools::selftest_clipboard_last)
+        window_commands!($with, selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_vnc_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state, selftest_tools::selftest_pids_alive, selftest_tools::selftest_display_windows, selftest_tools::selftest_display_window_close, selftest_tools::selftest_core_token, selftest_tools::selftest_core_children, selftest_tools::selftest_observe_host, selftest_tools::selftest_link_gap, selftest_tools::selftest_clipboard_last, selftest_tools::selftest_entra_ask, selftest_tools::selftest_entra_seen)
     };
 }
 #[cfg(not(feature = "ui-selftest"))]

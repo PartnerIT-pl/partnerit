@@ -51,7 +51,7 @@ pub const LABEL: &str = "login";
 /// Keeps the WebView's own menu (Back, Forward, Stop, Reload) and the keys and mouse buttons that do the same out of the view, as
 /// `ui/src/webview-defaults.ts` does in the application's pages: a reload or a step back would break the login that was begun.
 /// A field keeps the menu, for pasting. It reads nothing and calls nothing.
-const NO_BROWSER_KEYS: &str = r#"(() => {
+pub(crate) const NO_BROWSER_KEYS: &str = r#"(() => {
   const field = (e) => e.target instanceof Element && e.target.closest('textarea, input:not([type=button], [type=checkbox], [type=radio], [type=submit], [type=reset])')
   const mac = /Mac/.test(navigator.platform)
   addEventListener('contextmenu', (e) => { if (!field(e)) e.preventDefault() })
@@ -353,21 +353,24 @@ impl LoginView {
             let _ = open.window.destroy();
         }
         #[cfg(windows)]
-        {
-            let dir = open.dir.clone();
-            // The browser processes leave a moment after the view; the directory goes once they have.
-            std::thread::spawn(move || {
-                for _ in 0..40 {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
-                        return;
-                    }
-                }
-                window_log!("the login view's data directory could not be removed: {}", dir.display());
-            });
-        }
+        remove_data_directory(open.dir.clone());
         drop(open);
     }
+}
+
+/// Removes the data directory of a view that has gone (also `entra_view.rs`).
+#[cfg(windows)]
+pub(crate) fn remove_data_directory(dir: std::path::PathBuf) {
+    // The browser processes leave a moment after the view; the directory goes once they have.
+    std::thread::spawn(move || {
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+                return;
+            }
+        }
+        window_log!("the data directory of a sign-in view could not be removed: {}", dir.display());
+    });
 }
 
 /// A method or an authority as the log keeps it: a page of the login view can ask the proxy for anything, so no user

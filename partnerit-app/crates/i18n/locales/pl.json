@@ -3,6 +3,7 @@
   "app.stage": "Etap 0",
   "login.required": "Wymagane logowanie",
   "login.view.title": "Logowanie do PartnerIT",
+  "entra.view.title": "Logowanie Microsoft do {computer} – {host}",
   "login.proxy.forbidden.title": "Adres niedozwolony",
   "login.proxy.forbidden.body": "Okno logowania łączy się tylko z serwerem PartnerIT, dla którego je otwarto.",
   "login.proxy.bad_gateway.title": "Nie można połączyć się z serwerem",

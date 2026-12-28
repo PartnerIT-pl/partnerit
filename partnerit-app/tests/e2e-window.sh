@@ -182,8 +182,11 @@
 # display_window_fit, display_move to a tab (the window is destroyed) and back, and the person's close (the window is
 # destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
 #
+# The entra case (job-eblc) opens the Microsoft sign-in view of an RDP connection (src-tauri/src/entra_view.rs) against a fake
+# authority in the window's process at 127.0.0.1, free and without a container; nothing goes to Microsoft (selftest-entra.ts).
+#
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp rdp-powershell vnc web direct workspaces workspace-protocols workspaces-shared workspace-paid machines issues cluster display-window revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp rdp-powershell vnc web direct workspaces workspace-protocols workspaces-shared workspace-paid machines issues cluster display-window entra revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -1954,6 +1957,11 @@ if want display-window; then                    # job-4lj.58: the separate windo
   xvnc_left=$(comm -13 <(printf '%s\n' "$xvnc_before") <(pgrep -u "$(id -u)" -x Xvnc | sort) | tr '\n' ' ')
   if [ -n "${xvnc_left// /}" ]; then fail "display-window: an Xvnc started during the run is left (pid $xvnc_left)"
   else pass "display-window: no Xvnc started during the run is left"; fi
+fi
+if want entra; then                             # job-eblc: the Microsoft sign-in view (free, no container)
+  run_case entra en_US.UTF-8
+  if grep -qs -e 'FAKE-ENTRA' "$PARTNERIT_SELFTEST_DIR/window.log" "$PARTNERIT_SELFTEST_DIR/events.jsonl"; then fail "entra: a token or a code is in the window's log or events"
+  else pass "entra: no token and no code in the window's log or events"; fi
 fi
 run_case revoke en_US.UTF-8 revoke_when_ready   # 4: revocation on the server while a terminal is open
 if want revoke && want agent-revoke; then RUN_FORCED=1 run_case seed en_US.UTF-8   # the revocation ended the stored login
