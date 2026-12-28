@@ -161,6 +161,7 @@
     "question_not_found": "This question is no longer open.",
     "entra_view_busy": "Microsoft's window is already open for another connection. Finish or close that sign-in first, then try again.",
     "entra_view_failed": "Microsoft's window did not open: {detail}. Try again.",
+    "entra_question_changed": "The question changed after you read it, so nothing was opened. Read it again: it may name another computer or account.",
     "entra_browser_busy": "A Microsoft sign-in in your browser is still waiting for another connection. Finish or cancel that one first, then try again.",
     "entra_browser_failed": "Your browser could not be started. Copy the address of the sign-in page and open it in a browser yourself.",
     "entra_browser_not_waiting": "No sign-in in your browser is waiting for this connection. Start it again.",

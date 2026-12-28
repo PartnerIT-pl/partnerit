@@ -4,12 +4,13 @@
 //!
 //! # Contract with the page
 //!
-//! - Command `rdp_entra_sign_in {id, coreId?}`: opens the view for the open question `id` of the core and returns. Device,
-//!   account and key are read from the core's question, never from the arguments. A second call for the same question brings
-//!   the view to the front. Errors: `entra_view_busy` (the view of another question is open), `prompt_not_found`,
+//! - Command `rdp_entra_sign_in {id, coreId?, shown}`: opens the view for the open question `id` of the core and returns.
+//!   Device, account and key are read from the core's question, never from the arguments; `shown` is the question as the
+//!   person read it, and only confirms it (see "The question the person read"). A second call for the same question brings
+//!   the view to the front. Errors: `entra_question_changed` (nothing opens, the question stays), `entra_view_busy` (the view of another question is open), `prompt_not_found`,
 //!   `prompt_answer_kind` (not an `entra` question), `question_elsewhere` (another window asks it), `entra_view_failed
 //!   {detail}`, and those of the link (`core_not_linked`).
-//! - Command `rdp_entra_browser {id, coreId?}`: starts the sign-in in the system browser, and waits for the pasted address.
+//! - Command `rdp_entra_browser {id, coreId?, shown}`: starts the sign-in in the system browser, and waits for the pasted address.
 //!   A second call for the same question opens the same address again, so an answer of the first page still counts. Errors:
 //!   `entra_browser_failed` (no browser could be started; the sign-in waits all the same, see "The system browser") and
 //!   those of `rdp_entra_sign_in`.
@@ -33,6 +34,12 @@
 //! The result, a failure from Microsoft too, goes to the core as the question's answer from here
 //! ([`CoreLink::answer_entra`]). The page sees neither the token nor the code, and its own `text` answers to such a question
 //! are refused (`core_link.rs`).
+//!
+//! # The question the person read
+//!
+//! A core that was taken over can send the same question id again with another computer and a key of its own, after the
+//! person read the dialog. So both ways of starting compare the [`FACTS`] of the page's question with the kept one, and a
+//! sign-in ends (`closed`, nothing is sent) as soon as the kept question has other facts than the one it was started for.
 //!
 //! # The system browser
 //!
@@ -83,6 +90,8 @@ pub const LABEL_PREFIX: &str = "entra-";
 pub const EVENT: &str = "rdp-entra";
 /// The kind of the question.
 pub const KIND: &str = "entra";
+/// What the question says to the person, and the key the token is bound to. The rest of a question may change: the time left.
+const FACTS: [&str; 9] = ["device_name", "account", "domain", "target", "session", "opened_by", "server_name", "fingerprint", "req_cnf"];
 /// How long an answered question may still be on the core's list before the sign-in counts as ended.
 const SETTLE: Duration = Duration::from_secs(5);
 /// The most characters of a host in the title. The end is kept: it says whose host it is.
@@ -100,6 +109,13 @@ pub struct Question {
     device: Device,
     account: String,
     req_cnf: String,
+    /// The [`FACTS`].
+    facts: Vec<Value>,
+}
+
+/// A fact that is not there is the same as `null`.
+fn facts_of(q: &Value) -> Vec<Value> {
+    FACTS.iter().map(|key| q[*key].clone()).collect()
 }
 
 impl Question {
@@ -114,6 +130,7 @@ impl Question {
             device: Device::parse(text("device_name")).map_err(refused)?,
             account: text("account").to_string(),
             req_cnf: text("req_cnf").to_string(),
+            facts: facts_of(q),
         })
     }
 
@@ -127,9 +144,19 @@ impl Question {
         Question::read(core, &prompts.core_question(core, id).ok_or_else(|| PageError::new("prompt_not_found"))?)
     }
 
-    /// Whether the core still asks it. A core that was started again counts its questions from 1: the key tells them apart.
-    fn is_open(&self, prompts: &RdpPrompts) -> bool {
-        prompts.core_question(&self.core, self.id).is_some_and(|q| q["req_cnf"] == self.req_cnf.as_str())
+    /// The question is the one the person read (`shown`, from the page).
+    fn as_shown(self, shown: &Value) -> Result<Question, PageError> {
+        if self.facts == facts_of(shown) { Ok(self) } else { Err(PageError::new("entra_question_changed")) }
+    }
+
+    /// The core still asks it, with the same facts. A core that was started again counts its questions from 1: the key
+    /// tells them apart.
+    fn still_asked(&self, prompts: &RdpPrompts) -> Result<(), PageError> {
+        match prompts.core_question(&self.core, self.id) {
+            None => Err(PageError::new("prompt_not_found")),
+            Some(q) if q["kind"] == KIND && facts_of(&q) == self.facts => Ok(()),
+            Some(_) => Err(PageError::new("entra_question_changed")),
+        }
     }
 }
 
@@ -222,8 +249,9 @@ impl EntraViews {
     /// `rdp_entra_browser`: `start` opens an address in the system browser and says whether it could.
     fn sign_in_in_browser(&self, prompts: &RdpPrompts, q: &Question, sign_in: SignIn, start: impl FnOnce(&str) -> bool) -> Result<(), PageError> {
         self.begin(q, Some(sign_in))?;
-        // The question may have gone since it was read.
+        // The question may have gone or changed since it was read.
         self.check(prompts);
+        q.still_asked(prompts)?;
         let url = match lock(&self.open).as_ref().filter(|o| o.question == *q) {
             Some(Open { waiting: Some(s), .. }) => s.url().to_string(),
             Some(_) => return Ok(()),
@@ -292,7 +320,7 @@ impl EntraViews {
     }
 
     fn check(&self, prompts: &RdpPrompts) {
-        self.end_if(|o| !o.question.is_open(prompts));
+        self.end_if(|o| o.question.still_asked(prompts).is_err());
     }
 
     fn end_if(&self, which: impl Fn(&Open) -> bool) -> bool {
@@ -507,13 +535,18 @@ fn core_of(webview: &tauri::Webview, links: &Links, tabs: &TabWindows, core_id: 
 
 /// Opens the view for a question (see the module). `async`: a window made in a synchronous command hangs on Windows.
 #[tauri::command]
-pub async fn rdp_entra_sign_in(app: AppHandle, webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>) -> Result<(), PageError> {
+pub async fn rdp_entra_sign_in(app: AppHandle, webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>, shown: Value) -> Result<(), PageError> {
     let core = core_of(&webview, &links, &tabs, core_id.as_deref(), id)?;
     let link = links.route(Some(&core))?;
     let prompts = links.shared().rdp().prompts().clone();
-    let q = Question::find(&prompts, &link, &core, id).await?;
+    let q = Question::find(&prompts, &link, &core, id).await?.as_shown(&shown)?;
     let sign_in = SignIn::new(&client(), &q.device, &q.account, &q.req_cnf).map_err(refused)?;
     let Some(generation) = views.begin(&q, None)? else { return Ok(()) };
+    // The question may have gone or changed since it was read.
+    if let Err(e) = q.still_asked(&prompts) {
+        views.end(generation);
+        return Err(e);
+    }
     let parent = app.get_webview_window(webview.label());
     match build(&app, parent, &views, &link, generation, &q, sign_in) {
         Ok(window) => {
@@ -533,11 +566,11 @@ pub async fn rdp_entra_sign_in(app: AppHandle, webview: tauri::Webview, links: S
 
 /// Starts the sign-in in the system browser (see the module).
 #[tauri::command]
-pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>) -> Result<(), PageError> {
+pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>, shown: Value) -> Result<(), PageError> {
     let core = core_of(&webview, &links, &tabs, core_id.as_deref(), id)?;
     let link = links.route(Some(&core))?;
     let prompts = links.shared().rdp().prompts().clone();
-    let q = Question::find(&prompts, &link, &core, id).await?;
+    let q = Question::find(&prompts, &link, &core, id).await?.as_shown(&shown)?;
     let sign_in = SignIn::new(&client(), &q.device, &q.account, &q.req_cnf).map_err(refused)?;
     let started = views.sign_in_in_browser(&prompts, &q, sign_in, start_browser);
     match &started {

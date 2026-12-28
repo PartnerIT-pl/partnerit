@@ -161,6 +161,7 @@
     "question_not_found": "To pytanie nie jest już otwarte.",
     "entra_view_busy": "Okno Microsoftu jest już otwarte dla innego połączenia. Dokończ albo zamknij tamto logowanie i spróbuj ponownie.",
     "entra_view_failed": "Okno Microsoftu się nie otworzyło: {detail}. Spróbuj ponownie.",
+    "entra_question_changed": "Pytanie zmieniło się po tym, jak zostało przeczytane, więc nic nie otwarto. Przeczytaj je ponownie: może dotyczyć innego komputera albo konta.",
     "entra_browser_busy": "Logowanie Microsoft w przeglądarce czeka jeszcze na inne połączenie. Najpierw dokończ je albo anuluj, a potem spróbuj ponownie.",
     "entra_browser_failed": "Nie udało się uruchomić przeglądarki. Skopiuj adres strony logowania i otwórz go w przeglądarce samodzielnie.",
     "entra_browser_not_waiting": "Żadne logowanie w przeglądarce nie czeka na to połączenie. Zacznij je od nowa.",

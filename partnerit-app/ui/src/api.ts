@@ -1357,6 +1357,8 @@ export interface RdpQuestion {
   domain: string | null
   /** `entra` only: the computer in Microsoft Entra that the sign-in opens (its name, or its device ID). */
   device_name?: string
+  /** `entra` only: the key the token will be bound to (public). Not shown; it goes back with the question (`rdpEntraSignIn`). */
+  req_cnf?: string
 }
 
 /** `rdp-entra`: the Microsoft sign-in of an `entra` question (entra-sign-in.ts): `open` in Microsoft's window, `browser` in the
@@ -1945,12 +1947,13 @@ export const api = {
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
   rdpPromptAnswer: (id: number, choice: RdpChoice, value?: string, core?: string) => invoke<void>('rdp_prompt_answer', { id, choice, value, ...on(core) }),
   /** An `entra` question: opens Microsoft's window, or brings it to the front (`entra_view_busy`: it is open for another
-   *  question). Its result goes to the core without this page. */
-  rdpEntraSignIn: (id: number, core?: string) => invoke<void>('rdp_entra_sign_in', { id, ...on(core) }),
+   *  question). Its result goes to the core without this page. `q` is the question as the person read it, not as it is by now:
+   *  when the core's question has changed since, nothing opens (`entra_question_changed`) and the question stays. */
+  rdpEntraSignIn: (q: RdpQuestion) => invoke<void>('rdp_entra_sign_in', { id: q.id, shown: q, ...on(q.core) }),
   /** An `entra` question: starts the sign-in in the system browser, or opens the same page there again; Microsoft's window
    *  closes. With `entra_browser_failed` the sign-in waits all the same: the person can open `rdpEntraAddress` by hand.
-   *  `entra_browser_busy`: a sign-in in the browser waits for another question. */
-  rdpEntraBrowser: (id: number, core?: string) => invoke<void>('rdp_entra_browser', { id, ...on(core) }),
+   *  `entra_browser_busy`: a sign-in in the browser waits for another question. `q` as with `rdpEntraSignIn`. */
+  rdpEntraBrowser: (q: RdpQuestion) => invoke<void>('rdp_entra_browser', { id: q.id, shown: q, ...on(q.core) }),
   /** The page of the waiting sign-in in the system browser, for copying. No secret, but it names the account. */
   rdpEntraAddress: (id: number, core?: string) => invoke<string>('rdp_entra_address', { id, ...on(core) }),
   /** The address at which the browser ended. It holds a one-time code: like a password, it is read from its field when it is

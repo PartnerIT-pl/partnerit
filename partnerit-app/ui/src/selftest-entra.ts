@@ -8,9 +8,11 @@
 //   - the page of the application learns the states only, and cannot answer the question with a text;
 //   - the system browser takes over from the view: the window opens nothing (the test takes the browser's place), refuses a
 //     wrong address and goes on with the right one;
+//   - a question with another computer than the page showed starts neither way;
 //   - a view that waits for the person closes with rdp_entra_cancel (the question stays) and when its question goes.
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import type { RdpPromptsView } from './api'
 
 /** What selftest.ts lends the case. */
 export interface EntraKit {
@@ -32,6 +34,9 @@ export async function entraCase(k: EntraKit): Promise<void> {
   const off = await listen<{ core: string; id: number; state: string }>('rdp-entra', (e) => states.push(e.payload.state))
   const seen = () => invoke<Seen>('selftest_entra_seen')
   const ask = (page: 'stays' | 'post' | 'script' | null) => invoke<number>('selftest_entra_ask', { page })
+  /** The question as a page has it. */
+  const shown = async (id: number) => (await invoke<RdpPromptsView>('rdp_prompts_pending')).questions.find((q) => q.id === id)
+  const signIn = async (id: number) => invoke('rdp_entra_sign_in', { id, shown: await shown(id) })
   const until = (state: string) =>
     waitFor(`the state ${state}`, () => {
       if (states.includes(state)) return true
@@ -46,7 +51,7 @@ export async function entraCase(k: EntraKit): Promise<void> {
   for (const page of ['post', 'script'] as const) await step(`the Microsoft sign-in opens a view, catches the redirect of a ${page === 'post' ? 'form and its 302' : 'script'} and gets the token`, async () => {
     states = []
     const id = await ask(page)
-    await invoke('rdp_entra_sign_in', { id })
+    await signIn(id)
     await until('open')
     const title = await view()
     await until('finishing')
@@ -62,10 +67,10 @@ export async function entraCase(k: EntraKit): Promise<void> {
   await step('the system browser takes over from the view, and the pasted address gives the token', async () => {
     states = []
     const id = await ask('stays')
-    await invoke('rdp_entra_sign_in', { id })
+    await signIn(id)
     await until('open')
     await view()
-    await invoke('rdp_entra_browser', { id })
+    await invoke('rdp_entra_browser', { id, shown: await shown(id) })
     await until('browser')
     await noView()
     const page = await invoke<string>('rdp_entra_address', { id })
@@ -83,14 +88,28 @@ export async function entraCase(k: EntraKit): Promise<void> {
     if (states.join() !== 'open,browser,finishing,closed') throw new Error(`the states were ${states.join()}`)
   })
 
+  await step('a question that is not the one the person read opens nothing', async () => {
+    states = []
+    const id = await ask('stays')
+    const other = { ...(await shown(id)), device_name: 'srv02' }
+    for (const start of [() => invoke('rdp_entra_sign_in', { id, shown: other }), () => invoke('rdp_entra_browser', { id, shown: other })]) {
+      const code = await start().then(
+        () => 'opened',
+        (e: { code?: string }) => e.code,
+      )
+      if (code !== 'entra_question_changed') throw new Error(`a changed question: ${code}`)
+    }
+    if (states.length || (await seen()).titles.length) throw new Error('a sign-in started')
+  })
+
   await step('rdp_entra_cancel closes the view and leaves the question; the end of the question closes it too', async () => {
     for (const end of ['cancel', 'question']) {
       states = []
       const id = await ask('stays')
-      await invoke('rdp_entra_sign_in', { id })
+      await signIn(id)
       await until('open')
       await view()
-      await invoke('rdp_entra_sign_in', { id })
+      await signIn(id)
       if ((await seen()).titles.length !== 1) throw new Error('a second call opened a second view')
       if (end === 'cancel') await invoke('rdp_entra_cancel', { id })
       else await ask(null)

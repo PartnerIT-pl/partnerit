@@ -18,7 +18,7 @@ fn states(log: &Log) -> Vec<String> {
 }
 
 fn asked(id: u64) -> Value {
-    json!({ "id": id, "kind": KIND, "device_name": "srv01", "account": "tester@example.test", "req_cnf": REQ_CNF })
+    json!({ "id": id, "kind": KIND, "device_name": "srv01", "account": "tester@example.test", "target": "192.0.2.20:3389", "opened_by": "user", "req_cnf": REQ_CNF, "answerWithinMs": 300_000 })
 }
 
 fn question(id: u64) -> Question {
@@ -303,6 +303,72 @@ fn a_question_has_one_way_at_a_time_and_a_cancel_ends_either() {
     assert_eq!(views.sign_in_in_browser(&prompts, &question(1), sign_in(1), |_| panic!("nothing opens")).unwrap_err().code, "prompt_not_found");
 }
 
+/// The question 1 with one fact changed.
+fn changed(fact: &str, value: &str) -> Value {
+    let mut q = asked(1);
+    q[fact] = json!(value);
+    q
+}
+
+const CHANGES: [(&str, &str); 5] = [("device_name", "srv02"), ("req_cnf", "another key"), ("account", "other@example.test"), ("target", "192.0.2.21:3389"), ("opened_by", "agent")];
+
+/// A core that was taken over sends the question again, for another computer, after the person read it.
+#[test]
+fn a_question_that_changed_before_the_press_opens_nothing() {
+    let read = |shown: &Value, kept: &Value| Question::read("local", kept).unwrap().as_shown(shown).map(drop).map_err(|e| e.code);
+    let mut shown = asked(1);
+    shown["answerWithinMs"] = json!(1000);
+    shown["core"] = json!("local");
+    assert_eq!(read(&shown, &asked(1)), Ok(()), "the time left and the page's own fields do not matter");
+    assert_eq!(read(&json!({}), &asked(1)), Err("entra_question_changed".into()), "a page that says nothing confirms nothing");
+    for (fact, value) in CHANGES {
+        assert_eq!(read(&asked(1), &changed(fact, value)), Err("entra_question_changed".into()), "{fact}");
+        // Changed between the reading and the start.
+        let (views, prompts, log) = followed();
+        prompts.core_event("local", &json!({ "questions": [changed(fact, value)] }));
+        let e = views.sign_in_in_browser(&prompts, &question(1), sign_in(1), |_| panic!("nothing opens")).unwrap_err();
+        assert_eq!(e.code, "entra_question_changed", "{fact}");
+        assert_eq!(views.address("local", 1).unwrap_err().code, "entra_browser_not_waiting");
+        assert_eq!(states(&log).last().unwrap(), "local 1 closed");
+        assert!(prompts.core_question("local", 1).is_some(), "the question stays");
+    }
+}
+
+#[tokio::test]
+async fn a_question_that_changes_ends_its_sign_in_and_nothing_is_sent() {
+    // An authority that takes the connection and never answers: the sign-in is being finished when the question changes.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    for (fact, value) in CHANGES {
+        let change = json!({ "questions": [changed(fact, value)] });
+        let mut older = asked(1);
+        older["answerWithinMs"] = json!(1000);
+        let same = json!({ "questions": [older] });
+
+        let (views, prompts, log) = followed();
+        let (_, view) = open(&views, &question(1));
+        prompts.core_event("local", &same);
+        assert_eq!(view.counts().1, 0, "the same question with less time left");
+        prompts.core_event("local", &change);
+        assert_eq!(view.counts().1, 1, "{fact}");
+        assert_eq!(states(&log), ["local 1 open", "local 1 closed"], "{fact}");
+
+        let (views, prompts, log) = followed();
+        views.sign_in_in_browser(&prompts, &question(1), sign_in(port), |_| true).unwrap();
+        let end = views.address("local", 1).unwrap();
+        prompts.core_event("local", &change);
+        assert_eq!(paste(&views, 1, &end), "entra_browser_not_waiting", "{fact}");
+        assert_eq!(states(&log), ["local 1 browser", "local 1 closed"], "{fact}");
+
+        let (views, prompts, log) = followed();
+        let (generation, _) = open(&views, &question(1));
+        views.redirected(generation, sign_in(port), Ok(Secret::new(fake_authority::CODE)), no_answer);
+        prompts.core_event("local", &change);
+        assert_eq!(states(&log), ["local 1 open", "local 1 finishing", "local 1 closed"], "{fact}");
+        assert!(lock(&views.open).is_none());
+    }
+}
+
 /// The whole way of the answer over a link: a core's RDP client asks, the window finds the question, the page cannot answer
 /// it with a text, and the window's answer reaches the client. A core on a jumphost has the same link.
 #[test]
@@ -379,7 +445,7 @@ fn the_answer_goes_over_the_link_and_the_page_cannot_give_it() {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
         until("the view closing with the link", || view.counts().1 == 1).await;
-        assert!(q.is_open(&prompts), "the list is kept for a resumed link");
+        assert!(q.still_asked(&prompts).is_ok(), "the list is kept for a resumed link");
         links.end(&id);
     });
 }

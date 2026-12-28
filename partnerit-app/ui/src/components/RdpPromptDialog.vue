@@ -123,7 +123,7 @@ async function microsoft(key: string, open: boolean): Promise<void> {
   sending.value = key
   problem.value = null
   try {
-    await (open ? api.rdpEntraSignIn : api.rdpEntraCancel)(q.id, q.core)
+    await (open ? api.rdpEntraSignIn(q) : api.rdpEntraCancel(q.id, q.core))
   } catch (e) {
     if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
   } finally {
