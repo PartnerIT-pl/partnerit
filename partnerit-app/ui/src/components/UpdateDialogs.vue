@@ -267,17 +267,22 @@ function openCores(): void {
 
           <!-- The progress. -->
           <template v-else-if="run.step === 'running' || run.step === 'done'">
-            <StepTrail :steps="stepNames" :current="run.step === 'done' ? phases.length - 1 : phaseIndex" :finished="run.step === 'done'" />
-            <div class="update-progress" role="status" data-testid="update-progress" :data-phase="run.step === 'done' ? 'done' : phase">
-              <template v-if="run.step === 'done'">
-                <p>{{ t('updates.phase.doneText', { to: run.to }) }}</p>
-              </template>
-              <template v-else-if="phase === 'downloading'">
-                <p v-if="download" class="update-download">
-                  <span>{{ t('updates.phase.downloadingFile') }} <span class="core-literal" data-testid="update-file">{{ download.file }}</span></span>
-                  <span class="muted" data-testid="update-bytes">{{ download.total ? t('updates.phase.bytes', { done: mb(download.bytes), total: mb(download.total) }) : t('updates.phase.bytesSoFar', { done: mb(download.bytes) }) }}</span>
+            <StepTrail :steps="stepNames" :current="run.step === 'done' ? phases.length - 1 : phaseIndex" :finished="run.step === 'done'" working />
+            <div class="update-progress" data-testid="update-progress" :data-phase="run.step === 'done' ? 'done' : phase">
+              <!-- Read out when the step changes; the bytes, which change all the time, stand outside it. -->
+              <div class="update-now" role="status">
+                <p v-if="run.step === 'done'">{{ t('updates.phase.doneText', { to: run.to }) }}</p>
+                <p v-else>
+                  <strong data-testid="update-step">{{ t('updates.phase.stepOf', { n: phaseIndex + 1, total: phases.length }) }}</strong>
+                  {{ ' ' }}
+                  <template v-if="phase === 'downloading' && download">{{ t('updates.phase.downloadingFile') }} <span class="core-literal" data-word data-testid="update-file">{{ download.file }}</span></template>
+                  <template v-else-if="phase === 'downloading'">{{ t('updates.phase.downloadingText') }}</template>
+                  <template v-else-if="phase === 'installing'">{{ t(run.method === 'app_image' ? 'updates.phase.replacingText' : 'updates.phase.installingText') }}</template>
+                  <template v-else>{{ t('updates.phase.restartingText', { to: run.to }) }}</template>
                 </p>
-                <p v-else>{{ t('updates.phase.downloadingText') }}</p>
+                <p v-if="run.step === 'running' && phase === 'installing' && (run.elevation === 'polkit' || run.elevation === 'uac')" class="muted" data-testid="update-asks">{{ t(`updates.phase.asks.${run.elevation}`) }}</p>
+              </div>
+              <div v-if="run.step === 'running' && phase === 'downloading'" class="update-download">
                 <progress
                   class="transfer-bar"
                   :max="download?.total ?? undefined"
@@ -285,12 +290,8 @@ function openCores(): void {
                   :aria-label="t('updates.phase.downloading')"
                   data-testid="update-progress-bar"
                 ></progress>
-              </template>
-              <template v-else-if="phase === 'installing'">
-                <p>{{ t(run.method === 'app_image' ? 'updates.phase.replacingText' : 'updates.phase.installingText') }}</p>
-                <p v-if="run.elevation === 'polkit' || run.elevation === 'uac'" class="muted" data-testid="update-asks">{{ t(`updates.phase.asks.${run.elevation}`) }}</p>
-              </template>
-              <p v-else>{{ t('updates.phase.restartingText', { to: run.to }) }}</p>
+                <span v-if="download" class="muted" data-testid="update-bytes">{{ download.total ? t('updates.phase.bytes', { done: mb(download.bytes), total: mb(download.total) }) : t('updates.phase.bytesSoFar', { done: mb(download.bytes) }) }}</span>
+              </div>
             </div>
             <p v-if="run.step === 'running' && phase !== 'restarting'" class="muted">{{ t(run.target === 'window' ? 'updates.run.keepWorking' : 'updates.run.keepWorkingCore') }}</p>
           </template>

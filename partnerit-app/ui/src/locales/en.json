@@ -5756,6 +5756,7 @@
       "downloading": "Download",
       "installing": "Install",
       "restarting": "Restart",
+      "stepOf": "Step {n} of {total}.",
       "downloadingFile": "Downloading",
       "downloadingText": "Downloading the update from GitHub…",
       "bytes": "{done} of {total} MB",

@@ -132,26 +132,29 @@
   font-weight: var(--weight-strong);
 }
 
-.update-progress {
+.update-progress,
+.update-now {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
 }
 
-.update-progress p {
+.update-now > p {
   margin: 0;
-}
-
-.update-download {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-2);
   overflow-wrap: anywhere;
 }
 
-.update-progress > .transfer-bar {
-  flex: none;
-  inline-size: 100%;
+/* The bar with the megabytes at its end; under it when there is no room beside it. */
+.update-download {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-download > .transfer-bar {
+  flex: 1 1 12rem;
   max-inline-size: none;
 }
 

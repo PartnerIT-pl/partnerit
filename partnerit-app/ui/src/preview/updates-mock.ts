@@ -343,6 +343,11 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
       await until(() => document.querySelector('[data-testid=update-dialog][data-step=confirm]'))
       if (dialog === 'confirm') return
       click('update-ok')
+      // A small window at a large text: the button first shows the rest of the confirmation, a page at a press.
+      for (let i = 0; i < 20 && document.querySelector('[data-testid=update-dialog][data-step=confirm]'); i++) {
+        await sleep(200)
+        click('update-ok')
+      }
       if (dialog === 'restarting-over') {
         await until(() => document.querySelector('[data-testid=update-command-dialog]'))
         await progress({ phase: 'restarting' })

@@ -5756,6 +5756,7 @@
       "downloading": "Pobieranie",
       "installing": "Instalacja",
       "restarting": "Ponowne uruchomienie",
+      "stepOf": "Krok {n} z {total}.",
       "downloadingFile": "Pobieranie pliku",
       "downloadingText": "Pobieranie aktualizacji z GitHub…",
       "bytes": "{done} z {total} MB",

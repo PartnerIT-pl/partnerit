@@ -8319,6 +8319,35 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=toast-update-tab]')`)
     ok(await evaluate(`window.__preview.calls.some((c) => c.cmd === 'terminal_open')`), 'a terminal tab opens on the core, with a note', '')
   })
+  // The steps of a running update: the marked one is the one being carried out, the words count the same steps, the ring
+  // turns only with motion allowed, and the bytes, which change all the time, are outside the region that is read out.
+  await group(mode, 'the steps of a running update', async (ok) => {
+    const trail = () => evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid=update-dialog] [data-testid=step-trail] li')].map((li) => (li.dataset.done ? 'done' : li.getAttribute('aria-current') === 'step' ? 'now' : 'next') + (li.querySelector('[data-working]') ? ' working' : '')))`)
+    const words = () => evaluate(`document.querySelector('[data-testid=update-step]')?.textContent.match(/\\d+/g).join('/') ?? ''`)
+    for (const [query, marks, count] of [
+      ['updmethod=installer&upddialog=downloading', ['now working', 'next', 'next'], '1/3'],
+      ['updmethod=installer&upddialog=installing', ['done', 'now working', 'next'], '2/3'],
+      ['updmethod=installer&upddialog=restarting', ['done', 'done', 'now working'], '3/3'],
+      ['updmethod=package&upddialog=installing', ['now working', 'next'], '1/2'],
+      ['updmethod=app_image&coreupd=package&upddialog=done', null, ''],
+    ]) {
+      await open(`tab=1&update=outdated&updmismatch=0&${query}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=update-progress]')`)
+      const seen = await trail()
+      ok(marks ? seen === JSON.stringify(marks) : JSON.parse(seen).every((m) => m === 'done'), `${query}: the marks of the steps`, seen)
+      ok((await words()) === count, `${query}: the words count the same steps`, await words())
+    }
+    await open(`tab=1&update=outdated&updmethod=installer&upddialog=downloading${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-bytes]')`)
+    ok(await evaluate(`!document.querySelector('[data-testid=update-bytes]').closest('[role=status]') && !!document.querySelector('[data-testid=update-step]').closest('[role=status]')`), 'the step is read out, the bytes are not', '')
+    const ring = () => evaluate(`document.querySelector('.step-mark[data-working]').getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length`)
+    ok((await ring()) === 0, 'the ring stands still under reduced motion', String(await ring()))
+    await setup({ motion: true })
+    await sleep(100)
+    ok((await ring()) === 1, 'and turns otherwise', String(await ring()))
+    await setup({})
+  })
+
   await group(mode, 'the restart into an installed version', async (ok) => {
     // Offered as a button, in place of the update; its question starts at Cancel, and Escape gives the keyboard back.
     await open(`tab=1&update=outdated&updinstalled=1${extra}`)
