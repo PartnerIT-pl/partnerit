@@ -163,7 +163,7 @@ pub use detect::{scan, scan_bytes, scan_catalog_raw, scan_own_rules, scan_withou
 pub use evidence::{Detected, Evidence, Excerpt, Gone, Missing, Shown, Span, Subject, SubjectKind, MAX_EXCERPT_BYTES, MAX_HELD, MAX_SUBJECT_CHARS};
 pub use format::SecretFormat;
 pub use files::{credential_file, credential_file_in_command, CredentialFile};
-pub use incident::{CommandOutcome, Incident, Location, Occurrence, Origin, Route, State, StateError, Where, Who, REACH_UNKNOWN};
+pub use incident::{CommandOutcome, Consent, Incident, Location, Occurrence, Origin, Route, State, StateError, Where, Who, REACH_UNKNOWN};
 pub use output::output_rule;
 pub use placeholder::documented_example;
 pub use rules::Rule;

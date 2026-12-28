@@ -43,7 +43,7 @@ pub use approvals::{local_gate, LocalGate, APPROVAL_WAIT_TOOL};
 pub use clusters::{ClusterKnowledge, Correction};
 pub use hooks::{Decision, HookEventKind, OutputFilter, PreToolPolicy, PromptFilter, ShellProgramPolicy, DISPLAY_PROGRAMS, GUARDED_PROGRAMS};
 pub use host::{
-    CallCheck, EndedBy, Host, HostConfig, HostEvent, LaunchEnd, CALL_REFUSED, AUDIT_KIND_DIRECTORY, AUDIT_KIND_HOOK, AUDIT_KIND_NOT_GUARDED,
+    CallCheck, EndedBy, Host, HostConfig, HostEvent, LaunchEnd, PromptQuestions, CALL_REFUSED, AUDIT_KIND_DIRECTORY, AUDIT_KIND_HOOK, AUDIT_KIND_NOT_GUARDED,
     AUDIT_KIND_REFUSED, STATUS_TOOL,
 };
 pub use images::{attach_image, check_image_size, collect_images, ToolImage, MAX_IMAGE_BYTES};

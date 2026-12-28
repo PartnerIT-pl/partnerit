@@ -223,6 +223,19 @@ pub struct Incident {
     /// their command was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandOutcome>,
+    /// The prompt with this value was blocked, a person allowed the value, and a prompt with it was then sent to the model
+    /// ([`Incident::send_with_consent`]). It says nothing about `state`: a person can knowingly send a real secret. A reader of an
+    /// earlier version ignores the field and still sees `reached.model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_with_consent: Option<Consent>,
+}
+
+/// Who allowed a value of a blocked prompt, and when a prompt with it was first sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Consent {
+    pub by: String,
+    /// UTC, RFC 3339 with milliseconds.
+    pub at: String,
 }
 
 fn one() -> u32 {
@@ -269,6 +282,7 @@ impl Incident {
             excerpt_missing: excerpt.as_ref().and_then(|e| e.as_ref().err().copied()),
             excerpt: excerpt.and_then(Result::ok),
             command: None,
+            sent_with_consent: None,
         }
     }
 
@@ -295,7 +309,18 @@ impl Incident {
             excerpt: None,
             excerpt_missing: None,
             command: None,
+            sent_with_consent: None,
         }
+    }
+
+    /// A prompt with the value was sent to the model, as the person `by` allowed. `false` when that is noted already.
+    pub fn send_with_consent(&mut self, by: &str, at: OffsetDateTime) -> bool {
+        if self.sent_with_consent.is_some() {
+            return false;
+        }
+        self.reached.model = Reach::Yes;
+        self.sent_with_consent = Some(Consent { by: by.to_string(), at: partnerit_audit::format_rfc3339_millis(at) });
+        true
     }
 
     /// The person confirms the leak.

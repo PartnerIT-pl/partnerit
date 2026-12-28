@@ -5,7 +5,7 @@
 //!
 //! - `kind: "incident"`: the incident record as it is (`id, who, where, detected_at, route, rule, secret_type, marker,
 //!   location, reached, state, correlation, occurrences, format`, and where they are known `agent_tool, subject, excerpt,
-//!   excerpt_missing`) with `v` and `incident_id` (the server's index needs that
+//!   excerpt_missing, sent_with_consent`) with `v` and `incident_id` (the server's index needs that
 //!   name; it is the same as `id`) added. The record never holds the secret, a part of it or its length; its `excerpt` and
 //!   `subject` are redacted texts (`partnerit-secrets`, `evidence.rs`). The original text is held by the store alone.
 //! - `kind: "incident_state"`: a person's decision, from [`QueueSink::record_state`]: `incident_id` and `state`
@@ -13,7 +13,10 @@
 //!   (`{"state":"open","by":…,"at":…}`: who took it back and when). The newest of these items is the incident's state, also
 //!   on a server of an earlier version.
 //!
-//! There is no cursor: each incident reaches the sink once, and a repeated state item says the same again.
+//! There is no cursor: each incident reaches the sink once, and a repeated state item says the same again. An incident whose
+//! value was later sent to the model with the person's consent is sent a second time ([`QueueSink::record_updated`]), whole, with
+//! `reached.model` `yes` and `sent_with_consent` `{by, at}`: the server takes the newer record in place of the older one and
+//! keeps the decision, also a server that does not know the field (`server/lib/models/incidents.ts`).
 //! An incident holds no detected secret by construction. Its free text (`agent_tool`, `subject`, `excerpt`) and the names that a
 //! tool chose (`location.field`, `location.origin.tool`) are scanned all the
 //! same: where something is found, that text is left out of the item, and the incident goes. The server's own check still looks
@@ -98,6 +101,11 @@ impl QueueSink {
             m.insert("incident_id".into(), json!(incident.id));
         }
         payload
+    }
+
+    /// Enqueues the record of an incident that changed after it was sent (module documentation). Returns the item's number.
+    pub fn record_updated(&self, incident: &Incident) -> Result<u64> {
+        self.enqueue(&incident.id, &Self::incident_payload(incident))
     }
 
     /// Enqueues the decision of a person about an incident (what `Incident::confirm` and `Incident::dismiss` set).

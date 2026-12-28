@@ -165,6 +165,8 @@ pub struct Running {
     sessions_watcher: tokio::task::JoinHandle<()>,
     audit: Arc<Writer>,
     incidents: Arc<IncidentStore>,
+    /// The questions about the prompts that were blocked for a suspected secret (`secret_prompts.rs`).
+    pub secret_prompts: Arc<crate::secret_prompts::WindowSecretPrompts>,
     /// The synchronisation, or why it did not start (shown in its status).
     sync: Result<Arc<SyncRun>, String>,
     /// Sends the `sync` event when the status changes.
@@ -934,6 +936,7 @@ impl Services {
                 ui::questions(&*self.ui, QuestionQueue::Vnc, running.vnc.prompts.view());
                 ui::questions(&*self.ui, QuestionQueue::Console, running.console.prompts.view());
                 ui::questions(&*self.ui, QuestionQueue::Web, running.web.prompts.view());
+                ui::emit(&*self.ui, crate::secret_prompts::EVENT, running.secret_prompts.view());
                 crate::sessions::emit(&self.ui, crate::sessions::rows_of(&running));
                 ui::emit(&*self.ui, crate::display::EVENT, running.display.list());
                 ui::emit(&*self.ui, crate::sync::EVENT, running.sync_view());
@@ -994,6 +997,11 @@ impl Services {
         let host = Host::new(HostConfig { app_version: partnerit_link::VERSION.into(), user_id: user.clone() }, audit.clone());
         let check = self.gate.checker();
         host.set_call_check(Arc::new(move || check().map_err(|e| refusal_for_agent(&e))));
+
+        let secret_prompts = {
+            let ui = self.ui.clone();
+            crate::secret_prompts::WindowSecretPrompts::attach(&host, incidents.clone(), audit.clone(), move |view| ui::emit(&*ui, crate::secret_prompts::EVENT, view))
+        };
 
         self.operator.set_audit(Some((audit.clone(), user.clone())));
         let mut approvals_config = ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), user.clone());
@@ -1164,6 +1172,9 @@ impl Services {
             Ok(run) => run.sink.clone(),
             Err(_) => incidents.clone(),
         };
+        if let Ok(run) = &sync {
+            secret_prompts.set_sink(run.sink.clone());
+        }
         host.set_incident_sink(sink.clone());
         ssh.set_incident_sink(sink.clone());
         rdp.mgr.set_incident_sink(sink.clone());
@@ -1413,6 +1424,7 @@ impl Services {
             sessions_watcher,
             audit,
             incidents,
+            secret_prompts,
             sync,
             sync_watcher,
             registry_refresh,
@@ -1475,6 +1487,7 @@ impl Services {
             r.vnc.prompts.cancel_all();
             r.console.prompts.cancel_all();
             r.web.prompts.cancel_all();
+            r.secret_prompts.cancel_all();
             let withdrawn = r.panel.cancel_all_pending();
             // The agents first, before the SSH sessions: the socket stops (its open connections are cut), then every
             // launch ends, so no agent can issue a new call while the sessions close.
@@ -1581,6 +1594,7 @@ impl Services {
             ui::questions(ui, QuestionQueue::Vnc, crate::vnc_prompts::VncPromptsView::default());
             ui::questions(ui, QuestionQueue::Console, crate::console_prompts::ConsolePromptsView::default());
             ui::questions(ui, QuestionQueue::Web, crate::web_prompts::WebPromptsView::default());
+            ui::emit(ui, crate::secret_prompts::EVENT, crate::secret_prompts::SecretPromptsView::default());
             ui::emit(ui, crate::holds::ENDED_EVENT, Vec::<EndedHoldView>::new());
             ui::approvals(ui, Vec::<HoldView>::new());
             ui::emit(ui, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());

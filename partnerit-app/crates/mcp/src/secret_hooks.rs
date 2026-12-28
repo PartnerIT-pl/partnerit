@@ -9,7 +9,7 @@
 //! | pre-tool | a file tool (`Read`, `Grep`, `NotebookRead`) or a shell command reading a credential file is denied | the same (`view`, `grep`, `rg`, shell) | the same (its shell, `Bash`; it has no file-reading tool of its own) | the same (`read`, shell) |
 //! | post-tool | a hit replaces the output through `updatedToolOutput`, in the tool's own shape (every tool) | a hit replaces the output through `modifiedResult` for `view` and MCP tools (the shapes spike 0.4 verified); other tools: detected only | a hit replaces the output through a post-tool `block` whose reason the model reads instead (every tool; the bridge prints the redacted output as text, `bridge::hook::CODEX_REPLACED`) | a hit replaces the content array (every tool, error results included) |
 //! | post-tool failure | detected only (OpenCode: replaced, its plugin sets the error that the model gets) | detected only | (Codex has no such event) | not sent (the extension sends error results as post-tool) |
-//! | prompt | blocked with a request to rephrase | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) | blocked, as Claude Code (design `agent-clis-codex.md` E6) | blocked (the extension answers `input` with `handled`) |
+//! | prompt | blocked, until a person allows the value (below) | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) | blocked, as Claude Code (design `agent-clis-codex.md` E6) | blocked (the extension answers `input` with `handled`) |
 //!
 //! Grok Build (job-zbln) is handled like Claude Code, except that its results are first made plain text ([`crate::grok`]) and
 //! are replaced by a text, which reaches the model for every tool. The error text of a failed call cannot be replaced.
@@ -51,6 +51,16 @@
 //!
 //! Of a payload, an incident stores what `partnerit-secrets` (`evidence.rs`) redacted: the lines around the marker, and the
 //! path or the command of the tool. The original lines go with it in memory only ([`Detected`]). Nothing else is kept.
+//!
+//! # A prompt that a person allows
+//!
+//! A blocked prompt leaves a question in the window ([`BlockedPrompt`]). The hook does not wait for its answer: the bridge gives up
+//! after 15 s, Antigravity CLI after 20 s. The person allows the values there, or says "Not a leak" on the incident, and sends the prompt
+//! again. The allowance is for the values in the prompts of that conversation, whatever text is around them, and for nothing else: in a
+//! command, a result of a tool or a note the same value is treated as if it did not exist. It is a keyed digest of the whole value
+//! ([`RedactionContext::correlation_of`]) in [`Conversation`], so it goes with the conversation and is never written anywhere. The key of an
+//! incident is not enough for it: that of a private key stands for its beginning only, and a person who allowed a cut key did not allow
+//! the whole one. Only the window's commands call [`SecretHooks::allow`]: there is no tool and no hook answer for it.
 
 use crate::hooks::{line_dialect, tool_input, tool_output, Decision, ToolUse};
 use crate::launch::CliKind;
@@ -62,7 +72,7 @@ use partnerit_secrets::{
     Occurrence, Origin, RedactionContext, Route, SecretFormat, Subject, SubjectKind, Where, Who,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -87,6 +97,59 @@ pub struct Outcome {
     pub rules: Vec<String>,
     /// The check of a tool's result was given up ([`CHECK_TIME`], [`MAX_FOUND`]): nothing is known about it, and the host withholds it.
     pub unchecked: bool,
+    /// The prompt was blocked: what the person in the window is asked about.
+    pub blocked: Option<BlockedPrompt>,
+    /// The prompt held values that a person allowed, and no other.
+    pub passed: Option<Passed>,
+}
+
+/// A blocked prompt as the window asks about it. No part of the prompt is in it: the window reads the text around a value from the
+/// evidence of its incident.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedPrompt {
+    pub conversation: ConversationId,
+    pub cli: CliKind,
+    pub secrets: Vec<AskedSecret>,
+    /// The incidents of earlier blocked prompts of the conversation with one of the same values: this question takes the place of theirs.
+    pub again: Vec<String>,
+}
+
+/// One suspected secret of a [`BlockedPrompt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedSecret {
+    pub incident: String,
+    pub rule: String,
+    pub secret_type: String,
+    /// How many different secrets the incident sums up, when it is that of the rest ([`Missing::Rest`]).
+    pub more_secrets: Option<u32>,
+}
+
+/// The allowed values of a prompt that passed.
+#[derive(Debug, Clone, Default)]
+pub struct Passed {
+    /// The rules that found them, each once.
+    pub rules: Vec<String>,
+    /// The incidents with which the person allowed them.
+    pub incidents: Vec<String>,
+    values: HashSet<CorrelationKey>,
+}
+
+/// How a person allowed a value of a blocked prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowedBy {
+    /// The answer to the question in the window.
+    Question,
+    /// "Not a leak" on the incident.
+    Incident,
+}
+
+impl AllowedBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AllowedBy::Question => "question",
+            AllowedBy::Incident => "incident",
+        }
+    }
 }
 
 /// The route of a CLI's own tools.
@@ -185,7 +248,8 @@ pub fn credential_denial(c: &CredentialFile) -> String {
 pub fn prompt_block(rules: &[String]) -> String {
     format!(
         "Blocked by the PartnerIT application: the prompt contains what looks like a secret (rule {}). It was \
-         not sent to the model. Rephrase it without the value. Credentials are never typed into the conversation: the \
+         not sent to the model. If it is no secret, or the model may have it, allow it in the PartnerIT window and \
+         send the prompt again; otherwise send it without the value. Credentials are never typed into the conversation: the \
          application asks for them in its own window when a connection needs them.",
         rules.join(", ")
     )
@@ -214,6 +278,20 @@ struct Conversation {
     tasks: Vec<(String, SecretOutput)>,
     /// Secrets that a command line had, and so are incidents already.
     sent: Vec<CorrelationKey>,
+    /// The incidents of the blocked prompts with the digests of their values, oldest first ([`MAX_BLOCKED`]).
+    blocked: VecDeque<(String, HashSet<CorrelationKey>)>,
+    /// The values that a person allowed in the prompts, by the digest of the whole value.
+    allowed: HashMap<CorrelationKey, Allowance>,
+}
+
+/// Incidents of blocked prompts that a conversation remembers. An older one can no longer allow anything; the prompt sent again asks anew.
+const MAX_BLOCKED: usize = 1000;
+
+struct Allowance {
+    /// The person who allowed it first.
+    by: String,
+    /// How, and with which incident. Without one left the allowance ends.
+    because: Vec<(AllowedBy, String)>,
 }
 
 impl Conversation {
@@ -316,6 +394,68 @@ impl SecretHooks {
         locked(&self.contexts).remove(conversation.as_str());
     }
 
+    /// The conversation when it is known, for the answers of a person: they must not bring one back that ended.
+    fn known(&self, conversation: &ConversationId) -> Option<Arc<Mutex<Conversation>>> {
+        locked(&self.contexts).get(conversation.as_str()).cloned()
+    }
+
+    /// Whether the values of this incident of a blocked prompt are allowed. `None` when the conversation has no such incident (it ended,
+    /// or the incident is not one of a blocked prompt).
+    pub fn is_allowed(&self, conversation: &ConversationId, incident: &str) -> Option<bool> {
+        let own = self.known(conversation)?;
+        let c = locked(&own);
+        let (_, values) = c.blocked.iter().find(|(id, _)| id == incident)?;
+        Some(values.iter().all(|v| c.allowed.contains_key(v)))
+    }
+
+    /// A person allows the values of these incidents of blocked prompts in the prompts of the conversation. Returns every incident of the
+    /// conversation whose values are all allowed now, or `None` when it has none of `incidents`.
+    pub fn allow(&self, conversation: &ConversationId, incidents: &[String], how: AllowedBy, by: &str) -> Option<Vec<String>> {
+        let own = self.known(conversation)?;
+        let c = &mut *locked(&own);
+        let mut any = false;
+        for (id, values) in c.blocked.iter().filter(|(id, _)| incidents.contains(id)) {
+            any = true;
+            for v in values {
+                let a = c.allowed.entry(v.clone()).or_insert_with(|| Allowance { by: by.to_string(), because: Vec::new() });
+                if !a.because.iter().any(|(h, i)| *h == how && i == id) {
+                    a.because.push((how, id.clone()));
+                }
+            }
+        }
+        any.then(|| c.blocked.iter().filter(|(_, values)| values.iter().all(|v| c.allowed.contains_key(v))).map(|(id, _)| id.clone()).collect())
+    }
+
+    /// The person took "Not a leak" on this incident back, so what it allowed is not allowed any more, unless the question or another
+    /// incident allowed it too. Says whether an allowance ended.
+    pub fn withdraw(&self, conversation: &ConversationId, incident: &str) -> bool {
+        let Some(own) = self.known(conversation) else { return false };
+        let mut c = locked(&own);
+        let before = c.allowed.len();
+        c.allowed.retain(|_, a| {
+            a.because.retain(|(how, id)| *how != AllowedBy::Incident || id != incident);
+            !a.because.is_empty()
+        });
+        c.allowed.len() < before
+    }
+
+    /// The prompt with these allowed values goes to the model: the incidents about them, each with the person who allowed it.
+    pub fn sent(&self, conversation: &ConversationId, passed: &Passed) -> Vec<(String, String)> {
+        let Some(own) = self.known(conversation) else { return Vec::new() };
+        let c = locked(&own);
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (v, a) in passed.values.iter().filter_map(|v| Some((v, c.allowed.get(v)?))) {
+            let blocked = c.blocked.iter().filter(|(_, values)| values.contains(v)).map(|(id, _)| id);
+            for id in a.because.iter().map(|(_, id)| id).chain(blocked) {
+                if seen.insert(id.clone()) {
+                    out.push((id.clone(), a.by.clone()));
+                }
+            }
+        }
+        out
+    }
+
     fn of(&self, conversation: &ConversationId) -> Arc<Mutex<Conversation>> {
         locked(&self.contexts).entry(conversation.as_str().to_string()).or_default().clone()
     }
@@ -367,7 +507,7 @@ impl SecretHooks {
         d.evidence = refused.map(|t| Evidence::of(t, None));
         let mut found = vec![d];
         with_tool(&mut found, &tool.tool, Subject::of_arguments(&arguments(tool, &input)));
-        Outcome { decision: Some(Decision::Deny { reason: credential_denial(&c) }), incidents: found, rules: vec![c.rule.to_string()], unchecked: false }
+        Outcome { decision: Some(Decision::Deny { reason: credential_denial(&c) }), incidents: found, rules: vec![c.rule.to_string()], ..Outcome::default() }
     }
 
     /// Pre-tool: the incident of a secret on a shell command's line, `None` without one. The host sets its outcome
@@ -486,7 +626,7 @@ impl SecretHooks {
             incidents.retain(|d| !d.incident.correlation.as_ref().is_some_and(|k| c.sent.contains(k)));
         }
         with_tool(&mut incidents, &tool.tool, Subject::of_arguments(&arguments(tool, &tool_input(payload))));
-        Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules, unchecked: false }
+        Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules, ..Outcome::default() }
     }
 
     /// The text that one of the application's own tools is about to give the CLI, without its secrets, and their incidents (job-72cg).
@@ -551,14 +691,13 @@ impl SecretHooks {
     }
 
     /// Prompt: Claude Code's, Codex CLI's, OpenCode's, Pi's, Grok Build's and Antigravity CLI's are blocked, Copilot CLI's is let through and recorded.
+    /// A value that a person allowed in this conversation is no hit where prompts are blocked.
     pub fn prompt(&self, conversation: &ConversationId, who: &Who, cli: CliKind, prompt: &str) -> Outcome {
-        let r = self.redact(conversation, prompt);
-        if r.hits.is_empty() {
+        let own = self.of(conversation);
+        let c = &mut *locked(&own);
+        let hits = c.redaction.redact(prompt).hits;
+        if hits.is_empty() {
             return Outcome::default();
-        }
-        let mut groups = HitGroups::new();
-        for h in r.hits {
-            groups.add("prompt".to_string(), h);
         }
         // The CLI keeps the prompt in its history either way (Claude Code even prints it after the block).
         let (model, decision) = match cli {
@@ -575,6 +714,34 @@ impl SecretHooks {
             // The same for Antigravity CLI's plugin hook, in both modes.
             CliKind::Antigravity => (Reach::No, true),
         };
+        let mut groups = HitGroups::new();
+        // The digests of the values of each group.
+        let mut values: Vec<HashSet<CorrelationKey>> = Vec::new();
+        let mut passed = Passed::default();
+        for h in hits {
+            let value = c.redaction.correlation_of(prompt, h.original.clone()).filter(|_| decision);
+            if let Some((v, a)) = value.as_ref().and_then(|v| Some((v, c.allowed.get(v)?))) {
+                if !passed.rules.iter().any(|r| r == h.rule.id()) {
+                    passed.rules.push(h.rule.id().to_string());
+                }
+                if passed.values.insert(v.clone()) {
+                    for (_, id) in &a.because {
+                        if !passed.incidents.contains(id) {
+                            passed.incidents.push(id.clone());
+                        }
+                    }
+                }
+                continue;
+            }
+            let at = groups.add("prompt".to_string(), h);
+            if at == values.len() {
+                values.push(HashSet::new());
+            }
+            values[at].extend(value);
+        }
+        if groups.is_empty() {
+            return Outcome { passed: Some(passed), ..Outcome::default() };
+        }
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
         let (incidents, rules) = incidents(groups, str::to_string, who, cli, "prompt", reached);
@@ -586,6 +753,17 @@ impl SecretHooks {
         }
         if decision {
             o.decision = Some(Decision::Block { reason: prompt_block(&seen) });
+            let again = c.blocked.iter().filter(|(_, was)| values.iter().any(|v| !v.is_disjoint(was))).map(|(id, _)| id.clone()).collect();
+            let secrets = incidents.iter().map(|Detected { incident: i, .. }| AskedSecret {
+                incident: i.id.clone(),
+                rule: i.rule.clone(),
+                secret_type: i.secret_type.clone(),
+                more_secrets: if let Some(Missing::Rest(n)) = i.excerpt_missing { Some(n) } else { None },
+            });
+            o.blocked = Some(BlockedPrompt { conversation: conversation.clone(), cli, secrets: secrets.collect(), again });
+            c.blocked.extend(incidents.iter().map(|d| d.incident.id.clone()).zip(values));
+            let over = c.blocked.len().saturating_sub(MAX_BLOCKED);
+            c.blocked.drain(..over);
         }
         o.incidents = incidents;
         o.rules = rules;
@@ -1533,5 +1711,104 @@ mod tests {
         assert!(o.decision.is_none());
         assert_eq!(o.incidents[0].incident.reached.model, Reach::Yes);
         assert!(h.prompt(&conv(), &Who::default(), CliKind::Claude, "nothing here").incidents.is_empty());
+    }
+
+    /// Every CLI that blocks: allowed, sent again, passed; the rest of what a person allowed with it stays as it was.
+    #[test]
+    fn a_person_allows_the_values_of_a_blocked_prompt_in_its_conversation() {
+        for cli in [CliKind::Claude, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok, CliKind::Antigravity] {
+            let h = SecretHooks::default();
+            let (t, other) = (token(), token().replace("FaKe0", "FaKe9"));
+            let ask = |c: &ConversationId, text: &str| h.prompt(c, &Who::default(), cli, text);
+            let first = ask(&conv(), &format!("use {t} please"));
+            let Some(Decision::Block { reason }) = &first.decision else { panic!("{first:?}") };
+            assert!(reason.contains("allow it in the PartnerIT window") && reason.contains("send the prompt again") && reason.contains("never typed into the conversation") && !reason.contains(&t), "{reason}");
+            let q = first.blocked.unwrap();
+            assert_eq!((q.secrets.len(), q.again.len(), q.secrets[0].rule.as_str()), (1, 0, "text.secret.github.token"));
+            // Again without an answer: a new question in the place of the first.
+            let q2 = ask(&conv(), &format!("{t}")).blocked.unwrap();
+            assert_eq!(q2.again, [q.secrets[0].incident.clone()]);
+
+            let id = q2.secrets[0].incident.clone();
+            assert_eq!(h.is_allowed(&conv(), &id), Some(false));
+            assert!(h.allow(&conv(), &["inc-none".into()], AllowedBy::Question, "alice").is_none());
+            let covered = h.allow(&conv(), &[id.clone()], AllowedBy::Question, "alice").unwrap();
+            assert_eq!(covered, [q.secrets[0].incident.clone(), id.clone()], "the earlier question is settled too");
+            let o = ask(&conv(), &format!("another text around {t}, twice: {t}"));
+            let passed = o.passed.expect("it passed");
+            assert!(o.decision.is_none() && o.incidents.is_empty() && o.blocked.is_none());
+            assert_eq!((passed.rules.len(), passed.incidents.clone()), (1, vec![id.clone()]));
+            assert_eq!(h.sent(&conv(), &passed).len(), 2, "both incidents are about the value that was sent");
+
+            // Another value is asked about alone, and nothing passes meanwhile.
+            let o = ask(&conv(), &format!("{t} and {other}"));
+            assert!(matches!(o.decision, Some(Decision::Block { .. })) && o.passed.is_none() && o.incidents.len() == 1);
+            assert!(o.blocked.unwrap().again.is_empty());
+            // Another conversation knows nothing of it, nor does this one after its end.
+            let elsewhere = ConversationId::native("conv-secret-hooks-2").unwrap();
+            assert!(ask(&elsewhere, &t).decision.is_some());
+            assert!(h.allow(&elsewhere, &[id.clone()], AllowedBy::Question, "alice").is_none());
+            h.forget(&conv());
+            assert!(h.allow(&conv(), &[id], AllowedBy::Question, "alice").is_none(), "an answer does not bring it back");
+            assert!(ask(&conv(), &t).decision.is_some());
+        }
+    }
+
+    #[test]
+    fn an_allowed_value_is_still_hidden_in_results_and_recorded_in_commands() {
+        let (h, t) = (SecretHooks::default(), token());
+        let q = h.prompt(&conv(), &Who::default(), CliKind::Claude, &t).blocked.unwrap();
+        h.allow(&conv(), &[q.secrets[0].incident.clone()], AllowedBy::Question, "alice").unwrap();
+        let p = json!({"tool_name": "Read", "tool_input": {}, "tool_response": {"content": format!("T={t}")}});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+        assert!(matches!(&o.decision, Some(Decision::Replace { output }) if !output.to_string().contains(&t)) && o.incidents.len() == 1);
+        assert!(matches!(h.own_result(&conv(), &Who::default(), CliKind::Claude, "x", "1", &t), OwnResult::Hidden(..)));
+        let p = json!({"tool_name": "Bash", "tool_input": {"command": format!("curl -H 'Authorization: Bearer {t}' https://h.example.test/")}});
+        assert!(h.command(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p)).is_some());
+        // Copilot CLI only detects, with an allowance or without.
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Copilot, &t);
+        assert!(o.decision.is_none() && o.incidents.len() == 1 && o.blocked.is_none() && o.passed.is_none());
+    }
+
+    #[test]
+    fn an_allowance_of_a_dismissed_incident_ends_with_the_decision() {
+        let (h, t) = (SecretHooks::default(), token());
+        let blocked = || h.prompt(&conv(), &Who::default(), CliKind::Claude, &t).blocked;
+        let id = blocked().unwrap().secrets[0].incident.clone();
+        let ids = [id.clone()];
+        h.allow(&conv(), &ids, AllowedBy::Incident, "alice").unwrap();
+        assert!(blocked().is_none());
+        assert!(h.withdraw(&conv(), &id) && !h.withdraw(&conv(), &id));
+        assert!(blocked().is_some());
+        // Allowed by the question as well: that answer stays.
+        h.allow(&conv(), &ids, AllowedBy::Question, "alice").unwrap();
+        h.allow(&conv(), &ids, AllowedBy::Incident, "alice").unwrap();
+        assert!(!h.withdraw(&conv(), &id) && blocked().is_none());
+    }
+
+    /// The incident key of a private key stands for its beginning; the allowance is for the whole text.
+    #[test]
+    fn allowing_the_beginning_of_a_key_does_not_allow_the_key() {
+        let h = SecretHooks::default();
+        let line = |i: usize| format!("{}{i:02}\n", "RkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtF");
+        let cut = format!("{}\n{}{}{}", ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"].concat(), line(1), line(2), line(3));
+        let blocked = |text: &str| h.prompt(&conv(), &Who::default(), CliKind::Claude, text).blocked;
+        let q = blocked(&cut).unwrap();
+        h.allow(&conv(), &[q.secrets[0].incident.clone()], AllowedBy::Question, "alice").unwrap();
+        assert!(blocked(&cut).is_none());
+        assert!(blocked(&format!("{cut}{}{}", line(4), line(5))).is_some());
+    }
+
+    /// Behind the hundredth secret one incident stands for the rest, and its answer is about all of them.
+    #[test]
+    fn a_prompt_with_very_many_values_is_allowed_as_a_whole() {
+        let h = SecretHooks::default();
+        let text = |n: usize| (0..n).map(|i| format!("password=Fk9Q-EXAMPLE-ST{i}\n")).collect::<String>();
+        let blocked = |n: usize| h.prompt(&conv(), &Who::default(), CliKind::Claude, &text(n)).blocked;
+        let q = blocked(150).unwrap();
+        assert_eq!((q.secrets.len(), q.secrets[100].more_secrets, q.secrets[0].more_secrets), (101, Some(50), None));
+        h.allow(&conv(), &q.secrets.iter().map(|s| s.incident.clone()).collect::<Vec<_>>(), AllowedBy::Question, "alice").unwrap();
+        assert!(blocked(150).is_none());
+        assert_eq!(blocked(151).unwrap().secrets.len(), 1);
     }
 }

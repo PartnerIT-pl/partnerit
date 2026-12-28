@@ -86,6 +86,8 @@ pub const COMMANDS: &[&str] = &[
     "rdp_view_input",
     "console_prompts_pending",
     "console_prompt_answer",
+    "secret_prompts_pending",
+    "secret_prompt_answer",
     "console_session_view",
     "console_session_pause",
     "console_session_resume",
@@ -331,7 +333,7 @@ impl Commands {
     }
 
     /// Runs `command` for the window's link of generation `link` (`None`: not a link's call, as an agent's tool call
-    /// is). `incident_evidence`, `display_programs_decide` and a decision in `terminal_close` are refused without one. `terminal_open` looks at it too: the person's terminal gets the display its own link forwards from the
+    /// is). `incident_evidence`, `incident_dismiss`, the answers to blocked prompts (`secret_prompts.rs`), `display_programs_decide` and a decision in `terminal_close` are refused without one. `terminal_open` looks at it too: the person's terminal gets the display its own link forwards from the
     /// person's X server only when `link` is the current link ([`crate::display::CurrentLink::place_for`]).
     pub async fn call_from(&self, link: Option<u64>, command: &str, raw: &RawValue) -> Answer {
         let s = &self.services;
@@ -554,6 +556,18 @@ impl Commands {
 
             // ---- consoles of devices
             "console_prompts_pending" => ok(console::console_prompts_pending(s)),
+            // An agent must neither see nor answer them: it would allow its own person's prompt.
+            "secret_prompts_pending" | "secret_prompt_answer" if link.is_none() => Err(ApiError::new("window_only")),
+            "secret_prompts_pending" => ok(s.running().map(|r| r.secret_prompts.view()).unwrap_or_default()),
+            "secret_prompt_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    choice: crate::secret_prompts::SecretChoice,
+                }
+                let a: A = args(raw)?;
+                done(s.require()?.secret_prompts.answer(a.id, a.choice, &s.user_label()))
+            }
             "console_prompt_answer" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -1282,6 +1296,8 @@ impl Commands {
             "incident_evidence" if link.is_none() => Err(ApiError::new("window_only")),
             "incident_evidence" => done(inbox::incident_evidence(s, &args::<Id>(raw)?.id)),
             "incident_confirm" => done(inbox::incident_confirm(s, args::<Id>(raw)?.id)),
+            // It can let a blocked prompt pass (`secret_prompts.rs`), which only the person may do.
+            "incident_dismiss" if link.is_none() => Err(ApiError::new("window_only")),
             "incident_dismiss" => done(inbox::incident_dismiss(s, args::<Id>(raw)?.id)),
             "incident_reopen" => {
                 #[derive(Deserialize)]
@@ -1355,9 +1371,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 194);
+        assert_eq!(COMMANDS.len(), 196);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 194);
+        assert_eq!(unique.len(), 196);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
@@ -1377,7 +1393,7 @@ mod tests {
     fn what_only_the_person_may_do_is_for_the_window_only() {
         let c = commands();
         crate::rt::block_on(async {
-            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password"] {
+            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password", "secret_prompts_pending", "secret_prompt_answer", "incident_dismiss"] {
                 assert_eq!(c.call_from(None, name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
                 assert_ne!(c.call_from(Some(1), name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
             }

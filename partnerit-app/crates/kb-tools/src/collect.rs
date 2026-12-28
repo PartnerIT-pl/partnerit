@@ -534,6 +534,7 @@ impl KnowledgeLayer {
             agent_tool: None,
             subject: None,
             command: None,
+            sent_with_consent: None,
             excerpt_missing: excerpt.as_ref().and_then(|e| e.as_ref().err().copied()),
             excerpt: excerpt.and_then(Result::ok),
         };

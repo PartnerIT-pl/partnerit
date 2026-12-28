@@ -114,8 +114,8 @@ impl<T> HitGroups<T> {
         Self::default()
     }
 
-    /// Adds one hit.
-    pub fn add(&mut self, tag: T, hit: RedactedHit) {
+    /// Adds one hit. Returns the place of its group in [`HitGroups::into_vec`].
+    pub fn add(&mut self, tag: T, hit: RedactedHit) -> usize {
         let new = self.index.len();
         let at = *self.index.entry((hit.rule.id(), hit.correlation.clone())).or_insert_with(|| new.min(MAX_GROUPS));
         if self.index.len() > new && new >= MAX_GROUPS {
@@ -128,6 +128,7 @@ impl<T> HitGroups<T> {
             Some(g) => g.2 = g.2.saturating_add(1),
             None => self.groups.push((tag, hit, 1)),
         }
+        at
     }
 
     pub fn is_empty(&self) -> bool {

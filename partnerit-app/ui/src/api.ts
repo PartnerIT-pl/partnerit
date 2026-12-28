@@ -1203,6 +1203,28 @@ export interface ConsolePromptsView {
   questions: ConsoleQuestion[]
 }
 
+/**
+ * A prompt that was blocked because it looks like it holds a secret (secret_prompts.rs). Nothing waits for the answer: the person
+ * allows the values and sends the prompt again. No text of the prompt is here; the lines around a value come from
+ * `incidentEvidence(secret.incident_id, core)`.
+ */
+export interface SecretQuestion {
+  core?: string
+  id: number
+  /** `AgentView.conversation` of the agent. */
+  conversation: string
+  cli: AgentCli
+  /** UTC, RFC 3339. */
+  asked_at: string
+  /** At least one. `more_secrets`: this one sums up so many different secrets that have no entry of their own. */
+  secrets: { incident_id: string; rule: string; secret_type: string; more_secrets?: number }[]
+}
+
+/** The event `secret-prompts` and the answer of `secret_prompts_pending`: the whole queue, oldest first. */
+export interface SecretPromptsView {
+  questions: SecretQuestion[]
+}
+
 // ---- the PowerShell of an RDP session (crates/services/src/rdp_powershell.rs, job-0mrf)
 
 /** Who ran a command: a conversation, the window's signed-in person, or PartnerIT itself (its own short scripts). */
@@ -1745,6 +1767,8 @@ export interface Incident {
   /** What became of a command or a typed text with the secret. `held`: it was waiting for approval when this was recorded, and
    *  the decision does not change the field. Incidents from before 2026-12-17 have none (their command was refused). */
   command?: 'ran' | 'held' | 'refused' | (string & {})
+  /** The prompt was blocked, the person `by` allowed the value, and it went to the model at `at`. Independent of `state`. */
+  sent_with_consent?: { by: string; at: string }
 }
 
 /** The original lines of an open incident (`incident_evidence`). They hold the secret: they go into the component that
@@ -1925,6 +1949,10 @@ export const api = {
   consolePromptsPending: (core?: string | null) => invoke<ConsolePromptsView>('console_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password, which may be empty); it goes to Rust and nowhere else. */
   consolePromptAnswer: (id: number, choice: 'text' | 'cancel', value?: string, core?: string) => invoke<void>('console_prompt_answer', { id, choice, value, ...on(core) }),
+  secretPromptsPending: (core?: string | null) => invoke<SecretPromptsView>('secret_prompts_pending', on(core)),
+  /** `allow` lets the values pass in the prompts of that conversation until it ends; the person sends the prompt again. Errors:
+   *  `prompt_not_found` (answered, replaced, or the conversation ended), `prompt_not_recorded` (nothing was allowed, the question stays). */
+  secretPromptAnswer: (id: number, choice: 'allow' | 'keep_blocked', core?: string) => invoke<void>('secret_prompt_answer', { id, choice, ...on(core) }),
   /** The ports now: no event tells about an adapter that appears or disappears, so ask again while the list is open. */
   serialPorts: (core?: string | null) => invoke<SerialPorts>('serial_ports', on(core)),
   consoleOpen: (a: ConsoleOpen, cols: number, rows: number, core?: string | null) => invoke<ConsoleOpened>('user_console_open', { ...a, cols, rows, ...on(core) }),

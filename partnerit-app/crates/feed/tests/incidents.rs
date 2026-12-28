@@ -40,6 +40,7 @@ fn incident(id: &str) -> Incident {
         excerpt: None,
         excerpt_missing: None,
         command: None,
+        sent_with_consent: None,
     }
 }
 
@@ -119,6 +120,23 @@ fn a_state_change_is_a_new_item_that_names_the_incident() {
     sink.record_reopened("inc-fake-2", "user-fake", "2026-12-08T10:01:00.000Z").unwrap();
     let last = items(&queue, Stream::Incidents).pop().unwrap();
     assert_eq!((&last["kind"], &last["state"]["state"], &last["state"]["by"]), (&"incident_state".into(), &"open".into(), &"user-fake".into()));
+    assert_server_accepts(&queue, DEVICE);
+}
+
+/// An incident whose value was sent with consent goes to the server once more, whole.
+#[test]
+fn a_changed_incident_is_queued_again_with_the_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = queue_in(dir.path());
+    let sink = QueueSink::new(queue.clone(), Arc::new(Recording::default()));
+    let mut i = incident("inc-fake-1");
+    sink.record(i.clone());
+    assert!(i.send_with_consent("user-fake", time_fake()));
+    sink.record_updated(&i).unwrap();
+    let all = items(&queue, Stream::Incidents);
+    assert!(all[0].get("sent_with_consent").is_none() && all[0]["reached"]["model"] == "no");
+    assert_eq!((&all[1]["kind"], &all[1]["incident_id"], &all[1]["reached"]["model"]), (&"incident".into(), &"inc-fake-1".into(), &"yes".into()));
+    assert_eq!(all[1]["sent_with_consent"], serde_json::json!({"by": "user-fake", "at": "2026-12-08T10:00:00.000Z"}));
     assert_server_accepts(&queue, DEVICE);
 }
 

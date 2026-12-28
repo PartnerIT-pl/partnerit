@@ -89,6 +89,7 @@ fn incident(id: &str) -> Incident {
         excerpt: None,
         excerpt_missing: None,
         command: None,
+        sent_with_consent: None,
     }
 }
 

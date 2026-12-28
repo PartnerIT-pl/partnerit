@@ -23,6 +23,10 @@
 //! a colleague is as open to correction as one's own, and the record names both. There is no time limit. An agent can do
 //! neither. The server has no decisions of its own: it shows what this core sends, to those who may see the incident.
 //!
+//! "Not a leak" about a prompt that was blocked also lets its values pass in that conversation, and taking it back ends that
+//! (`secret_prompts.rs`). When a prompt with an allowed value was sent, the incident says so in `sent_with_consent` (`{by, at}`), whatever
+//! its state is.
+//!
 //! The `incidents` event carries only counts (`open`, `total`) and a revision; the page asks for the list again while
 //! the view is open.
 
@@ -175,6 +179,9 @@ pub fn decide(services: &Services, id: &str, decision: Decision) -> Result<Incid
     };
     let data = json!({ "incident_id": incident.id, "rule": incident.rule, "route": incident.route, "by": user });
     let _ = r.audit().append(&audit_context(&incident, &user), Event::Unknown { kind: kind.into(), data });
+    if decision == Decision::Dismiss {
+        r.secret_prompts.dismissed(&incident, &user);
+    }
     emit(&**services.ui(), store);
     Ok(IncidentRow { cli: cli_of(&incident, |c| r.launch_cli(c)), incident })
 }
@@ -276,7 +283,10 @@ pub fn incident_reopen(services: &Services, id: &str, decided_at: &str) -> Resul
         // As for a decision: the sink counts a failure.
         let _ = sync.sink.record_reopened(&incident.id, &user, &at);
     }
-    let data = reopened_data(&incident, &undone, &user);
+    let mut data = reopened_data(&incident, &undone, &user);
+    if r.secret_prompts.reopened(&incident) {
+        data["prompt_allowance_ended"] = json!(true);
+    }
     let _ = r.audit().append(&audit_context(&incident, &user), Event::Unknown { kind: "incident_reopened".into(), data });
     emit(&**services.ui(), store);
     Ok(IncidentRow { cli: cli_of(&incident, |c| r.launch_cli(c)), incident })

@@ -271,6 +271,30 @@ impl IncidentStore {
         Ok(decided)
     }
 
+    /// A prompt with the values of these incidents was sent to the model, as the person named beside each allowed
+    /// ([`Incident::send_with_consent`]). The state stays. Returns the incidents that changed, as they are now.
+    pub fn sent_with_consent(&self, incidents: &[(String, String)], at: OffsetDateTime) -> Vec<Incident> {
+        let changed: Vec<Incident> = {
+            let mut inner = self.lock();
+            let mut changed = Vec::new();
+            for (id, by) in incidents {
+                if let Some(i) = inner.incidents.iter_mut().find(|i| i.id == *id) {
+                    if i.send_with_consent(by, at) {
+                        changed.push(i.clone());
+                    }
+                }
+            }
+            if !changed.is_empty() {
+                self.persist(&inner);
+            }
+            changed
+        };
+        if !changed.is_empty() {
+            self.notify();
+        }
+        changed
+    }
+
     /// Takes back the decision made at `decided_at` and returns the incident, open again, with that decision. The time
     /// names the decision the person saw: in a second window of the same core somebody may have taken it back and decided
     /// again since, and that newer decision must not go with it ([`DecideError::Changed`]).
@@ -386,6 +410,28 @@ mod tests {
     /// A visibly fake token, assembled at run time.
     fn fake_token() -> String {
         ["gh", "p_", &"FaKe0ExAmPlE1q7W9z2X".repeat(2)[..36]].concat()
+    }
+
+    /// The consent changes where the secret got to and nothing else, once, and a file without it reads as before.
+    #[test]
+    fn a_value_sent_with_consent_is_noted_once_and_leaves_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.json");
+        let store = IncidentStore::open(&path, None).unwrap();
+        for id in ["inc-1", "inc-2"] {
+            store.record(incident(id).0);
+        }
+        store.decide("inc-2", Decision::Confirm, "user-fake", OffsetDateTime::now_utc()).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("sent_with_consent"));
+        let sent = |by: &str| store.sent_with_consent(&[("inc-1".into(), by.into()), ("inc-2".into(), by.into()), ("inc-none".into(), by.into())], OffsetDateTime::now_utc());
+        let changed = sent("user-fake");
+        assert_eq!(changed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["inc-1", "inc-2"]);
+        assert!(sent("user-other").is_empty(), "the first time stays");
+        let again = IncidentStore::open(&path, None).unwrap();
+        for (id, state) in [("inc-1", StateKind::Open), ("inc-2", StateKind::Confirmed)] {
+            let i = again.get(id).unwrap();
+            assert_eq!((i.reached.model, i.sent_with_consent.as_ref().unwrap().by.as_str(), StateKind::of(&i.state)), (partnerit_audit::Reach::Yes, "user-fake", state));
+        }
     }
 
     fn incident(id: &str) -> (Incident, String) {

@@ -575,6 +575,7 @@ pub(crate) const CORE_EVENTS: &[&str] = &[
     "rdp-powershell",
     "registry_host_observed",
     "registry_system_added",
+    "secret-prompts",
     "session-handover-outcome",
     "sessions",
     "sessions-prompts",

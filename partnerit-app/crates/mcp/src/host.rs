@@ -11,7 +11,7 @@ use crate::hooks::{
 };
 use crate::launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterError};
 use crate::registry::{CallContext, Reach, Registry, ToolOutput, ToolSpec};
-use crate::secret_hooks::{audit_fields, OwnResult, SecretHooks};
+use crate::secret_hooks::{audit_fields, AllowedBy, BlockedPrompt, OwnResult, Passed, SecretHooks};
 use partnerit_audit::{AuditError, Context, Event, Outcome, Writer};
 use partnerit_secrets::{Detected, IncidentSink};
 use partnerit_identity::ConversationId;
@@ -167,6 +167,8 @@ pub struct Host {
     moved: Mutex<HashSet<ConversationId>>,
     /// Where the incidents of the hook routes go (default: the audit log).
     incidents: RwLock<Arc<dyn IncidentSink>>,
+    /// Asks the person about blocked prompts, once set. Without it a prompt is blocked and nobody is asked.
+    prompt_questions: std::sync::OnceLock<Arc<dyn PromptQuestions>>,
 }
 
 /// The tool every application offers: who the application thinks the caller is.
@@ -178,6 +180,17 @@ pub type CallCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// The name of the workspace that an identifier means now ([`Host::set_workspace_names`]).
 pub type WorkspaceNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The person's side of blocked prompts ([`Host::set_prompt_questions`]): the window asks whether a prompt with a suspected secret may be
+/// sent. Called from the hook's thread, so nothing here may wait for the person.
+pub trait PromptQuestions: Send + Sync {
+    /// A prompt was blocked. Its incidents are recorded already.
+    fn blocked(&self, prompt: BlockedPrompt);
+    /// A prompt with allowed values goes to the model: the incidents about them, each with the person who allowed it.
+    fn sent(&self, incidents: Vec<(String, String)>);
+    /// The conversation ended, and what was allowed in it is forgotten.
+    fn ended(&self, conversation: &ConversationId);
+}
 
 /// The error code of a tool call refused by the [`CallCheck`] (in the audit record and the tool error).
 pub const CALL_REFUSED: &str = "work_refused";
@@ -216,6 +229,7 @@ impl Host {
             antigravity: Mutex::default(),
             moved: Mutex::default(),
             incidents: RwLock::new(sink),
+            prompt_questions: std::sync::OnceLock::new(),
         });
         let version = host.config.app_version.clone();
         let names = host.workspace_names.clone();
@@ -300,6 +314,46 @@ impl Host {
     /// [`partnerit_secrets::AuditSink`]). Added in work package 6.2 for the incident panel and the synchronisation queue.
     pub fn set_incident_sink(&self, sink: Arc<dyn IncidentSink>) {
         *self.incidents.write().unwrap_or_else(|p| p.into_inner()) = sink;
+    }
+
+    /// Sets who asks the person about blocked prompts. Set once.
+    pub fn set_prompt_questions(&self, questions: Arc<dyn PromptQuestions>) -> bool {
+        self.prompt_questions.set(questions).is_ok()
+    }
+
+    /// [`SecretHooks::is_allowed`], for the window's commands.
+    pub fn prompt_secret_allowed(&self, conversation: &ConversationId, incident: &str) -> Option<bool> {
+        self.secrets.is_allowed(conversation, incident)
+    }
+
+    /// [`SecretHooks::allow`]. For the window's commands alone: no tool and no hook may lead here, because an agent must not allow its
+    /// person's prompts.
+    pub fn allow_prompt_secrets(&self, conversation: &ConversationId, incidents: &[String], how: AllowedBy, by: &str) -> Option<Vec<String>> {
+        self.secrets.allow(conversation, incidents, how, by)
+    }
+
+    /// [`SecretHooks::withdraw`], for the window's commands.
+    pub fn withdraw_prompt_allowance(&self, conversation: &ConversationId, incident: &str) -> bool {
+        self.secrets.withdraw(conversation, incident)
+    }
+
+    /// Asks the person about a blocked prompt.
+    fn ask_about_prompt(&self, blocked: BlockedPrompt) {
+        let conversation = blocked.conversation.clone();
+        if let Some(q) = self.prompt_questions.get() {
+            q.blocked(blocked);
+        }
+        // The launch ended while its prompt was checked: its end is told already, so nothing else would take the question back.
+        if self.launches.guard_state(&conversation).is_none() {
+            self.forget_secrets(&conversation);
+        }
+    }
+
+    fn forget_secrets(&self, conversation: &ConversationId) {
+        self.secrets.forget(conversation);
+        if let Some(q) = self.prompt_questions.get() {
+            q.ended(conversation);
+        }
     }
 
     fn record_incidents(&self, incidents: Vec<Detected>) {
@@ -422,8 +476,10 @@ impl Host {
         if let Some(m) = memory {
             self.report_early(conversation, &mut m.lock().unwrap_or_else(|p| p.into_inner()), "session_end", None);
         }
-        self.secrets.forget(conversation);
-        let (cli, state, _) = self.launches.remove(conversation)?;
+        // First out of the table: a hook that is still running then sees that the launch is gone (`ask_about_prompt`).
+        let removed = self.launches.remove(conversation);
+        self.forget_secrets(conversation);
+        let (cli, state, _) = removed?;
         let ctx = self.ctx(Some(conversation));
         // One record: whether it ran guarded and, when the caller knows it, how it ended (job-abp; before, the second
         // part was a record of its own, `agent_stop_reason`).
@@ -690,6 +746,8 @@ impl Host {
         }
         let mut command_secret: Option<partnerit_secrets::Detected> = None;
         let mut reported = false;
+        // The values of a prompt that a person allowed.
+        let mut passed: Option<Passed> = None;
         // The classifier read the whole command and found nothing to refuse.
         let mut plain = false;
         // A project that had no code at the start of the session, and was trusted for that.
@@ -832,7 +890,17 @@ impl Host {
                 audit_fields(&secret, &mut data);
                 let blocked = secret.decision.clone();
                 self.record_incidents(secret.incidents);
-                blocked.unwrap_or_else(|| self.prompts.check(cli, prompt))
+                // After the incidents: the window reads the text around the values from them.
+                if let Some(b) = secret.blocked {
+                    self.ask_about_prompt(b);
+                }
+                let decision = blocked.unwrap_or_else(|| self.prompts.check(cli, prompt));
+                if let Some(p) = secret.passed.filter(|_| decision == Decision::Allow) {
+                    data.insert("allowed_secret_rules".into(), json!(p.rules));
+                    data.insert("allowed_secret_incidents".into(), json!(p.incidents));
+                    passed = Some(p);
+                }
+                decision
             }
             (Some(p), HookEventKind::SessionStart) => {
                 if let Some(src) = p.get("source").and_then(Value::as_str) {
@@ -883,6 +951,12 @@ impl Host {
             ),
             _ => decision,
         };
+        if let Some(p) = passed.filter(|_| decision == Decision::Allow) {
+            let sent = self.secrets.sent(&conversation, &p);
+            if let Some(q) = self.prompt_questions.get() {
+                q.sent(sent);
+            }
+        }
         let decision = match command_secret {
             Some(found) => self.command_with_secret(found, reported, held, decision),
             None => decision,

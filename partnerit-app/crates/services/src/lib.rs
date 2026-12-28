@@ -67,6 +67,9 @@ pub mod tunnel_watch;
 pub mod ui;
 pub mod console;
 pub mod console_prompts;
+pub mod secret_prompts;
+#[cfg(test)]
+mod secret_prompts_tests;
 pub mod vnc;
 pub mod vnc_prompts;
 pub mod vnc_view;
