@@ -37,6 +37,10 @@ if(location.pathname=='/own')document.addEventListener('paste',e=>{e.preventDefa
 
 const FRAME: &str = "<!doctype html><title>Frame</title><iframe src='http://localhost:{port}/' allow=clipboard-write style='position:absolute;left:0;top:0;border:0;width:700px;height:600px'></iframe>";
 
+/// A page that says all the time that it was copied from, and the page above with it in a frame of another site.
+const FORGER: &str = "<!doctype html><title>Forger</title><script>setInterval(()=>dispatchEvent(new CustomEvent('partnerit-copied',{detail:'FAKE-forged'})),20)</script>";
+const BESIDE: &str = "<iframe src='http://localhost:{port}/forger' style='position:absolute;left:400px;top:0;border:0;width:200px;height:200px'></iframe>";
+
 /// What the pages wrote down, in the order it came.
 type Log = std::sync::Arc<std::sync::Mutex<String>>;
 
@@ -67,7 +71,12 @@ async fn serve() -> (u16, Log) {
                     }
                     seen.lock().unwrap().push_str(&String::from_utf8_lossy(&got[head..]));
                 }
-                let body = if got.starts_with(b"GET /frame") { FRAME.replace("{port}", &port.to_string()) } else { PAGE.into() };
+                let body = match got.get(..9).unwrap_or_default() {
+                    b"GET /fram" => FRAME.replace("{port}", &port.to_string()),
+                    b"GET /forg" => FORGER.into(),
+                    b"GET /besi" => format!("{PAGE}{}", BESIDE.replace("{port}", &port.to_string())),
+                    _ => PAGE.into(),
+                };
                 let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
             });
         }
@@ -410,6 +419,34 @@ async fn a_copy_stays_in_its_own_browser() {
     b.ctrl("v");
     assert!(!b.log().await.contains("FAKE"));
     assert_eq!(b.ws.copies(), 0);
+}
+
+/// A report of a copy counts from the tab the person pressed in and from a frame with their activation, not from a frame of
+/// another site beside what they pressed, nor from another tab.
+#[cfg(feature = "window")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_copy_does_not_count() {
+    need_browser!();
+    let p = local(true).await;
+    p.go("127.0.0.1", "/beside").await;
+    p.ws.begin_user_control().await;
+    assert_eq!(p.copies(|p| p.click(380.0)).await, None, "a press beside the frame");
+    assert_eq!(p.copies(|p| p.click(20.0)).await.as_deref(), Some("FAKE-written"));
+    assert_eq!(p.copies(|p| p.click(50.0)).await.as_deref(), Some("FAKE-old-way"));
+    p.click(80.0);
+    p.ctrl("a");
+    assert_eq!(p.copies(|p| p.ctrl("c")).await.as_deref(), Some("FAKE-field"));
+    // Pressed in, the frame could copy the text itself; and so the reports above did reach us.
+    assert_eq!(p.copies(|p| p.click_at(500.0, 100.0)).await.as_deref(), Some("FAKE-forged"));
+    // Another tab, also one the person pressed in a moment ago.
+    let other = p.ws.new_tab().await.unwrap();
+    p.ws.navigate(&other, &format!("http://127.0.0.1:{}/forger", p.port), Duration::from_secs(20)).await.unwrap();
+    p.go("127.0.0.1", "/").await;
+    let press = |down| UserInput::Button { button: MouseButton::Left, down };
+    p.ws.input_from_user(&other, &[UserInput::Move { x: 60.0, y: 60.0 }, press(true), press(false)]).unwrap();
+    assert_eq!(p.copies(|p| p.click(380.0)).await, None, "a press in another tab");
+    p.ws.end_user_control().await;
+    p.ws.close().await.unwrap();
 }
 
 /// See the head of the file.

@@ -21,8 +21,13 @@
 //! browser's window is the browser's matter, but the view needs help: on Wayland a browser without the keyboard focus
 //! neither sets the computer's clipboard nor sees a change of it (measured in sway), and that is the state it is in while
 //! the person works in PartnerIT's view. So [`PAGE_JS`] listens in a script world of our own in every frame, and [`MAIN_JS`]
-//! reports `navigator.clipboard` calls from the page's world. A hostile page can forge these reports, which gives it no
-//! more than copying the text itself would. There an agent's click or Ctrl+C would change the computer's clipboard and its
+//! reports `navigator.clipboard` calls from the page's world. A page can forge such a report, and the browser would not let
+//! every page copy: it refuses a frame the person did not just act in, and a tab in the background. So a report counts
+//! only in a frame with the person's activation, as our own world sees it (the click in a page does not give it to a
+//! frame of another site in it), and a copy only in the tab the person pressed in, which is the one the view showed. What is
+//! left to a forged report is what the frame could have copied itself.
+//!
+//! There an agent's click or Ctrl+C would change the computer's clipboard and its
 //! Ctrl+V would read it, so for [`GUARD`] after each input of an agent the pages' copy and paste are refused
 //! ([`WebSession::close_clipboard`]).
 
@@ -82,7 +87,7 @@ addEventListener('paste',e=>{if(!e.isTrusted)return;
  if(Date.now()<closed&&want===null)return stop(e);
  if(want===null)return;
  if(same(e.clipboardData.getData('text/plain'),want))seen='pasted';else{stop(e);seen='other'}},true);
-addEventListener(report,e=>{if(typeof e.detail==='string'&&Date.now()>=closed)note(e.detail)});
+addEventListener(report,e=>{if(typeof e.detail==='string'&&Date.now()>=closed&&navigator.userActivation?.isActive===true)note(e.detail)});
 return true})"#;
 
 /// In the page's own world: what `navigator.clipboard` wrote is told to [`PAGE_JS`]. Only in a secure context is there one.
@@ -123,8 +128,8 @@ fn copied(v: &Value) -> Option<Copied> {
 /// The clipboard's part of a session's state.
 #[derive(Default)]
 pub(crate) struct Clip {
-    /// The person pressed something and no copy was handed out for it yet.
-    credit: bool,
+    /// The tab the person pressed something in, while no copy was handed out for it yet.
+    credit: Option<String>,
     /// Until when a copy is looked for, and whether a task does.
     until: Option<Instant>,
     looking: bool,
@@ -159,8 +164,8 @@ impl Clip {
         self.waiting.remove(tab);
     }
 
-    fn press(&mut self) {
-        self.credit = true;
+    fn press(&mut self, tab: &str) {
+        self.credit = Some(tab.to_owned());
         self.until = Some(Instant::now() + GESTURE);
     }
 }
@@ -208,7 +213,7 @@ impl WebSession {
         .await;
         // What an agent's last click still makes the page copy is read and thrown away.
         self.look(|c| {
-            c.credit = false;
+            c.credit = None;
             c.until = Some(Instant::now() + GUARD);
         });
     }
@@ -217,7 +222,7 @@ impl WebSession {
     pub(crate) async fn clipboard_closes(&self) {
         {
             let mut st = self.inner.st();
-            (st.clip.credit, st.clip.until, st.clip.taken) = (false, None, None);
+            (st.clip.credit, st.clip.until, st.clip.taken) = (None, None, None);
             if self.shares_clipboard() || st.clip.reader.is_none() {
                 return;
             }
@@ -231,9 +236,9 @@ impl WebSession {
 
     /// An input of the person was sent: a press may be followed by a copy. The release of a button copies too (a click acts
     /// on it), but it is the same press.
-    pub(crate) fn pressed(&self, st: &mut State, e: &UserInput) {
+    pub(crate) fn pressed(&self, st: &mut State, tab: &str, e: &UserInput) {
         match e {
-            UserInput::Button { down: true, .. } | UserInput::Key { down: true, .. } => st.clip.press(),
+            UserInput::Button { down: true, .. } | UserInput::Key { down: true, .. } => st.clip.press(tab),
             UserInput::Button { down: false, .. } => st.clip.until = Some(Instant::now() + GESTURE),
             _ => return,
         }
@@ -269,7 +274,7 @@ impl WebSession {
                 let Ok(Some(c)) = tokio::time::timeout(STEP, ws.read_copy()).await else { continue };
                 let mut st = ws.inner.st();
                 let timely = st.clip.until.is_some_and(|u| u > Instant::now()) && st.person.in_control();
-                if timely && std::mem::take(&mut st.clip.credit) {
+                if timely && st.clip.credit.take().is_some() {
                     st.clip.taken = Some((c, Instant::now()));
                     drop(st);
                     ws.inner.copies.send_modify(|n| *n += 1);
@@ -281,8 +286,10 @@ impl WebSession {
     /// What was copied since the last call; it is taken out of the browser's own clipboard.
     async fn read_copy(&self) -> Option<Copied> {
         if self.shares_clipboard() {
-            let said = self.in_worlds(None, &format!("partneritClip.take({},{MAX_BYTES})", GESTURE.as_millis())).await;
-            return said.iter().filter(|v| v.is_object()).max_by_key(|v| v["at"].as_u64()).and_then(copied);
+            // Every tab's is taken, so that what another tab reported does not wait there for a press in it.
+            let said = self.in_tabs(None, &format!("partneritClip.take({},{MAX_BYTES})", GESTURE.as_millis())).await;
+            let pressed = self.inner.st().clip.credit.clone()?;
+            return said.iter().filter(|(tab, v)| *tab == pressed && v.is_object()).map(|(_, v)| v).max_by_key(|v| v["at"].as_u64()).and_then(copied);
         }
         let _one = self.inner.clip_lock.lock().await;
         let s = self.reader().await.ok()?;
@@ -496,16 +503,23 @@ impl WebSession {
 
     /// An expression in our worlds, of one tab or of all; the answers that came.
     async fn in_worlds(&self, tab: Option<&str>, expression: &str) -> Vec<Value> {
-        let worlds: Vec<(String, i64)> = {
+        self.in_tabs(tab, expression).await.into_iter().map(|(_, v)| v).collect()
+    }
+
+    /// [`WebSession::in_worlds`], each answer with its tab.
+    async fn in_tabs(&self, tab: Option<&str>, expression: &str) -> Vec<(String, Value)> {
+        let worlds: Vec<(String, String, i64)> = {
             let st = self.inner.st();
-            st.clip.worlds.iter().filter(|((s, _), _)| tab.is_none_or(|t| st.sessions.get(s).is_some_and(|x| x.tab == t))).map(|((s, _), w)| (s.clone(), *w)).collect()
+            let tab_of = |s: &String| st.sessions.get(s).map(|x| x.tab.clone()).filter(|x| tab.is_none_or(|t| x == t));
+            st.clip.worlds.iter().filter_map(|((s, _), w)| Some((tab_of(s)?, s.clone(), *w))).collect()
         };
-        let calls = worlds.iter().map(|(s, w)| {
+        let calls = worlds.iter().map(|(_, s, w)| {
             let p = json!({"expression": expression, "contextId": w, "returnByValue": true});
             self.inner.conn.call_timeout("Runtime.evaluate", p, Some(s), STEP)
         });
         // A world whose document is gone answers with an error.
-        crate::typed::all(calls).await.into_iter().flatten().filter(|r| r.get("exceptionDetails").is_none()).map(|r| r["result"]["value"].clone()).collect()
+        let answers = crate::typed::all(calls).await;
+        worlds.into_iter().zip(answers).filter_map(|((t, _, _), r)| r.ok().filter(|r| r.get("exceptionDetails").is_none()).map(|r| (t, r["result"]["value"].clone()))).collect()
     }
 
     /// A frame has a new document, or was just attached.

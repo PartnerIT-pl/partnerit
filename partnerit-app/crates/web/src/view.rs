@@ -528,7 +528,7 @@ impl WebSession {
         let edits = t.input.can_edit(e);
         let calls = t.input.translate(e, self.inner.dsf);
         self.send_calls(st, tab, calls, edits, (InputState::can_leave(e), InputState::can_move_focus(e)));
-        self.pressed(st, e);
+        self.pressed(st, tab, e);
     }
 
     /// Sends the calls of one input of the person: whether it can change a field, make the page leave, and move the focus.
