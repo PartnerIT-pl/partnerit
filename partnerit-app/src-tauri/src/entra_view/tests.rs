@@ -47,7 +47,7 @@ impl View for FakeView {
 }
 
 fn open(views: &Arc<EntraViews>, q: &Question) -> (u64, FakeView) {
-    let generation = views.begin(q).unwrap().expect("a new view");
+    let generation = views.begin(q, None).unwrap().expect("a new view");
     let view = FakeView::default();
     views.opened(generation, Box::new(view.clone()));
     (generation, view)
@@ -68,9 +68,9 @@ fn there_is_one_view_and_the_same_question_brings_it_to_the_front() {
     let (emit, log) = sink();
     let views = EntraViews::new(emit);
     let (generation, view) = open(&views, &question(1));
-    assert_eq!(views.begin(&question(1)).unwrap(), None);
+    assert_eq!(views.begin(&question(1), None).unwrap(), None);
     assert_eq!(view.counts(), (1, 0));
-    assert_eq!(views.begin(&question(2)).unwrap_err().code, "entra_view_busy");
+    assert_eq!(views.begin(&question(2), None).unwrap_err().code, "entra_view_busy");
     views.cancel("other core", 1);
     views.cancel("local", 2);
     assert_eq!(view.counts(), (1, 0), "a cancel names its question");
@@ -81,7 +81,7 @@ fn there_is_one_view_and_the_same_question_brings_it_to_the_front() {
     // The person closes the next one; a window made for a sign-in that ended meanwhile goes again.
     let (generation, _) = open(&views, &question(2));
     views.window_gone(generation);
-    let late = views.begin(&question(3)).unwrap().unwrap();
+    let late = views.begin(&question(3), None).unwrap().unwrap();
     views.cancel("local", 3);
     let view = FakeView::default();
     views.opened(late, Box::new(view.clone()));
@@ -142,26 +142,12 @@ fn sign_in(port: u16) -> SignIn {
     SignIn::new(&Client::at_loopback(port), &Device::parse("srv01").unwrap(), "tester@example.test", REQ_CNF).unwrap()
 }
 
-/// What the page's script does in the view: opens the page, follows the redirect.
-async fn redirect_of(s: &SignIn) -> Url {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let page = Url::parse(s.url()).unwrap();
-    let mut answer = String::new();
-    for path in ["/common/oauth2/v2.0/authorize", "/signed-in"] {
-        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", page.port().unwrap())).await.unwrap();
-        c.write_all(format!("GET {path}?{} HTTP/1.1\r\n\r\n", page.query().unwrap()).as_bytes()).await.unwrap();
-        answer.clear();
-        c.read_to_string(&mut answer).await.unwrap();
-    }
-    Url::parse(answer.lines().find_map(|l| l.strip_prefix("Location: ")).unwrap().trim()).unwrap()
-}
-
 #[tokio::test]
 async fn the_redirect_closes_the_view_and_the_answer_is_sent_once() {
     let (emit, log) = sink();
     let views = EntraViews::new(emit);
     let s = sign_in(fake_authority::start(fake_authority::Page::Post));
-    let redirect = redirect_of(&s).await;
+    let redirect = Url::parse(&fake_authority::browse(s.url())).unwrap();
     let slot = Mutex::new(Some(s));
     let (generation, view) = open(&views, &question(1));
     assert!(judge(&slot, &Url::parse("https://login.example.test/adfs").unwrap(), |_, _| panic!("no redirect")));
@@ -204,7 +190,7 @@ async fn a_failure_is_an_answer_too_and_a_cancel_stops_the_exchange() {
     until("the answer", || !lock(&sent).is_empty()).await;
     assert!(matches!(EntraAnswer::from_value(&lock(&sent)[0]), Some(EntraAnswer::Failed(EntraError::Declined))));
     // Answered: it waits for the question to go, and nothing else can begin.
-    assert_eq!(views.begin(&question(2)).unwrap_err().code, "entra_view_busy");
+    assert_eq!(views.begin(&question(2), None).unwrap_err().code, "entra_view_busy");
     views.cancel("local", 1);
 
     // An authority that takes the connection and never answers.
@@ -215,6 +201,106 @@ async fn a_failure_is_an_answer_too_and_a_cancel_stops_the_exchange() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(lock(&sent).len(), 1, "nothing is sent after a cancel");
     assert_eq!(states(&log), ["local 1 open", "local 1 finishing", "local 1 closed", "local 2 open", "local 2 finishing", "local 2 closed"]);
+}
+
+/// The question 1 on the list of the core "local", and the sign-ins that follow it.
+fn followed() -> (Arc<EntraViews>, Arc<RdpPrompts>, Log) {
+    let (emit, log) = sink();
+    let prompts = RdpPrompts::new(emit.clone());
+    let views = EntraViews::new(emit);
+    views.follow(&prompts);
+    prompts.core_event("local", &json!({ "questions": [asked(1)] }));
+    (views, prompts, log)
+}
+
+fn no_answer(_: Secret) -> std::future::Ready<Result<(), PageError>> {
+    panic!("nothing is sent")
+}
+
+fn paste(views: &Arc<EntraViews>, id: u64, text: &str) -> String {
+    views.pasted("local", id, &Secret::new(text), no_answer).unwrap_err().code
+}
+
+#[tokio::test]
+async fn a_pasted_address_ends_the_sign_in_in_the_browser() {
+    let (views, prompts, log) = followed();
+    let port = fake_authority::start(fake_authority::Page::Stays);
+    let mut opened = Vec::new();
+    let mut start = |s: SignIn| views.sign_in_in_browser(&prompts, &question(1), s, |url| { opened.push(url.to_string()); true });
+    start(sign_in(port)).unwrap();
+    // The same page again, not a new sign-in: what the person did in the first one counts.
+    start(sign_in(port)).unwrap();
+    assert_eq!(opened[0], opened[1]);
+    assert_eq!(views.address("local", 1).unwrap(), opened[0]);
+    assert_eq!(views.address("local", 2).unwrap_err().code, "entra_browser_not_waiting");
+    assert_eq!(views.begin(&question(2), None).unwrap_err().code, "entra_browser_busy");
+
+    let end = fake_authority::browse(&opened[0]);
+    let earlier = sign_in(port);
+    for (text, code) in [
+        ("", "entra_paste_not_the_address"),
+        ("a text from somewhere", "entra_paste_not_the_address"),
+        (&opened[0], "entra_paste_not_the_address"),
+        (&end.replace("127.0.0.1", "127.0.0.1.evil.example"), "entra_paste_not_the_address"),
+        (&fake_authority::browse(earlier.url()), "entra_paste_other_sign_in"),
+        (end.split('?').next().unwrap(), "entra_paste_incomplete"),
+    ] {
+        assert_eq!(paste(&views, 1, text), code, "{text}");
+    }
+    assert_eq!(paste(&views, 2, &end), "entra_browser_not_waiting", "the address of another question");
+    assert_eq!(states(&log), ["local 1 browser", "local 1 browser"], "it still waits");
+
+    // `browse` of the earlier sign-in gave the fake its challenge; the exchange is of this one.
+    let end = fake_authority::browse(&opened[0]);
+    let sent: Arc<Mutex<Vec<Secret>>> = Arc::default();
+    let out = sent.clone();
+    views.pasted("local", 1, &Secret::new(format!(" \n{end}\r\n")), move |v| async move { lock(&out).push(v); Ok(()) }).unwrap();
+    assert_eq!(paste(&views, 1, &end), "entra_browser_not_waiting", "an address is taken once");
+    until("the answer", || !lock(&sent).is_empty()).await;
+    assert!(matches!(EntraAnswer::from_value(&lock(&sent)[0]), Some(EntraAnswer::SignedIn(_))));
+    prompts.core_event("local", &json!({ "questions": [] }));
+    assert_eq!(states(&log)[2..], ["local 1 finishing", "local 1 closed"]);
+    let told = format!("{:?}", lock(&log));
+    assert!(!told.contains(fake_authority::TOKEN) && !told.contains(fake_authority::CODE));
+}
+
+#[tokio::test]
+async fn an_address_with_microsoft_s_error_is_that_error() {
+    let (views, prompts, log) = followed();
+    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), |_| true).unwrap();
+    let page = Url::parse(&views.address("local", 1).unwrap()).unwrap();
+    let state = page.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+    let sent: Arc<Mutex<Vec<Secret>>> = Arc::default();
+    let out = sent.clone();
+    let end = Secret::new(format!("http://127.0.0.1:1/common/oauth2/nativeclient?error=access_denied&state={state}"));
+    views.pasted("local", 1, &end, move |v| async move { lock(&out).push(v); Ok(()) }).unwrap();
+    until("the answer", || !lock(&sent).is_empty()).await;
+    assert!(matches!(EntraAnswer::from_value(&lock(&sent)[0]), Some(EntraAnswer::Failed(EntraError::Declined))));
+    assert_eq!(states(&log), ["local 1 browser", "local 1 finishing"]);
+}
+
+#[test]
+fn a_question_has_one_way_at_a_time_and_a_cancel_ends_either() {
+    let (views, prompts, log) = followed();
+    let (_, view) = open(&views, &question(1));
+    // No browser could be started: the sign-in waits all the same, for an address opened by hand.
+    assert_eq!(views.sign_in_in_browser(&prompts, &question(1), sign_in(1), |_| false).unwrap_err().code, "entra_browser_failed");
+    assert_eq!(view.counts(), (0, 1), "the view goes");
+    let first = views.address("local", 1).unwrap();
+    // Back to the view, and to the browser again: what was opened first counts no more.
+    let (generation, view) = open(&views, &question(1));
+    assert_eq!(views.address("local", 1).unwrap_err().code, "entra_browser_not_waiting");
+    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), |url| url != first).unwrap();
+    views.window_gone(generation);
+    assert_eq!(view.counts().1, 1);
+    assert_eq!(states(&log), ["local 1 open", "local 1 browser", "local 1 open", "local 1 browser"], "no `closed` between the two");
+    views.cancel("local", 1);
+    assert_eq!(paste(&views, 1, &first), "entra_browser_not_waiting");
+    // The end of the question; and a question that is gone opens nothing.
+    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), |_| true).unwrap();
+    prompts.core_event("local", &json!({ "questions": [] }));
+    assert_eq!(states(&log)[4..], ["local 1 closed", "local 1 browser", "local 1 closed"]);
+    assert_eq!(views.sign_in_in_browser(&prompts, &question(1), sign_in(1), |_| panic!("nothing opens")).unwrap_err().code, "prompt_not_found");
 }
 
 /// The whole way of the answer over a link: a core's RDP client asks, the window finds the question, the page cannot answer

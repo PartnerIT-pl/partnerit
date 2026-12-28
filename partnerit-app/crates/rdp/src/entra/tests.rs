@@ -2,7 +2,7 @@
 //! assertion as Windows would (the signature with the public key in it, both nonces, the token). A fake server ends the
 //! connection after the client's next message: what follows a good sign-in is the ordinary connection sequence.
 
-use super::authority::{Client, Navigation, SignIn};
+use super::authority::{Client, Navigation, PasteError, SignIn};
 use super::*;
 use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource, Credentials};
 use crate::trust::tests::Scripted;
@@ -444,4 +444,28 @@ fn the_answer_crosses_the_link_as_one_secret_value() {
         assert!(EntraAnswer::from_value(&Secret::new(bad)).is_none(), "{bad}");
     }
     assert!(EntraAnswer::Cancel.to_value().is_none());
+}
+
+#[test]
+fn a_pasted_address_is_taken_only_whole_and_of_this_sign_in() {
+    let key = PopKey::generate().unwrap();
+    let s = SignIn::new(&Client::default(), &Device::parse("srv01").unwrap(), ACCOUNT, key.id()).unwrap();
+    let state = form(s.url().split_once('?').unwrap().1)["state"].clone();
+    let end = "https://login.microsoftonline.com/common/oauth2/nativeclient";
+    let read = |text: String| s.pasted(&Secret::new(text));
+    assert_eq!(read(format!("\t{end}?code={CODE}&state={state}&session_state=x \n")).unwrap().unwrap().expose(), CODE);
+    assert!(matches!(read(format!("{end}?error=access_denied&state={state}")), Ok(Err(EntraError::Declined))));
+    for (text, why) in [
+        ("about:blank".to_string(), PasteError::NotTheAddress),
+        (s.url().to_string(), PasteError::NotTheAddress),
+        (format!("https://login.example.test/common/oauth2/nativeclient?code={CODE}&state={state}"), PasteError::NotTheAddress),
+        (format!("{end}?code={}&state={state}", "a".repeat(20_000)), PasteError::NotTheAddress),
+        (format!("{end}?code={CODE}&state=another"), PasteError::OtherSignIn),
+        (format!("{end}?error=access_denied&state=another"), PasteError::OtherSignIn),
+        (format!("{end}?code={CODE}"), PasteError::Incomplete),
+        (format!("{end}?state={state}"), PasteError::Incomplete),
+        (format!("{end}?code={CODE}&code={CODE}&state={state}"), PasteError::Incomplete),
+    ] {
+        assert_eq!(read(text.clone()).unwrap_err(), why, "{text}");
+    }
 }

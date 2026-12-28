@@ -6,6 +6,8 @@
 //     caught, the view closes and the token is fetched; once for a form that ends in the server's 302, once for a page whose
 //     script goes to the redirect address, the two ways Microsoft's pages end;
 //   - the page of the application learns the states only, and cannot answer the question with a text;
+//   - the system browser takes over from the view: the window opens nothing (the test takes the browser's place), refuses a
+//     wrong address and goes on with the right one;
 //   - a view that waits for the person closes with rdp_entra_cancel (the question stays) and when its question goes.
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -55,6 +57,30 @@ export async function entraCase(k: EntraKit): Promise<void> {
     if (states.join() !== 'open,finishing,closed') throw new Error(`the states were ${states.join()}`)
     k.report.entra_title = title
     return title
+  })
+
+  await step('the system browser takes over from the view, and the pasted address gives the token', async () => {
+    states = []
+    const id = await ask('stays')
+    await invoke('rdp_entra_sign_in', { id })
+    await until('open')
+    await view()
+    await invoke('rdp_entra_browser', { id })
+    await until('browser')
+    await noView()
+    const page = await invoke<string>('rdp_entra_address', { id })
+    const { opened, ended } = await invoke<{ opened: string; ended: string }>('selftest_entra_browse')
+    if (opened !== page) throw new Error('the browser got another address than the one for copying')
+    const refused = await invoke('rdp_entra_paste', { id, address: opened }).then(
+      () => 'taken',
+      (e: { code?: string }) => e.code,
+    )
+    if (refused !== 'entra_paste_not_the_address') throw new Error(`the address of the first page: ${refused}`)
+    await invoke('rdp_entra_paste', { id, address: ` ${ended}\n` })
+    await until('closed')
+    const { answer } = await seen()
+    if (answer !== 'signed_in') throw new Error(`the answer was ${answer}`)
+    if (states.join() !== 'open,browser,finishing,closed') throw new Error(`the states were ${states.join()}`)
   })
 
   await step('rdp_entra_cancel closes the view and leaves the question; the end of the question closes it too', async () => {
