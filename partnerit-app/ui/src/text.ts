@@ -4,6 +4,7 @@ import { doubtKey } from './cluster-doubts'
 import { RISK_NAMES } from './risk-names'
 import type { AgentEnded, AgentView, ApiError, ApprovalEndedData, HoldOrigin, HoldSection, NotGuardedBecause } from './api'
 import { connectError } from './connect-errors'
+import { errorNumber } from './entra-rules'
 import type { CloseInfo } from './terminal-session'
 import { decimal } from './datetime'
 
@@ -17,6 +18,15 @@ export function relayReasonText(t: T, te: Te, reason: unknown): string {
   return t(te(key) ? key : 'web.relay.reason.other')
 }
 
+/** Why a sign-in with a Microsoft Entra account failed (the `kind` of a connect or of a session), with Microsoft's or the
+ *  server's number when there is one; null for another kind. */
+function entraText(t: T, te: Te, data: Record<string, unknown>): string | null {
+  const key = `rdp.entra.error.${String(data.kind ?? '')}`
+  if (!te(key)) return null
+  const number = errorNumber(String(data.detail ?? ''))
+  return number ? `${t(key)} ${t('rdp.entra.number', { number })}` : t(key)
+}
+
 /** `errors.<code>` with the error's data as named values; an unknown code falls back to a generic text. */
 export function errorText(t: T, te: Te, e: ApiError): string {
   if (e.code === 'approval_ended') return t('errors.approval_ended', { how: holdEndText(t, te, (e.data ?? {}) as Partial<ApprovalEndedData>) })
@@ -27,6 +37,10 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   if (e.code === 'tools_failed') {
     const short = `tools.short.${String(data.code ?? 'other')}`
     return t(key, { reason: t(te(short) ? short : 'tools.short.other') })
+  }
+  if (e.code === 'session_failed' || e.code === 'user_rdp_open_failed') {
+    const entra = entraText(t, te, data)
+    if (entra) return entra
   }
   // A session action refused for a reason of its own (`data.kind`, e.g. `view_not_open`): that reason in words.
   if (e.code === 'session_failed' && typeof data.kind === 'string' && te(`errors.session_failed_kind.${data.kind}`)) {

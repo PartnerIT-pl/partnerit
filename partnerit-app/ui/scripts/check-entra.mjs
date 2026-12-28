@@ -1,0 +1,36 @@
+// The sign-in with a Microsoft Entra account (job-eblc): every code the RDP client and the core send for it has a text in both
+// languages and no text is left over, and the page reads a computer's name, an account and an error number by the core's rules
+// (crates/rdp/src/entra.rs, `Device::parse`). Run with `npm run check:entra`.
+import { readFileSync } from 'node:fs'
+import { deviceFrom, errorNumber, isEntraAccount, otherWay } from '../src/entra-rules.ts'
+
+const crates = new URL('../../crates/', import.meta.url)
+const read = (f) => readFileSync(new URL(f, crates), 'utf8')
+const wrong = []
+const same = (what, got, want) => got !== want && wrong.push(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`)
+
+const codes = new Set([...read('rdp/src/entra.rs').matchAll(/=> "(entra_\w+)"/g), ...read('rdp-tools/src/manager.rs').matchAll(/, "(entra_\w+)"\)/g)].map((m) => m[1]))
+if (codes.size < 18) wrong.push(`only ${codes.size} codes found in the Rust sources: the pattern of this check no longer fits them`)
+for (const l of ['en', 'pl']) {
+  const texts = JSON.parse(readFileSync(new URL(`../src/locales/${l}.json`, import.meta.url), 'utf8')).rdp.entra.error
+  for (const c of codes) if (!texts[c]) wrong.push(`${l}: rdp.entra.error.${c} is missing`)
+  for (const c of Object.keys(texts)) if (!codes.has(c)) wrong.push(`${l}: rdp.entra.error.${c} belongs to no code`)
+}
+
+for (const [text, want] of [
+  ['srv01', 'srv01'], [' srv01.corp.example. ', 'srv01'], ['SRV_01', 'SRV_01'], ['0000FA4E-0000-4000-8000-000000000001', '0000fa4e-0000-4000-8000-000000000001'],
+  ['192.0.2.60', null], ['2001:db8::1', null], ['[2001:db8::1]', null], ['localhost', null], ['LOCALHOST', null], ['127.0.0.1', null], ['', null], ['srv 01', null], ['a'.repeat(64), null],
+]) same(`the computer name of "${text}"`, deviceFrom(text), want)
+for (const [text, want] of [['tester@example.test', true], ['tester', false], ['LAB\\tester', false], ['LAB\\tester@example.test', false], ['@example.test', false], ['tester@', false], ['a@b@c', false]]) same(`"${text}" as an account`, isEntraAccount(text), want)
+same('the number of a refusal', errorNumber('RDP connection to 192.0.2.60:3389 failed: Microsoft Entra sign-in failed: refused (AADSTS53003). Tell the user what failed.'), 'AADSTS53003')
+same('the number of the server', errorNumber('the server refused the sign-in with HRESULT 0x80070001. Tell'), '0x80070001')
+same('no number', errorNumber('the sign-in was declined'), null)
+same('a server that takes only Entra', otherWay('entra_required'), 'entra')
+same('a server without Entra', otherWay('entra_not_offered'), 'password')
+same('another failure', otherWay('entra_conditional_access'), null)
+
+if (wrong.length) {
+  for (const w of wrong) console.error(`FAIL: ${w}`)
+  process.exit(1)
+}
+console.log(`entra sign-in OK: ${codes.size} codes with their texts`)

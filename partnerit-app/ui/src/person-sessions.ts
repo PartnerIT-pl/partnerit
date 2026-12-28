@@ -4,8 +4,8 @@
 //   - `user_ssh_open {hostId?, entry?, shown?, address?, port?, account?, expectFingerprints?, label?, cols, rows}` →
 //     `{session, terminal, cols, rows}` (job-w646.3, landed; unknown fields are refused); the terminal is a window
 //     terminal, refused input while the session is handed over
-//   - `user_rdp_open {hostId?, entry?, shown?, address?, port?, account?, domain?, expectFingerprints?, label?}` →
-//     `{session, target, serverName, width, height, certificateFingerprint, hostDiffers, notes}` (job-w646.5, landed),
+//   - `user_rdp_open {hostId?, entry?, shown?, address?, port?, account?, domain?, entra?, deviceName?, expectFingerprints?,
+//     label?}` → `{session, target, serverName, width, height, certificateFingerprint, hostDiffers, notes}` (job-w646.5, landed),
 //     then the existing desktop view (`rdp_view_open`); the certificate and password questions come as for agents
 //   - `user_vnc_open {hostId?, entry?, shown?, address?, port?, display?, via?, account?, label?}` →
 //     `{session, target, route, encrypted, serverName, width, height, security, notes}` (job-w646.5), then `vnc_view_open`
@@ -76,6 +76,10 @@ export interface RdpOpen {
   port?: number
   account?: string | null
   domain?: string | null
+  /** Sign in with a Microsoft Entra account (`user@example.com`, no `domain`) instead of a password. */
+  entra?: true
+  /** With `entra`: the computer's name there; without it the address is. */
+  deviceName?: string
   expectFingerprints?: string[]
   label?: string
 }

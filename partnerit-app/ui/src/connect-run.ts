@@ -11,6 +11,7 @@ import { api, asApiError, type ApiError, type ConsoleOpen } from './api'
 import { isStaleEntry } from './access-confirm'
 import { attemptEnded, cancelAttempt, connectPressed, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
 import { connectError } from './connect-errors'
+import { otherWay, type SignInWay } from './entra-rules'
 import { dialogVoice, formBack } from './dialog-voice'
 import { notify } from './notify'
 import { showView } from './panels'
@@ -55,6 +56,8 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
   const problemCommand = ref<string | null>(null)
   /** The way out of the problem is to edit the recorded way in. */
   const needsEdit = ref(false)
+  /** The server takes only the other way to sign in: the form offers it. */
+  const offer = ref<SignInWay | null>(null)
   const request = shallowRef<ConnectRequest | null>(null)
   const attempt = ref<ConnectAttempt | null>(null)
   /** Cancel could not be delivered: the attempt goes on. */
@@ -99,6 +102,7 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     problem.value = null
     problemCommand.value = null
     needsEdit.value = false
+    offer.value = null
     if (r.kind === 'ssh') {
       openPersonTerminal(r.open, r.host, r.core, dialog.back())
       showView(null)
@@ -124,7 +128,11 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
         const known = dialog.recorded && r.kind === 'vnc' ? connectError(String((err.data as { detail?: string } | undefined)?.detail ?? '')) : null
         needsEdit.value = known?.key === 'foreignListener'
         problem.value = known && needsEdit.value ? t('connect.dialog.foreignListener', known.named) : (way?.text ?? errorText(t, te, err))
+        offer.value = r.kind === 'rdp' ? otherWay(kind) : null
         problemCommand.value = way?.command ?? (r.kind === 'console' ? await groupHelp(err, r.core) : null)
+      } else if (r.kind === 'rdp' && r.open.entra && !a.cancelling && !a.declined) {
+        // The core ends a sign-in nobody finished as a cancel.
+        problem.value = t('rdp.entra.timeUp')
       }
     } finally {
       endAttempt(a)
@@ -175,5 +183,5 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     if (again) void nextTick(again)
   }
 
-  return { problem, problemCommand, needsEdit, request, attempt, stuck, spoken, say, run, stop, dismiss, dismissed }
+  return { problem, problemCommand, needsEdit, offer, request, attempt, stuck, spoken, say, run, stop, dismiss, dismissed }
 }

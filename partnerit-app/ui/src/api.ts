@@ -1331,7 +1331,7 @@ export interface RdpQuestion {
    *  receipt with `deadlineFrom` (answer-deadline.ts). */
   answerWithinMs?: number | null
   id: number
-  kind: 'certificate_unknown' | 'certificate_changed' | 'password'
+  kind: 'certificate_unknown' | 'certificate_changed' | 'password' | 'entra'
   /** The RDP session's name (`ai-...`, or `user-...` for the person's own connection). */
   session: string
   /** Who connects: the person (a direct connection) or an agent. Absent for a session of the window's own and in cores older than this field: the texts then claim neither. */
@@ -1351,10 +1351,19 @@ export interface RdpQuestion {
    * host before. The question says it as a fact.
    */
   chain_valid?: boolean
-  /** `password` only: the account the agent named, shown but not editable. */
+  /** `password` and `entra`: the account the agent or the person named, shown but not editable. */
   account: string | null
   /** `password` only; absent for a local account. */
   domain: string | null
+  /** `entra` only: the computer in Microsoft Entra that the sign-in opens (its name, or its device ID). */
+  device_name?: string
+}
+
+/** `rdp-entra`: Microsoft's window of an `entra` question opened, has answered, or closed (entra-sign-in.ts). */
+export interface RdpEntraEvent {
+  core: string
+  id: number
+  state: 'open' | 'finishing' | 'closed'
 }
 
 export interface RdpPromptsView {
@@ -1934,6 +1943,11 @@ export const api = {
   rdpPromptsPending: (core?: string | null) => invoke<RdpPromptsView>('rdp_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
   rdpPromptAnswer: (id: number, choice: RdpChoice, value?: string, core?: string) => invoke<void>('rdp_prompt_answer', { id, choice, value, ...on(core) }),
+  /** An `entra` question: opens Microsoft's window, or brings it to the front (`entra_view_busy`: it is open for another
+   *  question). Its result goes to the core without this page. */
+  rdpEntraSignIn: (id: number, core?: string) => invoke<void>('rdp_entra_sign_in', { id, ...on(core) }),
+  /** Closes Microsoft's window; the question stays. */
+  rdpEntraCancel: (id: number, core?: string) => invoke<void>('rdp_entra_cancel', { id, ...on(core) }),
   /** The user takes control of an RDP session: the agents' input is refused until the user gives it back. */
   rdpSessionPause: (name: string, core?: string | null) => invoke<void>('rdp_session_pause', { name, ...on(core) }),
   rdpSessionResume: (name: string, core?: string | null) => invoke<void>('rdp_session_resume', { name, ...on(core) }),

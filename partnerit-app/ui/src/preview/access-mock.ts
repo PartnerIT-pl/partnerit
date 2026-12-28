@@ -29,9 +29,11 @@
 //   webtunnelreason=<code>, webtunnelcause=<code>  with gone and failed: the core's codes
 //   accessrace=1           an agent adds a route (`via`) to the entry while its confirmation is on its way, and the ways in
 //                          are read again before it is answered
+//   connectsign=entra      with the RDP form: a Microsoft Entra account chosen; connectaccount=, connectdevice= those fields typed
 //   connectgo=1            with connect or connectaddr: Connect pressed
 //   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
-//                          with connectwait=ask); an SSH login ends in its terminal; connectfail=foreign: another account
+//                          with connectwait=ask); an SSH login ends in its terminal; connectfail=entra_…: that failure of
+//                          the sign-in with a Microsoft Entra account; connectfail=foreign: another account
 //                          of the core's computer listens on the port
 //   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
 //   webentries=1           web panels recorded inside the cluster prod-eu and the subscription shop-azure (with targets=on)
@@ -68,6 +70,7 @@ import { emit } from './emit'
 import { consoleEntries } from './console-mock'
 import * as K from './kb-fixtures'
 import { recordPanels } from './targets-mock'
+import { rdpQuestions } from './fixtures'
 
 const day = (d: string) => `${d}T09:12:00.000Z`
 const CORE = 'operator@workstation (core-demo-0001)'
@@ -389,14 +392,18 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     vnc: { event: 'vnc-prompts', answer: 'vnc_prompt_answer' },
     web: { event: 'web-prompts', answer: 'web_prompt_answer' },
   }
-  type Waiting = { attempt: string; kind: keyof typeof QUEUES; session: string; done: () => void; stop: () => void }
+  const ENTRA_FAIL: Record<string, string> = {
+    entra_conditional_access: 'Microsoft Entra sign-in failed: a Conditional Access or multifactor policy of the organisation refused the sign-in (AADSTS53003)',
+    entra_server_error: 'Microsoft Entra sign-in failed: the server refused the sign-in with HRESULT 0x80070001',
+  }
+  type Waiting = { entra?: string; attempt: string; kind: keyof typeof QUEUES; session: string; done: () => void; stop: () => void }
   let waiting: Waiting | null = null
   const ASKED = 900
   const ask = (w: Waiting, on: boolean) => {
     const base = { id: ASKED, session: w.session, opened_by: 'user', target: '192.0.2.60', purpose: `${w.kind.toUpperCase()} 192.0.2.60` }
     const question = {
       ssh: { ...base, kind: 'password', text: "operator@192.0.2.60's password: ", conversation: null, fingerprint: null, yes_no: false, host_key: false },
-      rdp: { ...base, kind: 'password', fingerprint: 'SHA256:00fake00', known_fingerprint: null, server_name: 'WIN-NEW', account: 'operator', domain: null },
+      rdp: w.entra ? { ...rdpQuestions.entra, ...base, device_name: w.entra } : { ...base, kind: 'password', fingerprint: 'SHA256:00fake00', known_fingerprint: null, server_name: 'WIN-NEW', account: 'operator', domain: null },
       vnc: { ...base, kind: 'password' },
       web: { ...base, kind: 'certificate', origin: 'https://192.0.2.60', url: 'https://192.0.2.60/', error: 'ERR_CERT_AUTHORITY_INVALID' },
     }[w.kind]
@@ -428,12 +435,14 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       const fails = () => {
         without()
         ended(session)
+        const entra = q.get('connectfail')!.startsWith('entra_') ? q.get('connectfail')! : null
+        if (entra) return reject({ code: 'user_rdp_open_failed', data: { kind: entra, detail: `RDP connection to 192.0.2.60:3389 failed: ${ENTRA_FAIL[entra] ?? 'Microsoft Entra sign-in failed: fake detail'}. Tell the user what failed.` } })
         reject({ code: `user_${kind}_open_failed`, data: { kind: 'connect_failed', detail: `${kind.toUpperCase()} connection to 192.0.2.60:${String(args.port ?? 443)} failed: ${q.get('connectfail') === 'foreign' ? 'refused: another account of this computer listens on that port (bob, user id 1001); nothing was sent to it and no password was asked for. Tell the user which account it is.' : 'connection refused: nothing listens on that port. Tell the user what failed.'}` } })
       }
       const row = rows.get().find((s) => s.kind === kind && s.name === session)
       if (!early) without()
       waiting = {
-        attempt, kind, session,
+        attempt, kind, session, entra: args.entra ? String(args.deviceName ?? args.address) : undefined,
         done: () => {
           if (q.get('connectfail')) return fails()
           if (!early && row) rows.set([...rows.get(), row])
@@ -792,6 +801,14 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       openConnectAddress(typed)
       await until(() => el('[data-testid=connect-fields]'))
       if (q.get('connectproto')) el<HTMLInputElement>(`[data-testid=connect-protocol][data-protocol=${q.get('connectproto')}] input`)?.click()
+      await nextTick()
+    }
+    if (q.get('connectsign')) {
+      await until(() => el('[data-testid=connect-sign-in-way]'))
+      el<HTMLInputElement>(`[data-testid=connect-sign-in-way][data-way=${q.get('connectsign')}] input`)?.click()
+      await nextTick()
+      if (q.get('connectaccount')) type(el('[data-testid=connect-account]'), q.get('connectaccount')!)
+      if (q.get('connectdevice')) type(el('[data-testid=connect-device]'), q.get('connectdevice')!)
       await nextTick()
     }
     const way = q.get('webway')

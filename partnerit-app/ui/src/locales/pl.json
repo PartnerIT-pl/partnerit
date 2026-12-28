@@ -159,6 +159,8 @@
     "work_mode_locked": "Konfiguracja rdzenia PartnerIT na tym komputerze blokuje tryb pracy, więc nie można go tu zmienić.",
     "core_not_linked": "Okno nie jest połączone ze swoim rdzeniem PartnerIT, więc nie udało się tego zrobić. Poczekaj, aż połączenie wróci, albo wybierz inny rdzeń w ustawieniach.",
     "question_not_found": "To pytanie nie jest już otwarte.",
+    "entra_view_busy": "Okno Microsoftu jest już otwarte dla innego połączenia. Dokończ albo zamknij tamto logowanie i spróbuj ponownie.",
+    "entra_view_failed": "Okno Microsoftu się nie otworzyło: {detail}. Spróbuj ponownie.",
     "session_failed_kind": {
       "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie.",
       "no_session": "Ta sesja już nie istnieje.",
@@ -1316,6 +1318,7 @@
       "rdp_connect": "Połączenie RDP",
       "rdp_certificate_prompt": "Pytanie o certyfikat RDP",
       "rdp_password_prompt": "Pytanie o hasło RDP",
+      "rdp_entra_prompt": "Logowanie RDP kontem Microsoft Entra",
       "rdp_connected": "Połączono przez RDP",
       "rdp_connect_failed": "Nieudane połączenie RDP",
       "rdp_resized": "Zmiana rozmiaru pulpitu RDP",
@@ -2766,7 +2769,8 @@
       "kind": {
         "certificate_unknown": "Nieznany certyfikat serwera",
         "certificate_changed": "Certyfikat serwera się zmienił",
-        "password": "Hasło konta Windows"
+        "password": "Hasło konta Windows",
+        "entra": "Logowanie kontem Microsoft Entra"
       },
       "unknownText": "Serwer {target} przedstawił certyfikat, którego to okno jeszcze nie widziało.",
       "unknownHelp": "Zaufaj mu tylko wtedy, gdy odcisk zgadza się z tym, który podał administrator serwera. Od tej chwili będzie zapamiętany dla tego serwera.",
@@ -2835,6 +2839,67 @@
       "hintAgent": "{take} przejmuje kontrolę.",
       "hintUser": "Każdy klawisz trafia do sesji. Ctrl+Alt+End wysyła Ctrl+Alt+Del. {giveBack} oddaje kontrolę, {leave} opuszcza pulpit.",
       "hintOwn": "Każdy klawisz trafia do sesji. Ctrl+Alt+End wysyła Ctrl+Alt+Del. {leave} opuszcza pulpit."
+    },
+    "signIn": {
+      "legend": "Logowanie",
+      "password": "Hasłem",
+      "entra": "Kontem Microsoft Entra",
+      "accountHint": "Pełna nazwa użytkownika, na przykład user{'@'}example.com.",
+      "accountInvalid": "Wpisz pełną nazwę użytkownika, na przykład user{'@'}example.com, bez domeny Windows.",
+      "device": "Nazwa komputera w Microsoft Entra",
+      "deviceOptional": "Puste pole oznacza „{name}” z adresu. Wpisz nazwę hosta tego komputera, jeśli adres prowadzi do tunelu albo jest inną nazwą.",
+      "deviceNeeded": "Wymagana: adres IP, localhost ani adres tunelu nie jest nazwą komputera. Wpisz jego nazwę hosta, na przykład srv01.",
+      "deviceAny": "Nazwa hosta tego komputera, na przykład srv01. Wymagana, gdy łączysz się z adresem IP, z localhost albo przez tunel.",
+      "deviceInvalid": "Wpisz nazwę hosta tego komputera, na przykład srv01, albo identyfikator urządzenia z Microsoft Entra. Adres IP tu nie zadziała.",
+      "hint": "Tu się nie logujesz. Gdy host odpowie, PartnerIT poprosi o zalogowanie się na stronie Microsoftu.",
+      "use": {
+        "entra": "Użyj konta Microsoft Entra",
+        "password": "Użyj hasła"
+      }
+    },
+    "entra": {
+      "notSent": "Logowanie nie dotarło do rdzenia, więc połączenie nadal czeka. Zaloguj się ponownie.",
+      "textUser": "Łączysz się z {target}. Logujesz się na stronie Microsoftu, która otworzy się, gdy naciśniesz przycisk.",
+      "textAgent": "Agent łączy się z {target}. Logujesz się Ty, na stronie Microsoftu, która otworzy się dopiero, gdy naciśniesz przycisk.",
+      "textNeutral": "Połączenie z {target} wymaga zalogowania się na stronie Microsoftu, która otworzy się dopiero, gdy naciśniesz przycisk.",
+      "opens": "Twoje logowanie otworzy komputer {device}. Sprawdź, czy to ten, o który Ci chodzi.",
+      "opensAgent": "Twoje logowanie otworzy agentowi komputer {device}. Tę nazwę podał agent: sprawdź, czy to komputer, o który Ci chodzi.",
+      "openedBy": "Kto się łączy",
+      "byUser": "Ty, sesja {session}",
+      "byAgent": "Agent, sesja {session}",
+      "byNeutral": "Sesja {session}",
+      "certificateName": "Nazwa w certyfikacie",
+      "page": "Strona pokazuje nazwę Microsoft, nie PartnerIT, i otwiera się w osobnym oknie. PartnerIT nie widzi Twojego hasła i go nie zapisuje.",
+      "pageRemote": "Strona pokazuje nazwę Microsoft, nie PartnerIT. Otwiera się w osobnym oknie z tego komputera, nie z komputera rdzenia. PartnerIT nie widzi Twojego hasła i go nie zapisuje.",
+      "signIn": "Zaloguj się przez Microsoft",
+      "show": "Pokaż okno Microsoftu",
+      "close": "Zamknij okno Microsoftu",
+      "state": {
+        "open": "Strona Microsoftu jest otwarta w osobnym oknie. Dokończ tam logowanie.",
+        "finishing": "Microsoft odpowiedział. Kończę łączenie…"
+      },
+      "timeUp": "Logowanie nie zostało dokończone na czas, więc połączenie się zakończyło. Połącz się ponownie i zaloguj w ciągu 5 minut.",
+      "number": "Numer błędu: {number}.",
+      "error": {
+        "entra_required": "Ten serwer przyjmuje tylko konta Microsoft Entra, bez haseł. Przejdź na logowanie kontem Microsoft Entra; wpisane dane zostaną.",
+        "entra_not_offered": "Ten serwer nie oferuje logowania kontem Microsoft Entra. Potrzebny jest Windows Server 2022 albo Windows 10 20H2 lub nowszy z aktualizacjami z października 2022, dołączony do Microsoft Entra. W innym przypadku zaloguj się hasłem.",
+        "entra_device_name_needed": "Microsoft Entra potrzebuje nazwy komputera, a adres IP ani adres tunelu nią nie jest. Wpisz nazwę hosta tego komputera i połącz się ponownie.",
+        "entra_account_needed": "Konto Microsoft Entra ma postać user{'@'}example.com, bez domeny Windows. Popraw nazwę konta i połącz się ponownie.",
+        "entra_device_not_found": "Microsoft Entra nie zna komputera o tej nazwie w organizacji konta, na które się zalogowano. Wpisz nazwę hosta taką, jaka jest w Microsoft Entra. Konta gości nie są obsługiwane.",
+        "entra_account_not_allowed": "To konto nie może się logować na tym komputerze. Na maszynie wirtualnej Azure potrzebuje roli Virtual Machine User Login albo Virtual Machine Administrator Login; Owner ani Contributor nie wystarczy.",
+        "entra_conditional_access": "Logowanie odrzuciły zasady Twojej organizacji: dostęp warunkowy albo uwierzytelnianie wieloskładnikowe. Zapytaj administratora Microsoft Entra, którego warunku nie spełniono.",
+        "entra_app_not_allowed": "Twoja organizacja nie zezwoliła na aplikację Microsoftu, której używa to logowanie. Zgodę musi wyrazić administrator Microsoft Entra.",
+        "entra_declined": "Logowanie odrzucono na stronie Microsoftu. Połącz się ponownie, jeśli chcesz się zalogować.",
+        "entra_token_expired": "Logowanie wygasło, zanim dotarło do serwera. Połącz się ponownie i zaloguj jeszcze raz.",
+        "entra_clock_skew": "Któryś zegar źle chodzi. Sprawdź czas na komputerze zdalnym i na tym, a potem połącz się ponownie.",
+        "entra_token_rejected": "Serwer nie przyjął logowania. Sprawdź nazwę komputera w Microsoft Entra, zegar komputera zdalnego i to, czy łączy się on z login.microsoftonline.com. Jeśli nazwa jest dobra, wpisz zamiast niej identyfikator urządzenia.",
+        "entra_logon_failed": "Windows odrzucił logowanie konta, na które się zalogowano. Sprawdź, czy to właściwe konto i czy może się logować na tym komputerze.",
+        "entra_bad_redirect": "Odpowiedź strony logowania nie dotyczyła tego logowania, więc niczego z niej nie użyto. Połącz się ponownie.",
+        "entra_unreachable": "Usługa logowania Microsoftu nie odpowiedziała. Sprawdź połączenie tego komputera z internetem i połącz się ponownie.",
+        "entra_refused": "Microsoft Entra odrzucił logowanie. Połącz się ponownie; jeśli to się powtórzy, podaj numer błędu administratorowi Microsoft Entra.",
+        "entra_bad_answer": "Odpowiedzi usługi logowania Microsoftu nie dało się użyć. Połącz się ponownie.",
+        "entra_server_error": "Serwer odrzucił logowanie. Połącz się ponownie; jeśli to się powtórzy, sprawdź numer błędu w dokumentacji Windows."
+      }
     }
   },
   "vnc": {
@@ -4423,6 +4488,7 @@
         "su_password": "Hasło do su",
         "host_key": "Nieznany klucz hosta",
         "rdp_password": "Hasło RDP",
+        "rdp_entra": "Logowanie RDP kontem Microsoft Entra",
         "rdp_certificate": "Certyfikat RDP",
         "vnc_password": "Hasło VNC",
         "web_origin": "Strona w innej witrynie",

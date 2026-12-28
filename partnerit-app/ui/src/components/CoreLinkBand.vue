@@ -105,7 +105,7 @@ function dismiss(): void {
 // The refused steps and the forwarding are settled in the main window (its list of cores, its settings).
 const steps = computed(() => (isTabWindow() ? [] : link.refused))
 const KNOWN_KINDS = [
-  'approval', 'ssh_password', 'su_password', 'host_key', 'rdp_password', 'rdp_certificate', 'vnc_password', 'console_password',
+  'approval', 'ssh_password', 'su_password', 'host_key', 'rdp_password', 'rdp_entra', 'rdp_certificate', 'vnc_password', 'console_password',
   'web_origin', 'web_certificate', 'web_secret', 'web_auth', 'web_ask_user', 'web_host',
   // The opt-in local-browser mode: a call on a session whose browser runs on this computer, its files, its connections.
   'web_window_detached', 'web_files_local', 'relay_refused',

@@ -9,6 +9,7 @@ import { protocolName } from '../access-text'
 import { phaseOf, type ConnectAttempt } from '../connect-attempt'
 import type { ConnectRequest } from '../connect-run'
 import { coreLabel, coreRow, cores } from '../cores'
+import { deviceFrom } from '../entra-rules'
 import { tunnelLine } from '../web-ways'
 import Icon from './ui/Icon.vue'
 import WaitTime from './ui/WaitTime.vue'
@@ -30,6 +31,7 @@ const status = computed(() => {
   return t('connect.run.answer')
 })
 const account = computed(() => ('account' in props.request.open ? props.request.open.account : null))
+const device = computed(() => (props.request.kind === 'rdp' && props.request.open.entra ? (props.request.open.deviceName ?? deviceFrom(props.request.open.address ?? '')) : null))
 const via = computed(() => (props.request.kind === 'vnc' ? props.request.open.via : null))
 const core = computed(() => {
   const row = coreRow(props.request.core)
@@ -49,6 +51,7 @@ onMounted(() => cancel.value?.focus())
     <div><dt>{{ t('connect.entry.protocol') }}</dt><dd>{{ protocolName(t, protocol) }}</dd></div>
     <div><dt>{{ t(serial ? 'connect.field.serial_port' : 'connect.field.address') }}</dt><dd><code>{{ request.target }}</code></dd></div>
     <div v-if="account"><dt>{{ t('connect.field.account') }}</dt><dd>{{ account }}</dd></div>
+    <div v-if="device"><dt>{{ t('rdp.signIn.device') }}</dt><dd>{{ device }}</dd></div>
     <div v-if="via"><dt>{{ t('connect.field.via') }}</dt><dd><code>{{ via }}</code></dd></div>
     <div v-if="request.tunnel" data-testid="connect-tunnel" :data-kind="request.tunnel.kind"><dt>{{ t('web.way.legend') }}</dt><dd>{{ tunnelLine(t, request.tunnel) }}</dd></div>
     <div v-if="core"><dt>{{ t('connect.dialog.core') }}</dt><dd>{{ core }}</dd></div>

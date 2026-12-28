@@ -19,6 +19,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { asApiError, shownCore, type ApiError, type CoreRow } from './api'
 import { cores } from './cores'
+import type { SignInWay } from './entra-rules'
 import { hostRow, isHost, kb } from './kb'
 import type { HostRow } from './kb-api'
 import { hostName } from './registry'
@@ -534,6 +535,9 @@ export interface ConnectDraft {
   url?: string
   /** The serial port and its line; also of the dialog for a recorded host. */
   serial?: SerialDraft
+  /** How to sign in to a remote desktop (rdp-sign-in.ts); also of the dialog for a recorded host. */
+  signIn?: SignInWay
+  device?: string
 }
 
 export function openConnect(hostId: string, entry: string | null = null, draft?: ConnectDraft): void {

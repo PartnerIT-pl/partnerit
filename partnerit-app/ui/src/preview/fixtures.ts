@@ -198,7 +198,7 @@ export const holdVnc: HoldView = {
   ],
 }
 
-/** The RDP questions of the preview (`dialog=rdp-unknown|rdp-changed|rdp-password`). Fingerprints are visibly fake. */
+/** The RDP questions of the preview (`dialog=rdp-unknown|rdp-changed|rdp-password|rdp-entra|rdp-entra-agent`). Fingerprints are visibly fake. */
 export const rdpQuestions: Record<string, RdpQuestion> = {
   unknown: {
     id: 31, kind: 'certificate_unknown', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
@@ -219,6 +219,17 @@ export const rdpQuestions: Record<string, RdpQuestion> = {
     id: 33, kind: 'password', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
     fingerprint: 'SHA256:FAKE00certificate00FAKE00certificate00FAKE00certificate00FAKE0000', known_fingerprint: null, server_name: 'WIN-APP01',
     account: 'demo-admin', domain: 'EXAMPLE',
+  },
+  // The sign-in with a Microsoft Entra account: the person's own connection, and an agent's.
+  entra: {
+    id: 35, kind: 'entra', session: 'user-srv01', opened_by: 'user', purpose: 'RDP tester@example.test@192.0.2.60:3389', target: '192.0.2.60:3389',
+    fingerprint: 'SHA256:FAKE00certificate00FAKE00certificate00FAKE00certificate00FAKE0000', known_fingerprint: null, server_name: 'srv01',
+    account: 'tester@example.test', domain: null, device_name: 'srv01',
+  },
+  'entra-agent': {
+    id: 36, kind: 'entra', session: 'ai-srv01', opened_by: 'agent', purpose: 'RDP tester@example.test@srv01.example.test:3389', target: 'srv01.example.test:3389',
+    fingerprint: 'SHA256:FAKE00certificate00FAKE00certificate00FAKE00certificate00FAKE0000', known_fingerprint: null, server_name: 'srv01',
+    account: 'tester@example.test', domain: null, device_name: 'srv01',
   },
 }
 

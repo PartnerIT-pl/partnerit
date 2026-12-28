@@ -51,7 +51,7 @@ check("Enter in an agent's tab, a moment later", key(AFTER_ENTER_MS, 'agent', tr
 
 // Every button that approves what an agent, a page or another machine asked for is an ApproveButton, which waits for a
 // moment (src/settle.ts).
-const APPROVES = ['hold-approve', 'handover-grant', 'connect-ask-allow', 'host-question-same', 'host-question-another', 'web-prompt-allow', 'web-prompt-accept', 'web-prompt-download-keep', 'rdp-prompt-accept', 'prompt-accept', 'ssh-link-prompt-accept', 'core-question-confirm']
+const APPROVES = ['hold-approve', 'handover-grant', 'connect-ask-allow', 'host-question-same', 'host-question-another', 'web-prompt-allow', 'web-prompt-accept', 'web-prompt-download-keep', 'rdp-prompt-accept', 'rdp-prompt-entra', 'prompt-accept', 'ssh-link-prompt-accept', 'core-question-confirm']
 const dir = new URL('../src/components/', import.meta.url)
 const pages = readdirSync(dir).filter((f) => f.endsWith('.vue')).map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n')
 for (const id of APPROVES) {

@@ -691,6 +691,23 @@ const VIEWS = [
   ['rdp-cert-unknown', 'dialog=rdp-unknown'],
   ['rdp-cert-changed', 'dialog=rdp-changed'],
   ['rdp-password', 'dialog=rdp-password'],
+  // The sign-in with a Microsoft Entra account (job-eblc): the form of each kind, the question of the person and of an agent,
+  // Microsoft's window open and answered, and the failures.
+  ['entra-form-password', 'connectaddr=srv01.example.test:3389'],
+  ['entra-form-name', 'connectaddr=srv01.example.test:3389&connectsign=entra&connectaccount=tester@example.test'],
+  ['entra-form-ip', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test'],
+  ['entra-form-errors', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester&connectgo=1'],
+  ['entra-form-recorded', 'connect=db01&connectway=rdp:main&connectsign=entra&cores=many'],
+  ['entra-question', 'dialog=rdp-entra'],
+  ['entra-question-agent', 'dialog=rdp-entra-agent'],
+  ['entra-question-remote', 'dialog=rdp-entra-agent&cores=ssh'],
+  ['entra-question-busy', 'dialog=rdp-entra&entrabusy=1'],
+  ['entra-open', 'dialog=rdp-entra&entrawin=open'],
+  ['entra-finishing', 'dialog=rdp-entra-agent&entrawin=finishing'],
+  ['entra-running', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectwait=slow&connectgo=1'],
+  ['entra-fail-required', 'connectaddr=tester@192.0.2.60:3389&connectfail=entra_required&connectgo=1'],
+  ['entra-fail-not-offered', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectfail=entra_not_offered&connectgo=1'],
+  ['entra-fail-policy', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectfail=entra_conditional_access&connectgo=1'],
   ['desktop-agent', 'desktop=agent'],
   // Two tabs shown together, and names of the person's (GitHub issue 4).
   ['pair-agent-ssh', 'pair=2,4&names=2:Login form fix'],
@@ -4098,6 +4115,7 @@ const inTerm = '#panel-1 .xterm-screen'
       ['a certificate of a site', 'tab=1', `window.__preview.askWeb('certificate')`, 'web-prompt-accept', 'web_prompt_answer'],
       ['a download', 'tab=1', `window.__preview.askWeb('download')`, 'web-prompt-download-keep', 'web_download_answer'],
       ['a certificate of a desktop', 'tab=1', `window.__preview.askRdp('unknown')`, 'rdp-prompt-accept', 'rdp_prompt_answer'],
+      ["an agent's sign-in with Microsoft", 'tab=1', `window.__preview.askRdp('entra-agent')`, 'rdp-prompt-entra', 'rdp_entra_sign_in'],
       ['a host key', 'tab=1', `window.__preview.ask('hostkey')`, 'prompt-accept', 'prompt_answer'],
       ['a jumphost', 'tab=1&cores=ssh&link=reconnecting', `window.__preview.askLink('hostkey')`, 'ssh-link-prompt-accept', 'ssh_link_prompt_answer'],
       ['a held command', 'tab=1&panel=approvals', `window.__preview.hold()`, 'hold-approve', 'approval_decide'],
@@ -4829,6 +4847,135 @@ const inTerm = '#panel-1 .xterm-screen'
     ok((await active()) === 'rdp-prompt-reject', 'and opens, with the keyboard, once the SSH question is gone', await active())
     await evaluate(`window.__preview.withdrawRdp()`)
     await waitFor(`!document.querySelector('[data-testid=rdp-prompt]')`)
+  })
+
+  // The sign-in with a Microsoft Entra account (job-eblc): the form, the question, Microsoft's window and the way on after a failure.
+  await group(mode, 'the Entra sign-in', async (ok) => {
+    const call = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.findLast((c) => c.cmd === '${cmd}')?.args ?? null)`).then(JSON.parse)
+    const value = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.value ?? null`)
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.trim() ?? ''`)
+    const answers = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'rdp_prompt_answer').map((c) => c.args.choice))`)
+    const type = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    const set = async (state) => {
+      await evaluate(`window.__preview.entra('${state}')`)
+      await sleep(150)
+    }
+    const at = () => evaluate(`document.activeElement?.dataset.testid ?? document.activeElement?.name ?? ''`)
+
+    // The form: a password unless another way is chosen, by keyboard; the order of the fields.
+    await open(`connectaddr=LAB-tester@192.0.2.60:3389${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-sign-in]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=connect-sign-in]').dataset.way`)) === 'password' && (await shown('connect-domain')) && !(await shown('connect-device')), 'the form starts with a password and its domain', '')
+    await type('connect-domain', 'LAB')
+    await evaluate(`document.querySelector('[data-testid=connect-port]').focus()`)
+    await key('Tab')
+    ok((await at()) === 'connect-sign-in', 'Tab goes from the port to the way to sign in', await at())
+    await key('ArrowDown')
+    await sleep(100)
+    ok((await evaluate(`document.querySelector('[data-testid=connect-sign-in]').dataset.way`)) === 'entra' && !(await shown('connect-domain')) && (await shown('connect-device')), 'an arrow key chooses the Entra account: no domain, a computer name', '')
+    const order = []
+    for (let i = 0; i < 2; i++) {
+      await key('Tab')
+      order.push(await at())
+    }
+    ok(order.join() === 'connect-account,connect-device', 'then the account and the computer name', order.join())
+    ok(/IP address/.test(await evaluate(`document.querySelector('#connect-device-hint').textContent`)) && (await evaluate(`document.querySelector('[data-testid=connect-device]').required`)), 'an IP address: the form says before anything is tried that the name is needed', '')
+    await key('Enter')
+    await sleep(200)
+    ok((await call('user_rdp_open')) === null && (await shown('connect-account-error')) && (await shown('connect-device-error')) && (await at()) === 'connect-account', 'a wrong account and a missing name are said at their fields, and nothing is sent', await at())
+    await type('connect-account', 'tester@example.test')
+    await type('connect-device', 'srv01')
+    await key('Enter')
+    await waitFor(`window.__preview.calls.some((c) => c.cmd === 'user_rdp_open')`)
+    const sent = await call('user_rdp_open')
+    ok(sent.entra === true && sent.deviceName === 'srv01' && sent.account === 'tester@example.test' && !('domain' in sent), 'the command names the account and the computer, and no domain', JSON.stringify(sent))
+    await open(`connectaddr=srv01.example.test:3389&connectsign=entra&connectaccount=tester@example.test&connectgo=1${extra}`)
+    await waitFor(`window.__preview.calls.some((c) => c.cmd === 'user_rdp_open')`)
+    const plain = await call('user_rdp_open')
+    ok(plain.entra === true && !('deviceName' in plain), 'a host name needs no computer name', JSON.stringify(plain))
+    await open(`connectaddr=tester@192.0.2.60:3389&connectgo=1${extra}`)
+    await waitFor(`window.__preview.calls.some((c) => c.cmd === 'user_rdp_open')`)
+    const before = await call('user_rdp_open')
+    ok(!('entra' in before) && !('deviceName' in before) && before.domain === null, 'a password connection is sent as before', JSON.stringify(before))
+    await open(`connect=db01&connectway=rdp:main&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectgo=1${extra}`)
+    await waitFor(`window.__preview.calls.some((c) => c.cmd === 'user_rdp_open')`)
+    const recorded = await call('user_rdp_open')
+    ok(recorded.entra === true && recorded.deviceName === 'srv01' && recorded.entry === 'main' && !('domain' in recorded), 'a recorded way in: the same, without the domain it has recorded', JSON.stringify(recorded))
+
+    // The question of the person's own connection.
+    await open(`connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectwait=ask&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=rdp-prompt]').dataset.kind`)) === 'entra' && (await text('rdp-prompt-device')) === 'srv01' && (await count('rdp_entra_sign_in')) === 0, 'the question names the computer, and Microsoft is not opened by itself', await text('rdp-prompt-device'))
+    await key('Escape')
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')?.dataset.state === 'form'`)
+    await sleep(200)
+    ok(!(await shown('connect-problem')) && (await value('connect-device')) === 'srv01' && (await value('connect-account')) === 'tester@example.test', 'Cancel brings the form back with what was typed and no error', '')
+
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.askRdp('entra')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(900)
+    ok((await active()) === 'rdp-prompt-entra', 'the own question has the keyboard on the sign-in', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-signing]').dataset.state === 'open'`)
+    ok((await count('rdp_entra_sign_in')) === 1 && /separate window/.test(await text('rdp-prompt-signing')) && (await active()) === 'rdp-prompt-entra', 'Enter opens Microsoft, the question says so and keeps the keyboard', await active())
+    await key('Enter')
+    await sleep(200)
+    ok((await count('rdp_entra_sign_in')) === 2 && (await answers()) === '[]', 'the same button brings the window back', `${await count('rdp_entra_sign_in')}`)
+    await sleep(700)
+    await key('Escape')
+    await sleep(200)
+    await key('Escape')
+    await sleep(200)
+    ok((await count('rdp_entra_cancel')) === 1 && (await answers()) === '[]' && (await shown('rdp-prompt')), "Escape closes Microsoft's window, and a second one at once does not cancel the connection", await answers())
+    ok((await evaluate(`document.querySelector('[data-testid=rdp-prompt-signing]').dataset.state`)) === 'closed' && (await text('rdp-prompt-entra')) === 'Sign in with Microsoft', 'the question is as before and can be tried again', await text('rdp-prompt-entra'))
+    await set('open')
+    await set('finishing')
+    await set('closed')
+    ok(!(await shown('rdp-prompt-entra')) && /Finishing/.test(await text('rdp-prompt-signing')), "Microsoft's window closing after its answer still reads as finishing", await text('rdp-prompt-signing'))
+    await sleep(1600)
+    ok(/did not reach/.test(await text('rdp-prompt-problem')) && (await shown('rdp-prompt-entra')), 'an answer that did not get through is said, and the sign-in can be tried again', await text('rdp-prompt-problem'))
+    await set('open')
+    await set('finishing')
+    ok(!(await shown('rdp-prompt-entra')) && (await active()) === 'rdp-prompt-cancel' && /Finishing/.test(await text('rdp-prompt-signing')), 'once Microsoft has answered: the connection is being finished, the keyboard is on Cancel', await active())
+    await sleep(700)
+    await key('Escape')
+    await sleep(200)
+    ok((await answers()) === '["cancel"]' && !(await shown('rdp-prompt')), 'and Escape cancels the connection', await answers())
+    ok(!(await evaluate(`window.__preview.calls.some((c) => c.cmd === 'rdp_prompt_answer' && c.args.choice === 'text')`)), 'the page never answers with a value', '')
+
+    // An agent's question: Cancel has the keyboard, and it says whose it is.
+    await evaluate(`window.__preview.askRdp('entra-agent')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(900)
+    ok((await active()) === 'rdp-prompt-cancel' && /agent/i.test(await text('rdp-prompt-opened-by')) && /ai-srv01/.test(await text('rdp-prompt-opened-by')), "an agent's question has the keyboard on Cancel and names the agent's session", `${await active()} ${await text('rdp-prompt-opened-by')}`)
+    await key('Tab')
+    ok((await active()) === 'rdp-prompt-entra', 'Tab goes from Cancel to the sign-in', await active())
+    await page('Emulation.setDeviceMetricsOverride', { width: 800, height: 420, deviceScaleFactor: 1, mobile: false })
+    await open(`dialog=rdp-entra&entrabusy=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-problem]')`)
+    ok(/another connection/.test(await text('rdp-prompt-problem')), "Microsoft's window open for another question is said in words", await text('rdp-prompt-problem'))
+    await sleep(300)
+    ok(await evaluate(`(() => { const e = document.querySelector('[data-testid=rdp-prompt-problem]'), r = e.getBoundingClientRect(); return [r.top + 3, r.bottom - 3].every((y) => e.contains(document.elementFromPoint(r.left + r.width / 2, y))) })()`), 'and in a low window those words are in view', '')
+    await page('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
+
+    // A failure that means the other way: one button goes on with it, the fields kept.
+    await open(`connectaddr=tester@192.0.2.60:3389&connectfail=entra_required&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+    await sleep(200)
+    ok((await active()) === 'connect-other-way', 'a server that takes only Entra: the keyboard is on the offer', await active())
+    await key('Enter')
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=connect-sign-in]').dataset.way`)) === 'entra' && (await value('connect-account')) === 'tester' && (await value('connect-address')) === '192.0.2.60' && (await active()) === 'connect-account' && !(await shown('connect-problem')), 'it goes on with Entra: what was typed is there, the keyboard on the account to complete', await active())
+    await open(`connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectfail=entra_not_offered&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-other-way]')`)
+    await sleep(200)
+    await key('Enter')
+    await sleep(200)
+    ok((await shown('connect-domain')) && (await value('connect-account')) === 'tester@example.test' && (await active()) === 'connect-ok', 'a server without Entra: the offer goes on with a password, ready to connect', await active())
+    await open(`connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectfail=entra_conditional_access&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+    ok(/AADSTS53003/.test(await text('connect-problem')) && !(await shown('connect-other-way')), "a policy's refusal shows Microsoft's number and offers no other way", await text('connect-problem'))
   })
 
   // The questions of ssh while the window links a core over SSH (9.7): the host key with its fingerprint (Refuse has the

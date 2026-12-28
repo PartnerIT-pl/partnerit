@@ -195,6 +195,11 @@
   flex-basis: 100%;
 }
 
+/* What is going on, on a line of its own above the buttons that belong to it (the sign-in in Microsoft's window). */
+.actions > .actions-state:not(.visually-hidden) {
+  flex: 1 0 100%;
+}
+
 .actions-end {
   justify-content: flex-end;
 }

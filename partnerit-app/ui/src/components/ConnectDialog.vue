@@ -63,10 +63,12 @@ import { personApi } from '../person-sessions'
 import { hostName } from '../registry'
 import { app } from '../state'
 import { questionCovers } from '../question-turn'
+import { useRdpSignIn } from '../rdp-sign-in'
 import { useReached } from '../reached'
 import { useSettled } from '../settle'
 import { errorText } from '../text'
 import { lineArgs, lineText, serialDraft, validBaud, type SerialDraft } from '../serial-line'
+import RdpSignInFields from './RdpSignInFields.vue'
 import SerialFields from './SerialFields.vue'
 import ConfirmValues from './ConfirmValues.vue'
 import ConnectProgress from './ConnectProgress.vue'
@@ -94,7 +96,8 @@ const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value
 const account = ref('')
 const port = ref('')
 const domain = ref('')
-const { problem, problemCommand, needsEdit, request, attempt, stuck, spoken, say, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned, recorded: true, reread })
+const { way: signIn, device, check: checkSignIn, args: signInArgs, change: changeSignIn } = useRdpSignIn(t, props.draft)
+const { problem, problemCommand, needsEdit, offer, request, attempt, stuck, spoken, say, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned, recorded: true, reread })
 /** How the web panel is reached, for this connection; `wayErrors` what is wrong with its fields. */
 const way = ref<WayDraft>(emptyWay())
 const wayErrors = ref<Partial<Record<WayField, string>>>({})
@@ -111,7 +114,7 @@ const serial = ref<SerialDraft>(serialDraft(null, null))
 const serialErrors = ref<{ baud?: string }>({})
 const busy = ref(false)
 /** What is wrong with a field, said under it once the person presses Connect; gone as they type. */
-const errors = ref<{ account?: string; port?: string }>({})
+const errors = ref<{ account?: string; device?: string; port?: string }>({})
 
 onMounted(async () => {
   await loadWays(props.hostId, shown)
@@ -145,11 +148,25 @@ watch(
     account.value = e?.account ?? ''
     port.value = e ? String(e.port ?? (e.display !== null ? e.display : '')) : ''
     domain.value = e?.domain ?? ''
+    signIn.value = 'password'
+    device.value = ''
     errors.value = {}
     problem.value = null
   },
   { immediate: true },
 )
+
+watch(signIn, () => {
+  delete errors.value.account
+  delete errors.value.device
+})
+const signInAddress = computed(() => entry.value?.address ?? fallback.value ?? '')
+/** The server takes only the other way to sign in: the form goes on with it. */
+function useOffer(): void {
+  if (!offer.value) return
+  problem.value = null
+  changeSignIn(offer.value, account.value, signInAddress.value)
+}
 
 // ---- the cores
 
@@ -258,12 +275,13 @@ async function connect(external = false): Promise<void> {
   const p = readPort()
   // SSH and RDP need an account (the core refuses them without one): said here, before anything is tried.
   errors.value = {
-    account: (e.protocol === 'ssh' || e.protocol === 'rdp') && !account.value.trim() ? t('connect.dialog.accountNeeded') : undefined,
+    account: e.protocol === 'ssh' && !account.value.trim() ? t('connect.dialog.accountNeeded') : undefined,
+    ...(e.protocol === 'rdp' ? checkSignIn(account.value, signInAddress.value) : {}),
     port: e.protocol !== 'web' && e.protocol !== 'serial' && Number.isNaN(p) ? t('connect.dialog.portInvalid') : undefined,
   }
   wayErrors.value = e.protocol === 'web' && e.url ? readWay(t, way.value, e.url, Boolean(bound.value)).errors : {}
   serialErrors.value = e.protocol === 'serial' && !validBaud(serial.value.baud) ? { baud: t('console.serial.speedInvalid') } : {}
-  if (errors.value.account || errors.value.port || serialErrors.value.baud || Object.keys(wayErrors.value).length) {
+  if (errors.value.account || errors.value.device || errors.value.port || serialErrors.value.baud || Object.keys(wayErrors.value).length) {
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.connect-dialog [aria-invalid=true]')?.focus())
     return
   }
@@ -281,7 +299,7 @@ async function connect(external = false): Promise<void> {
   const same = hostId && sameWay(way.value, entryDraft(e))
   const args = e.protocol === 'web' && e.url ? (readWay(t, way.value, e.url, Boolean(bound.value)).args ?? {}) : {}
   const acc = account.value.trim() || null
-  const dom = domain.value.trim() || null
+  const how = signInArgs(domain.value)
   const line = serial.value
   const byDisplay = e.protocol === 'vnc' && e.display !== null && e.port === null
   const to = { host: name.value, core: via }
@@ -332,7 +350,7 @@ async function connect(external = false): Promise<void> {
   const number = p ?? (byDisplay ? e.display! : DEFAULT_PORT[e.protocol as keyof typeof DEFAULT_PORT])
   const target = addressText(address, byDisplay ? 5900 + number : number)
   if (e.protocol === 'ssh') await run({ ...to, kind: 'ssh', target, open: { ...named, address, port: number, account: acc, expectFingerprints: fingerprints } })
-  else if (e.protocol === 'rdp') await run({ ...to, kind: 'rdp', target, open: { ...named, address, port: number, account: acc, domain: dom, expectFingerprints: fingerprints } })
+  else if (e.protocol === 'rdp') await run({ ...to, kind: 'rdp', target, open: { ...named, address, port: number, account: acc, ...how, expectFingerprints: fingerprints } })
   else if (e.protocol === 'vnc') await run({ ...to, kind: 'vnc', target, open: { ...named, address, ...(byDisplay ? { display: number } : { port: number }), via: e.via, account: acc } })
   else if (e.protocol === 'telnet') await run({ ...to, kind: 'console', target, open: { interface: 'telnet', ...named, address, port: number, ...(acc ? { account: acc } : {}) } })
 }
@@ -346,14 +364,14 @@ async function reread(): Promise<void> {
 /** The form is back after an attempt: the keyboard goes to the chosen way, where Enter connects again, or, when only a
  *  corrected way in can connect, to the button that opens it, which keeps the message above it in view. */
 function returned(): void {
-  void nextTick(() => focusWithProblem(needsEdit.value ? '[data-testid=connect-edit-way]' : '[data-testid=connect-dialog] input[name=connect-way]:checked'))
+  void nextTick(() => focusWithProblem(offer.value ? '[data-testid=connect-other-way]' : needsEdit.value ? '[data-testid=connect-edit-way]' : '[data-testid=connect-dialog] input[name=connect-way]:checked'))
 }
 
 /** Opens this dialog again as it is now. */
 function back(): () => void {
   const { hostId } = props
   const key = chosen.value
-  const draft = { account: account.value, port: port.value, domain: domain.value, core: core.value, web: way.value, serial: serial.value }
+  const draft = { account: account.value, port: port.value, domain: domain.value, core: core.value, web: way.value, serial: serial.value, signIn: signIn.value, device: device.value }
   return () => openConnect(hostId, key, draft)
 }
 
@@ -415,7 +433,7 @@ function ask(): void {
       <!-- Above what the keyboard returns to, so both are in view in a small window. -->
       <div v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem">
         <Icon name="alert" />
-        <div class="stack"><p>{{ problem }}</p><template v-if="problemCommand"><CopyCommand :command="problemCommand" testid="connect-problem-command" /><p>{{ t('web.way.problem.runYourself') }}</p></template><div v-if="needsEdit && entry"><button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="connect-edit-way" @click="editWay()"><Icon name="sliders" />{{ t('connect.dialog.editWay') }}</button></div></div>
+        <div class="stack"><p>{{ problem }}</p><template v-if="problemCommand"><CopyCommand :command="problemCommand" testid="connect-problem-command" /><p>{{ t('web.way.problem.runYourself') }}</p></template><div v-if="needsEdit && entry"><button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="connect-edit-way" @click="editWay()"><Icon name="sliders" />{{ t('connect.dialog.editWay') }}</button></div><div v-if="offer"><button type="button" class="btn btn-sm" data-testid="connect-other-way" @click="useOffer()">{{ t(`rdp.signIn.use.${offer}`) }}</button></div></div>
       </div>
       <LoadingState v-if="ways.loading && !ways.data" :label="t('common.loading')" :text="t('common.loading')" />
       <p v-else-if="ways.problem" class="message" data-tone="danger" data-testid="connect-load-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
@@ -503,15 +521,17 @@ function ask(): void {
           <p class="session-note" data-testid="connect-serial-where" :data-linked="Boolean(portCore)"><Icon :name="portCore ? 'server' : 'alert'" /><span>{{ portCore ? (portCore.transport === 'local' ? t('console.serial.hereLocal') : t('console.serial.hereOn', { core: coreLabel(t, portCore) })) : t('console.serial.notLinked', { core: coreWords(t, entry.core ?? '') }) }}</span></p>
           <SerialFields :key="keyOf(entry)" v-model="serial" :core="portCore?.id" :errors="serialErrors" :pick="false" ready :refused="Boolean(problem)" @edited="delete serialErrors.baud" />
         </template>
+        <RdpSignInFields v-else-if="entry.protocol === 'rdp'" v-model:way="signIn" v-model:account="account" v-model:domain="domain" v-model:device="device" :address="signInAddress" :account-hint="t('connect.dialog.accountHint')" :errors="errors" @edited="(f) => delete errors[f]">
+          <FormField id="connect-port" :label="portLabel" optional :hint="portHint" :error="errors.port">
+            <template #default="{ describedby, invalid }">
+              <input id="connect-port" v-model="port" type="text" inputmode="numeric" name="port" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-port" @input="delete errors.port" />
+            </template>
+          </FormField>
+        </RdpSignInFields>
         <div v-else class="field-row">
           <FormField v-if="entry.protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :optional="entry.protocol === 'telnet'" :hint="t(entry.protocol === 'telnet' ? 'console.accountHint' : 'connect.dialog.accountHint')" :error="errors.account" error-testid="connect-account-error">
             <template #default="{ describedby, invalid }">
               <input class="input" id="connect-account" v-model="account" type="text" name="account" :required="entry.protocol !== 'telnet'" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-account" @input="delete errors.account" />
-            </template>
-          </FormField>
-          <FormField v-if="entry.protocol === 'rdp'" id="connect-domain" :label="t('connect.field.domain')" optional>
-            <template #default="{ describedby }">
-              <input class="input" id="connect-domain" v-model="domain" type="text" name="domain" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="connect-domain" />
             </template>
           </FormField>
           <FormField id="connect-port" :label="portLabel" optional :hint="portHint" :error="errors.port">
@@ -538,7 +558,7 @@ function ask(): void {
       </FormField>
       <p v-else-if="entry && entry.protocol !== 'serial' && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
 
-      <p id="connect-hint" class="field-hint">{{ t(entry && isConsole(entry.protocol) ? 'console.noPassword' : 'connect.dialog.hint') }}</p>
+      <p id="connect-hint" class="field-hint">{{ t(entry && isConsole(entry.protocol) ? 'console.noPassword' : entry?.protocol === 'rdp' && signIn === 'entra' ? 'rdp.signIn.hint' : 'connect.dialog.hint') }}</p>
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy || !core" data-testid="connect-external" @click="connect(true)">

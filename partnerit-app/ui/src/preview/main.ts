@@ -120,6 +120,9 @@
 //   empty=1               no session, no agent, no incident, an empty audit log
 //   status=network        a failed login renewal in the status bar
 //   dialog=rdp-unknown|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
+//   dialog=rdp-entra|rdp-entra-agent  the sign-in with a Microsoft Entra account, of the person or of an agent;
+//                         entrawin=open|finishing: Microsoft's window is open, or has answered; entrabusy=1: it is open for
+//                         another question
 //   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
 //                         control, the user has control, or the session has just ended
 //   ps=idle|busy|not_started|starting|ended|no_drive|not_answering|empty|error  with desktop=agent|user|closed: the PowerShell of
@@ -1309,6 +1312,13 @@ mockIPC(
         return null
       case 'rdp_prompts_pending':
         return { questions: asksHere(args) ? rdpPrompts : [] }
+      case 'rdp_entra_sign_in':
+        if (q.get('entrabusy') === '1') throw { code: 'entra_view_busy' }
+        void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'open' })
+        return null
+      case 'rdp_entra_cancel':
+        void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'closed' })
+        return null
       case 'rdp_prompt_answer':
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
@@ -2561,6 +2571,13 @@ async function scenario(): Promise<void> {
   await modeScenario()
   if (screen === 'core-setup') await setupScenario()
   await coresScenario()
+  if (dialog?.startsWith('rdp-entra') && (q.get('entrawin') || q.get('entrabusy'))) {
+    await until(() => document.querySelector('[data-testid=rdp-prompt-entra]'))
+    await new Promise((r) => setTimeout(r, 800))
+    if (q.get('entrabusy')) await decide('rdp-prompt-entra')
+    else await emit('rdp-entra', { core: askCore ?? shownCore() ?? 'local', id: rdpPrompts[0]?.id, state: q.get('entrawin') })
+    await new Promise((r) => setTimeout(r, 200))
+  }
   if (screen === 'workspace') await kbMock.scenario()
   if (screen === 'workspace') await issuesMock.scenario()
   if (screen === 'workspace') await workspacesMock.scenario()
@@ -2695,6 +2712,8 @@ async function scenario(): Promise<void> {
       void emit('vnc-prompts', { questions: vncPrompts }, askCore ?? undefined)
     },
     /** The connection attempt ended: its question leaves the queue. */
+    /** Microsoft's window of the question opens, has answered or closes. */
+    entra: (state: string, id = rdpPrompts[0]?.id) => emit('rdp-entra', { core: askCore ?? shownCore() ?? 'local', id, state }),
     withdrawRdp: () => {
       rdpPrompts = []
       void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)

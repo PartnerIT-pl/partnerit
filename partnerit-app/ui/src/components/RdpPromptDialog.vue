@@ -11,7 +11,14 @@
 //     confirmation the safe action has the focus).
 //   - password: the Windows account's password. The account (and its domain) is shown as a fact, not as a field: the
 //     agent named it and the user types only the password, as in the original `rdp.sh connect`.
-// Closing the dialog (Escape) cancels the connection attempt.
+//   - entra: the sign-in with a Microsoft Entra account (job-eblc), instead of the password. It names the computer the sign-in
+//     opens and who connects. Microsoft's page opens in a window of its own, and only when the person presses the button: an
+//     agent can cause this question, so for an agent's connection the keyboard is on Cancel and the button waits as every
+//     approving one does. While that window is open the same two buttons bring it back and close it (then the question is
+//     as before); once Microsoft has answered, the question says that the connection is being finished. The sign-in goes
+//     from the window process to the core: this page never has any of it.
+// Closing the dialog (Escape) cancels the connection attempt; with Microsoft's window open it closes that window first, as the
+// button in the place of Cancel does.
 //
 // The window's own RDP link to a core on a Windows computer asks the same questions (rdp_link.rs), under the core's id
 // and with the core's id as their session: such a question names the core it links instead of a session. So does the
@@ -24,14 +31,17 @@
 // The typed password is read from the field when it is sent, the field is cleared at once, and the value goes to Rust
 // only (`rdp_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
 // keep it.
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { deadlineOf } from '../question-deadlines'
 import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
 import { declined } from '../connect-attempt'
+import { entraState, followEntra } from '../entra-sign-in'
 import { services } from '../services'
+import { SETTLE_MS } from '../question-rules'
 import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import { showWhole } from '../scroll-ends'
 import { errorText } from '../text'
 import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
@@ -55,7 +65,7 @@ const sending = ref<string | null>(null)
 const currentKey = computed(() => (current.value ? itemKey(current.value.core, current.value.id) : null))
 const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 
-const ICON: Record<RdpQuestion['kind'], IconName> = { certificate_unknown: 'fingerprint', certificate_changed: 'alert', password: 'lock' }
+const ICON: Record<RdpQuestion['kind'], IconName> = { certificate_unknown: 'fingerprint', certificate_changed: 'alert', password: 'lock', entra: 'user' }
 /** The core a question of the window's RDP link links (its session is the core's id); null for a session's question. */
 const linkCore = computed(() => Boolean(current.value?.core && current.value.session === current.value.core))
 /** The name of the core a link question links: its name on the list, or its address while the core is being
@@ -80,6 +90,61 @@ watch(
   () => currentKey.value,
   () => (problem.value = null),
 )
+// Why an answer was refused comes into view whole, also in a low window or with large text.
+const problemEl = ref<HTMLElement | null>(null)
+watch(problem, (now) => now && void showWhole(() => problemEl.value))
+
+// ---- the sign-in with a Microsoft Entra account
+followEntra()
+/** Microsoft's window of the shown question. */
+const signing = computed(() => (current.value?.kind === 'entra' ? entraState(current.value) : 'closed'))
+/** The core runs on another computer: Microsoft's page still opens on this one. */
+const remote = computed(() => (coreRow(current.value?.core ?? null)?.transport ?? 'local') !== 'local')
+const cancelButton = ref<HTMLButtonElement | null>(null)
+/** When the two buttons last changed what they do: a second press meant for what they did before does nothing. */
+let changedAt = -Infinity
+watch(
+  signing,
+  (now, before) => {
+    changedAt = performance.now()
+    problem.value = null
+    // The button that opens Microsoft's window goes; the keyboard stays in the question.
+    if (now === 'finishing') void nextTick(() => cancelButton.value?.focus())
+    // The same question again after Microsoft had answered (entra-sign-in.ts): the answer did not get through.
+    if (before === 'finishing' && now === 'closed' && current.value?.kind === 'entra') problem.value = t('rdp.entra.notSent')
+  },
+  { flush: 'sync' },
+)
+
+/** Opens Microsoft's window or brings it back (`open`), or closes it, and the question stays. */
+async function microsoft(key: string, open: boolean): Promise<void> {
+  const q = current.value
+  if (!q || itemKey(q.core, q.id) !== key || sending.value === key || justShown()) return
+  sending.value = key
+  problem.value = null
+  try {
+    await (open ? api.rdpEntraSignIn : api.rdpEntraCancel)(q.id, q.core)
+  } catch (e) {
+    if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
+  } finally {
+    if (sending.value === key) sending.value = null
+  }
+}
+/** Escape and the first button: they close Microsoft's window while it is open, else they cancel the connection. */
+function back(key: string): void {
+  if (current.value?.kind === 'entra' && performance.now() - changedAt < SETTLE_MS) return
+  if (signing.value === 'open') void microsoft(key, false)
+  else void send(key, 'cancel')
+}
+/** Counts the times the question was put back. */
+const again = ref(0)
+/** The browser closed the dialog by itself (Chromium on a second Escape in a row). When Microsoft's window is open or has just
+ *  been closed, that Escape was not meant for the connection: the question is put back. */
+function dismissed(key: string): void {
+  if (current.value?.kind !== 'entra' || (signing.value !== 'open' && performance.now() - changedAt >= SETTLE_MS)) return void send(key, 'cancel')
+  back(key)
+  again.value++
+}
 
 /** Answers the question of `key` (its core and id); nothing happens when another question is shown by now. */
 async function send(key: string, choice: RdpChoice): Promise<void> {
@@ -107,12 +172,12 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
 <template>
   <ModalDialog
     v-if="current"
-    :key="currentKey!"
+    :key="`${currentKey}#${again}`"
     :question="turnKey('rdp', current)"
     labelledby="rdp-prompt-title"
     :describedby="current.kind === 'certificate_changed' ? 'rdp-prompt-changed' : 'rdp-prompt-text'"
-    @cancel="send(currentKey!, 'cancel')"
-    @dismissed="send(currentKey!, 'cancel')"
+    @cancel="back(currentKey!)"
+    @dismissed="dismissed(currentKey!)"
   >
     <div class="modal-body prompt" data-testid="rdp-prompt" :data-kind="current.kind" :data-install="installAsk || undefined">
       <div class="modal-head" :data-tone="current.kind === 'certificate_changed' ? 'danger' : undefined">
@@ -134,8 +199,14 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
               : linkCore
               ? t(windowsSessionAsk ? 'rdp.prompt.windowsSessionPasswordText' : 'rdp.prompt.linkPasswordText', { target: current.target, core: linkName })
               : t(`rdp.prompt.passwordText${who(current)}`, { target: current.target, account: account(current) })
-            : t('rdp.prompt.unknownText', { target: current.target })
+            : current.kind === 'entra'
+              ? t(`rdp.entra.text${who(current)}`, { target: current.target })
+              : t('rdp.prompt.unknownText', { target: current.target })
         }}
+      </p>
+      <!-- The one thing to check: the sign-in opens this computer. An agent chose the name, so it stands out then. -->
+      <p v-if="current.kind === 'entra'" :class="{ message: current.opened_by !== 'user' }" :data-tone="current.opened_by !== 'user' ? 'warning' : undefined" data-testid="rdp-prompt-opens">
+        <Icon v-if="current.opened_by !== 'user'" name="alert" /><span><PlainText :text="t(current.opened_by === 'agent' ? 'rdp.entra.opensAgent' : 'rdp.entra.opens', { device: current.device_name ?? '' })" /></span>
       </p>
       <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. -->
       <ScrollArea :label="t('prompt.details')">
@@ -159,7 +230,28 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           </p>
           <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('rdp.prompt.unknownHelp') }}</span></p>
         </template>
-        <dl class="facts">
+        <dl v-if="current.kind === 'entra'" class="facts">
+          <template v-if="coreTag(t, current.core)">
+            <dt>{{ t('cores.tag.label') }}</dt>
+            <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
+          </template>
+          <dt>{{ t('rdp.signIn.device') }}</dt>
+          <dd data-testid="rdp-prompt-device"><strong><PlainText :text="current.device_name ?? ''" /></strong></dd>
+          <dt>{{ t('connect.field.address') }}</dt>
+          <dd data-testid="rdp-prompt-target"><PlainText :text="current.target" /></dd>
+          <dt>{{ t('rdp.prompt.label.account') }}</dt>
+          <dd data-testid="rdp-prompt-account"><PlainText :text="account(current)" /></dd>
+          <dt>{{ t('rdp.entra.openedBy') }}</dt>
+          <dd data-testid="rdp-prompt-opened-by" :data-by="current.opened_by"><PlainText :text="t(`rdp.entra.by${who(current)}`, { session: current.session })" /></dd>
+          <template v-if="current.server_name">
+            <dt>{{ t('rdp.entra.certificateName') }}</dt>
+            <dd data-testid="rdp-prompt-computer"><PlainText :text="current.server_name" /></dd>
+          </template>
+          <dt>{{ t('rdp.prompt.label.certificate') }}</dt>
+          <dd><code class="fingerprint-inline" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code></dd>
+        </dl>
+        <p v-if="current.kind === 'entra'" class="field-hint" data-testid="rdp-prompt-page">{{ t(remote ? 'rdp.entra.pageRemote' : 'rdp.entra.page') }}</p>
+        <dl v-else class="facts">
           <template v-if="linkCore && !installAsk">
             <dt>{{ t('cores.tag.label') }}</dt>
             <dd data-testid="question-core" :data-core="current.core">{{ linkName }}</dd>
@@ -201,6 +293,17 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
         <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
         <ApproveButton class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</ApproveButton>
       </div>
+      <template v-else-if="current.kind === 'entra'">
+        <div class="actions">
+          <!-- In the row that stays in view; always there, so that what it says is read out. -->
+          <div role="status" class="actions-state" :class="{ 'visually-hidden': signing === 'closed' }" data-testid="rdp-prompt-signing" :data-state="signing">
+            <p v-if="signing !== 'closed'" class="connect-running"><progress v-if="signing === 'finishing'" class="spinner" aria-hidden="true"></progress><Icon v-else name="appWindow" /><span>{{ t(`rdp.entra.state.${signing}`) }}</span></p>
+          </div>
+          <TimeLeft :until="until" testid="rdp-prompt-time" />
+          <button ref="cancelButton" type="button" class="btn" data-testid="rdp-prompt-cancel" :autofocus="current.opened_by !== 'user'" :aria-disabled="busy" @click="back(currentKey!)">{{ t(signing === 'open' ? 'rdp.entra.close' : 'prompt.cancel') }}</button>
+          <ApproveButton v-if="signing !== 'finishing'" :own="current.opened_by === 'user'" :when="signing === 'closed'" class="btn btn-primary" data-testid="rdp-prompt-entra" :autofocus="current.opened_by === 'user'" :busy="busy" @approve="microsoft(currentKey!, true)"><Icon name="appWindow" />{{ t(signing === 'open' ? 'rdp.entra.show' : 'rdp.entra.signIn') }}</ApproveButton>
+        </div>
+      </template>
       <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
         <FormField id="rdp-prompt-field" v-slot="{ describedby }" :label="t('rdp.prompt.field', { account: account(current) })" label-testid="rdp-prompt-label" :note="t('rdp.prompt.neverStored')">
           <input
@@ -225,7 +328,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           <ApproveButton own type="submit" class="btn btn-primary" data-testid="rdp-prompt-submit" :disabled="busy">{{ t('rdp.prompt.submit') }}</ApproveButton>
         </div>
       </form>
-      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="rdp-prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" data-testid="rdp-prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <p v-if="waiting" class="field-hint" data-testid="rdp-prompt-waiting">{{ t('prompt.waiting', { n: waiting }) }}</p>
     </div>
   </ModalDialog>

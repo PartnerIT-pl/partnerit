@@ -159,6 +159,8 @@
     "work_mode_locked": "The configuration of the PartnerIT core on this computer locks the work mode, so it cannot be changed here.",
     "core_not_linked": "The window is not linked to its PartnerIT core, so this could not be done. Wait until the link is back, or choose another core in the settings.",
     "question_not_found": "This question is no longer open.",
+    "entra_view_busy": "Microsoft's window is already open for another connection. Finish or close that sign-in first, then try again.",
+    "entra_view_failed": "Microsoft's window did not open: {detail}. Try again.",
     "session_failed_kind": {
       "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again.",
       "no_session": "This session no longer exists.",
@@ -1316,6 +1318,7 @@
       "rdp_connect": "RDP connect",
       "rdp_certificate_prompt": "RDP certificate question",
       "rdp_password_prompt": "RDP password question",
+      "rdp_entra_prompt": "RDP Microsoft Entra sign-in",
       "rdp_connected": "RDP connected",
       "rdp_connect_failed": "RDP connect failed",
       "rdp_resized": "RDP desktop resized",
@@ -2766,7 +2769,8 @@
       "kind": {
         "certificate_unknown": "Unknown server certificate",
         "certificate_changed": "The server's certificate has changed",
-        "password": "Windows account password"
+        "password": "Windows account password",
+        "entra": "Microsoft Entra sign-in"
       },
       "unknownText": "{target} presented a certificate this window has not seen before.",
       "unknownHelp": "Trust it only if the fingerprint is the one the server's administrator gave you. From then on it is remembered for this server.",
@@ -2835,6 +2839,67 @@
       "hintAgent": "{take} takes control.",
       "hintUser": "Every key goes to the session. Ctrl+Alt+End sends Ctrl+Alt+Del. {giveBack} gives control back, {leave} leaves the desktop.",
       "hintOwn": "Every key goes to the session. Ctrl+Alt+End sends Ctrl+Alt+Del. {leave} leaves the desktop."
+    },
+    "signIn": {
+      "legend": "Sign in",
+      "password": "With a password",
+      "entra": "With a Microsoft Entra account",
+      "accountHint": "The full user name, for example user{'@'}example.com.",
+      "accountInvalid": "Enter the full user name, for example user{'@'}example.com, without a Windows domain.",
+      "device": "Computer name in Microsoft Entra",
+      "deviceOptional": "Empty means “{name}”, from the address. Enter the computer's host name if the address leads to a tunnel or is a different name.",
+      "deviceNeeded": "Needed: an IP address, localhost or a tunnel's address is not the computer's name. Enter its host name, for example srv01.",
+      "deviceAny": "The computer's host name, for example srv01. Needed when you connect to an IP address, to localhost or through a tunnel.",
+      "deviceInvalid": "Enter the computer's host name, for example srv01, or its device ID from Microsoft Entra. An IP address does not work here.",
+      "hint": "You do not sign in here. When the host answers, PartnerIT asks you to sign in on Microsoft's page.",
+      "use": {
+        "entra": "Use a Microsoft Entra account",
+        "password": "Use a password"
+      }
+    },
+    "entra": {
+      "notSent": "The sign-in did not reach the core, so the connection still waits. Sign in again.",
+      "textUser": "You are connecting to {target}. You sign in on Microsoft's page, which opens when you press the button.",
+      "textAgent": "An agent is connecting to {target}. You sign in on Microsoft's page, which opens only when you press the button.",
+      "textNeutral": "Connecting to {target} needs your sign-in on Microsoft's page, which opens only when you press the button.",
+      "opens": "Your sign-in opens the computer {device}. Check that this is the one you mean.",
+      "opensAgent": "Your sign-in opens the computer {device} for the agent. The agent gave this name: check that it is the computer you mean.",
+      "openedBy": "Opened by",
+      "byUser": "You, session {session}",
+      "byAgent": "An agent, session {session}",
+      "byNeutral": "Session {session}",
+      "certificateName": "Name in the certificate",
+      "page": "The page shows Microsoft's name, not PartnerIT's, and opens in a separate window. PartnerIT does not see your password and does not store it.",
+      "pageRemote": "The page shows Microsoft's name, not PartnerIT's. It opens in a separate window from this computer, not from the core's computer. PartnerIT does not see your password and does not store it.",
+      "signIn": "Sign in with Microsoft",
+      "show": "Show Microsoft's window",
+      "close": "Close Microsoft's window",
+      "state": {
+        "open": "Microsoft's page is open in a separate window. Finish signing in there.",
+        "finishing": "Microsoft has answered. Finishing the connection…"
+      },
+      "timeUp": "The sign-in was not finished in time, so the connection ended. Connect again and sign in within 5 minutes.",
+      "number": "Error number: {number}.",
+      "error": {
+        "entra_required": "This server takes only Microsoft Entra accounts, no passwords. Go on with a Microsoft Entra account; what you typed stays.",
+        "entra_not_offered": "This server does not offer sign-in with a Microsoft Entra account. It needs Windows Server 2022, or Windows 10 20H2 or later with the October 2022 updates, joined to Microsoft Entra. Otherwise sign in with a password.",
+        "entra_device_name_needed": "Microsoft Entra needs the computer's name: an IP address or a tunnel's address is not one. Enter the computer's host name and connect again.",
+        "entra_account_needed": "A Microsoft Entra account has the form user{'@'}example.com, without a Windows domain. Correct the account name and connect again.",
+        "entra_device_not_found": "Microsoft Entra knows no computer of this name in the organisation of the account that signed in. Enter the computer's host name as it is in Microsoft Entra. Guest accounts are not supported.",
+        "entra_account_not_allowed": "This account may not sign in to this computer. On an Azure virtual machine it needs the role Virtual Machine User Login or Virtual Machine Administrator Login; Owner or Contributor is not enough.",
+        "entra_conditional_access": "Your organisation's Conditional Access or multifactor policy refused the sign-in. Ask your Microsoft Entra administrator which condition was not met.",
+        "entra_app_not_allowed": "Your organisation has not allowed the Microsoft application that this sign-in uses. A Microsoft Entra administrator has to consent to it.",
+        "entra_declined": "The sign-in was declined on Microsoft's page. Connect again if you want to sign in.",
+        "entra_token_expired": "The sign-in expired before it reached the server. Connect again and sign in once more.",
+        "entra_clock_skew": "A clock is wrong. Check the time on the remote computer and on this one, then connect again.",
+        "entra_token_rejected": "The server did not accept the sign-in. Check the computer name in Microsoft Entra, the remote computer's clock and whether it can reach login.microsoftonline.com. If the name is right, enter the computer's device ID instead.",
+        "entra_logon_failed": "Windows refused the logon of the account that signed in. Check that you signed in with the right account and that it may log on to this computer.",
+        "entra_bad_redirect": "The answer of the sign-in page did not belong to this sign-in, so nothing of it was used. Connect again.",
+        "entra_unreachable": "Microsoft's sign-in service did not answer. Check this computer's internet connection, then connect again.",
+        "entra_refused": "Microsoft Entra refused the sign-in. Connect again; if it is refused again, give the error number to your Microsoft Entra administrator.",
+        "entra_bad_answer": "The answer of Microsoft's sign-in service could not be used. Connect again.",
+        "entra_server_error": "The server refused the sign-in. Connect again; if it is refused again, look up the error number in the Windows documentation."
+      }
     }
   },
   "vnc": {
@@ -4423,6 +4488,7 @@
         "su_password": "Password for su",
         "host_key": "Unknown host key",
         "rdp_password": "RDP password",
+        "rdp_entra": "RDP sign-in with a Microsoft Entra account",
         "rdp_certificate": "RDP certificate",
         "vnc_password": "VNC password",
         "web_origin": "Page on another site",
