@@ -17,6 +17,8 @@
 #                      and prints "PARTNERIT-HOOK: PreToolUse exit=<code> decision=<allow|deny> approval=<id or ->";
 #        /prompt <text>  sends <text> to the UserPromptSubmit hook as the person's message and prints
 #                      "PARTNERIT-HOOK: UserPromptSubmit exit=<code> decision=<allow|block>" (job-wp5f);
+#        /hook <Event> <json>  sends an event of that name with those fields to its hook, and prints
+#                      "PARTNERIT-HOOK: <Event> exit=<code>" (job-5ur7);
 #        /call <tool> <json>  calls a tool of PartnerIT through the bridge, as the agent of this launch, and prints
 #                      "PARTNERIT-CALL: <n> <base64>;" when it is answered: the n-th call, and {"text", "is_error"} in base64, so
 #                      that a line the terminal wraps loses nothing (the cases of workspaces and of issues);
@@ -148,6 +150,10 @@ def commands(settings, hooks, proc):
             pre_tool_hook(settings, line[5:].strip(), n)
         elif line.startswith("/prompt ") and hooks:
             prompt_hook(settings, line[8:].strip())
+        elif line.startswith("/hook ") and hooks:
+            _, name, fields = line.split(" ", 2)
+            r = run_hook(settings, name, json.loads(fields))
+            say(f"PARTNERIT-HOOK: {name} exit={r.returncode}")
         elif line.startswith("/call "):
             calls += 1
             tool_call(proc, calls, line[6:].strip())

@@ -2307,6 +2307,50 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `exit 0; the tab closed by itself; announced "${expected}"; tab ${next.key} has the keyboard; pid ${pid} gone`
     })
 
+    await step("a tab's icon says what its agent does: works, asks, holds a command, and has finished an answer nobody has seen", async () => {
+      const tab = await startThroughForm('claude', `${workdir}/guarded`)
+      await agentRunning(tab)
+      const strip = () => byId(`tab-${tab.key}`)!
+      const mark = () => strip().querySelector<HTMLElement>('[data-mark]')?.dataset.mark ?? 'none'
+      const seen: string[] = []
+      const width = strip().getBoundingClientRect().width
+      const shows = async (expected: string) => {
+        await waitFor(`the mark "${expected}" (it is "${mark()}")`, () => mark() === expected, 45000)
+        const flag = strip().querySelector<HTMLElement>('[data-mark]')
+        const label = flag?.querySelector<HTMLElement>('.tab-flag-label')
+        if (label && label.getBoundingClientRect().width > 2) throw new Error(`the state "${expected}" is a word on the tab`)
+        const now = strip().getBoundingClientRect().width
+        if (tab.key === workspace.activeKey && Math.abs(now - width) > 1) throw new Error(`the tab went from ${width} to ${now} px with "${expected}"`)
+        seen.push(expected)
+      }
+      await shows('none')
+      type(tab.session, '/prompt an ordinary message\r')
+      await shows('working')
+      type(tab.session, '/hook PermissionRequest {"tool_name":"Bash","tool_input":{"command":"true"}}\r')
+      await shows('needs')
+      // The agent goes on, so the person has answered; the command is not dangerous and runs.
+      type(tab.session, '/run true\r')
+      await shows('working')
+      type(tab.session, '/hook PostToolUse {"tool_name":"Bash","tool_use_id":"toolu_stand_in_1","tool_input":{"command":"true"},"tool_response":{"stdout":""}}\r')
+      type(tab.session, '/run rm -r victim\r')
+      await shows('held')
+      const conversation = agentOf(tab.session.id)?.conversation
+      const hold = await waitForAsync('the held command', async () => (await api.approvalsPending()).find((h) => h.conversation === conversation) ?? null, 45000)
+      await api.approvalDecide(hold.id, 'cancel')
+      await shows('working')
+      // Finished while another tab is shown: marked until the person looks.
+      const other = workspace.tabs.find((t) => t.key !== tab.key)
+      if (!other) throw new Error('there is no other tab')
+      activate(other.key)
+      await sleep(300)
+      type(tab.session, '/hook Stop {}\r')
+      await shows('finished')
+      activate(tab.key)
+      await shows('none')
+      await closeTab(tab.key)
+      return seen.join(', ')
+    })
+
     // job-4t5: the other ends of an agent's program. `how` is what the stand-in is told to do, typed as its user would.
     // Returns what Rust kept and what the page heard, after the launch left both lists.
     async function endsBy(tab: Tab, how: string): Promise<AgentEnded> {
