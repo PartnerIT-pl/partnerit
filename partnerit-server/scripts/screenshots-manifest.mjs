@@ -356,6 +356,7 @@ export const shots = [
   // What was found: an excerpt around a file's and a command's secret, and an incident that has only the reason.
   { name: 'incident-excerpt-file', path: incident('conversation=conv-a-05', (row) => row.incident_id === 'inc-a-ctx-file'), role: 'manager', variants: [...MAIN, 'narrow', 'pl-dark'] },
   { name: 'incident-excerpt-command', path: incident('conversation=conv-a-05', (row) => row.incident_id === 'inc-a-ctx-command'), role: 'manager', variants: ['light', 'pl'] },
+  { name: 'incident-consent', path: incident('conversation=conv-a-05', (row) => row.incident_id === 'inc-a-ctx-consent'), role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl', 'pl-dark'] },
   { name: 'incident-excerpt-none', path: incident('conversation=conv-a-05', (row) => row.incident_id === 'inc-a-ctx-nothing'), role: 'manager', variants: ['light', 'pl'] },
   { name: 'incidents-context', path: '/incidents?conversation=conv-a-05', role: 'manager', variants: [...MAIN, 'wide'] },
   { name: 'incident-missing', path: (context) => `/incidents/${context.state.devices.a}/no-such-incident`, role: 'manager', variants: STATE },

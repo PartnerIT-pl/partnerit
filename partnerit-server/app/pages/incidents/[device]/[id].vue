@@ -53,6 +53,10 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
               <dd><StateBadge group="reach" :value="incident.reached?.[place] ?? 'unknown'" /></dd>
             </template>
           </dl>
+          <!-- As the window says it: the value reached the model because a person allowed the blocked message. -->
+          <p v-if="incident.sent_with_consent" data-consent>
+            <i18n-t :keypath="'incidents.consent'" scope="global"><template #by><bdi><PlainText :text="incident.sent_with_consent.by" /></bdi></template><template #at><TimeUtc :value="incident.sent_with_consent.at" zone /></template></i18n-t>
+          </p>
         </section>
 
         <section class="panel facts" aria-labelledby="incident-where">

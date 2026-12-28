@@ -19,7 +19,7 @@ type Row = typeof incident.$inferSelect
 /**
  * The context of an incident (what the person in the window sees around it, secret replaced by its marker). The list
  * carries what a row needs (the tool, what became of the command, the subject and whether there is an excerpt); the detail also the excerpt itself
- * and, without one, the reason. Stored values were checked when they were folded; an older shape reads as absent.
+ * and, without one, the reason, and who allowed a blocked message with the value to be sent. Stored values were checked when they were folded; an older shape reads as absent.
  */
 function contextOf(row: Row, full: boolean) {
   const c: IncidentContext = isRecord(row.context) ? row.context : {}
@@ -29,7 +29,7 @@ function contextOf(row: Row, full: boolean) {
     command: c.command ?? null,
     subject: c.subject ?? null,
     has_excerpt: excerpt !== null,
-    ...(full ? { excerpt, excerpt_missing: excerpt ? null : (c.excerpt_missing ?? null) } : {}),
+    ...(full ? { excerpt, excerpt_missing: excerpt ? null : (c.excerpt_missing ?? null), sent_with_consent: c.sent_with_consent ?? null } : {}),
   }
 }
 

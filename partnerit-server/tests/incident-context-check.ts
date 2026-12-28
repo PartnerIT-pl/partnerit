@@ -28,17 +28,21 @@ const record = (id: string, extra: Record<string, unknown>) => ({
   detected_at: '2026-12-17T09:00:00.000Z', route: 'claude_code_tool', rule: 'text.secret.github.token', secret_type: 'github-token', marker: '[REDACTED:github-token:1]',
   location: { origin: { kind: 'agent_hook', tool: 'Read' } }, reached: { model: 'yes', host: 'no', disk: 'unknown' }, state: { state: 'open' }, occurrences: 1, ...extra,
 })
+const CONSENT = { by: 'user-fake-1', at: '2026-12-17T09:05:00.000Z' }
 const payloads = [
   record('inc-ctx-full', { agent_tool: 'Read', subject: { kind: 'file', text: '/w/notes.txt' }, excerpt: EXC }),
   record('inc-ctx-missing', { route: 'command', command: 'held', agent_tool: 'Bash', subject: { kind: 'command', text: 'cat notes.txt' }, excerpt_missing: 'no_range' }),
   record('inc-ctx-old', {}),
+  record('inc-ctx-prompt', { route: 'user_prompt', reached: { model: 'no', host: 'no', disk: 'unknown' } }),
+  // The person allowed the blocked message: the same incident again, whole, with a later number.
+  record('inc-ctx-prompt', { route: 'user_prompt', sent_with_consent: CONSENT }),
   record('inc-ctx-bad', { command: 'a-later-value', agent_tool: 'x'.repeat(201), subject: { kind: 'file', text: 'y'.repeat(501) }, excerpt: { ...EXC, marker: { start: 18, end: 999 } } }),
   // A secret in the context is still refused with the whole item: the check looks at every field. Assembled here so that this file holds no token.
   record('inc-ctx-leak', { agent_tool: 'Read', excerpt: { ...EXC, text: `Authorization: ${['Bea', 'rer'].join('')} ${'f'.repeat(24)}\n`, marker: { start: 0, end: 5 } } }),
 ]
 const who = { userId: 'user-fake-1', deviceId: 'dev-ctx-1' }
 const outcome = await storeBatch(db, who, parseBatch({ v: 1, stream: 'incidents', items: payloads.map((payload, i) => ({ number: i + 1, sha256: sha(i + 1), payload })) }))
-check(!outcome.gap && outcome.results.map((r) => r.status).join() === 'stored,stored,stored,stored,rejected', 'the incidents are stored; the one with a secret in its excerpt is refused', JSON.stringify(outcome))
+check(!outcome.gap && outcome.results.map((r) => r.status).join() === 'stored,stored,stored,stored,stored,stored,rejected', 'the incidents are stored; the one with a secret in its excerpt is refused', JSON.stringify(outcome))
 
 const manager: Scope = { db, userId: 'user-manager', all: true }
 const owner: Scope = { db, userId: 'user-fake-1', all: false }
@@ -51,6 +55,8 @@ const missing = await detailOf(manager, 'inc-ctx-missing')
 check(missing.excerpt === null && missing.excerpt_missing === 'no_range' && missing.has_excerpt === false && missing.agent_tool === 'Bash', 'without an excerpt the detail gives the reason', JSON.stringify(missing))
 const old = await detailOf(manager, 'inc-ctx-old')
 check(old.excerpt === null && old.excerpt_missing === null && old.agent_tool === null && old.subject === null && old.has_excerpt === false, 'an incident without the fields stays valid and shows none', JSON.stringify(old))
+const prompt = await detailOf(manager, 'inc-ctx-prompt')
+check(canon(prompt.sent_with_consent) === canon(CONSENT) && (prompt.reached as Record<string, unknown>).model === 'yes' && old.sent_with_consent === null, 'the detail says who allowed a blocked message and when; null for any other incident', JSON.stringify(prompt))
 const bad = await detailOf(manager, 'inc-ctx-bad')
 check(bad.rule === 'text.secret.github.token' && bad.agent_tool === null && bad.subject === null && bad.excerpt === null && bad.excerpt_missing === 'other', 'bad optional fields are dropped and the incident is kept', JSON.stringify(bad))
 const leak = await detailOf(manager, 'inc-ctx-leak')
@@ -62,7 +68,7 @@ check(row?.has_excerpt === true && row.agent_tool === 'Read' && !('excerpt' in r
 
 check(canon((await detailOf(owner, 'inc-ctx-full')).excerpt) === canon(EXC), 'the operator who uploaded the incident sees its excerpt')
 const commands = (list.items as Array<Record<string, unknown>>).filter((r) => String(r.incident_id).startsWith('inc-ctx-')).map((r) => `${r.incident_id}=${r.command}`).sort().join()
-check(commands === 'inc-ctx-bad=null,inc-ctx-full=null,inc-ctx-leak=null,inc-ctx-missing=held,inc-ctx-old=null' && missing.command === 'held' && old.command === null && bad.command === null,
+check(commands === 'inc-ctx-bad=null,inc-ctx-full=null,inc-ctx-leak=null,inc-ctx-missing=held,inc-ctx-old=null,inc-ctx-prompt=null' && missing.command === 'held' && old.command === null && bad.command === null,
   'the list and the detail say what became of the command; null for an older incident and an unknown value', commands)
 let refusal: unknown
 try { await incidentDetail(stranger, who.deviceId, 'inc-ctx-full') } catch (e) { refusal = e }
@@ -82,6 +88,12 @@ check(canon(carried.excerpt) === canon(EXC) && carried.agent_tool === 'Read', 't
 await db.update(incident).set({ context: sql`${incident.context} - 'command'` })
 await db.update(readModelState).set({ version: 17 }).where(eq(readModelState.name, 'sync-models'))
 check((await detailOf(manager, 'inc-ctx-missing')).command === null && MODELS_VERSION > 17 && (await ensureModels(db)) !== null && (await detailOf(manager, 'inc-ctx-missing')).command === 'held', 'an incident stored before the server knew `command` gets it at the migration step')
+
+// The same for a server that did not know `sent_with_consent`.
+await db.update(incident).set({ context: sql`${incident.context} - 'sent_with_consent'` })
+await db.update(readModelState).set({ version: 40 }).where(eq(readModelState.name, 'sync-models'))
+await ensureModels(db)
+check(canon((await detailOf(manager, 'inc-ctx-prompt')).sent_with_consent) === canon(CONSENT), 'a consent stored before the server knew the field is shown after the migration step')
 
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

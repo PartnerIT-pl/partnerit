@@ -35,7 +35,7 @@ function stateOf(value: unknown): { state: string; by: string | null; at: Date |
 export const COMMAND_OUTCOMES = ['ran', 'held', 'refused'] as const
 export type CommandOutcome = (typeof COMMAND_OUTCOMES)[number]
 
-export const CONTEXT_LIMITS = { agentTool: 200, subject: 500, excerpt: 4096, excerptMissing: 32 } as const
+export const CONTEXT_LIMITS = { agentTool: 200, subject: 500, excerpt: 4096, excerptMissing: 32, consentBy: 200 } as const
 
 export interface IncidentContext {
   agent_tool?: string
@@ -43,6 +43,8 @@ export interface IncidentContext {
   subject?: { kind: 'file' | 'command'; text: string }
   excerpt?: { text: string; marker: { start: number; end: number }; first_line: number | null; cut_start: boolean; cut_end: boolean }
   excerpt_missing?: string
+  /** A blocked message with the value was allowed by a person and then sent to the model: who allowed it, and when it was sent (UTC). */
+  sent_with_consent?: { by: string; at: string }
 }
 
 /** Control, format (direction marks, zero-width characters), line and paragraph separator characters. */
@@ -51,7 +53,7 @@ const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 const bounded = (value: unknown, max: number): string | null => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null)
 
 /**
- * The context the application sends with an incident (agent_tool, command, subject, excerpt, excerpt_missing), checked field by field.
+ * The context the application sends with an incident (agent_tool, command, subject, excerpt, excerpt_missing, sent_with_consent), checked field by field.
  * A field that does not fit its limits or its shape is left out, never cut (cutting would move the marker) and never a reason
  * to refuse the incident. An excerpt that is left out for a bad shape says `excerpt_missing: "other"` unless the application
  * gave a reason of its own. The marker is in UTF-16 code units of the excerpt text (`text.slice(start, end)`). Null when
@@ -81,6 +83,11 @@ export function incidentContext(p: Record<string, unknown>): IncidentContext | n
       out.excerpt = { text, marker: { start, end }, first_line: first !== null && first >= 1 ? first : null, cut_start: e.cut_start === true, cut_end: e.cut_end === true }
     } else out.excerpt_missing = missing ?? 'other'
   } else if (missing) out.excerpt_missing = missing
+  if (isRecord(p.sent_with_consent)) {
+    const by = bounded(p.sent_with_consent.by, CONTEXT_LIMITS.consentBy)
+    const at = when(p.sent_with_consent.at)
+    if (by && !INVISIBLE.test(by) && at) out.sent_with_consent = { by, at: at.toISOString() }
+  }
   return Object.keys(out).length > 0 ? out : null
 }
 

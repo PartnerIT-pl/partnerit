@@ -8,5 +8,6 @@ import { incidentDetail } from '../../../../lib/manager/incidents'
 //   `excerpt_missing`: why there is none (no_range, not_checked, nothing_read, unreliable, too_many, other, or a value of a later version), null when there is one or
 //   the application sent no reason. `text` is the lines around the detection with the secret replaced by its marker; `marker` is in UTF-16 code units
 //   (`text.slice(start, end)`). The secret itself never reaches the server.
+//   `sent_with_consent`: {by, at} when a person allowed a message that had been blocked and it was then sent to the model, else null.
 //   `by` and `at` are the person and the time of a decision as the application recorded them.
 export default defineEventHandler((event) => manage(event, (scope) => incidentDetail(scope, pathParam(event, 'device'), pathParam(event, 'id'))))

@@ -90,6 +90,8 @@ export interface IncidentRow {
   excerpt?: IncidentExcerpt | null
   /** Detail only, without an excerpt: no_range, not_checked, nothing_read, unreliable, too_many, other; other values are possible (a later version). */
   excerpt_missing?: string | null
+  /** Detail only: the person who allowed a blocked message with the value, and when it was sent to the model; null for any other incident. */
+  sent_with_consent?: { by: string; at: string } | null
   decided_by: string | null
   decided_at: string | null
 }

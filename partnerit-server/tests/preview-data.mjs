@@ -247,6 +247,12 @@ const incidentsA = [
       excerpt: { text: 'DB_HOST=db.example.test\nDB_PASSWORD=[REDACTED:password:1]\nDB_PORT=5432', marker: { start: 36, end: 57 }, first_line: 41, cut_start: true, cut_end: true },
     },
   }),
+  // A message to an agent, blocked for its value; the person then allowed it, so the value reached the model.
+  incident('inc-a-ctx-consent', {
+    user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:14:00.000Z', route: 'user_prompt', origin: { kind: 'agent_hook', tool: null },
+    rule: 'text.secret.password', type: 'password', model: 'yes', reachedHost: 'no', disk: 'unknown', occurrences: 1,
+    context: { excerpt: { text: 'Use DB_PASSWORD=[REDACTED:password:1] for the import', marker: { start: 16, end: 37 }, first_line: 1, cut_start: false, cut_end: false }, sent_with_consent: { by: 'operator-a', at: '2026-12-07T16:15:20.000Z' } },
+  }),
   // What became of a command with a secret (`command`, since 2026-12-17).
   ...['ran', 'held', 'refused'].map((command, i) => incident(`inc-a-command-${command}`, {
     user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: `2026-12-07T16:2${i}:00.000Z`, route: 'command', origin: { kind: 'tool_call', tool: 'tmux_ssh_run' },

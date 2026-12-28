@@ -433,6 +433,7 @@
     },
     "reachUnknown": "Not known: {places}",
     "reachedNowhere": "Nowhere",
+    "consent": "The value was sent to the model with the consent of {by}, {at}.",
     "neverSecret": "The secret itself is never sent to the server: a mark stands in its place. The person at the workstation sees it until the decision.",
     "unchecked": "Not checked: the output was too large or unreadable",
     "uncheckedText": "The output of a tool was too large or could not be read, so it was not checked for secrets. Nobody knows whether it held one.",

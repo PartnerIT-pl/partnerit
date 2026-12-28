@@ -127,6 +127,12 @@ check(EXC.text.slice(EXC.marker.start, EXC.marker.end) === '[REDACTED:github-tok
 check(JSON.stringify(full?.context) === JSON.stringify({ agent_tool: 'Read', subject: { kind: 'file', text: '/w/notes.txt' }, excerpt: EXC }), 'agent_tool, subject and excerpt are folded', JSON.stringify(full?.context))
 check(ctxOf({})?.context === null, 'an incident without the fields (recorded before them) has no context')
 check(JSON.stringify(ctxOf({ excerpt_missing: 'no_range' })?.context) === '{"excerpt_missing":"no_range"}' && ctxOf({ excerpt_missing: 'from-a-later-version' })?.context?.excerpt_missing === 'from-a-later-version', 'the reason for a missing excerpt is kept, an unknown one too')
+const CONSENT = { by: 'user-fake', at: '2026-12-08T10:00:00.000Z' }
+// A blocked message that a person allowed: the application sends the record again, whole, with the value at the model.
+const blocked = foldIncident(undefined, item('incidents', 33, 'incident', 'inc-prompt', record({ route: 'user_prompt', reached: { model: 'no', host: 'no', disk: 'unknown' } })))
+const allowed = foldIncident(blocked ?? undefined, item('incidents', 34, 'incident', 'inc-prompt', record({ route: 'user_prompt', reached: { model: 'yes', host: 'no', disk: 'unknown' }, sent_with_consent: CONSENT })))
+check(blocked?.context === null && allowed?.reachModel === 'yes' && JSON.stringify(allowed.context) === JSON.stringify({ sent_with_consent: CONSENT }), 'who allowed a blocked message and when is kept from the record sent again', JSON.stringify(allowed?.context))
+check([null, 'yes', {}, { by: 'user-fake' }, { ...CONSENT, by: '' }, { ...CONSENT, by: 'x'.repeat(201) }, { ...CONSENT, by: 'a\u202eb' }, { ...CONSENT, at: 'yesterday' }].every((c) => ctxOf({ sent_with_consent: c })?.context === null), 'a consent without a usable person or time is left out, the incident stays')
 check(ctxOf({ excerpt: EXC, excerpt_missing: 'no_range' })?.context?.excerpt_missing === undefined, 'a reason next to an excerpt is dropped')
 const bad = (excerpt: unknown) => ctxOf({ excerpt })?.context
 check([{ ...EXC, marker: { start: 5, end: 5 } }, { ...EXC, marker: { start: -1, end: 4 } }, { ...EXC, marker: { start: 3, end: EXC.text.length + 1 } }, { ...EXC, marker: { start: 1.5, end: 4 } }, { ...EXC, marker: null }, { ...EXC, text: 'x'.repeat(4097), marker: { start: 0, end: 1 } }, { ...EXC, text: '' }, 'text', 7]
