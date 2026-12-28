@@ -768,7 +768,7 @@ pub fn check_codex_hooks(
         format!(
             "Codex would not run the application's guard hooks ({}), and it skips such hooks without a word, so the agent would \
              not be guarded; the launch was refused. A hook that is untrusted or modified means this Codex computes hook trust \
-             differently from what PartnerIT knows (Codex CLI 0.177.4); one that is not loaded or disabled means a managed \
+             differently from what PartnerIT knows; one that is not loaded or disabled means a managed \
              or other setting turns it off.{}",
             problems.join(", "),
             if notes.is_empty() { String::new() } else { format!(" Codex said: {}", notes.join("; ")) }
