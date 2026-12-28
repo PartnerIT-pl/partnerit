@@ -4951,6 +4951,17 @@ const inTerm = '#panel-1 .xterm-screen'
     ok((await active()) === 'rdp-prompt-cancel' && /agent/i.test(await text('rdp-prompt-opened-by')) && /ai-srv01/.test(await text('rdp-prompt-opened-by')), "an agent's question has the keyboard on Cancel and names the agent's session", `${await active()} ${await text('rdp-prompt-opened-by')}`)
     await key('Tab')
     ok((await active()) === 'rdp-prompt-entra', 'Tab goes from Cancel to the sign-in', await active())
+    // The core changes a fact of the same question: the button waits again, so a key meant for the old one signs in nowhere.
+    const waits = () => evaluate(`document.querySelector('[data-testid=rdp-prompt-entra]').getAttribute('aria-disabled') === 'true'`)
+    const signIns = await count('rdp_entra_sign_in')
+    for (const [what, facts] of [['computer', { device_name: 'srv02' }], ['address', { target: 'srv02.example.test:3389' }], ['account', { account: 'other@example.test' }]]) {
+      await waitFor(`document.querySelector('[data-testid=rdp-prompt-entra]').getAttribute('aria-disabled') !== 'true'`, 3000).catch(() => {})
+      const ready = !(await waits())
+      await evaluate(`window.__preview.changeRdp(${JSON.stringify(facts)})`)
+      const again = await waits()
+      await key('Enter')
+      ok(ready && again && (await count('rdp_entra_sign_in')) === signIns, `another ${what} in the same question: the sign-in waits again, and Enter pressed at once does nothing`, `ready ${ready}, waits ${again}, ${await count('rdp_entra_sign_in')} sign-ins`)
+    }
     await page('Emulation.setDeviceMetricsOverride', { width: 800, height: 420, deviceScaleFactor: 1, mobile: false })
     await open(`dialog=rdp-entra&entrabusy=1${extra}`)
     await waitFor(`document.querySelector('[data-testid=rdp-prompt-problem]')`)

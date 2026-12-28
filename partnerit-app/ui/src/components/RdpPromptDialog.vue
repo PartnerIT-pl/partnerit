@@ -85,6 +85,8 @@ const windowsSessionAsk = computed(() => {
 /** The suffix of the text that says who connects: the person, an agent, or (a core that does not say) neither. */
 const who = (q: RdpQuestion) => (q.opened_by === 'user' ? 'User' : q.opened_by === 'agent' ? 'Agent' : 'Neutral')
 const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
+/** What signing in with Microsoft stands for: the computer, its address and the account. The core can change them in the same question. */
+const signsIn = (q: RdpQuestion) => JSON.stringify([q.device_name, q.target, account(q)])
 
 watch(
   () => currentKey.value,
@@ -301,7 +303,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           </div>
           <TimeLeft :until="until" testid="rdp-prompt-time" />
           <button ref="cancelButton" type="button" class="btn" data-testid="rdp-prompt-cancel" :autofocus="current.opened_by !== 'user'" :aria-disabled="busy" @click="back(currentKey!)">{{ t(signing === 'open' ? 'rdp.entra.close' : 'prompt.cancel') }}</button>
-          <ApproveButton v-if="signing !== 'finishing'" :own="current.opened_by === 'user'" :when="signing === 'closed'" class="btn btn-primary" data-testid="rdp-prompt-entra" :autofocus="current.opened_by === 'user'" :busy="busy" @approve="microsoft(currentKey!, true)"><Icon name="appWindow" />{{ t(signing === 'open' ? 'rdp.entra.show' : 'rdp.entra.signIn') }}</ApproveButton>
+          <ApproveButton v-if="signing !== 'finishing'" :own="current.opened_by === 'user'" :when="signing === 'closed'" :after="signsIn(current)" class="btn btn-primary" data-testid="rdp-prompt-entra" :autofocus="current.opened_by === 'user'" :busy="busy" @approve="microsoft(currentKey!, true)"><Icon name="appWindow" />{{ t(signing === 'open' ? 'rdp.entra.show' : 'rdp.entra.signIn') }}</ApproveButton>
         </div>
       </template>
       <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">

@@ -2698,6 +2698,11 @@ async function scenario(): Promise<void> {
       rdpPrompts = [{ ...F.rdpQuestions[kind], id: F.rdpQuestions[kind].id + calls.length * 100 }]
       void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
     },
+    /** The core changes the content of the question that is open: the same question, other facts. */
+    changeRdp: (facts: Partial<(typeof rdpPrompts)[number]>) => {
+      rdpPrompts = rdpPrompts.map((p) => ({ ...p, ...facts }))
+      void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
+    },
     /** A VNC connection asks for its password (`password`, `via`, `apple`). */
     askVnc: (kind: string) => {
       vncPrompts = [{ ...F.vncQuestions[kind], id: F.vncQuestions[kind].id + calls.length * 100 }]
