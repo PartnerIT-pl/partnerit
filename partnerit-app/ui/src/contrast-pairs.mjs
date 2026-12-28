@@ -49,6 +49,7 @@ export const PAIRS = [
   ['text', 'term-selection', TEXT, 'selected text in the interface'],
   ['term-fg', 'term-bg', TEXT, 'terminal text'],
   ['term-fg', 'term-selection', TEXT, 'selected terminal text'],
+  ['term-fg', 'term-match', TEXT, 'terminal text on a match of the search'],
   ['border-strong', 'bg', NON_TEXT, 'control boundary on the window'],
   ['border-strong', 'surface', NON_TEXT, 'control boundary on panels'],
   ['border-strong', 'surface-2', NON_TEXT, 'control boundary on quiet bands'],

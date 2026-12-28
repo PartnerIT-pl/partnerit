@@ -2024,12 +2024,26 @@
       "moved": "Karta {name} jest teraz w innym oknie."
     }
   },
+  "termSearch": {
+    "label": "Szukanie w terminalu",
+    "field": "Szukany tekst",
+    "matchCase": "Uwzględniaj wielkość liter",
+    "earlier": "Wcześniejsze trafienie (Enter)",
+    "later": "Późniejsze trafienie (Shift+Enter)",
+    "close": "Zamknij szukanie (Escape)",
+    "count": "{at} z {total}",
+    "total": "Trafienia: {total}",
+    "over": "Ponad {n} trafień",
+    "none": "Brak trafień",
+    "screenOnly": "Ten program nie zostawia historii. Przeszukujesz tylko tekst widoczny na ekranie."
+  },
   "contentMenu": {
     "text": "Zaznaczony tekst",
     "terminal": "Zawartość terminala",
     "copy": "Kopiuj",
     "paste": "Wklej",
     "selectAll": "Zaznacz wszystko",
+    "search": "Szukaj",
     "noPaste": {
       "title": "Wklejanie z menu tu nie działa",
       "text": "Wklej skrótem Ctrl+Shift+V w terminalu."
@@ -2060,6 +2074,7 @@
     "list": "Lista skrótów",
     "copy": "Kopiuj zaznaczenie",
     "paste": "Wklej",
+    "search": "Szukaj w terminalu, w którym pracujesz",
     "knowledge": "Pokaż kartę systemów albo wróć do poprzedniej karty",
     "connect": "Połącz z hostem",
     "desktopControl": "Przejmij lub oddaj kontrolę nad sesją, w której pracujesz",

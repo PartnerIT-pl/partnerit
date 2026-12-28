@@ -74,6 +74,7 @@
   --term-fg-l: #1b1d21;
   --term-cursor-l: #1b1d21;
   --term-selection-l: #c4d6f3;
+  --term-match-l: #f7e3a1;
   --term-0-l: #24292f;
   --term-1-l: #b3261e;
   --term-2-l: #18723a;
@@ -95,6 +96,7 @@
   --term-fg-d: #dfe2e7;
   --term-cursor-d: #dfe2e7;
   --term-selection-d: #2f4467;
+  --term-match-d: #4a3d17;
   --term-0-d: #3c4048;
   --term-1-d: #ff7b72;
   --term-2-d: #6fd08c;
@@ -196,6 +198,7 @@
   --term-fg: var(--term-fg-l);
   --term-cursor: var(--term-cursor-l);
   --term-selection: var(--term-selection-l);
+  --term-match: var(--term-match-l);
   --term-0: var(--term-0-l);
   --term-1: var(--term-1-l);
   --term-2: var(--term-2-l);
@@ -242,6 +245,7 @@
     --term-fg: var(--term-fg-d);
     --term-cursor: var(--term-cursor-d);
     --term-selection: var(--term-selection-d);
+    --term-match: var(--term-match-d);
     --term-0: var(--term-0-d);
     --term-1: var(--term-1-d);
     --term-2: var(--term-2-d);
@@ -289,6 +293,7 @@
     --term-fg: light-dark(var(--term-fg-l), var(--term-fg-d));
     --term-cursor: light-dark(var(--term-cursor-l), var(--term-cursor-d));
     --term-selection: light-dark(var(--term-selection-l), var(--term-selection-d));
+    --term-match: light-dark(var(--term-match-l), var(--term-match-d));
     --term-0: light-dark(var(--term-0-l), var(--term-0-d));
     --term-1: light-dark(var(--term-1-l), var(--term-1-d));
     --term-2: light-dark(var(--term-2-l), var(--term-2-d));

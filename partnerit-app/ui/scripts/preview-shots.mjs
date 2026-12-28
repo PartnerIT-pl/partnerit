@@ -728,6 +728,10 @@ const VIEWS = [
   ['pair-name-long', 'tab=1&tabs=mixed&agenttitle=long&naming=2'],
   ['content-menu', 'view=audit&copymenu=1'],
   ['terminal-menu', 'tab=1&termmenu=1'],
+  ['terminal-search', 'tab=1&find=error&findsteps=2'],
+  ['terminal-search-none', 'tab=1&find=refused&findcase=1'],
+  ['terminal-search-screen', 'tab=1&find=error&findalt=1'],
+  ['terminal-search-pair', 'pair=2,4&tab=4&find=error&findsteps=2'],
   ['pair-name', 'tab=2&naming=4&names=4:Production web'],
   ['pair-many', 'tabs=mixed&pair=2,5&names=2:Login form fix|5:App server'],
   ['desktop-user', 'desktop=user'],
@@ -1672,7 +1676,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['heldmsg', 'heldmsg-not-recorded', 'heldmsg-toast', 'heldmsg-with-command', 'heldmsg-several', 'heldmsg-gone', 'heldmsg-allowed', 'web-cert-timeout', 'web-cert-no-window', 'web-cert-unreadable', 'web-cert-refused', 'web-cert-differs', 'web-cert-agent', 'web-cert-page', 'web-cert-page-agent', 'win-menu', 'win-menu-split', 'win-tab-agent', 'win-tab-pair', 'win-tab-menu', 'win-tab-question', 'win-tab-hold', 'win-main', 'win-main-menu', 'win-main-asks', 'win-drag-half', 'pair-agent-ssh', 'pair-menu', 'pair-menu-pick', 'pair-tab-menu', 'pair-many', 'kb-facts-person', 'rdplink-failed-ended', 'install-rdp-logon-ended', 'winsession-auth', 'con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two', 'gone-open', 'gone-kept', 'incidents-issues', 'install-shadowed', 'mc-tab-link-down'])
+const CRAMPED = new Set(['terminal-search', 'terminal-search-screen', 'terminal-search-pair', 'heldmsg', 'heldmsg-not-recorded', 'heldmsg-toast', 'heldmsg-with-command', 'heldmsg-several', 'heldmsg-gone', 'heldmsg-allowed', 'web-cert-timeout', 'web-cert-no-window', 'web-cert-unreadable', 'web-cert-refused', 'web-cert-differs', 'web-cert-agent', 'web-cert-page', 'web-cert-page-agent', 'win-menu', 'win-menu-split', 'win-tab-agent', 'win-tab-pair', 'win-tab-menu', 'win-tab-question', 'win-tab-hold', 'win-main', 'win-main-menu', 'win-main-asks', 'win-drag-half', 'pair-agent-ssh', 'pair-menu', 'pair-menu-pick', 'pair-tab-menu', 'pair-many', 'kb-facts-person', 'rdplink-failed-ended', 'install-rdp-logon-ended', 'winsession-auth', 'con-serial', 'con-serial-cores', 'con-serial-more', 'con-serial-none', 'con-serial-denied', 'con-serial-missing', 'con-serial-refused', 'con-serial-run', 'con-tab-held', 'con-tab-paused', 'con-tab-own', 'con-tab-delegated', 'con-tab-ended', 'con-rows-agents', 'con-rows-own', 'con-hold', 'con-ways', 'codex-refused-projectmcp', 'ps-not-entered', 'display-tab-window-here', 'display-rows-window-here', 'tun-sess-waiting', 'auditlog-full', 'auditlog-changed', 'ps-row', 'ps-busy', 'ps-line', 'ps-stopped', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'install-probing', 'install-rdp-waiting', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes', 'web-page-prompt', 'web-page-dialog', 'web-page-select-more', 'web-page-asked', 'core-setup-wss-key', 'hostq-ambiguous', 'toast-panel-several', 'hostq-page-two', 'gone-open', 'gone-kept', 'incidents-issues', 'install-shadowed', 'mc-tab-link-down'])
 
 // ---- the check of the deciding buttons: scripts/preview-decisions.mjs
 if (args.includes('--decisions')) {
@@ -1914,6 +1918,7 @@ if (!args.includes('--no-shots')) {
 
 // ---- keyboard checks
 const KEYS = {
+  F: [70, 'KeyF'],
   ArrowRight: [39, 'ArrowRight'],
   ArrowLeft: [37, 'ArrowLeft'],
   ArrowDown: [40, 'ArrowDown'],
@@ -2685,6 +2690,126 @@ async function keyChecks(mode, extra) {
     ok(others === 'Terminal · fake-user@workstation: ~/projects/demo-infra|Terminal · fake-user@workstation: /var/log', 'so does the menu of what to show beside', others)
   })
 
+  // The search in a terminal (terminal-search.ts, TerminalSearch.vue).
+  await group(mode, 'the search in a terminal', async (ok) => {
+    const CS = CTRL | SHIFT
+    const count = (n = 1) => evaluate(`document.querySelector('#panel-${n} [data-testid=term-search-count]')?.textContent ?? 'no bar'`)
+    const enter = async (text) => {
+      await evaluate(`document.activeElement.select()`)
+      await page('Input.insertText', { text })
+      await sleep(80)
+    }
+    const inTerminal = (n = 1) => evaluate(`Boolean(document.activeElement?.closest('#panel-${n} .xterm'))`)
+    const write = (text) => evaluate(`window.__term.print(${JSON.stringify(text)})`)
+    // What the terminal shows, and the place of the match in it. The page's own modules, as the preview has them.
+    const watch = () => evaluate(`import('/src/workspace.ts').then(({ workspace }) => {
+      const term = workspace.tabs.find((x) => x.key === workspace.activeKey).session.term
+      window.__sent = []; window.__preview.listen(window.__sent)
+      window.__term = {
+        print: (t) => new Promise((r) => term.write(t, () => r(1))),
+        match: () => term.getSelection(),
+        line: () => { const at = term.getSelectionPosition(); return at ? term.buffer.active.getLine(at.start.y).translateToString(true) : null },
+        inView: () => { const at = term.getSelectionPosition(), top = term.buffer.active.viewportY; return Boolean(at) && at.start.y >= top && at.start.y < top + term.rows },
+        place: () => term.getSelectionPosition().start.y - term.buffer.active.viewportY,
+        atEnd: () => term.buffer.active.viewportY === term.buffer.active.baseY,
+        // The bar and the match do not meet.
+        clear: () => {
+          const at = term.getSelectionPosition(), s = term.element.querySelector('.xterm-screen').getBoundingClientRect(), b = term.element.closest('.term-stage').querySelector('.term-search').getBoundingClientRect()
+          const w = s.width / term.cols, h = s.height / term.rows, x = s.left + at.start.x * w, y = s.top + (at.start.y - term.buffer.active.viewportY) * h
+          return x >= b.right || x + (at.end.x - at.start.x) * w <= b.left || y >= b.bottom || y + h <= b.top
+        },
+      }
+      return 1
+    })`)
+    const lines = (n, every, word) => Array.from({ length: n }, (_, i) => (i % every === 2 ? `line ${i} with ${word} in it` : `line ${i} of the output`)).join('\r\n') + '\r\n$ '
+    await open(`tab=1${extra}`)
+    await watch()
+    await write('\x1bc' + lines(170, 10, 'Needle'))
+    await evaluate(`document.querySelector('#panel-1 .xterm-helper-textarea').focus()`)
+    await key('F', CS)
+    ok((await active()) === 'term-search-field' && (await count()) === '', 'Ctrl+Shift+F opens the search with the keyboard in its field', await active())
+    await enter('needle')
+    ok((await count()) === '17 of 17' && /^line 162 /.test(await evaluate(`window.__term.line()`)), 'the newest match first, and how many there are', `${await count()}: ${await evaluate(`window.__term.line()`)}`)
+    await key('Enter')
+    await key('Enter')
+    ok((await count()) === '15 of 17' && /^line 142 /.test(await evaluate(`window.__term.line()`)), 'Enter goes to the match before', `${await count()}: ${await evaluate(`window.__term.line()`)}`)
+    await key('Enter', SHIFT)
+    ok((await count()) === '16 of 17', 'Shift+Enter to the one after', await count())
+    for (let i = 0; i < 16; i++) await key('Enter')
+    ok((await count()) === '17 of 17', 'past the first one it goes on from the last', await count())
+    let clear = true
+    for (let i = 0; i < 17; i++) {
+      await key('Enter')
+      clear &&= await evaluate(`window.__term.clear() && window.__term.inView()`)
+    }
+    ok(clear, 'no match is under the bar or out of view', 'one is')
+    await key('Enter')
+    await key('Enter')
+    await key('Enter')
+    // Output while a match is looked at, in many pieces.
+    const place = await evaluate(`window.__term.place()`)
+    const seen = await evaluate(`window.__term.line()`)
+    for (let i = 0; i < 60; i++) await write(`new line ${i}\r\n`)
+    ok((await evaluate(`window.__term.place()`)) === place && (await evaluate(`window.__term.line()`)) === seen, 'new output leaves the match where it is', `${await evaluate(`window.__term.place()`)}, was ${place}`)
+    await write('one more needle\r\n')
+    await sleep(500)
+    ok(/^\d+ of 18$/.test(await count()) && (await evaluate(`window.__term.place()`)) === place, 'a new match is counted, and the view stays', await count())
+    await evaluate(`document.querySelector('[data-testid=term-search-case]').click()`)
+    await sleep(100)
+    ok((await count()) === '1 of 1' && (await evaluate(`document.querySelector('[data-testid=term-search-case]').getAttribute('aria-pressed')`)) === 'true', 'match case narrows it', await count())
+    ok((await evaluate(`window.__term.match()`)) === 'needle', 'only the word in the same case is left', await evaluate(`window.__term.match()`))
+    ok((await evaluate(`window.__sent.join('')`)) === '', 'nothing of it was typed into the terminal', await evaluate(`JSON.stringify(window.__sent)`))
+    await evaluate(`document.querySelector('[data-testid=term-search-field]').focus()`)
+    await key('Escape')
+    ok((await count()) === 'no bar' && (await inTerminal()), 'Escape closes it, the keyboard is back in the terminal', await active())
+    ok((await evaluate(`window.__sent.join('')`)) === '', 'and that Escape was not the program’s', await evaluate(`JSON.stringify(window.__sent)`))
+    ok((await evaluate(`window.__preview.calls.filter((c) => JSON.stringify(c).toLowerCase().includes('needle')).length + [localStorage, sessionStorage].filter((s) => JSON.stringify(s).toLowerCase().includes('needle')).length`)) === 0, 'what was looked for went nowhere', 'it is in a call or in the storage')
+    await key('F', CS)
+    ok((await evaluate(`document.activeElement.value`)) === 'needle', 'a selected word is what is looked for', await evaluate(`document.activeElement.value`))
+    await write('\x1bcnothing here\r\n$ ')
+    await enter('needle')
+    ok((await count()) === 'No matches', 'no match is said', await count())
+    // One line over thousands of rows, with matches over the edges of its rows.
+    await write('\x1bc' + 'abcdefg'.repeat(60000) + 'NEEDLE\r\n$ ')
+    const took = await evaluate(`(() => { const f = document.querySelector('[data-testid=term-search-field]'); const from = performance.now(); f.value = 'zzzz'; f.dispatchEvent(new Event('input', { bubbles: true })); return Math.round(performance.now() - from) })()`)
+    ok(took < 1500, 'a line of 420 KB is searched without a long pause', `${took} ms`)
+    // The history is full and begins in the middle of the line.
+    await write('\\x1bc' + 'abcdefg'.repeat(230000) + 'NEEDLE\\r\\n$ ')
+    await enter('NEEDLE')
+    ok((await count()) === '1 of 1', 'a line longer than the history is searched to its end', await count())
+    const cols = await evaluate(`import('/src/workspace.ts').then(({ workspace }) => workspace.tabs[0].session.term.cols)`)
+    await write('\x1bc' + ('x'.repeat(cols - 3) + 'needle' + 'y'.repeat(cols - 3)).repeat(12) + '\r\n$ ')
+    await evaluate(`document.querySelector('[data-testid=term-search-case]').click()`)
+    await enter('NEEDLE')
+    ok((await count()) === '12 of 12', 'matches over the edge of a row are all found', await count())
+    // A program with the whole screen for itself.
+    ok(!(await shown('term-search-screen')), 'a terminal with a history has no note', 'the note')
+    await write('\x1b[?1049h\x1b[Ha needle in the editor\r\nsecond needle\r\n')
+    await sleep(100)
+    ok((await shown('term-search-screen')) && (await count()) === '2 of 2', 'a program on the whole screen: the note, and what is on it', await count())
+    await key('Enter')
+    ok((await count()) === '1 of 2' && (await evaluate(`window.__term.clear()`)), 'a match in its first row is not under the bar', await count())
+    await write('\x1b[?1049l')
+    await sleep(100)
+    ok(!(await shown('term-search-screen')) && (await count()) === '12 of 12', 'then the history again', await count())
+    await key('Escape')
+    // Two panes, each with its own.
+    await open(`pair=1,4&tab=4${extra}`)
+    await evaluate(`document.querySelector('#panel-4 .xterm-helper-textarea').focus()`)
+    await key('F', CS)
+    await enter('a')
+    ok((await count(4)) !== 'no bar' && (await count(1)) === 'no bar', 'side by side it belongs to the pane worked in', `${await count(1)}, ${await count(4)}`)
+    await evaluate(`document.querySelector('#panel-1 .xterm-helper-textarea').focus()`)
+    await evaluate(`import('/src/workspace.ts').then((w) => (w.activate(1), 1))`)
+    await sleep(100)
+    await key('F', CS)
+    await enter('zq')
+    ok((await count(1)) === 'No matches' && (await count(4)) !== 'No matches' && (await evaluate(`document.querySelector('#panel-4 [data-testid=term-search-field]').value`)) === 'a', 'and the other pane keeps its own', `${await count(1)}, ${await count(4)}`)
+    await open(`tab=1&view=audit${extra}`)
+    await key('F', CS)
+    ok(!(await shown('term-search')), 'without a terminal in front the shortcut does nothing', 'the bar')
+  })
+
   // What the WebView would do as a browser (webview-defaults.ts): its menu with Back and Reload, and their keys.
   await group(mode, "the WebView's own menu and keys", async (ok) => {
     const menuAt = async (selector, onText = false, modifiers = 0) => {
@@ -2706,7 +2831,7 @@ async function keyChecks(mode, extra) {
 const inTerm = '#panel-1 .xterm-screen'
     const entries = `[...document.querySelectorAll('[data-testid=content-menu] [data-menu-item]')].map((x) => x.dataset.testid.replace('content-', '')).join()`
     let own = await menuAt(inTerm)
-    ok(own === 'ours' && (await evaluate(entries)) === 'paste,select-all', 'a terminal has our menu: Paste and Select all', `${own}: ${await evaluate(entries)}`)
+    ok(own === 'ours' && (await evaluate(entries)) === 'paste,select-all,search', 'a terminal has our menu: Paste, Select all and Search', `${own}: ${await evaluate(entries)}`)
     await evaluate(`(window.__preview.clipboard = 'echo from\\nthe clipboard', window.__preview.listen(window.__sent = []), 1)`)
     await key('Enter')
     await sleep(200)
@@ -2715,7 +2840,7 @@ const inTerm = '#panel-1 .xterm-screen'
     await menuAt(inTerm)
     await evaluate(`document.querySelector('[data-testid=content-select-all]').click()`)
     own = await menuAt(inTerm)
-    ok((await evaluate(entries)) === 'copy,paste,select-all', 'with selected text Copy comes first', `${own}: ${await evaluate(entries)}`)
+    ok((await evaluate(entries)) === 'copy,paste,select-all,search', 'with selected text Copy comes first', `${own}: ${await evaluate(entries)}`)
     await key('Escape')
     await evaluate(`window.__preview.clipboard = null`)
     await menuAt(inTerm)

@@ -2024,12 +2024,26 @@
       "moved": "{name} is in another window now."
     }
   },
+  "termSearch": {
+    "label": "Search in the terminal",
+    "field": "Text to find",
+    "matchCase": "Match case",
+    "earlier": "Earlier match (Enter)",
+    "later": "Later match (Shift+Enter)",
+    "close": "Close the search (Escape)",
+    "count": "{at} of {total}",
+    "total": "{total} matches",
+    "over": "Over {n} matches",
+    "none": "No matches",
+    "screenOnly": "This program keeps no history. Only the text on the screen is searched."
+  },
   "contentMenu": {
     "text": "Selected text",
     "terminal": "Terminal content",
     "copy": "Copy",
     "paste": "Paste",
     "selectAll": "Select all",
+    "search": "Search",
     "noPaste": {
       "title": "Pasting from the menu does not work here",
       "text": "Use Ctrl+Shift+V in the terminal."
@@ -2060,6 +2074,7 @@
     "list": "Shortcuts",
     "copy": "Copy the selection",
     "paste": "Paste",
+    "search": "Search in the terminal you work in",
     "knowledge": "Show the systems tab, or go back to the tab shown before",
     "connect": "Connect to a host",
     "desktopControl": "Take or give back control of the session you work in",

@@ -22,7 +22,7 @@ import { NON_TEXT, PAIRS, TEXT, ratio } from './contrast-pairs.mjs'
 export const ROLES = [
   'bg', 'surface', 'surface-2', 'surface-3', 'text', 'text-muted', 'border', 'border-strong', 'accent', 'accent-fill', 'on-accent',
   'focus', 'danger', 'warning', 'success', 'danger-soft', 'warning-soft', 'success-soft', 'accent-soft',
-  'term-bg', 'term-fg', 'term-cursor', 'term-selection',
+  'term-bg', 'term-fg', 'term-cursor', 'term-selection', 'term-match',
   ...Array.from({ length: 16 }, (_, i) => `term-${i}`),
 ]
 
@@ -180,7 +180,7 @@ export function sources(scheme) {
 const SETTLED = ['bg', 'surface', 'surface-2', 'surface-3', 'term-bg', 'on-accent']
 const ORDER = [
   'text', 'term-fg', 'text-muted',
-  'term-selection', 'border', 'accent-soft', 'danger-soft', 'warning-soft', 'success-soft',
+  'term-selection', 'term-match', 'border', 'accent-soft', 'danger-soft', 'warning-soft', 'success-soft',
   'accent', 'danger', 'warning', 'success',
   'accent-fill', 'focus', 'border-strong', 'term-cursor',
   ...Array.from({ length: 16 }, (_, i) => `term-${i}`),
@@ -219,6 +219,8 @@ export function mapPalette(palette, own, limits = {}) {
   const tint = scheme === 'dark' ? 0.2 : 0.12
   for (const [soft, base] of [['accent-soft', 'accent'], ['danger-soft', 'danger'], ['warning-soft', 'warning'], ['success-soft', 'success']]) t[soft] = mix(t.surface, t[base], tint)
   t['on-accent'] = t.surface
+  // The matches of a search in a terminal: a share of the warning colour over its background.
+  t['term-match'] = mix(t['term-bg'], t.warning, 0.25)
 
   // ---- the contrast pairs
   const limitOf = (min) => (min === TEXT ? text : nonText)

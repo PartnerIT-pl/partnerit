@@ -713,6 +713,17 @@ export function activeTab(): Tab | undefined {
   return workspace.tabs.find((t) => t.key === workspace.activeKey)
 }
 
+/** The tab has a terminal whose text can be searched: any kind of it, also after its program has ended. */
+export const canSearch = (tab: AnyTab | undefined): tab is Tab => Boolean(tab && !isDesktop(tab) && tab.session.host && tab.session.state.status !== 'error')
+
+/** Opens the search of a terminal, or of the one that is worked in. While a question of its ssh waits over it, the question
+ *  has the keyboard. */
+export function searchTerminal(tab: AnyTab | undefined = activeTab()): void {
+  if (!canSearch(tab)) return
+  if (tab.session.keyboardTo?.()) tab.session.focus()
+  else tab.session.search.open()
+}
+
 /**
  * Gives the keyboard to the terminal or the desktop that is shown (the place focus goes back to when an overlay
  * closes); with no tab open, to the first button of the start screen.

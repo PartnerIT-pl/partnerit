@@ -1,14 +1,14 @@
 <script setup lang="ts">
 // The menu of one tab of the strip: the right button, a long press, the Menu key or Shift+F10 on the tab. All of it can
 // also be done without it: the menu beside the "+" (SplitMenu.vue), the X, F2 and Delete on the tab. Its groups, in this
-// order: the name; where the tab is shown (beside another, in another window, its place in the strip); closing it.
+// order: the name, and the search in its terminal; where the tab is shown (beside another, in another window, its place in the strip); closing it.
 import { computed, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { closeTabByPerson } from '../agent-programs'
 import { keysOf } from '../keyboard'
 import { inPair } from '../split'
 import { tabTitle } from '../tab-name'
-import { activate, companion, focusActiveTerminal, isViewTab, leaveSplit, nameOf, nameTab, naming, canShift, paneTab, shiftTab, showBeside, split, swapPanes, type StripTab } from '../workspace'
+import { activate, companion, focusActiveTerminal, isViewTab, leaveSplit, nameOf, nameTab, naming, canShift, canSearch, paneTab, searchTerminal, shiftTab, showBeside, split, swapPanes, type StripTab } from '../workspace'
 import Icon from './ui/Icon.vue'
 import PointMenu from './ui/PointMenu.vue'
 import TabWindowEntries from './TabWindowEntries.vue'
@@ -52,6 +52,13 @@ function beside(): void {
   const two = pairing.value
   if (two) arrange(() => showBeside(two.other.key, two.base.key))
 }
+/** The tab comes to the front first; its panel then gives the keyboard to the terminal a frame later, so the search opens after that. */
+function search(): void {
+  run((key) => {
+    activate(key)
+    requestAnimationFrame(() => requestAnimationFrame(() => searchTerminal()))
+  })
+}
 defineExpose({ show, isOpen: () => Boolean(menu.value?.isOpen()) })
 </script>
 
@@ -63,6 +70,9 @@ defineExpose({ show, isOpen: () => Boolean(menu.value?.isOpen()) })
       </button>
       <button v-if="nameOf(plain)" type="button" class="menu-item" data-menu-item role="menuitem" data-testid="tab-menu-automatic" @click="run((key) => nameTab(key, ''))">
         <Icon name="refresh" /><span class="menu-label">{{ t('tabName.automatic') }}</span>
+      </button>
+      <button v-if="canSearch(plain)" type="button" class="menu-item" data-menu-item role="menuitem" data-testid="tab-menu-search" @click="search">
+        <Icon name="search" /><span class="menu-label">{{ t('contentMenu.search') }}</span><span class="menu-keys" aria-hidden="true">{{ keysOf('search') }}</span>
       </button>
       <hr aria-hidden="true" class="menu-rule" />
       <button v-if="pairing" type="button" class="menu-item" data-menu-item role="menuitem" data-testid="tab-menu-beside" @click="beside">

@@ -73,7 +73,7 @@
 //   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
 //   pair=2,last           two tabs shown together, by their places in the order they were opened; layout=rows one above the
 //                         other; share=0.6 the first one's part; work=second the keyboard in the second; then=3 a third tab selected
-//   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; splitmenu=1
+//   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; find=error the search in the terminal, findsteps=3 so many matches earlier, findcase=1 by case, findalt=1 in a program on the whole screen; splitmenu=1
 //                         the menu beside the "+"
 //   window=tab, away=…, drag=…  tabs in windows of their own: tab-windows-mock.ts lists them
 //   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
@@ -303,7 +303,7 @@ import { trackInputModality } from '../input-modality'
 import { trackTyping } from '../typing'
 import { dropBrowserDefaults } from '../webview-defaults'
 import { turn } from '../question-turn'
-import { openAgentTab, openDesktopTab, openPersonView, openSessionTab, workspace, activate } from '../workspace'
+import { openAgentTab, openDesktopTab, openPersonView, openSessionTab, workspace, activate, searchTerminal } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
 import DisplayWindow from '../components/DisplayWindow.vue'
@@ -2500,6 +2500,24 @@ async function pairScenario(): Promise<void> {
     own.select(0, 1, 40)
     const box = own.element!.getBoundingClientRect()
     own.element!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: box.left + 180, clientY: box.top + 60 }))
+  }
+  // The search in the terminal worked in, over a log long enough to have a history (findalt=1: a program on the whole screen).
+  if (q.has('find')) {
+    const tab = workspace.tabs.find((x) => x.key === workspace.activeKey)!
+    const hosts = ['web-01', 'web-02', 'db-01']
+    let log = q.get('findalt') === '1' ? '\x1b[?1049h\x1b[H' : '\r\n'
+    for (let i = 0; i < (q.get('findalt') === '1' ? 14 : 170); i++) {
+      const at = `2026-12-28 10:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`
+      log += i % (q.get('findalt') === '1' ? 4 : 10) === (q.get('findalt') === '1' ? 1 : 4) ? `${at} ${hosts[i % 3]} nginx[812]: \x1b[31merror\x1b[0m: upstream timed out (110) while reading /orders/${1000 + i}\r\n` : `${at} ${hosts[i % 3]} nginx[812]: GET /orders/${1000 + i} 200 ${12 + (i % 40)} ms\r\n`
+    }
+    await new Promise<void>((r) => tab.session.term.write(log + (q.get('findalt') === '1' ? '~\r\n"access.log" 14L' : 'fake-user@workstation:~$ '), r))
+    searchTerminal()
+    await nextTick()
+    if (q.get('findcase') === '1') click('term-search-case')
+    const field = document.querySelector<HTMLInputElement>('[data-testid=term-search-field]')!
+    field.value = q.get('find')!
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    for (let i = 0; i < Number(q.get('findsteps') ?? 0); i++) click('term-search-earlier')
   }
   if (q.get('splitmenu') === '1') click('bar-split')
   if (q.get('tabmenu')) {

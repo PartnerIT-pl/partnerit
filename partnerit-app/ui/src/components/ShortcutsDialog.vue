@@ -32,7 +32,7 @@ const rows = new Map<string, { id: string; keys: string[][] }>([
 const PLACES: Record<string, string[]> = {
   start: ['newTerminal', 'startAgent', 'connect', 'nextTab', 'previousTab', 'split', 'closeTab', 'deleteTab', 'nameTab', 'tabMenu', 'desktopControl'],
   views: ['approvals', 'sessions', 'audit', 'incidents', 'issues', 'knowledge', 'sync', 'nextRegion', 'previousRegion', 'regionOutside', 'escape', 'shortcuts'],
-  terminal: ['copy', 'paste'],
+  terminal: ['copy', 'paste', 'search'],
   remote: ['remoteCtrlAltDel', 'remoteSwitch', 'remoteStart'],
 }
 const placed = new Set(Object.values(PLACES).flat())

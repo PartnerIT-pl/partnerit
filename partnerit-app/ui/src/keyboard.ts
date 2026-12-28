@@ -13,7 +13,7 @@
 // In a window of tabs (tab-moves.ts) the same shortcuts work: those that open a panel, a view or a new tab open it in the
 // main window, which has them, and bring that window forward.
 import { closeTabByPerson } from './agent-programs'
-import { activate, activateNeighbour, desktopControllable, focusActiveTerminal, isShown, shownKeys, split, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
+import { activate, activateNeighbour, activeTab, canSearch, desktopControllable, focusActiveTerminal, isShown, searchTerminal, shownKeys, split, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
 import { newTerminal, side, startAgent, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
@@ -83,6 +83,8 @@ export const SHORTCUTS: Shortcut[] = [
   // also in the person's own terminal, the key goes to the terminal like any other. Also the way out of a desktop whose
   // keys all go to the session.
   { id: 'desktopControl', keys: ['Ctrl', 'Shift', 'D'], match: ctrlShift('KeyD'), run: toggleDesktopControl, available: desktopControllable },
+  // The active terminal's own search (terminal-search.ts). Without a terminal in front the key goes where it would.
+  { id: 'search', keys: ['Ctrl', 'Shift', 'F'], match: ctrlShift('KeyF'), run: searchTerminal, available: () => view() === null && canSearch(activeTab()) },
   { id: 'nextRegion', keys: ['Ctrl', 'F6'], match: (e) => e.key === 'F6' && !e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(1) },
   { id: 'previousRegion', keys: ['Ctrl', 'Shift', 'F6'], match: (e) => e.key === 'F6' && e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(-1) },
   { id: 'shortcuts', keys: ['Ctrl', 'Shift', '?'], match: ctrlShift('Slash'), run: () => (ui.shortcutsOpen = true) },

@@ -1,5 +1,6 @@
 // One terminal in the window: an xterm.js view bound to one terminal of the bundled core through the Rust side.
 import { FitAddon } from '@xterm/addon-fit'
+import type { ISearchDecorationOptions } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal, type ITheme } from '@xterm/xterm'
@@ -8,6 +9,7 @@ import { markRaw, reactive } from 'vue'
 import { TOKENS_CHANGED_EVENT } from './desktop-theme'
 import { CopyGate, parseOsc52, writeClipboard } from './terminal-clipboard'
 import { attachKittyKeyboard, encodeKey, type KeyFlagStacks } from './kitty-keyboard'
+import { TerminalSearch } from './terminal-search'
 import { closeByPerson } from './undelivered-closes'
 import { cleanProgramTitle } from './session-title'
 import { api, asApiError, Channel, shownCore, type ApiError, type OpenRequest, type StreamMessage } from './api'
@@ -128,6 +130,27 @@ function currentTheme(): ITheme {
   }
   probe.remove()
   return theme as ITheme
+}
+
+/**
+ * The marks on the matches of a search (terminal-search.ts), from the page's tokens. The match worked with is the
+ * terminal's selection, which xterm draws over any mark, and it has an edge as well: it is told apart without its colour.
+ * Under forced colours the other matches are only framed.
+ */
+function matchColours(): ISearchDecorationOptions {
+  const probe = document.createElement('span')
+  probe.style.cssText = 'position:absolute;visibility:hidden;forced-color-adjust:none'
+  document.body.append(probe)
+  const read = (colour: string): string => {
+    probe.style.color = colour
+    return hex(getComputedStyle(probe).color) ?? '#808080'
+  }
+  // The overview colours are required by the addon and drawn nowhere: the terminal has no overview ruler.
+  const colours = forcedColors.matches
+    ? { matchBorder: read('CanvasText'), matchOverviewRuler: read('CanvasText'), activeMatchBorder: read('CanvasText'), activeMatchColorOverviewRuler: read('Highlight') }
+    : { matchBackground: read('var(--term-match)'), matchOverviewRuler: read('var(--term-match)'), activeMatchBorder: read('var(--term-fg)'), activeMatchColorOverviewRuler: read('var(--term-fg)') }
+  probe.remove()
+  return colours
 }
 
 /** The terminal's font: the window's one monospace stack (styles/tokens.css). */
@@ -271,8 +294,12 @@ export class TerminalSession {
       this.term.options.theme = currentTheme()
       this.term.options.minimumContrastRatio = minimumContrast()
       this.term.options.cursorBlink = !reducedMotion.matches
+      this.search.recolour()
     })
   }
+
+  /** The search in this terminal and its bar (terminal-search.ts). */
+  readonly search: TerminalSearch
 
   private readonly opener: Opener
 
@@ -304,6 +331,19 @@ export class TerminalSession {
       return true
     })
     this.keyFlags = attachKittyKeyboard(this.term)
+    const session = this
+    this.search = new TerminalSearch({
+      term: this.term,
+      get host() {
+        return session.host
+      },
+      colours: matchColours,
+      cellsAt: (col, row, cols) => {
+        const cell = this.cell()
+        return cell && new DOMRect(cell.screen.left + col * cell.w, cell.screen.top + row * cell.h, cols * cell.w, cell.h)
+      },
+      reveal: (col, row) => this.revealCell(col, row),
+    })
     markRaw(this)
   }
 
@@ -503,12 +543,17 @@ export class TerminalSession {
 
   /** Brings the cursor into the visible part, with a few cells around it: what the person types stays in view. */
   private revealCursor(): void {
+    this.revealCell(this.term.buffer.active.cursorX, this.term.buffer.active.cursorY)
+  }
+
+  /** Brings a cell into the visible part; `row` counts from the first line in view. */
+  private revealCell(col: number, row: number): void {
     const h = this.host
     const cell = this.cell()
     if (!h || !cell || !this.extent.overflows) return
     const view = h.getBoundingClientRect()
-    const x = cell.screen.left - view.left + this.term.buffer.active.cursorX * cell.w
-    const y = cell.screen.top - view.top + this.term.buffer.active.cursorY * cell.h
+    const x = cell.screen.left - view.left + col * cell.w
+    const y = cell.screen.top - view.top + row * cell.h
     const by = (at: number, size: number, room: number, margin: number) => (at < margin ? at - margin : at + size + margin > room ? at + size + margin - room : 0)
     h.scrollBy({ left: by(x, cell.w, h.clientWidth, 4 * cell.w), top: by(y, cell.h, h.clientHeight, cell.h / 2), behavior: 'instant' })
   }
@@ -536,6 +581,7 @@ export class TerminalSession {
     for (const q of WATCHED) q.removeEventListener('change', this.onScheme)
     window.removeEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
     this.resolution?.removeEventListener('change', this.onResolution)
+    this.search.close()
     const id = this.id
     this.dropWebgl()
     this.term.dispose()

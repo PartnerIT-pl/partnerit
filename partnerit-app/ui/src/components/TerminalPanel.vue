@@ -29,6 +29,7 @@ import { connectAskOf, connectKey } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
 import PersonBar from './PersonBar.vue'
 import ConsoleTools from './ConsoleTools.vue'
+import TerminalSearch from './TerminalSearch.vue'
 
 /** `shown`: on screen, alone or beside another tab; `active`: the tab that is worked in. */
 const props = defineProps<{ tab: Tab; shown: boolean; active: boolean }>()
@@ -365,6 +366,7 @@ watch(
       <TabQuestion v-if="asked" :key="itemKey(asked.core, asked.id)" :question="asked" :tab="tab" />
       <ConnectQuestion v-if="connectAsked" :key="connectKey(connectAsked)" :q="connectAsked" place="tab" />
       <HandoverQuestion v-if="tab.person && personAsked" :key="itemKey(personAsked.core, personAsked.id)" :q="personAsked" place="tab" />
+      <TerminalSearch v-if="session.search.state.open" :session="session" :low="Boolean(asked || connectAsked || (tab.person && personAsked))" />
     </div>
     <LinkState v-if="session.state.status !== 'ended'" variant="mark" :core="session.core" />
     <div v-if="session.state.status === 'starting'" class="term-status">

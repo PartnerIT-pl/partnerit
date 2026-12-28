@@ -522,6 +522,38 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `${sizes.join(' and ')}; alone ${size(tab2)}`
     })
 
+    await step('the search in a terminal: the matches are counted, the keys move between them and none reaches the shell', async () => {
+      const { search, term } = tab2.session
+      type(tab2.session, 'for i in 1 2 3; do echo FIND_$((i*11)); seq 1 60; done; echo FOUND_$((5*5))\r')
+      await waitFor('the lines to look for', () => hasLine(term, 'FOUND_25'))
+      const press = (el: HTMLElement, init: KeyboardEventInit) => el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
+      const line = () => term.buffer.active.getLine(term.getSelectionPosition()?.start.y ?? -1)?.translateToString(true).trim()
+      tab2.session.focus()
+      press(term.textarea!, { key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true })
+      const field = await waitFor('the field of the search', () => document.querySelector<HTMLInputElement>(`#panel-${tab2.key} [data-testid=term-search-field]`))
+      if (document.activeElement !== field) throw new Error('the field did not get the keyboard')
+      field.value = 'FIND_'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      // The command line has the word as well: before its three answers.
+      await waitFor('the newest of the four matches', () => search.state.total === 4 && search.state.at === 4 && line() === 'FIND_33')
+      press(field, { key: 'Enter' })
+      press(field, { key: 'Enter' })
+      if (line() !== 'FIND_11') throw new Error(`Enter twice stands at "${line()}"`)
+      press(field, { key: 'Enter', shiftKey: true })
+      if (line() !== 'FIND_22' || search.state.at !== 3) throw new Error(`Shift+Enter stands at "${line()}", ${search.state.at}`)
+      // Output behind the search does not move the match out of view.
+      const below = () => (term.getSelectionPosition()?.start.y ?? -1) - term.buffer.active.viewportY
+      const place = below()
+      await api.input(tab2.session.id!, 'seq 1 200; echo BEHIND_$((3*3))\r', tab2.session.core)
+      await waitFor('output behind the search', () => hasLine(term, 'BEHIND_9'))
+      await sleep(400)
+      if (line() !== 'FIND_22' || below() !== place) throw new Error(`the match moved: "${line()}" at ${below()}, was ${place}`)
+      press(field, { key: 'Escape' })
+      await waitFor('the keyboard back in the terminal', () => !search.state.open && byId(`panel-${tab2.key}`)!.contains(document.activeElement))
+      term.scrollToBottom()
+      return `4 matches, the view held over 200 new lines`
+    })
+
     await step('a tab with a running program goes to a window of its own and back: the program runs on and no output is lost', async () => {
       const id = tab2.session.id!
       const keys = () => workspace.tabs.map((t) => t.key).join()
