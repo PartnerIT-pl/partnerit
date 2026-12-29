@@ -2,7 +2,7 @@
 // languages and no text is left over, and the page reads a computer's name, an account and an error number by the core's rules
 // (crates/rdp/src/entra.rs, `Device::parse`). Run with `npm run check:entra`.
 import { readFileSync } from 'node:fs'
-import { deviceFrom, errorNumber, isEntraAccount, otherWay } from '../src/entra-rules.ts'
+import { addressKeys, deviceFrom, errorNumber, isEntraAccount, otherWay } from '../src/entra-rules.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
 const read = (f) => readFileSync(new URL(f, crates), 'utf8')
@@ -28,6 +28,21 @@ same('no number', errorNumber('the sign-in was declined'), null)
 same('a server that takes only Entra', otherWay('entra_required'), 'entra')
 same('a server without Entra', otherWay('entra_not_offered'), 'password')
 same('another failure', otherWay('entra_conditional_access'), null)
+
+// The two ways back from the person's own browser: each has its texts, and they name the keys of this computer.
+same('the keys on Linux', JSON.stringify(addressKeys('Linux x86_64')), '{"select":"Ctrl+L","copy":"Ctrl+C"}')
+same('the keys on Windows', JSON.stringify(addressKeys('Win32')), '{"select":"Ctrl+L","copy":"Ctrl+C"}')
+same('the keys on macOS', JSON.stringify(addressKeys('MacIntel')), '{"select":"Cmd+L","copy":"Cmd+C"}')
+const view = readFileSync(new URL('../../src-tauri/src/entra_view.rs', import.meta.url), 'utf8')
+const api = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
+for (const way of ['itself', 'paste']) if (!view.includes(`"${way}"`) || !api.includes(`'${way}'`)) wrong.push(`the way back "${way}" is not in entra_view.rs and api.ts alike`)
+for (const l of ['en', 'pl']) {
+  const { browser, state } = JSON.parse(readFileSync(new URL(`../src/locales/${l}.json`, import.meta.url), 'utf8')).rdp.entra
+  if (!/xdg-open/.test(browser.step.allow) || !/PartnerIT/.test(browser.step.allow)) wrong.push(`${l}: \`itself\` does not name what the browser asks about`)
+  if (!browser.silent || !browser.byHand || !state.browserItself) wrong.push(`${l}: \`itself\` has no way out or no word that it waits`)
+  if (!/\{select\}.*\{copy\}/.test(browser.step.copy)) wrong.push(`${l}: \`paste\` does not name the keys`)
+  if (!/wrongplace/.test(browser.late)) wrong.push(`${l}: \`paste\` does not say how it looks when it was too late`)
+}
 
 if (wrong.length) {
   for (const w of wrong) console.error(`FAIL: ${w}`)

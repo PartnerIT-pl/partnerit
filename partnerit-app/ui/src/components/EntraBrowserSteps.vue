@@ -1,31 +1,43 @@
 <script setup lang="ts">
-// The Microsoft sign-in of an RDP question in the person's own browser (job-jbtm), while it waits: what to do there, and the
-// field for the address at which the browser ended. The button that sends it is in the dialog's row (RdpPromptDialog.vue,
+// The Microsoft sign-in of an RDP question in the person's own browser (job-jbtm, job-i8ep), while it waits. It has two ways
+// back (src-tauri/src/entra_view.rs). `itself`: the browser hands its last address over, and the person only allows that; for a
+// browser that does not ask, the way out is a button that goes on with the other one. `paste`: what to do there, and the
+// field for the address at which the browser ended. Microsoft's last page warns of phishing and replaces its address after
+// three seconds, so the steps say both before it happens.
+// The button that sends it is in the dialog's row (RdpPromptDialog.vue,
 // `form`). That address holds a one-time code, so the field is treated as a password: read when it is sent, cleared at once,
 // given to Rust only (`rdp_entra_paste`), no v-model, no store, no event, no log. Why it was refused stands at the field, and the
 // person can paste again.
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpQuestion } from '../api'
+import { addressKeys } from '../entra-rules'
+import type { EntraReturns } from '../entra-sign-in'
 import { writeClipboard } from '../terminal-clipboard'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 
-const props = defineProps<{ q: RdpQuestion; busy: boolean }>()
-const emit = defineEmits<{ browser: []; window: [] }>()
+const props = defineProps<{ q: RdpQuestion; returns: EntraReturns; busy: boolean }>()
+/** `paste`: a new sign-in whose address the person copies. */
+const emit = defineEmits<{ browser: []; paste: []; window: [] }>()
 const { t, te } = useI18n()
 const field = ref<HTMLInputElement | null>(null)
+const keys = addressKeys(navigator.platform)
 const error = ref<string | null>(null)
 const pasting = ref(false)
 
 // The person comes back from the browser to paste: the keyboard is in the field by then. It does not leave another part of the page for
-// it, and the steps stay in view above the field in a low window: typing or pasting brings the field up.
-onMounted(() => {
+// it, and the steps stay in view above the field in a low window: typing or pasting brings the field up. Without a field the
+// keyboard is on the button of the dialog's row, which is always in view (RdpPromptDialog.vue).
+const root = ref<HTMLElement | null>(null)
+function settle(): void {
   const active = document.activeElement
-  if (!active || active === document.body || field.value?.closest('dialog')?.contains(active)) field.value?.focus({ preventScroll: true })
-  field.value?.closest('.modal-body')?.scrollTo({ top: 0 })
-})
+  if (!active || active === document.body || root.value?.closest('dialog')?.contains(active)) field.value?.focus({ preventScroll: true })
+  root.value?.closest('.modal-body')?.scrollTo({ top: 0 })
+}
+onMounted(settle)
+watch(() => props.returns, settle, { flush: 'post' })
 
 async function paste(): Promise<void> {
   if (pasting.value || props.busy || !field.value) return
@@ -68,33 +80,49 @@ onBeforeUnmount(() => window.clearTimeout(timer))
 </script>
 
 <template>
-  <form id="rdp-entra-form" class="entra-browser" data-testid="rdp-entra-browser" @submit.prevent="paste()">
+  <div ref="root" class="entra-browser" data-testid="rdp-entra-browser" :data-returns="returns">
     <ol class="entra-steps">
-      <li v-for="n in 3" :key="n">{{ t(`rdp.entra.browser.step${n}`) }}</li>
+      <template v-if="returns === 'itself'">
+        <li>{{ t('rdp.entra.browser.step.signIn') }}</li>
+        <li>{{ t('rdp.entra.browser.step.allow') }}</li>
+      </template>
+      <template v-else>
+        <li>{{ t('rdp.entra.browser.step.signIn') }}</li>
+        <li>{{ t('rdp.entra.browser.step.warning') }}</li>
+        <li>{{ t('rdp.entra.browser.step.copy', keys) }}</li>
+        <li>{{ t('rdp.entra.browser.step.paste') }}</li>
+      </template>
     </ol>
-    <FormField id="rdp-entra-address" v-slot="{ describedby, invalid }" :label="t('rdp.entra.browser.field')" :hint="t('rdp.entra.browser.secret')" :error="error" error-testid="rdp-entra-address-error" error-alert>
-      <input
-        id="rdp-entra-address"
-        ref="field"
-        name="entra-address"
-        type="password"
-        class="input"
-        data-testid="rdp-entra-address"
-        autocomplete="off"
-        autocapitalize="none"
-        autocorrect="off"
-        spellcheck="false"
-        autofocus
-        :aria-describedby="describedby"
-        :aria-invalid="invalid"
-        :readonly="pasting"
-      />
-    </FormField>
+    <form v-if="returns === 'paste'" id="rdp-entra-form" @submit.prevent="paste()">
+      <FormField id="rdp-entra-address" v-slot="{ describedby, invalid }" :label="t('rdp.entra.browser.field')" :hint="t('rdp.entra.browser.secret')" :error="error" error-testid="rdp-entra-address-error" error-alert>
+        <input
+          id="rdp-entra-address"
+          ref="field"
+          name="entra-address"
+          type="password"
+          class="input"
+          data-testid="rdp-entra-address"
+          autocomplete="off"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck="false"
+          autofocus
+          :aria-describedby="describedby"
+          :aria-invalid="invalid"
+          :readonly="pasting"
+        />
+      </FormField>
+    </form>
+    <p v-if="returns === 'paste'" class="field-hint" data-testid="rdp-entra-late">{{ t('rdp.entra.browser.late') }}</p>
     <div class="entra-browser-ways">
       <button type="button" class="btn btn-sm" data-testid="rdp-entra-again" :aria-disabled="busy" @click="emit('browser')"><Icon name="globe" />{{ t('rdp.entra.browser.again') }}</button>
       <button type="button" class="btn btn-sm" data-testid="rdp-entra-copy" :data-state="copied ?? undefined" @click="copy()"><Icon :name="copied === 'copied' ? 'check' : copied === 'failed' ? 'alert' : 'copy'" />{{ t(copied === 'copied' ? 'common.copied' : copied === 'failed' ? 'common.copyFailed' : 'rdp.entra.browser.copy') }}</button>
       <button type="button" class="btn btn-sm btn-quiet" data-testid="rdp-entra-window" :aria-disabled="busy" @click="emit('window')"><Icon name="appWindow" />{{ t('rdp.entra.browser.window') }}</button>
       <span class="visually-hidden" role="status">{{ copied ? t(copied === 'copied' ? 'common.copied' : 'common.copyFailed') : '' }}</span>
     </div>
-  </form>
+    <div v-if="returns === 'itself'" class="entra-browser-offer">
+      <p id="rdp-entra-silent" class="field-hint">{{ t('rdp.entra.browser.silent') }}</p>
+      <button type="button" class="btn btn-sm" data-testid="rdp-entra-by-hand" aria-describedby="rdp-entra-silent" :aria-disabled="busy" @click="emit('paste')"><Icon name="pencil" />{{ t('rdp.entra.browser.byHand') }}</button>
+    </div>
+  </div>
 </template>

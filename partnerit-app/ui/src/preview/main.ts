@@ -119,8 +119,9 @@
 //   auditcheck=broken|unread  with view=audit: the check of the log found a changed record, or could not read the log
 //   empty=1               no session, no agent, no incident, an empty audit log
 //   status=network        a failed login renewal in the status bar
-//   dialog=rdp-unknown|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
+//   dialog=rdp-unknown|rdp-unknown-entra|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
 //   dialog=rdp-entra|rdp-entra-agent  the sign-in with a Microsoft Entra account, of the person or of an agent;
+//                         entrareturns=itself: the browser hands its last address over, until the person asks to paste it;
 //                         entrawin=open|browser|finishing: Microsoft's window is open, the sign-in is in the browser, or it has answered; entrabusy=1: it is open for
 //                         another question
 //   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
@@ -512,6 +513,7 @@ if (q.get('unread') === '1') webPrompts = webPrompts.map((x) => ({ ...x, known_u
 // tunnel=1: the site of the question is reached through a tunnel that ends elsewhere than its address says.
 if (q.get('tunnel') === '1') webPrompts = webPrompts.map((x) => ({ ...x, tunnel: { kind: 'ssh', through: 'ops@bastion.example.test:22', remote: 'localhost:8443' } }))
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
+let entraReturns = q.get('entrareturns') === 'itself' ? 'itself' : 'paste'
 let linkPrompts: SshLinkQuestion[] = dialog?.startsWith('link-') && F.linkQuestions[dialog.slice(5)] ? [F.linkQuestions[dialog.slice(5)]] : []
 let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
 /** The CLI of the third tab (`agentcli=`). */
@@ -1317,7 +1319,8 @@ mockIPC(
         void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'open' })
         return null
       case 'rdp_entra_browser':
-        void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'browser' })
+        if (args.paste) entraReturns = 'paste'
+        void emit('rdp-entra', { core: args.coreId, id: args.id, state: 'browser', returns: entraReturns })
         if (q.get('entrabrowser') === 'failed') throw { code: 'entra_browser_failed' }
         return null
       case 'rdp_entra_address':
@@ -2587,7 +2590,7 @@ async function scenario(): Promise<void> {
     await until(() => document.querySelector('[data-testid=rdp-prompt-entra]'))
     await new Promise((r) => setTimeout(r, 800))
     if (q.get('entrabusy')) await decide('rdp-prompt-entra')
-    else await emit('rdp-entra', { core: askCore ?? shownCore() ?? 'local', id: rdpPrompts[0]?.id, state: q.get('entrawin') })
+    else await emit('rdp-entra', { core: askCore ?? shownCore() ?? 'local', id: rdpPrompts[0]?.id, state: q.get('entrawin'), ...(q.get('entrawin') === 'browser' ? { returns: entraReturns } : {}) })
     await new Promise((r) => setTimeout(r, 200))
   }
   if (screen === 'workspace') await kbMock.scenario()

@@ -8,12 +8,16 @@ import type { RdpEntraEvent } from './api'
 import { itemKey } from './cores'
 import { heard } from './services'
 
-/** `open`: Microsoft's window is there; `browser`: the sign-in is in the system browser, and its last address has to be pasted;
+/** `open`: Microsoft's window is there; `browser`: the sign-in is in the system browser (`entraReturns`: how it comes back);
  *  `finishing`: Microsoft has answered, and the connection is being finished. The two ways follow each other directly. */
 export type EntraState = RdpEntraEvent['state']
-const table = reactive(new Map<string, Exclude<EntraState, 'closed'>>())
+/** The browser's last address comes by itself, or the person pastes it. */
+export type EntraReturns = NonNullable<RdpEntraEvent['returns']>
+const table = reactive(new Map<string, { state: Exclude<EntraState, 'closed'>; returns: EntraReturns }>())
 
-export const entraState = (q: { core?: string; id: number }): EntraState => table.get(itemKey(q.core, q.id)) ?? 'closed'
+export const entraState = (q: { core?: string; id: number }): EntraState => table.get(itemKey(q.core, q.id))?.state ?? 'closed'
+/** Of a sign-in in the browser. Without a word about it the field is there, which always works. */
+export const entraReturns = (q: { core?: string; id: number }): EntraReturns => table.get(itemKey(q.core, q.id))?.returns ?? 'paste'
 
 const NOT_SENT_MS = 1500
 const ending = new Map<string, number>()
@@ -22,14 +26,14 @@ let following = false
 export function followEntra(): void {
   if (following) return
   following = true
-  void listen<RdpEntraEvent>('rdp-entra', ({ payload: { core, id, state } }) => {
+  void listen<RdpEntraEvent>('rdp-entra', ({ payload: { core, id, state, returns } }) => {
     const key = itemKey(core, id)
     window.clearTimeout(ending.get(key))
     ending.delete(key)
     // `closed` is the last state also of a sign-in that worked, and the question goes a moment later: until then the connection
     // is still being finished. A question that stays has not got its answer, and can be tried again.
-    if (state !== 'closed') table.set(key, state)
-    else if (table.get(key) === 'finishing') ending.set(key, window.setTimeout(() => table.delete(key), NOT_SENT_MS))
+    if (state !== 'closed') table.set(key, { state, returns: returns ?? 'paste' })
+    else if (table.get(key)?.state === 'finishing') ending.set(key, window.setTimeout(() => table.delete(key), NOT_SENT_MS))
     else table.delete(key)
   })
   // A core that starts again counts its questions from the beginning.

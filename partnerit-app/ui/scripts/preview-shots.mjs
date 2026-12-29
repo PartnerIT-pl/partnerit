@@ -706,6 +706,9 @@ const VIEWS = [
   ['entra-question-busy', 'dialog=rdp-entra&entrabusy=1'],
   ['entra-open', 'dialog=rdp-entra&entrawin=open'],
   ['entra-browser', 'dialog=rdp-entra&entrawin=browser'],
+  ['entra-browser-itself', 'dialog=rdp-entra&entrawin=browser&entrareturns=itself'],
+  ['entra-browser-itself-agent', 'dialog=rdp-entra-agent&entrawin=browser&entrareturns=itself'],
+  ['entra-certificate', 'dialog=rdp-unknown-entra'],
   ['entra-browser-agent', 'dialog=rdp-entra-agent&entrawin=browser'],
   ['entra-finishing', 'dialog=rdp-entra-agent&entrawin=finishing'],
   ['entra-running', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectwait=slow&connectgo=1'],
@@ -4995,7 +4998,8 @@ const inTerm = '#panel-1 .xterm-screen'
     await sleep(300)
     const start = await call('rdp_entra_browser')
     ok(start?.shown?.device_name === 'srv01' && start.shown.account === 'tester@example.test' && (await state()) === 'browser' && (await active()) === 'rdp-entra-address', 'it goes with the question as it was read; the steps are there and the keyboard is in the field', `${JSON.stringify(start)} ${await active()}`)
-    ok((await evaluate(`document.querySelector('[data-testid=rdp-entra-address]').type + document.querySelector('[data-testid=rdp-entra-address]').autocomplete`)) === 'passwordoff' && (await evaluate(`document.querySelectorAll('.entra-steps li').length`)) === 3, 'the field hides what is in it, under three steps', '')
+    ok((await evaluate(`document.querySelector('[data-testid=rdp-entra-address]').type + document.querySelector('[data-testid=rdp-entra-address]').autocomplete`)) === 'passwordoff' && (await evaluate(`document.querySelectorAll('.entra-steps li').length`)) === 4, 'the field hides what is in it, under four steps', '')
+    ok(/phishing/.test(await text('rdp-entra-browser')) && /three seconds/.test(await text('rdp-entra-browser')) && /Ctrl\+L.*Ctrl\+C/.test(await text('rdp-entra-browser')) && /wrongplace/.test(await text('rdp-entra-late')), 'they say that the warning is expected, how little time there is, and what to do when it was too late', await text('rdp-entra-browser'))
     await key('Enter')
     await sleep(150)
     ok((await count('rdp_entra_paste')) === 0 && /first/.test(await text('rdp-entra-address-error')), 'an empty field is said at the field and sends nothing', await text('rdp-entra-address-error'))
@@ -5044,7 +5048,26 @@ const inTerm = '#panel-1 .xterm-screen'
     await sleep(900)
     await press('rdp-prompt-browser')
     await sleep(300)
-    ok(/Copy the address/.test(await text('rdp-prompt-problem')) && (await shown('rdp-entra-copy')), 'no browser could be started: it says so and what to copy, and the sign-in waits all the same', await text('rdp-prompt-problem'))
+    ok(/Copy the link/.test(await text('rdp-prompt-problem')) && (await shown('rdp-entra-copy')), 'no browser could be started: it says so and what to copy, and the sign-in waits all the same', await text('rdp-prompt-problem'))
+    // The browser hands the address over: nothing to paste, and a way out for a browser that does not ask.
+    await open(`dialog=rdp-entra&entrareturns=itself${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-browser]')`)
+    await sleep(900)
+    await press('rdp-prompt-browser')
+    await sleep(300)
+    ok((await call('rdp_entra_browser')).paste === false && !(await shown('rdp-entra-address')) && !(await shown('rdp-entra-paste')) && /xdg-open/.test(await text('rdp-entra-browser')) && /Waiting/.test(await text('rdp-prompt-signing')), 'the browser that comes back by itself: no field and no button to send, the words say what to allow and that it waits', await text('rdp-prompt-signing'))
+    ok((await active()) === 'rdp-prompt-cancel', 'the keyboard is on the button of the row, which is always in view', await active())
+    await press('rdp-entra-by-hand')
+    await sleep(300)
+    ok((await call('rdp_entra_browser')).paste === true && (await shown('rdp-entra-paste')) && !(await shown('rdp-entra-by-hand')) && (await active()) === 'rdp-entra-address', 'the way out goes on with the field, which has the keyboard', await active())
+    await press('rdp-entra-again')
+    await sleep(200)
+    ok((await call('rdp_entra_browser')).paste === false && (await shown('rdp-entra-address')), 'the page opened again keeps to the field', '')
+    // The certificate of an Entra device: said plainly, never called safe, and the refusal has the keyboard.
+    await open(`dialog=rdp-unknown-entra${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(900)
+    ok(/every day/.test(await text('rdp-prompt')) && /cannot check who/.test(await text('rdp-prompt')) && (await text('rdp-prompt-entra-device')) === '0000fa4e-0000-4000-8000-000000000001' && (await text('rdp-prompt-computer')) === 'srv01' && (await active()) === 'rdp-prompt-reject', "an Entra device's certificate: new every day, not checked, with the device ID and the name; the keyboard is on the refusal", await active())
     for (const lang of ['en', 'pl']) {
       await page('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false })
       await setup({ width: 800, height: 600, scale: 2 })

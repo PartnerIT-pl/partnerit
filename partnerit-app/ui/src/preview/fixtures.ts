@@ -204,6 +204,12 @@ export const rdpQuestions: Record<string, RdpQuestion> = {
     id: 31, kind: 'certificate_unknown', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
     fingerprint: 'SHA256:FAKE00certificate00FAKE00certificate00FAKE00certificate00FAKE0000', known_fingerprint: null, server_name: 'WIN-APP01', account: null, domain: null,
   },
+  // The certificate of a Microsoft Entra device: a new one every day.
+  'unknown-entra': {
+    id: 37, kind: 'certificate_unknown', session: 'user-srv01', opened_by: 'user', purpose: 'RDP tester@example.test@192.0.2.60:3389', target: '192.0.2.60:3389',
+    fingerprint: 'SHA256:FAKE33entra33333FAKE33entra33333FAKE33entra33333FAKE33entra33333', known_fingerprint: null, server_name: 'srv01', account: null, domain: null,
+    entra_device: '0000fa4e-0000-4000-8000-000000000001',
+  },
   changed: {
     id: 32, kind: 'certificate_changed', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
     fingerprint: 'SHA256:FAKE11presented11FAKE11presented11FAKE11presented11FAKE11presented',

@@ -28,3 +28,9 @@ export const otherWay = (kind: string | undefined): SignInWay | null => (kind ==
 
 /** Microsoft's or the server's number in a failure's English detail (`AADSTS53003`, `0x80090308`): an administrator needs it. */
 export const errorNumber = (detail: string): string | null => /\bAADSTS\d+|\b0x[0-9A-F]{8}\b/.exec(detail)?.[0] ?? null
+
+/** The keys that select a browser's address and copy it, on this computer (`navigator.platform`). */
+export function addressKeys(platform: string): { select: string; copy: string } {
+  const held = /^Mac/i.test(platform) ? 'Cmd' : 'Ctrl'
+  return { select: `${held}+L`, copy: `${held}+C` }
+}
