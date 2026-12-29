@@ -2056,7 +2056,18 @@ impl RdpManager {
                 return Err(Fail::new(code::TIMEOUT, "timeout", msg).with("session", json!(s.name())).with("job", json!(id)));
             }
             if s.ended() {
-                return Err(self.connected(s).err().unwrap_or_else(|| Fail::new(code::NOT_AVAILABLE, "session_ended", "The RDP session ended while the command was waiting, so its result is unknown. Nothing more was sent. Connect again and check the effect before repeating the command.")));
+                // Not the words of `connected`: this command was sent, and it may be what ended the session (`logoff`, a restart).
+                let ran = !s.ps.withdraw(id);
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_abandoned", labelled(json!({"job": id, "ran": ran, "internal": internal})));
+                let why = s.rdp.end_reason().map(|r| r.message()).unwrap_or_default();
+                let what = if ran {
+                    "The command had been sent and may have run in part or whole; its result is unknown. A command that logs off, restarts or shuts down the computer ends the session itself. Connect again and check its effect before you repeat it."
+                } else {
+                    "The command was still waiting and did not run."
+                };
+                return Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("RDP session '{}' ended ({why}) before the command gave a result. {what} {}", s.name(), Self::setup_instructions()))
+                    .with("session", json!(s.name()))
+                    .with("job", json!(id)));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }

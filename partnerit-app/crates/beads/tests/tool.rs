@@ -329,6 +329,9 @@ async fn an_issue_is_tied_to_a_host_of_its_system_and_lists_are_filtered_by_it()
         let (text, err) = call("shop", Some(&web.short_id()), args).await;
         assert!(!err && text.contains(&first) && !text.contains(&second) && !text.contains(&third), "{args:?}: {text}");
     }
+    // By its name, in any letter case.
+    let (text, err) = call("shop", Some("WEB01"), &["list"]).await;
+    assert!(!err && text.contains(&first) && !text.contains(&second), "{text}");
     let (text, err) = call("shop", Some(&web.short_id()), &["count"]).await;
     assert!(!err && text.contains('1'), "{text}");
 

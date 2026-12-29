@@ -260,6 +260,14 @@ impl View {
         self.read(|st, sight| st.hosts.iter().filter(|h| h.id.eq_ignore_ascii_case(id) || h.short_id().eq_ignore_ascii_case(id)).find_map(|h| sight.show(st, h)))
     }
 
+    /// The machines in view with this name, the one a person gave or their own, in any letter case. A name is not unique: a
+    /// caller that needs one host refuses several.
+    pub fn hosts_named(&self, name: &str) -> Vec<Host> {
+        let name = name.trim().to_lowercase();
+        let has = |n: &Option<String>| n.as_deref().is_some_and(|n| n.to_lowercase() == name);
+        self.read(|st, sight| st.hosts.iter().filter(|h| h.is_host() && (has(&h.given_name) || has(&h.machine_name))).filter_map(|h| sight.show(st, h)).collect())
+    }
+
     /// Why the host is in view; `None` when it is not, or there is no such host.
     pub fn standing(&self, host: &str) -> Option<Standing> {
         self.read(|st, sight| st.hosts.iter().find(|h| h.id == host).and_then(|h| sight.standing(st, h)))

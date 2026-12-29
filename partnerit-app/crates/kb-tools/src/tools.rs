@@ -175,12 +175,20 @@ impl KnowledgeLayer {
     }
 
     pub(crate) fn unknown_host(&self, who: &partnerit_identity::ConversationId, view: &View, given: &str) -> ToolError {
+        let found = view.hosts_named(given);
+        if found.len() > 1 {
+            let list = found.iter().take(30).map(|h| format!("{} [{}]", host_label(h), h.id)).collect::<Vec<_>>().join("; ");
+            return fail("ambiguous_host", format!("{:?} names {} hosts: {list}. Nothing was done. Repeat the call with the id of the one you mean.", clean(&given.chars().take(80).collect::<String>()), found.len()));
+        }
         fail("unknown_host", format!("There is no host {:?}. {} Nothing was changed.", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
     }
 
     pub(crate) fn find_host(&self, view: &View, h: &str) -> Option<Host> {
-        // A cluster also by its name: the index in the start instructions has no ids.
-        view.find_host(h).or_else(|| self.find_cluster(view, h)).or_else(|| self.find_account(view, h))
+        // Also by a name that only one record has: the index in the start instructions has no ids, and a person says a name.
+        view.find_host(h).or_else(|| self.find_cluster(view, h)).or_else(|| self.find_account(view, h)).or_else(|| match &view.hosts_named(h)[..] {
+            [only] => Some(only.clone()),
+            _ => None,
+        })
     }
 
     /// Exactly one of `system`, `host`, `session`; with none, the session this conversation holds (or the only one).
@@ -764,7 +772,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
         obj(
             json!({
                 "system": {"type": "string", "description": "The system's prefix (for example web1) or id"},
-                "host": {"type": "string", "description": "The id or short id of a host or a cluster (a cluster also by its name)"},
+                "host": {"type": "string", "description": "The name, id or short id of a host or a cluster"},
                 "session": {"type": "string", "description": SESSION},
                 "protocol": {"type": "string", "description": PROTOCOL},
                 "max_bytes": {"type": "integer", "description": "Bound of the document text (default 32768)"},
@@ -782,7 +790,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
             json!({
                 "query": {"type": "string", "description": "Words to look for"},
                 "system": {"type": "string", "description": "Only this system (prefix or id)"},
-                "host": {"type": "string", "description": "Only this host or cluster (id or short id)"},
+                "host": {"type": "string", "description": "Only this host or cluster (name, id or short id)"},
                 "limit": {"type": "integer", "description": "At most this many hits (default 20, at most 100)"},
             }),
             &["query"],
@@ -797,7 +805,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
         obj(
             json!({
                 "system": {"type": "string", "description": "The system's prefix or id the note is about. Alone: a note of the system. With `host` or `session`: a note of the host within this system (required when the host is in several systems)"},
-                "host": {"type": "string", "description": "The id or short id of a host or a cluster"},
+                "host": {"type": "string", "description": "The name, id or short id of a host or a cluster"},
                 "session": {"type": "string", "description": SESSION},
                 "protocol": {"type": "string", "description": PROTOCOL},
                 "kind": {"type": "string", "enum": ["observation", "conclusion"]},
@@ -821,7 +829,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
                 "key": {"type": "string", "description": "A collectors' key (for example svc[nginx].state) when you state the value of a collected item. Optional: by default `subject` or `subject[name]`. A way into a host: `access.<protocol>[<id>].<field>` (see above)"},
                 "value": {"type": "string", "description": "The fact, one line (for example \"reverse proxy for app01:8080\", \"PostgreSQL 15.4\", \"primary database of the shop\")"},
                 "basis": {"type": "string", "description": "How you learned it: the command and what it printed, the page or the screen you read"},
-                "host": {"type": "string", "description": "The id or short id of a host or a cluster. Optional when `session` is given"},
+                "host": {"type": "string", "description": "The name, id or short id of a host or a cluster. Optional when `session` is given"},
                 "session": {"type": "string", "description": "The session you learned it in (any protocol); without `host`, its host is meant"},
                 "protocol": {"type": "string", "description": format!("The channel you learned it over, when there is no open session to name: a lowercase name such as {} (local: a shell on this computer; other: a document or the user)", KNOWN_CHANNELS.join(", "))},
                 "system": {"type": "string", "description": "The system's prefix or id when the fact holds for the host only within that system (the host must be in it). Optional"},
@@ -857,7 +865,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
                 "address": {"type": "string", "description": "The host name or IP address a connection would use, without account, port or scheme, for example web01.example.com"},
                 "port": {"type": "integer", "description": "The port a connection would use (SSH usually 22, RDP 3389). Required with `address`"},
                 "machine_name": {"type": "string", "description": "The machine's own name as it reports it (uname -n, the Windows computer name). Leave it out unless you read it: a connection to a machine with another name does not complete this record"},
-                "host": {"type": "string", "description": "Instead of `address`: the id or short id of a known host, to place it in `system`"},
+                "host": {"type": "string", "description": "Instead of `address`: the name, id or short id of a known host, to place it in `system`"},
                 "system": {"type": "string", "description": "The prefix or id of the system the host belongs to. Optional with `address`"},
                 "how": {"type": "string", "description": "Where you found the host, or how you know that it belongs to the system, one line (at most 500 characters); shown to the user"},
                 "another_host": {"type": "boolean", "description": "true: you looked at the hosts the refusal listed, and this is another machine (default false)"},

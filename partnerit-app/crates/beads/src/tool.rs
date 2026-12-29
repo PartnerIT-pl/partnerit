@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `system` | the system's prefix or UUID from the registry, `general` (issues of no system), or `area:<id>` (issues shared by the systems of an area) |
 //! | `args` | the `bd` subcommand and its arguments, an array of strings |
-//! | `host` | optional short host id. With `create` and `update` the issue gets the label `host:<short id>`; with the reads that know labels (`list`, `ready`, `search`, `count`, `blocked`, `stale`) only issues with that label are returned |
+//! | `host` | optional: the host, by its id, its short id or a name that only one host has. With `create` and `update` the issue gets the label `host:<short id>`; with the reads that know labels (`list`, `ready`, `search`, `count`, `blocked`, `stale`) only issues with that label are returned |
 //!
 //! # An issue of one host (`host`)
 //!
@@ -185,7 +185,7 @@ fn schema() -> Value {
         "properties": {
             "system": {"type": "string", "description": "The system's prefix (for example web1) or id; `general`; or `area:<id>`"},
             "args": {"type": "array", "items": {"type": "string"}, "description": "The bd subcommand and its arguments, each a separate string, for example [\"list\", \"--status=open\"]. A value that starts with '-' is written --flag=value"},
-            "host": {"type": "string", "description": "The short id of the host or cluster the issue is about. With create and update: the issue gets the label host:<id>. With list, ready, search, count, blocked and stale: only issues with that label"},
+            "host": {"type": "string", "description": "The name, id or short id of the host or cluster the issue is about. With create and update: the issue gets the label host:<id>. With list, ready, search, count, blocked and stale: only issues with that label"},
         },
         "required": ["system", "args"],
         "additionalProperties": false,
@@ -244,7 +244,7 @@ fn parse<'a>(args: &'a Map<String, Value>) -> Result<Call<'a>, ToolError> {
     }
     let host = match args.get("host") {
         None => None,
-        Some(v) => Some(v.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| fail("invalid_argument", "parameter `host` must be the id or short id of a host, as text. Nothing was run. kb_system and kb_search show host ids"))?),
+        Some(v) => Some(v.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| fail("invalid_argument", "parameter `host` must be the name, id or short id of a host, as text. Nothing was run. kb_system and kb_search show host ids"))?),
     };
     Ok(Call { system, argv, host })
 }
@@ -569,9 +569,17 @@ fn check_place(view: &View, host: &partnerit_systems::Host, target: &Target) -> 
 }
 
 fn find_host(view: &View, host: &str) -> Result<partnerit_systems::Host, ToolError> {
-    match view.find_host(host) {
-        Some(h) => Ok(h),
-        None => Err(fail(
+    if let Some(h) = view.find_host(host) {
+        return Ok(h);
+    }
+    let named = view.hosts_named(host);
+    match &named[..] {
+        [only] => Ok(only.clone()),
+        [_, _, ..] => Err(fail(
+            "ambiguous_host",
+            format!("{:?} names {} hosts (short id and name): {}. Nothing was done. Repeat the call with the id of the one you mean.", shown(host), named.len(), named_list(&named)),
+        )),
+        [] => Err(fail(
             "unknown_host",
             format!(
                 "There is no host {:?}. Known hosts (short id and name): {}. A host you found that is missing can be added with kb_add_host, when your tool list has it.",

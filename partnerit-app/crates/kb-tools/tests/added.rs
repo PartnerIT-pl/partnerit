@@ -353,6 +353,14 @@ async fn a_host_a_person_added_is_known_to_the_agent_by_its_address_and_by_the_n
     let v = w.ok("kb_system", json!({"host": h.short_id()})).await;
     assert_eq!((&v["added_by"]["person"], v["added_by"].get("agent")), (&json!(true), None), "{v}");
     assert!(!v.to_string().contains("alice.example"), "the agent is told that a person added it, not who: {v}");
+    // By either name, in any letter case, as long as only one host has it.
+    for name in ["shop FRONT", "WEB01"] {
+        assert_eq!(w.ok("kb_system", json!({"host": name})).await["document_id"], json!(format!("host:{}", h.id)), "{name}");
+    }
+    let PersonHostAddition::Created(twin) = w.systems.add_host_by_person("web01.example.net", 22, Some("web01"), None, None, "alice.example", true).unwrap() else { panic!() };
+    let t = w.refused("kb_system", json!({"host": "web01"}), "ambiguous_host").await;
+    assert!(t.contains(&h.id) && t.contains(&twin.id), "{t}");
+    w.ok("kb_system", json!({"host": "Shop front"})).await;
     let World { fx, layer, .. } = w;
     drop(layer);
     fx.finish().await;

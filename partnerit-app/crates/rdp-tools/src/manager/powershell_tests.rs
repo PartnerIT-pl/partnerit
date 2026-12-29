@@ -282,4 +282,15 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     PersonSessions::take_back(&*m, own, BY).unwrap();
     m.user_powershell_run(own, BY, "echo mine-again").await.unwrap();
     m.end_all("ended", "test finished").await;
+
+    // 10. The session ends under a command, as `logoff` does it: the agent is not told that nothing was sent.
+    m.connect(&who, "127.0.0.1", Some(i64::from(c.port)), USER, None, Some(NAME)).await.unwrap_or_else(|f| panic!("{}: {}", f.kind, f.message));
+    let f = Fixture { s: m.resolve(&who, Some(NAME)).unwrap(), m: m.clone(), who: who.clone() };
+    f.is(State::Idle, 15).await;
+    let last = f.agent_in_background("sleep 64", 50);
+    f.is(State::Busy, 15).await;
+    c.sh(false, &format!("pkill -9 -u {USER}"));
+    let e = last.await.unwrap().unwrap_err();
+    assert_eq!(e.kind, "session_ended", "{}", e.message);
+    assert!(e.message.contains("had been sent") && !e.message.contains("Nothing was sent"), "{}", e.message);
 }
