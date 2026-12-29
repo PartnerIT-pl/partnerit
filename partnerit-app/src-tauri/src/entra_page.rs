@@ -62,7 +62,7 @@ enum Lang {
     Pl,
 }
 
-/// The page's language and texts, from the window's catalogue (`rdp.entra.page.*`).
+/// The page's language and texts, from the window's catalogue (`rdp.entra.browserPage.*`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Texts {
