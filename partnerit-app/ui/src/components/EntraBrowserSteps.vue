@@ -86,6 +86,7 @@ onBeforeUnmount(() => window.clearTimeout(timer))
         <li>{{ t('rdp.entra.browser.step.signIn') }}</li>
         <!-- The name the browser shows, on one line: it is compared with what stands there. -->
         <i18n-t keypath="rdp.entra.browser.step.allow" tag="li" scope="global"><template #program><span class="entra-program">xdg-open</span></template></i18n-t>
+        <li>{{ t('rdp.entra.browser.step.close') }}</li>
       </template>
       <template v-else>
         <li>{{ t('rdp.entra.browser.step.signIn') }}</li>

@@ -2893,11 +2893,16 @@
         "help": "If Microsoft's window does not work for you, for example with a passkey or a security key, sign in in your own browser.",
         "use": "Use my browser",
         "step": {
-          "signIn": "Sign in on the page that opened in your browser.",
+          "signIn": "Press “Sign in with Microsoft” on PartnerIT's page, which opened in your browser, and sign in.",
           "allow": "When the browser asks whether to open PartnerIT, allow it; it may show the name {program}. The connection then goes on by itself.",
+          "close": "Microsoft's page then normally closes by itself. If it stays and looks as if it were waiting, you can close it.",
           "warning": "At the end Microsoft's page warns of phishing. In this sign-in that is expected.",
           "copy": "Copy the page's address at once, you have about three seconds: click the address bar or press {select}, then press {copy}.",
           "paste": "Paste it here."
+        },
+        "done": {
+          "title": "You can close the sign-in page in your browser",
+          "text": "The browser's part is over. If Microsoft's page is still open, you can close it too."
         },
         "field": "Address from the browser",
         "secret": "It holds a one-time sign-in code. Paste it only here, not in a chat or a message. PartnerIT does not store it.",
@@ -2911,7 +2916,20 @@
         "stop": "Stop the sign-in",
         "send": "Finish the sign-in"
       },
-      "timeUp": "The sign-in was not finished in time, so the connection ended. Connect again and sign in within 5 minutes.",
+      "browserPage": {
+          "computer": "Computer you sign in to",
+          "open": "Sign in with Microsoft",
+          "again": "Open Microsoft's page again",
+          "readyTitle": "Sign in with Microsoft Entra",
+          "readyText": "Go on only if you have just started this sign-in in PartnerIT and this is the computer you mean. Microsoft's page opens in a new tab. PartnerIT does not see your password.",
+          "waitingTitle": "Finish signing in on Microsoft's page",
+          "waitingText": "It is open in another tab. If the browser asks whether to open PartnerIT, allow it. If you are to copy the address yourself, the steps are in PartnerIT's window.",
+          "doneTitle": "You can close this page",
+          "doneText": "The browser's part is over, and PartnerIT goes on from here. If Microsoft's page is still open in another tab, you can close it too.",
+          "endedTitle": "This sign-in has ended",
+          "endedText": "It was stopped, its time ran out or PartnerIT was closed. If you still need it, start again in PartnerIT. You can close this page, and Microsoft's page too if it is still open."
+        },
+        "timeUp": "The sign-in was not finished in time, so the connection ended. Connect again and sign in within 5 minutes.",
       "number": "Error number: {number}.",
       "error": {
         "entra_required": "This server takes only Microsoft Entra accounts, no passwords. Go on with a Microsoft Entra account; what you typed stays.",

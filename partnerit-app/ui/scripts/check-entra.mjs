@@ -2,6 +2,7 @@
 // languages and no text is left over, and the page reads a computer's name, an account and an error number by the core's rules
 // (crates/rdp/src/entra.rs, `Device::parse`). Run with `npm run check:entra`.
 import { readFileSync } from 'node:fs'
+import { ENTRA_PAGE_KEYS } from '../src/entra-page.ts'
 import { addressKeys, deviceFrom, errorNumber, isEntraAccount, otherWay } from '../src/entra-rules.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
@@ -41,8 +42,20 @@ for (const l of ['en', 'pl']) {
   const { browser, state } = JSON.parse(readFileSync(new URL(`../src/locales/${l}.json`, import.meta.url), 'utf8')).rdp.entra
   if (!/\{program\}/.test(browser.step.allow) || !/#program><span class="entra-program">xdg-open</.test(steps) || !/PartnerIT/.test(browser.step.allow)) wrong.push(`${l}: \`itself\` does not name what the browser asks about`)
   if (!browser.silent || !browser.byHand || !state.browserItself) wrong.push(`${l}: \`itself\` has no way out or no word that it waits`)
+  if (!browser.step.close || !/step\.close/.test(steps) || !browser.done.title || !browser.done.text) wrong.push(`${l}: \`itself\` does not say that the browser's page stays and can be closed`)
   if (!/\{select\}.*\{copy\}/.test(browser.step.copy)) wrong.push(`${l}: \`paste\` does not name the keys`)
   if (!/wrongplace/.test(browser.late)) wrong.push(`${l}: \`paste\` does not say how it looks when it was too late`)
+}
+
+// PartnerIT's page in the browser: the window sends every text the page has and no other, and the page has the words the server fills.
+const html = readFileSync(new URL('../../src-tauri/src/entra_page.html', import.meta.url), 'utf8')
+same('the words the server fills', [...new Set([...html.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))].sort().join(), 'authorize,computer,lang,nonce,texts')
+if (/\b(src|srcset)=|url\(|@import|\sstyle=|\son\w+=|localStorage|sessionStorage|cookie/.test(html.replace(/<!--[\s\S]*?-->/g, ''))) wrong.push('entra_page.html loads something, keeps something or has what its CSP refuses')
+for (const l of ['en', 'pl']) {
+  const { browserPage: page, browser, signIn } = JSON.parse(readFileSync(new URL(`../src/locales/${l}.json`, import.meta.url), 'utf8')).rdp.entra
+  same(`${l}: the texts of the page`, Object.keys(page).sort().join(), [...ENTRA_PAGE_KEYS].sort().join())
+  same(`${l}: the button of the page`, page.open, signIn)
+  if (!browser.step.signIn.includes(page.open)) wrong.push(`${l}: the first step does not name the button of the page`)
 }
 
 if (wrong.length) {

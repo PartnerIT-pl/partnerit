@@ -5,6 +5,7 @@
 // id on the window's list of cores (`listenCore`). A command about an object of a core (a terminal, a desktop view, a
 // question, a held command) names that core in `coreId`; a command that names none goes to the active core, the one
 // whose workspace the page shows (`shownCore`).
+import type { EntraPage } from './entra-page'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { ShownEntry } from './access-confirm'
@@ -1960,8 +1961,9 @@ export const api = {
    *  closes. With `entra_browser_failed` the sign-in waits all the same: the person can open `rdpEntraAddress` by hand.
    *  `entra_browser_busy`: a sign-in in the browser waits for another question. `q` as with `rdpEntraSignIn`.
    *  `paste`: the browser did not hand its last address over (`returns: 'itself'`), so the person will copy it: a new sign-in
-   *  with a new page starts, `returns: 'paste'`, and the first page counts no more. Calls without it keep to that way then. */
-  rdpEntraBrowser: (q: RdpQuestion, paste = false) => invoke<void>('rdp_entra_browser', { id: q.id, shown: q, paste, ...on(q.core) }),
+   *  with a new page starts, `returns: 'paste'`, and the first page counts no more. Calls without it keep to that way then.
+   *  `page`: the words of PartnerIT's page in the browser, from which Microsoft's page is opened. */
+  rdpEntraBrowser: (q: RdpQuestion, page: EntraPage, paste = false) => invoke<void>('rdp_entra_browser', { id: q.id, shown: q, paste, page, ...on(q.core) }),
   /** The page of the waiting sign-in in the system browser, for copying (with either way back). No secret, but it names the account. */
   rdpEntraAddress: (id: number, core?: string) => invoke<string>('rdp_entra_address', { id, ...on(core) }),
   /** The address at which the browser ended. It holds a one-time code: like a password, it is read from its field when it is

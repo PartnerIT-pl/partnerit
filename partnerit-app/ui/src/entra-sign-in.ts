@@ -16,7 +16,7 @@ export type EntraReturns = NonNullable<RdpEntraEvent['returns']>
 const table = reactive(new Map<string, { state: Exclude<EntraState, 'closed'>; returns: EntraReturns }>())
 
 export const entraState = (q: { core?: string; id: number }): EntraState => table.get(itemKey(q.core, q.id))?.state ?? 'closed'
-/** Of a sign-in in the browser. Without a word about it the field is there, which always works. */
+/** Of a sign-in in the browser, also while it is being finished. Without a word about it the field is there, which always works. */
 export const entraReturns = (q: { core?: string; id: number }): EntraReturns => table.get(itemKey(q.core, q.id))?.returns ?? 'paste'
 
 const NOT_SENT_MS = 1500
@@ -32,7 +32,8 @@ export function followEntra(): void {
     ending.delete(key)
     // `closed` is the last state also of a sign-in that worked, and the question goes a moment later: until then the connection
     // is still being finished. A question that stays has not got its answer, and can be tried again.
-    if (state !== 'closed') table.set(key, { state, returns: returns ?? 'paste' })
+    // Only `browser` says how it comes back.
+    if (state !== 'closed') table.set(key, { state, returns: (state === 'finishing' ? table.get(key)?.returns : returns) ?? 'paste' })
     else if (table.get(key)?.state === 'finishing') ending.set(key, window.setTimeout(() => table.delete(key), NOT_SENT_MS))
     else table.delete(key)
   })

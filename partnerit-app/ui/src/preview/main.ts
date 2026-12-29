@@ -2735,7 +2735,7 @@ async function scenario(): Promise<void> {
     },
     /** The connection attempt ended: its question leaves the queue. */
     /** Microsoft's window of the question opens, has answered or closes. */
-    entra: (state: string, id = rdpPrompts[0]?.id) => emit('rdp-entra', { core: askCore ?? shownCore() ?? 'local', id, state }),
+    entra: (state: string, returns?: 'itself' | 'paste', id = rdpPrompts[0]?.id) => emit('rdp-entra', { core: askCore ?? shownCore() ?? 'local', id, state, ...(returns ? { returns } : {}) }),
     withdrawRdp: () => {
       rdpPrompts = []
       void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)

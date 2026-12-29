@@ -40,6 +40,8 @@ import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
 import { declined } from '../connect-attempt'
+import { notify } from '../notify'
+import { entraPage } from '../entra-page'
 import { entraReturns, entraState, followEntra } from '../entra-sign-in'
 import { services } from '../services'
 import { SETTLE_MS } from '../question-rules'
@@ -56,7 +58,7 @@ import { windowsSession, windowsSessionOffered } from '../windows-session'
 import PlainText from './ui/PlainText.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 // The window's questions take turns (question-turn.ts): the shown one stays, whatever arrives meanwhile.
 const current = computed(() => shownDialog('rdp', services.rdpPrompts))
 /** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
@@ -148,6 +150,10 @@ watch(
     // What had the keyboard goes with the way it belonged to; the keyboard stays in the question.
     const waits = now === 'finishing' || returns.value === 'itself'
     if (waits || before === 'browser') void nextTick(() => (waits || !document.activeElement || document.activeElement === document.body) && cancelButton.value?.focus())
+    // PartnerIT's page in the browser stays, and so can Microsoft's, on its waiting state (entra_page.html, job-jlix).
+    // This dialog is soon gone, so a notice says it, whose time starts after the dialog. It does not say that the connection worked.
+    if (before === 'browser' && now === 'finishing' && current.value && entraReturns(current.value) === 'itself')
+      notify({ key: 'entra-browser-page', tone: 'info', icon: 'globe', title: t('rdp.entra.browser.done.title'), text: t('rdp.entra.browser.done.text'), timeout: 15000, testid: 'toast-entra-browser' })
     // The same question again after Microsoft had answered (entra-sign-in.ts): the answer did not get through.
     if (before === 'finishing' && now === 'closed' && current.value?.kind === 'entra') problem.value = t('rdp.entra.notSent')
   },
@@ -161,7 +167,7 @@ async function microsoft(key: string, what: 'window' | 'browser' | 'paste' | 'en
   sending.value = key
   problem.value = null
   try {
-    await (what === 'window' ? api.rdpEntraSignIn(q) : what !== 'end' ? api.rdpEntraBrowser(q, what === 'paste') : api.rdpEntraCancel(q.id, q.core))
+    await (what === 'window' ? api.rdpEntraSignIn(q) : what !== 'end' ? api.rdpEntraBrowser(q, entraPage(t, locale.value), what === 'paste') : api.rdpEntraCancel(q.id, q.core))
   } catch (e) {
     if (currentKey.value !== key) return
     const error = asApiError(e)

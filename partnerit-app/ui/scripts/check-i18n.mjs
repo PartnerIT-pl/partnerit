@@ -22,6 +22,13 @@ const fail = (message) => {
   failed = true
 }
 
+// The same key twice in one object: JSON keeps the last one without a word, and the first text is gone from the page.
+const keysIn = (v) => (v !== null && typeof v === 'object' ? Object.values(v).reduce((n, x) => n + 1 + keysIn(x), 0) : 0)
+for (const name of ['en.json', 'pl.json']) {
+  const written = [...readFileSync(new URL(name, root), 'utf8').matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter((m) => m[1]).length
+  if (written !== keysIn(load(name))) fail(`${name}: a key stands twice in the same object`)
+}
+
 const en = new Set(flatten(load('en.json')))
 const pl = new Set(flatten(load('pl.json')))
 for (const key of en) if (!pl.has(key)) fail(`key "${key}" is missing in pl.json`)

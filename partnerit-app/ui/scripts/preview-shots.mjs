@@ -5256,6 +5256,38 @@ const inTerm = '#panel-1 .xterm-screen'
     await sleep(300)
     ok((await call('rdp_entra_browser')).paste === false && !(await shown('rdp-entra-address')) && !(await shown('rdp-entra-paste')) && /xdg-open/.test(await text('rdp-entra-browser')) && /Waiting/.test(await text('rdp-prompt-signing')), 'the browser that comes back by itself: no field and no button to send, the words say what to allow and that it waits', await text('rdp-prompt-signing'))
     ok((await active()) === 'rdp-prompt-cancel', 'the keyboard is on the button of the row, which is always in view', await active())
+    ok(/PartnerIT's page/.test(await text('rdp-entra-browser')) && /closes by itself.*can close it/.test(await text('rdp-entra-browser')), "it starts on PartnerIT's page, and says beforehand that Microsoft's page closes or can be closed", '')
+    const { page: words } = await call('rdp_entra_browser')
+    ok(words.lang === 'en' && words.texts.open === 'Sign in with Microsoft' && Object.keys(words.texts).length === 11, 'the command brings the words of that page', JSON.stringify(words))
+    // The browser has handed the address over: said once the dialog is gone, and only for this way back.
+    const pageNotice = 'toast-entra-browser'
+    await set('finishing')
+    await sleep(200)
+    ok(/Finishing/.test(await text('rdp-prompt-signing')) && (await evaluate(`(() => { const e = document.querySelector('[data-testid=${pageNotice}]'), r = e?.getBoundingClientRect(); return Boolean(e) && !e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) })()`)), 'while the connection is being finished, the notice is there but behind the dialog', await text('rdp-prompt-signing'))
+    await sleep(700)
+    await press('rdp-prompt-cancel')
+    await waitFor(`!document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(300)
+    const said = await text(pageNotice)
+    ok((await shown(pageNotice)) && /can close the sign-in page/.test(said) && /browser's part is over/.test(said) && !/connected|succe/i.test(said), "once the dialog is gone, a notice says that the browser's page can be closed, and not that the connection worked", said)
+    for (const [what, steps] of [['pasted by hand', ['paste', 'finishing']], ["in Microsoft's window", ['open', 'finishing']], ["in Microsoft's window after the browser", ['itself', 'open', 'finishing']], ['ended without an answer', ['itself', 'closed']]]) {
+      await open(`dialog=rdp-entra${extra}`)
+      await waitFor(`document.querySelector('[data-testid=rdp-prompt-browser]')`)
+      await sleep(900)
+      for (const s of steps) {
+        if (s === 'itself' || s === 'paste') await evaluate(`window.__preview.entra('browser', '${s}')`)
+        else await set(s)
+        await sleep(100)
+      }
+      await sleep(700)
+      await press('rdp-prompt-cancel')
+      await waitFor(`!document.querySelector('[data-testid=rdp-prompt]')`)
+      await sleep(300)
+      ok(!(await shown(pageNotice)), `a sign-in ${what}: no such notice`, '')
+    }
+    await open(`dialog=rdp-entra&entrawin=browser&entrareturns=itself${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-entra-by-hand]')`)
+    await sleep(900)
     await press('rdp-entra-by-hand')
     await sleep(300)
     ok((await call('rdp_entra_browser')).paste === true && (await shown('rdp-entra-paste')) && !(await shown('rdp-entra-by-hand')) && (await active()) === 'rdp-entra-address', 'the way out goes on with the field, which has the keyboard', await active())

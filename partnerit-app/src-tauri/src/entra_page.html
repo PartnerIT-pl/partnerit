@@ -1,20 +1,99 @@
 <!doctype html>
-<!-- A plain stand-in for the designed page: see entra_page.rs. -->
+<!-- The page from which the Microsoft sign-in in the person's own browser starts (job-jlix). PartnerIT serves it on this computer
+     only and fills the words in double braces. It is here because a browser lets a page close a tab only when that page opened
+     it, on a click: Microsoft's page would stay on its waiting state once its address has gone to PartnerIT.
+     It loads nothing, keeps nothing, and asks only its own address for the state. The texts are `rdp.entra.browserPage.*` in
+     ui/src/locales; the colours are those of ui/src/styles/tokens.css. Checked by `ui/scripts/entra-page.mjs`. -->
 <html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<!-- Microsoft does not get the address of this page. -->
+<meta name="referrer" content="no-referrer">
 <title>PartnerIT</title>
-<style nonce="{{nonce}}">body { margin: 3rem; font: 1rem/1.5 system-ui, sans-serif; }</style>
+<style nonce="{{nonce}}">
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff; --text: #1b1d21; --muted: #50565f; --border: #d7dae0; --strong: #7c828c; --hover: #f3f4f6;
+  --fill: #1d5bbf; --fill-hover: #194fa5; --focus: #1d5bbf;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1c20; --text: #e3e5e9; --muted: #a5abb5; --border: #363a41; --strong: #7d848f; --hover: #282b31;
+    --fill: #2f6fd6; --fill-hover: #285fb8; --focus: #82b1ff;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: clamp(1.5rem, 14vh, 9rem) 1.5rem 1.5rem; background: var(--bg); color: var(--text);
+  font: 1rem/1.5 system-ui, -apple-system, 'Segoe UI', Cantarell, 'Noto Sans', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+main { max-inline-size: 34rem; margin-inline: auto; overflow-wrap: break-word; }
+[hidden] { display: none !important; }
+.from { margin: 0 0 1.5rem; color: var(--muted); font-size: .875rem; font-weight: 600; }
+h1 { margin: 0 0 .75rem; font-size: 1.5rem; line-height: 1.25; font-weight: 600; text-wrap: balance; }
+p { margin: 0; text-wrap: pretty; }
+dl { margin: 1.5rem 0; padding-block: .75rem; border-block: 1px solid var(--border); }
+dt { color: var(--muted); font-size: .875rem; }
+dd { margin: 0; font-size: 1.125rem; font-weight: 600; overflow-wrap: anywhere; }
+.open {
+  display: inline-block; padding: .5rem 1rem; border: 1px solid var(--fill); border-radius: .3125rem;
+  background: var(--fill); color: #ffffff; font-weight: 500; text-decoration: none;
+}
+.open:hover { background: var(--fill-hover); }
+[data-state="waiting"] .open { border-color: var(--strong); background: var(--bg); color: var(--text); }
+[data-state="waiting"] .open:hover { background: var(--hover); }
+.open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* A low window or large text: the room goes to the words. */
+@media (max-height: 30em) {
+  body { padding-block-start: .75rem; }
+  .from { margin-block-end: .5rem; }
+  dl { margin-block: 1rem; }
+}
+</style>
 </head>
 <body>
-<h1 id="title"></h1>
-<p id="text"></p>
-<p>{{computer}}</p>
-<p><a id="open" href="{{authorize}}" target="_blank"></a></p>
+<main data-state="ready">
+  <p class="from">PartnerIT</p>
+  <div role="status">
+    <h1 id="title"></h1>
+    <p id="text"></p>
+  </div>
+  <dl>
+    <dt id="label"></dt>
+    <dd><bdi>{{computer}}</bdi></dd>
+  </dl>
+  <!-- A link: when the script cannot open the tab, the browser does, and only the closing at the end is missing. -->
+  <a class="open" id="open" href="{{authorize}}" target="_blank"></a>
+</main>
 <script nonce="{{nonce}}">
 'use strict'
 const texts = {{texts}}
-const link = document.getElementById('open')
+const at = (id) => document.getElementById(id)
+const main = document.querySelector('main')
+const link = at('open')
+/** Microsoft's page, which this page may close because it opened it. */
+let tab = null
+let state = ''
+
+function show(now) {
+  if (now === state) return
+  state = main.dataset.state = now
+  at('title').textContent = texts[now + 'Title']
+  at('text').textContent = texts[now + 'Text']
+  document.title = texts[now + 'Title'] + ' - PartnerIT'
+  link.textContent = now === 'waiting' ? texts.again : texts.open
+  link.hidden = now === 'done' || now === 'ended'
+  scrollTo(0, 0)
+}
+
+function closeTab() {
+  // Nothing says when this did not work (Microsoft can cut its page off from this one), so the text holds either way.
+  try { tab?.close() } catch { /* the tab stays */ }
+  tab = null
+}
+
 // PartnerIT keeps the account out of what its server sends: it comes in the fragment, which only the browser sees.
 const account = new URLSearchParams(location.hash.slice(1)).get('login_hint')
 if (account) {
@@ -22,28 +101,37 @@ if (account) {
   to.searchParams.set('login_hint', account)
   link.href = to.href
 }
-let tab = null
-let missed = 0
-function show(state) {
-  document.getElementById('title').textContent = texts[state + 'Title'] ?? ''
-  document.getElementById('text').textContent = texts[state + 'Text'] ?? ''
-  link.textContent = (state === 'waiting' ? texts.again : texts.open) ?? link.hostname
-  link.hidden = state === 'done' || state === 'ended'
-}
+
 link.addEventListener('click', (event) => {
-  tab?.close()
+  closeTab()
   tab = window.open(link.href, '_blank')
   if (tab) event.preventDefault()
   show('waiting')
 })
+
+let missed = 0
 async function ask() {
-  const state = await fetch('state', { cache: 'no-store' }).then((r) => r.json()).then((a) => a.state, () => null)
-  missed = state ? 0 : missed + 1
-  if (state === 'done') tab?.close()
-  if (state === 'done' || state === 'ended' || missed >= 3) return show(state ?? 'ended')
+  let answer = null
+  const stop = new AbortController()
+  const late = setTimeout(() => stop.abort(), 3000)
+  try {
+    const response = await fetch('state', { cache: 'no-store', signal: stop.signal })
+    if (response.ok) answer = (await response.json()).state
+  } catch { /* no answer */ }
+  clearTimeout(late)
+  missed = answer ? 0 : missed + 1
+  if (answer === 'done') {
+    closeTab()
+    return show('done')
+  }
+  if (answer === 'ended' || missed >= 3) return show('ended')
   setTimeout(ask, 1000)
 }
+
+at('label').textContent = texts.computer
 show('ready')
+// Without scrolling: with large text the button is below the words that say what to check.
+link.focus({ preventScroll: true })
 ask()
 </script>
 </body>

@@ -2893,11 +2893,16 @@
         "help": "Jeśli okno Microsoftu u Ciebie nie działa, na przykład z kluczem dostępu (passkey) albo kluczem bezpieczeństwa, zaloguj się we własnej przeglądarce.",
         "use": "Użyj przeglądarki",
         "step": {
-          "signIn": "Zaloguj się na stronie, która otworzyła się w przeglądarce.",
+          "signIn": "Na stronie PartnerIT, która otworzyła się w przeglądarce, naciśnij „Zaloguj się przez Microsoft” i zaloguj się.",
           "allow": "Gdy przeglądarka zapyta, czy otworzyć PartnerIT, zezwól na to; może pokazać nazwę {program}. Połączenie ruszy wtedy dalej samo.",
+          "close": "Strona Microsoftu zwykle sama się potem zamyka. Jeśli zostanie i będzie wyglądać, jakby na coś czekała, możesz ją zamknąć.",
           "warning": "Na końcu strona Microsoftu ostrzega przed wyłudzeniem danych. Przy tym logowaniu tak ma być.",
           "copy": "Od razu skopiuj adres tej strony, masz na to około trzech sekund: kliknij pasek adresu albo naciśnij {select}, a potem naciśnij {copy}.",
           "paste": "Wklej go tutaj."
+        },
+        "done": {
+          "title": "Możesz zamknąć stronę logowania w przeglądarce",
+          "text": "W przeglądarce to już wszystko. Jeśli strona Microsoftu jest jeszcze otwarta, też możesz ją zamknąć."
         },
         "field": "Adres z przeglądarki",
         "secret": "Zawiera jednorazowy kod logowania. Wklej go tylko tutaj, nie do czatu ani wiadomości. PartnerIT go nie zapisuje.",
@@ -2911,7 +2916,20 @@
         "stop": "Przerwij logowanie",
         "send": "Dokończ logowanie"
       },
-      "timeUp": "Logowanie nie zostało dokończone na czas, więc połączenie się zakończyło. Połącz się ponownie i zaloguj w ciągu 5 minut.",
+      "browserPage": {
+          "computer": "Komputer, do którego się logujesz",
+          "open": "Zaloguj się przez Microsoft",
+          "again": "Otwórz ponownie stronę Microsoftu",
+          "readyTitle": "Logowanie kontem Microsoft Entra",
+          "readyText": "Przejdź dalej tylko wtedy, gdy to logowanie zostało właśnie rozpoczęte przez Ciebie w PartnerIT i chodzi Ci o ten komputer. Strona Microsoftu otworzy się w nowej karcie. PartnerIT nie widzi Twojego hasła.",
+          "waitingTitle": "Dokończ logowanie na stronie Microsoftu",
+          "waitingText": "Jest otwarta w innej karcie. Jeśli przeglądarka zapyta, czy otworzyć PartnerIT, zezwól na to. Jeśli masz samodzielnie skopiować adres, kroki są w oknie PartnerIT.",
+          "doneTitle": "Możesz zamknąć tę stronę",
+          "doneText": "W przeglądarce to już wszystko, dalej działa PartnerIT. Jeśli strona Microsoftu jest jeszcze otwarta w innej karcie, też możesz ją zamknąć.",
+          "endedTitle": "To logowanie się zakończyło",
+          "endedText": "Zostało przerwane, minął jego czas albo zamknięto PartnerIT. Jeśli nadal go potrzebujesz, zacznij ponownie w PartnerIT. Możesz zamknąć tę stronę, a także stronę Microsoftu, jeśli jest jeszcze otwarta."
+        },
+        "timeUp": "Logowanie nie zostało dokończone na czas, więc połączenie się zakończyło. Połącz się ponownie i zaloguj w ciągu 5 minut.",
       "number": "Numer błędu: {number}.",
       "error": {
         "entra_required": "Ten serwer przyjmuje tylko konta Microsoft Entra, bez haseł. Przejdź na logowanie kontem Microsoft Entra; wpisane dane zostaną.",
