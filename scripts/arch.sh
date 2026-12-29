@@ -129,7 +129,8 @@ check_signed() { # <file>
 
 # ---------------------------------------------------------------- build
 # Prints the version of the package files for a release version: a pre-release part has no hyphen in a pkgver (0.2.0_rc.1).
-pkgver_of() { local v="${1#v}"; echo "${v//-/_}"; }
+# A pre-release part follows the number directly (0.3.4rc.1): vercmp then sorts it before 0.3.4, while 0.3.4_rc.1 is newer than it.
+pkgver_of() { local v="${1#v}"; echo "${v//-/}"; }
 
 debarch_of() { case "$1" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; esac; }
 

@@ -82,7 +82,7 @@ kinds() { rm -rf "$W/kinds"; mkdir "$W/kinds"; for k in "$@"; do echo x >"$W/kin
 kinds partnerit_0.3.0_amd64.deb partnerit-core_0.3.0_amd64.deb partnerit-0.3.0-1.x86_64.rpm partnerit-core-0.3.0-1.x86_64.rpm partnerit_0.3.0_amd64.AppImage partnerit-0.3.0-1-x86_64.pkg.tar.zst partnerit-core-0.3.0-1-x86_64.pkg.tar.zst
 check "the files of linux" "$SUMS" names "$W/kinds" linux
 expect_fail "are not those of linux-arm64" "$SUMS" names "$W/kinds" linux-arm64
-kinds partnerit_0.3.0-rc.1_amd64.deb partnerit-core_0.3.0~rc.1_amd64.deb partnerit-0.3.0-rc.1-1.x86_64.rpm partnerit-core-0.3.0~rc.1-1.x86_64.rpm partnerit-core-0.3.0_rc.1-1-x86_64.pkg.tar.zst partnerit-0.3.0_rc.1-1-x86_64.pkg.tar.zst
+kinds partnerit_0.3.0-rc.1_amd64.deb partnerit-core_0.3.0~rc.1_amd64.deb partnerit-0.3.0-rc.1-1.x86_64.rpm partnerit-core-0.3.0~rc.1-1.x86_64.rpm partnerit-core-0.3.0rc.1-1-x86_64.pkg.tar.zst partnerit-0.3.0rc.1-1-x86_64.pkg.tar.zst
 check "the files of a trial version" "$SUMS" names "$W/kinds" linux
 kinds partnerit_0.3.0_arm64.deb partnerit-core_0.3.0_arm64.deb partnerit-0.3.0-1.aarch64.rpm partnerit-core-0.3.0-1.aarch64.rpm partnerit_0.3.0_aarch64.AppImage
 check "the files of linux-arm64" "$SUMS" names "$W/kinds" linux-arm64
