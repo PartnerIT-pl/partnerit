@@ -127,7 +127,8 @@ tells you that a command waits.
 | Other Linux | x86_64, aarch64 | AppImage from the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
 | Windows | x86_64 | `PartnerIT_<x.y.z>_x64-setup.exe` from the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
 
-Linux needs glibc 2.35 or newer (Ubuntu 22.04 and later). macOS is not published.
+Linux needs glibc 2.35 or newer (Ubuntu 22.04 and later). macOS releases are not planned: we have no Mac to
+build and test them on.
 
 <details>
 <summary><b>Fedora, RHEL, Rocky, Alma</b></summary>

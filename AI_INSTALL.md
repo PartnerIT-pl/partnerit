@@ -46,7 +46,7 @@ A running core ends its terminals and agents when it is updated.
 | Arch Linux | x86_64, aarch64 | 3c |
 | Other Linux with glibc 2.35 or newer (`ldd --version`) | x86_64, aarch64 | 3d |
 | Windows | x86_64 | 3e |
-| macOS | | not published; stop here and say so |
+| macOS | | not published and not planned; stop here and say so |
 
 The steps need `curl` and `gpg` (package `gnupg`, on Fedora and its relatives `gnupg2`), and step 3b also `cpio`. If one is missing, ask
 to install it from the system's own repositories. If you already run as root, leave out `sudo`; the rules above stay the same.
