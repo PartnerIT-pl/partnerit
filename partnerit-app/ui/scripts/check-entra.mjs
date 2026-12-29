@@ -34,11 +34,12 @@ same('the keys on Linux', JSON.stringify(addressKeys('Linux x86_64')), '{"select
 same('the keys on Windows', JSON.stringify(addressKeys('Win32')), '{"select":"Ctrl+L","copy":"Ctrl+C"}')
 same('the keys on macOS', JSON.stringify(addressKeys('MacIntel')), '{"select":"Cmd+L","copy":"Cmd+C"}')
 const view = readFileSync(new URL('../../src-tauri/src/entra_view.rs', import.meta.url), 'utf8')
+const steps = readFileSync(new URL('../src/components/EntraBrowserSteps.vue', import.meta.url), 'utf8')
 const api = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
 for (const way of ['itself', 'paste']) if (!view.includes(`"${way}"`) || !api.includes(`'${way}'`)) wrong.push(`the way back "${way}" is not in entra_view.rs and api.ts alike`)
 for (const l of ['en', 'pl']) {
   const { browser, state } = JSON.parse(readFileSync(new URL(`../src/locales/${l}.json`, import.meta.url), 'utf8')).rdp.entra
-  if (!/xdg-open/.test(browser.step.allow) || !/PartnerIT/.test(browser.step.allow)) wrong.push(`${l}: \`itself\` does not name what the browser asks about`)
+  if (!/\{program\}/.test(browser.step.allow) || !/#program><span class="entra-program">xdg-open</.test(steps) || !/PartnerIT/.test(browser.step.allow)) wrong.push(`${l}: \`itself\` does not name what the browser asks about`)
   if (!browser.silent || !browser.byHand || !state.browserItself) wrong.push(`${l}: \`itself\` has no way out or no word that it waits`)
   if (!/\{select\}.*\{copy\}/.test(browser.step.copy)) wrong.push(`${l}: \`paste\` does not name the keys`)
   if (!/wrongplace/.test(browser.late)) wrong.push(`${l}: \`paste\` does not say how it looks when it was too late`)

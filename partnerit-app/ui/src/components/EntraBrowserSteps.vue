@@ -84,7 +84,8 @@ onBeforeUnmount(() => window.clearTimeout(timer))
     <ol class="entra-steps">
       <template v-if="returns === 'itself'">
         <li>{{ t('rdp.entra.browser.step.signIn') }}</li>
-        <li>{{ t('rdp.entra.browser.step.allow') }}</li>
+        <!-- The name the browser shows, on one line: it is compared with what stands there. -->
+        <i18n-t keypath="rdp.entra.browser.step.allow" tag="li" scope="global"><template #program><span class="entra-program">xdg-open</span></template></i18n-t>
       </template>
       <template v-else>
         <li>{{ t('rdp.entra.browser.step.signIn') }}</li>

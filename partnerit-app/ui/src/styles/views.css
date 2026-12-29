@@ -5786,6 +5786,10 @@
   gap: var(--space-3);
 }
 
+.entra-program {
+  white-space: nowrap;
+}
+
 .entra-steps {
   display: flex;
   flex-direction: column;

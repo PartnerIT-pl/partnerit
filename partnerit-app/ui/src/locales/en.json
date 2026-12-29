@@ -2895,7 +2895,7 @@
         "use": "Use my browser",
         "step": {
           "signIn": "Sign in on the page that opened in your browser.",
-          "allow": "When the browser asks whether to open PartnerIT, allow it; it may show the name xdg-open. The connection then goes on by itself.",
+          "allow": "When the browser asks whether to open PartnerIT, allow it; it may show the name {program}. The connection then goes on by itself.",
           "warning": "At the end Microsoft's page warns of phishing. In this sign-in that is expected.",
           "copy": "Copy the page's address at once, you have about three seconds: click the address bar or press {select}, then press {copy}.",
           "paste": "Paste it here."

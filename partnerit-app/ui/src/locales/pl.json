@@ -2895,7 +2895,7 @@
         "use": "Użyj przeglądarki",
         "step": {
           "signIn": "Zaloguj się na stronie, która otworzyła się w przeglądarce.",
-          "allow": "Gdy przeglądarka zapyta, czy otworzyć PartnerIT, zezwól na to; może pokazać nazwę xdg-open. Połączenie ruszy wtedy dalej samo.",
+          "allow": "Gdy przeglądarka zapyta, czy otworzyć PartnerIT, zezwól na to; może pokazać nazwę {program}. Połączenie ruszy wtedy dalej samo.",
           "warning": "Na końcu strona Microsoftu ostrzega przed wyłudzeniem danych. Przy tym logowaniu tak ma być.",
           "copy": "Od razu skopiuj adres tej strony, masz na to około trzech sekund: kliknij pasek adresu albo naciśnij {select}, a potem naciśnij {copy}.",
           "paste": "Wklej go tutaj."
