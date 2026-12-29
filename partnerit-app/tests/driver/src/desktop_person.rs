@@ -257,6 +257,7 @@ pub(crate) async fn cmd_rdp_person_cases(o: Opts) -> R<()> {
             host_id: Some("fakehostrdp".into()),
             label: Some("xrdp-e2e.example.test".into()),
             expect: vec![format!("SHA256:{}", "0".repeat(64))],
+            expect_devices: vec![],
             domain: None,
             entra: false,
             device_name: None,
