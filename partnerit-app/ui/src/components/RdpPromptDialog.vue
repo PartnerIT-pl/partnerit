@@ -246,7 +246,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <!-- A fact about the certificate, not advice: the help and the main button stay as they are. It is read with the
            sentence above it, so it stays in view with it and does not scroll away with the fingerprints (job-2lid). -->
       <p v-if="current.kind === 'certificate_changed' && current.chain_valid" data-testid="rdp-prompt-vouched">{{ t('rdp.prompt.changedVouched') }}</p>
-      <p v-else-if="!entraChange" id="rdp-prompt-text" class="field-hint" :hidden="signing === 'browser'">
+      <p v-else-if="current.kind !== 'certificate_changed'" id="rdp-prompt-text" class="field-hint" :hidden="signing === 'browser'">
         {{
           current.kind === 'password'
             ? installAsk
