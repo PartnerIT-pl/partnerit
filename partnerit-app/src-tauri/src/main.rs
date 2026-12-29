@@ -17,6 +17,7 @@ mod core_link;
 mod cores;
 mod desktop_theme;
 mod display_windows;
+mod entra_page;
 mod entra_return;
 mod entra_view;
 mod error;

@@ -10,16 +10,16 @@
 //!   the view to the front. Errors: `entra_question_changed` (nothing opens, the question stays), `entra_view_busy` (the view of another question is open), `prompt_not_found`,
 //!   `prompt_answer_kind` (not an `entra` question), `question_elsewhere` (another window asks it), `entra_view_failed
 //!   {detail}`, and those of the link (`core_not_linked`).
-//! - Command `rdp_entra_browser {id, coreId?, shown, paste?}`: starts the sign-in in the system browser, and waits for the
-//!   address at which it ends. That address comes back by itself or is pasted, see "The system browser"; the event's `returns`
-//!   says which. A second call for the same question opens the same address again, so an answer of the first page still counts.
+//! - Command `rdp_entra_browser {id, coreId?, shown, page, paste?}`: starts the sign-in in the system browser, and waits for the
+//!   address at which it ends. `page` is `{lang, texts}` of the first page, see "The first page". The address comes back by
+//!   itself or is pasted, see "The system browser"; the event's `returns` says which. A second call for the same question opens the same address again, so an answer of the first page still counts.
 //!   With `paste: true` the address is pasted in any case: a sign-in that waits for its address to come back is replaced by a
 //!   new one, with a page of its own, and an answer of the first page counts no more. That is for a browser that did not hand
 //!   the address over; the calls after it keep to that way until the sign-in ends. Errors:
 //!   `entra_browser_failed` (no browser could be started; the sign-in waits all the same, see "The system browser") and
 //!   those of `rdp_entra_sign_in`.
-//! - Command `rdp_entra_address {id, coreId?}`: the address of the waiting sign-in in the system browser, for copying; for both
-//!   ways back.
+//! - Command `rdp_entra_address {id, coreId?}`: Microsoft's address of the waiting sign-in in the system browser, for copying;
+//!   for both ways back. Never the first page's, which only a browser on this computer reaches.
 //!   Error: `entra_browser_not_waiting`.
 //! - Command `rdp_entra_paste {id, coreId?, address}`: the address at which Microsoft ended, copied from the browser (it is
 //!   taken for both ways back). It returns when the address is taken; the exchange follows. `entra_paste_not_the_address`, `entra_paste_other_sign_in` and
@@ -68,6 +68,13 @@
 //!
 //! The address at which it ends holds the one-time code. It is a [`Secret`] from its arrival on, and is in no log, event or error.
 //!
+//! # The first page
+//!
+//! The browser opens a page of ours at 127.0.0.1 (`entra_page.rs`), and a click there opens Microsoft's, so that page can close
+//! Microsoft's at the end. It learns only whether the sign-in waits, was taken or ended. Each sign-in has its own; a second
+//! call for the same sign-in opens the same page. When it cannot be served, or `page` is not what is expected, the browser
+//! opens Microsoft's address directly, and Microsoft's page stays as it is at the end.
+//!
 //! # The view
 //!
 //! A window of its own like the login view (`login_view.rs`): in no capability file and refused by `caller.rs`, `incognito`,
@@ -77,6 +84,7 @@
 //! host of the page that is shown.
 
 use crate::core_link::{CoreLink, Emit, PageError};
+use crate::entra_page::{Page, Texts};
 use crate::links::Links;
 use crate::log_file::window_log;
 use crate::rdp_link::RdpPrompts;
@@ -196,6 +204,8 @@ struct Open {
     asked_by: String,
     /// The sign-in in the system browser, until its last address is there. The view's one is in its navigation handler.
     waiting: Option<SignIn>,
+    /// The page the system browser started from. It goes with the sign-in, and tells the browser so.
+    page: Option<Page>,
     finishing: bool,
     /// `None` while the window is being made, and after the redirect.
     view: Option<Box<dyn View>>,
@@ -259,7 +269,7 @@ impl EntraViews {
         if let Some(sign_in) = &browser {
             self.tell_browser(q, sign_in);
         }
-        let before = open.replace(Open { generation, question: q.clone(), in_browser, asked_by: String::new(), waiting: browser, finishing: false, view: None, finish: None });
+        let before = open.replace(Open { generation, question: q.clone(), in_browser, asked_by: String::new(), waiting: browser, page: None, finishing: false, view: None, finish: None });
         // As in `end_if`.
         drop(open);
         if let Some(view) = before.and_then(|o| o.view) {
@@ -269,16 +279,21 @@ impl EntraViews {
     }
 
     /// `rdp_entra_browser` of the window `asked_by`: `start` opens an address in the system browser and says whether it could.
+    /// `page` serves the first page for Microsoft's address; without one the browser opens that address itself.
     /// With `paste` a waiting sign-in whose address would come back by itself gives way to `sign_in`.
-    fn sign_in_in_browser(&self, prompts: &RdpPrompts, q: &Question, sign_in: SignIn, paste: bool, asked_by: &str, start: impl FnOnce(&str) -> bool) -> Result<(), PageError> {
+    #[allow(clippy::too_many_arguments)]
+    fn sign_in_in_browser(&self, prompts: &RdpPrompts, q: &Question, sign_in: SignIn, paste: bool, asked_by: &str, page: impl FnOnce(&str) -> Option<Page>, start: impl FnOnce(&str) -> bool) -> Result<(), PageError> {
         self.begin(q, Some(sign_in), |waiting| paste && waiting.ends_at_the_application())?;
         // The question may have gone or changed since it was read.
         self.check(prompts);
         q.still_asked(prompts)?;
         let url = match lock(&self.open).as_mut().filter(|o| o.question == *q) {
-            Some(Open { waiting: Some(s), asked_by: by, .. }) => {
+            Some(Open { waiting: Some(s), asked_by: by, page: served, .. }) => {
                 *by = asked_by.to_string();
-                s.url().to_string()
+                if served.is_none() {
+                    *served = page(s.url());
+                }
+                served.as_ref().map_or(s.url(), Page::url).to_string()
             }
             Some(_) => return Ok(()),
             None => return Err(PageError::new("prompt_not_found")),
@@ -393,6 +408,9 @@ impl EntraViews {
             let mut open = lock(&self.open);
             let Some(o) = open.as_mut().filter(|o| o.generation == generation && !o.finishing) else { return };
             o.finishing = true;
+            if let Some(page) = &o.page {
+                page.done();
+            }
             self.tell(&o.question, "finishing");
             let me = self.clone();
             o.finish = Some(tauri::async_runtime::spawn(async move {
@@ -609,7 +627,7 @@ pub async fn rdp_entra_sign_in(app: AppHandle, webview: tauri::Webview, links: S
 
 /// Starts the sign-in in the system browser (see the module).
 #[tauri::command]
-pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>, shown: Value, paste: Option<bool>) -> Result<(), PageError> {
+pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>, shown: Value, page: Option<Value>, paste: Option<bool>) -> Result<(), PageError> {
     let core = core_of(&webview, &links, &tabs, core_id.as_deref(), id)?;
     let link = links.route(Some(&core))?;
     let prompts = links.shared().rdp().prompts().clone();
@@ -619,7 +637,15 @@ pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Lin
     if !paste && crate::entra_return::comes_back().await {
         sign_in = sign_in.back_to_the_application();
     }
-    let started = views.sign_in_in_browser(&prompts, &q, sign_in, paste, webview.label(), start_browser);
+    let first_page = |authorize: &str| match page.and_then(Texts::read).map(|t| Page::start(&t, q.device.as_str(), authorize)) {
+        Some(Ok(page)) => Some(page),
+        why => {
+            let why = why.map_or("its texts are missing".to_string(), |r| r.err().map(|e| e.kind().to_string()).unwrap_or_default());
+            window_log!("the first page of the Microsoft sign-in could not be served, the browser opens Microsoft's: {why}");
+            None
+        }
+    };
+    let started = views.sign_in_in_browser(&prompts, &q, sign_in, paste, webview.label(), first_page, start_browser);
     match &started {
         Ok(()) => window_log!("the Microsoft sign-in for {} goes on in the system browser", q.device.as_str()),
         Err(e) => window_log!("the Microsoft sign-in in the system browser did not start: {}", e.code),

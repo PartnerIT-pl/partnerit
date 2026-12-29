@@ -61,6 +61,32 @@ pub fn running() -> Option<u16> {
     *RUNNING.lock().unwrap()
 }
 
+/// One `GET` at this computer, with all of its answer.
+pub fn get(url: &str) -> String {
+    let u = url::Url::parse(url).expect("an address");
+    // Never another host, whatever the address says.
+    assert_eq!(u.host_str(), Some("127.0.0.1"), "only this computer is asked");
+    let port = u.port().expect("a port");
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("a server");
+    s.write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n", &u[url::Position::BeforePath..url::Position::AfterQuery]).as_bytes()).expect("a request");
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).expect("an answer");
+    answer
+}
+
+/// What the link of the first page (`entra_page.rs`) opens once the page's script has put the account in, whatever the page's look.
+pub fn through_the_first_page(url: &str) -> String {
+    let answer = get(url);
+    let at = answer.find("/common/oauth2/v2.0/authorize?").expect("Microsoft's address");
+    let from = answer[..at].rfind(['"', '\'']).expect("an attribute") + 1;
+    let href = &answer[from..];
+    let href = href[..href.find(['"', '\'']).expect("the attribute's end")].replace("&amp;", "&");
+    let mut to = url::Url::parse(&href).expect("an address");
+    let account = form(url::Url::parse(url).expect("an address").fragment().unwrap_or_default());
+    to.query_pairs_mut().extend_pairs(account);
+    to.into()
+}
+
 /// Signs in at the page `url` as a browser with a person does, and returns the address at which it ends.
 pub fn browse(url: &str) -> String {
     let page = url::Url::parse(url).expect("an address");

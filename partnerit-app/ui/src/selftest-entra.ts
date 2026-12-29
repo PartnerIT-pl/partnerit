@@ -6,8 +6,8 @@
 //     caught, the view closes and the token is fetched; once for a form that ends in the server's 302, once for a page whose
 //     script goes to the redirect address, the two ways Microsoft's pages end;
 //   - the page of the application learns the states only, and cannot answer the question with a text;
-//   - the system browser takes over from the view: the window opens nothing (the test takes the browser's place), refuses a
-//     wrong address and goes on with the right one;
+//   - the system browser takes over from the view: the window opens nothing (the test takes the browser's place), its first page
+//     is PartnerIT's own and leads to Microsoft's, the window refuses a wrong address and goes on with the right one;
 //   - a question with another computer than the page showed starts neither way;
 //   - a view that waits for the person closes with rdp_entra_cancel (the question stays) and when its question goes.
 import { invoke } from '@tauri-apps/api/core'
@@ -70,12 +70,15 @@ export async function entraCase(k: EntraKit): Promise<void> {
     await signIn(id)
     await until('open')
     await view()
-    await invoke('rdp_entra_browser', { id, shown: await shown(id) })
+    await invoke('rdp_entra_browser', { id, shown: await shown(id), page: { lang: 'en', texts: { readyTitle: 'Sign in' } } })
     await until('browser')
     await noView()
     const page = await invoke<string>('rdp_entra_address', { id })
-    const { opened, ended } = await invoke<{ opened: string; ended: string }>('selftest_entra_browse')
-    if (opened !== page) throw new Error('the browser got another address than the one for copying')
+    const { first, opened, ended } = await invoke<{ first: string; opened: string; ended: string }>('selftest_entra_browse')
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/[\w-]{22,}\/$/.test(first)) throw new Error("the browser did not start from PartnerIT's page")
+    // The page puts the account back at the end, so the order of the parameters differs.
+    const parts = (url: string) => url.split(/[?&]/).sort().join()
+    if (parts(opened) !== parts(page)) throw new Error("PartnerIT's page leads to another address than the one for copying")
     const refused = await invoke('rdp_entra_paste', { id, address: opened }).then(
       () => 'taken',
       (e: { code?: string }) => e.code,

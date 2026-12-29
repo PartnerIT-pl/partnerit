@@ -213,6 +213,11 @@ fn followed() -> (Arc<EntraViews>, Arc<RdpPrompts>, Log) {
     (views, prompts, log)
 }
 
+/// The browser opens Microsoft's address itself, as when the first page cannot be served.
+fn no_page(_: &str) -> Option<Page> {
+    None
+}
+
 fn no_answer(_: Secret) -> std::future::Ready<Result<(), PageError>> {
     panic!("nothing is sent")
 }
@@ -226,7 +231,7 @@ async fn a_pasted_address_ends_the_sign_in_in_the_browser() {
     let (views, prompts, log) = followed();
     let port = fake_authority::start(fake_authority::Page::Stays);
     let mut opened = Vec::new();
-    let mut start = |s: SignIn| views.sign_in_in_browser(&prompts, &question(1), s, false, "main", |url| { opened.push(url.to_string()); true });
+    let mut start = |s: SignIn| views.sign_in_in_browser(&prompts, &question(1), s, false, "main", no_page, |url| { opened.push(url.to_string()); true });
     start(sign_in(port)).unwrap();
     // The same page again, not a new sign-in: what the person did in the first one counts.
     start(sign_in(port)).unwrap();
@@ -267,7 +272,7 @@ async fn a_pasted_address_ends_the_sign_in_in_the_browser() {
 #[tokio::test]
 async fn an_address_with_microsoft_s_error_is_that_error() {
     let (views, prompts, log) = followed();
-    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", |_| true).unwrap();
+    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", no_page, |_| true).unwrap();
     let page = Url::parse(&views.address("local", 1).unwrap()).unwrap();
     let state = page.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
     let sent: Arc<Mutex<Vec<Secret>>> = Arc::default();
@@ -284,23 +289,23 @@ fn a_question_has_one_way_at_a_time_and_a_cancel_ends_either() {
     let (views, prompts, log) = followed();
     let (_, view) = open(&views, &question(1));
     // No browser could be started: the sign-in waits all the same, for an address opened by hand.
-    assert_eq!(views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", |_| false).unwrap_err().code, "entra_browser_failed");
+    assert_eq!(views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", no_page, |_| false).unwrap_err().code, "entra_browser_failed");
     assert_eq!(view.counts(), (0, 1), "the view goes");
     let first = views.address("local", 1).unwrap();
     // Back to the view, and to the browser again: what was opened first counts no more.
     let (generation, view) = open(&views, &question(1));
     assert_eq!(views.address("local", 1).unwrap_err().code, "entra_browser_not_waiting");
-    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", |url| url != first).unwrap();
+    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", no_page, |url| url != first).unwrap();
     views.window_gone(generation);
     assert_eq!(view.counts().1, 1);
     assert_eq!(states(&log), ["local 1 open", "local 1 browser", "local 1 open", "local 1 browser"], "no `closed` between the two");
     views.cancel("local", 1);
     assert_eq!(paste(&views, 1, &first), "entra_browser_not_waiting");
     // The end of the question; and a question that is gone opens nothing.
-    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", |_| true).unwrap();
+    views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", no_page, |_| true).unwrap();
     prompts.core_event("local", &json!({ "questions": [] }));
     assert_eq!(states(&log)[4..], ["local 1 closed", "local 1 browser", "local 1 closed"]);
-    assert_eq!(views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", |_| panic!("nothing opens")).unwrap_err().code, "prompt_not_found");
+    assert_eq!(views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", no_page, |_| panic!("nothing opens")).unwrap_err().code, "prompt_not_found");
 }
 
 /// The question 1 with one fact changed.
@@ -326,7 +331,7 @@ fn a_question_that_changed_before_the_press_opens_nothing() {
         // Changed between the reading and the start.
         let (views, prompts, log) = followed();
         prompts.core_event("local", &json!({ "questions": [changed(fact, value)] }));
-        let e = views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", |_| panic!("nothing opens")).unwrap_err();
+        let e = views.sign_in_in_browser(&prompts, &question(1), sign_in(1), false, "main", no_page, |_| panic!("nothing opens")).unwrap_err();
         assert_eq!(e.code, "entra_question_changed", "{fact}");
         assert_eq!(views.address("local", 1).unwrap_err().code, "entra_browser_not_waiting");
         assert_eq!(states(&log).last().unwrap(), "local 1 closed");
@@ -354,7 +359,7 @@ async fn a_question_that_changes_ends_its_sign_in_and_nothing_is_sent() {
         assert_eq!(states(&log), ["local 1 open", "local 1 closed"], "{fact}");
 
         let (views, prompts, log) = followed();
-        views.sign_in_in_browser(&prompts, &question(1), sign_in(port), false, "main", |_| true).unwrap();
+        views.sign_in_in_browser(&prompts, &question(1), sign_in(port), false, "main", no_page, |_| true).unwrap();
         let end = views.address("local", 1).unwrap();
         prompts.core_event("local", &change);
         assert_eq!(paste(&views, 1, &end), "entra_browser_not_waiting", "{fact}");
@@ -454,7 +459,7 @@ fn the_answer_goes_over_the_link_and_the_page_cannot_give_it() {
 fn itself(views: &Arc<EntraViews>, prompts: &RdpPrompts, port: u16) -> String {
     let mut opened = String::new();
     let s = sign_in(port).in_own_browser().back_to_the_application();
-    views.sign_in_in_browser(prompts, &question(1), s, false, "tab-1", |url| { opened = url.to_string(); true }).unwrap();
+    views.sign_in_in_browser(prompts, &question(1), s, false, "tab-1", no_page, |url| { opened = url.to_string(); true }).unwrap();
     opened
 }
 
@@ -543,7 +548,7 @@ async fn a_sign_in_that_would_come_back_by_itself_gives_way_to_a_pasted_one() {
     assert_eq!(itself(&views, &prompts, port), first, "the same page again");
     let mut opened = Vec::new();
     for paste in [true, true, false] {
-        views.sign_in_in_browser(&prompts, &question(1), sign_in(port).in_own_browser(), paste, "main", |url| { opened.push(url.to_string()); true }).unwrap();
+        views.sign_in_in_browser(&prompts, &question(1), sign_in(port).in_own_browser(), paste, "main", no_page, |url| { opened.push(url.to_string()); true }).unwrap();
     }
     assert_ne!(opened[0], first, "a new page");
     assert_eq!((&opened[1], &opened[2]), (&opened[0], &opened[0]), "and that one from then on");
@@ -559,4 +564,92 @@ async fn a_sign_in_that_would_come_back_by_itself_gives_way_to_a_pasted_one() {
     assert!(matches!(EntraAnswer::from_value(&lock(&sent)[0]), Some(EntraAnswer::SignedIn(_))));
     assert_eq!(returns(&log), ["itself", "itself", "paste", "paste", "paste"]);
     assert_eq!(states(&log)[5..], ["local 1 finishing"], "no `closed` between the two");
+}
+
+/// A first page that asks for nothing but its address, and the state it tells the browser.
+fn first_page(authorize: &str) -> Option<Page> {
+    let texts = Texts::read(json!({ "lang": "en", "texts": { "readyTitle": "Sign in" } })).unwrap();
+    Some(Page::start(&texts, "srv01", authorize).unwrap())
+}
+
+fn told(page: &str) -> String {
+    let state = Url::parse(page).unwrap().join("state").unwrap();
+    fake_authority::get(state.as_str()).rsplit("\r\n").next().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_starts_from_a_page_that_learns_how_the_sign_in_went() {
+    const WAITING: &str = r#"{"state":"waiting"}"#;
+    const ENDED: &str = r#"{"state":"ended"}"#;
+    const DONE: &str = r#"{"state":"done"}"#;
+    let (views, prompts, log) = followed();
+    let port = fake_authority::start(fake_authority::Page::Stays);
+    for to_the_application in [true, false] {
+        let mut opened = Vec::new();
+        let mut start = |paste: bool| {
+            let s = sign_in(port).in_own_browser();
+            let s = if to_the_application && !paste { s.back_to_the_application() } else { s };
+            views.sign_in_in_browser(&prompts, &question(1), s, paste, "main", first_page, |url| { opened.push(url.to_string()); true }).unwrap();
+            opened.last().unwrap().clone()
+        };
+        let first = start(false);
+        assert_eq!(start(false), first, "the same page again");
+        assert_eq!(told(&first), WAITING);
+        // The link for copying is Microsoft's own, and the page leads to the same sign-in.
+        let copied = views.address("local", 1).unwrap();
+        assert!(copied.starts_with(&format!("http://127.0.0.1:{port}/common/oauth2/v2.0/authorize?")), "{copied}");
+        let pairs = |u: &str| Url::parse(u).unwrap().query_pairs().into_owned().collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(pairs(&fake_authority::through_the_first_page(&first)), pairs(&copied));
+
+        // The person goes on by copying: the first sign-in is replaced, and its page says so.
+        let page = if to_the_application { start(true) } else { first.clone() };
+        if to_the_application {
+            assert_ne!(page, first);
+            assert_eq!((told(&first).as_str(), told(&page).as_str()), (ENDED, WAITING));
+        }
+        let end = fake_authority::browse(&views.address("local", 1).unwrap());
+        assert_eq!(paste(&views, 1, "a text from somewhere"), "entra_paste_not_the_address");
+        assert_eq!(told(&page), WAITING);
+        let sent = Sent::default();
+        let out = sent.clone();
+        views.pasted("local", 1, &Secret::new(end), move |v| async move { lock(&out).push(v); Ok(()) }).unwrap();
+        assert_eq!(told(&page), DONE);
+        until("the answer", || !lock(&sent).is_empty()).await;
+        views.cancel("local", 1);
+        assert_eq!(told(&page), DONE, "it stays done");
+
+        let page = {
+            let mut opened = String::new();
+            views.sign_in_in_browser(&prompts, &question(1), sign_in(port), false, "main", first_page, |url| { opened = url.to_string(); true }).unwrap();
+            opened
+        };
+        if to_the_application {
+            views.cancel("local", 1);
+        } else {
+            prompts.core_event("local", &json!({ "questions": [] }));
+        }
+        assert_eq!(told(&page), ENDED, "stopped, or its question went");
+    }
+    assert!(!format!("{:?}", lock(&log)).contains("/state"));
+}
+
+/// The address that comes back by itself is told to the page too, and Microsoft's window ends the page's sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_learns_of_an_address_that_came_back_and_of_the_other_way() {
+    let (views, prompts, _) = followed();
+    let port = fake_authority::start(fake_authority::Page::Stays);
+    let start = || {
+        let mut opened = String::new();
+        let s = sign_in(port).in_own_browser().back_to_the_application();
+        views.sign_in_in_browser(&prompts, &question(1), s, false, "main", first_page, |url| { opened = url.to_string(); true }).unwrap();
+        opened
+    };
+    let page = start();
+    let (generation, _) = open(&views, &question(1));
+    assert_eq!(told(&page), r#"{"state":"ended"}"#, "the view took over");
+    views.window_gone(generation);
+    let page = start();
+    let end = fake_authority::browse(&views.address("local", 1).unwrap());
+    assert!(comes(&views, &Sent::default(), &end).is_some());
+    assert_eq!(told(&page), r#"{"state":"done"}"#);
 }

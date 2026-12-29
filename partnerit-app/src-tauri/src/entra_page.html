@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- A plain stand-in for the designed page: see entra_page.rs. -->
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<title>PartnerIT</title>
+<style nonce="{{nonce}}">body { margin: 3rem; font: 1rem/1.5 system-ui, sans-serif; }</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<p id="text"></p>
+<p>{{computer}}</p>
+<p><a id="open" href="{{authorize}}" target="_blank"></a></p>
+<script nonce="{{nonce}}">
+'use strict'
+const texts = {{texts}}
+const link = document.getElementById('open')
+// PartnerIT keeps the account out of what its server sends: it comes in the fragment, which only the browser sees.
+const account = new URLSearchParams(location.hash.slice(1)).get('login_hint')
+if (account) {
+  const to = new URL(link.href)
+  to.searchParams.set('login_hint', account)
+  link.href = to.href
+}
+let tab = null
+let missed = 0
+function show(state) {
+  document.getElementById('title').textContent = texts[state + 'Title'] ?? ''
+  document.getElementById('text').textContent = texts[state + 'Text'] ?? ''
+  link.textContent = (state === 'waiting' ? texts.again : texts.open) ?? link.hostname
+  link.hidden = state === 'done' || state === 'ended'
+}
+link.addEventListener('click', (event) => {
+  tab?.close()
+  tab = window.open(link.href, '_blank')
+  if (tab) event.preventDefault()
+  show('waiting')
+})
+async function ask() {
+  const state = await fetch('state', { cache: 'no-store' }).then((r) => r.json()).then((a) => a.state, () => null)
+  missed = state ? 0 : missed + 1
+  if (state === 'done') tab?.close()
+  if (state === 'done' || state === 'ended' || missed >= 3) return show(state ?? 'ended')
+  setTimeout(ask, 1000)
+}
+show('ready')
+ask()
+</script>
+</body>
+</html>

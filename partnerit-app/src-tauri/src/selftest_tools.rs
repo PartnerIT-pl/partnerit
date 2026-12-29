@@ -380,13 +380,16 @@ pub fn entra_browser_started(url: &str) -> Option<bool> {
 }
 
 /// Does in the system browser's place what the person does there: signs in at the fake authority. Returns the address the
-/// browser would have opened and the one at which it would end.
+/// browser would have opened (`first`: PartnerIT's page, without the account of its fragment), the one its link leads to
+/// (`opened`: Microsoft's) and the one at which it would end.
 #[tauri::command]
 pub fn selftest_entra_browse() -> Result<Value, ApiError> {
     enabled()?;
-    let opened = ENTRA_BROWSER.lock().unwrap().take().ok_or_else(|| ApiError::new("no_browser_started"))?;
-    let ended = crate::entra_view::fake_authority::browse(&opened);
-    Ok(json!({ "opened": opened, "ended": ended }))
+    use crate::entra_view::fake_authority::{browse, through_the_first_page};
+    let first = ENTRA_BROWSER.lock().unwrap().take().ok_or_else(|| ApiError::new("no_browser_started"))?;
+    let opened = through_the_first_page(&first);
+    let ended = browse(&opened);
+    Ok(json!({ "first": first.split('#').next(), "opened": opened, "ended": ended }))
 }
 
 /// The question of the entra case and the core it is of. The core does not know it, so every list of that core's questions
