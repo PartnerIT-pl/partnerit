@@ -90,4 +90,4 @@ pub use session::{
 };
 pub use target::{InvalidTarget, Target, DEFAULT_PORT};
 pub use tls::{EntraDevice, Fingerprint};
-pub use trust::{FileTrust, KnownHostsFile, TrustAnswer, TrustDecision, TrustFuture, TrustOutcome, TrustQuestion};
+pub use trust::{FileTrust, KnownDevice, KnownHostsFile, TrustAnswer, TrustDecision, TrustFuture, TrustOutcome, TrustQuestion};

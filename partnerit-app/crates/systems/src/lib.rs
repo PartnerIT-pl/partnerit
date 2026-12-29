@@ -8,7 +8,9 @@
 //! Matching ([`Registry::observe`]), in this order:
 //! 1. a known fingerprint is the known host, also at a new address (the address is added) and with new
 //!    fingerprints (added). A different machine name is reported, never written silently, and while it is
-//!    unanswered nothing else of the observation is recorded either (see [`Registry::set_machine_name`]);
+//!    unanswered nothing else of the observation is recorded either (see [`Registry::set_machine_name`]). The id of a
+//!    Microsoft Entra device ([`Fingerprint::is_entra_device`]) proves nothing by itself, since any server can show it: it is
+//!    the known host only at an address the host was reached at;
 //! 2. no known fingerprint, but an address and a machine name that match a host: [`Observation::KeyChanged`]. Never
 //!    merged automatically; the caller asks the human;
 //! 3. no known fingerprint, but a record without any fingerprint was added for exactly this address
@@ -576,7 +578,9 @@ pub(crate) enum MachineMatch {
 /// `sees` limits the rules that go by the address and the name to the hosts the caller may see: two networks may use one
 /// private address. A fingerprint is the machine itself and is compared with every host.
 pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host) -> bool) -> MachineMatch {
-    let mut cands: Vec<usize> = st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))).map(|(i, _)| i).collect();
+    let reached = |h: &Host| h.addresses.iter().any(|a| a.address == evidence.address);
+    let known_by = |h: &Host, f: &Fingerprint| h.fingerprints.iter().any(|o| o.same(f)) && (!f.is_entra_device() || reached(h));
+    let mut cands: Vec<usize> = st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| known_by(h, f))).map(|(i, _)| i).collect();
     if !cands.is_empty() {
         let shared = cands.len() > 1;
         let (mut name_matched, mut address_matched) = (false, false);

@@ -24,7 +24,6 @@ use std::time::Duration;
 
 use partnerit_identity::ConversationId;
 use partnerit_systems::{Evidence, Fingerprint, FingerprintKind};
-use sha2::Digest as _;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -184,11 +183,9 @@ pub fn rdp_far_end(host: &str, port: u16, server_name: Option<&str>, certificate
 }
 
 /// The far end of an RDP session whose server showed the certificate of its Microsoft Entra device. That certificate is a new one
-/// each day, so the device's id, which stays, identifies the machine: hashed, in place of the certificate's fingerprint.
-pub fn rdp_device_far_end(host: &str, port: u16, server_name: Option<&str>, tenant: &str, device: &str) -> FarEnd {
-    let id = sha2::Sha256::digest(format!("entra-device:{}/{}", tenant.to_ascii_lowercase(), device.to_ascii_lowercase()));
-    let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
-    match Fingerprint::new(FingerprintKind::RdpCertificate, "entra-device", &format!("SHA256:{hex}")) {
+/// each day, so the device, which stays, stands in place of the certificate: `device` is `partnerit_rdp::EntraDevice::fingerprint` in hexadecimal.
+pub fn rdp_device_far_end(host: &str, port: u16, server_name: Option<&str>, device: &str) -> FarEnd {
+    match Fingerprint::new(FingerprintKind::RdpCertificate, Fingerprint::ENTRA_DEVICE, &format!("SHA256:{device}")) {
         Ok(fp) => FarEnd::Evidence { evidence: Evidence::new(host, port, server_name, vec![fp]), what: "the RDP server's Entra device".into() },
         Err(_) => FarEnd::Unknown { reason: "the RDP server's Entra device could not be read".into() },
     }
@@ -287,12 +284,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = partnerit_systems::Registry::open(dir.path()).unwrap();
         let added = registry.create_host(&Evidence::new("192.0.2.7", 33893, Some("SRV01"), vec![])).unwrap();
+        let at = |host: &str, name: &str| match rdp_device_far_end(host, 33893, Some(name), &"ab".repeat(32)) {
+            FarEnd::Evidence { evidence, .. } => evidence,
+            other => panic!("{other:?}"),
+        };
         for name in ["SRV01", "SRV01.example.test"] {
-            let FarEnd::Evidence { evidence, .. } = rdp_device_far_end("192.0.2.7", 33893, Some(name), "00000000-aaaa-bbbb-cccc-000000000002", "00000000-AAAA-bbbb-cccc-000000000001") else { panic!() };
-            let seen = registry.observe(&evidence).unwrap();
+            let seen = registry.observe(&at("192.0.2.7", name)).unwrap();
 assert!(matches!(&seen, partnerit_systems::Observation::Known { host, .. } if host.id == added.id), "{seen:?}");
         }
         assert_eq!(registry.hosts().len(), 1);
+        // The id is public: a server at another address that shows it is not that host (security audit of v0.3.4).
+        assert!(matches!(registry.lookup(&at("198.51.100.9", "SRV01")), partnerit_systems::Lookup::Unknown));
+        assert!(matches!(registry.observe(&at("198.51.100.9", "SRV01")).unwrap(), partnerit_systems::Observation::New { host } if host.id != added.id));
+        assert!(matches!(registry.lookup(&at("192.0.2.7", "SRV01")), partnerit_systems::Lookup::Known { host } if host.id == added.id));
     }
 
     #[test]

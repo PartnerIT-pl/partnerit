@@ -50,7 +50,7 @@ pub(crate) fn rdp_end(m: &RdpManager, session: &str) -> Option<FarEnd> {
     }
     let info = s.rdp().info();
     if let Some(d) = &info.entra_device {
-        return Some(rdp_device_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &d.tenant, &d.id));
+        return Some(rdp_device_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &d.fingerprint().hex()));
     }
     Some(rdp_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &info.fingerprint.hex()))
 }

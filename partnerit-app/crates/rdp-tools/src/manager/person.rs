@@ -46,6 +46,9 @@ pub struct PersonOpen {
     /// The certificate fingerprints the server is expected to have (`SHA256:<lower-case hex>`, the registry's form). A
     /// login with another certificate is a warning for the person, never a refusal.
     pub expect: Vec<String>,
+    /// The same for the Entra device a sign-in with Entra shows in place of a certificate that stays
+    /// ([`partnerit_rdp::EntraDevice::fingerprint`]).
+    pub expect_devices: Vec<String>,
     /// Learns the session's name before anything is asked; the person's cancel of it stops the connection wherever it
     /// is, and nothing is left then.
     pub attempt: Attempt,
@@ -109,6 +112,11 @@ fn registry_fingerprint(hex: &str) -> String {
     format!("SHA256:{}", hex.to_ascii_lowercase())
 }
 
+/// Something is expected, and this is not it.
+fn differs(expect: &[String], hex: &str) -> bool {
+    !expect.is_empty() && !expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(hex)))
+}
+
 /// The person stopped the attempt before it connected or while the desktop was being drawn.
 fn cancelled(target: &Target) -> Fail {
     Fail::new(code::BUSY, "cancelled", format!("The connection to {} was cancelled.", target.label()))
@@ -150,9 +158,13 @@ impl RdpManager {
         let (session, dir) = self.client_connect(&ctx, &target, &o.account, o.domain.as_deref(), entra.as_ref(), &o.attempt).await?;
         let info = session.info();
         let hex = info.fingerprint.hex();
-        // The certificate of an Entra device is another one than the computer's own, and Windows renews it each day: it says nothing about
-        // the host that was chosen. The person was asked about it, and signed in to the computer by its name.
-        let host_differs = info.entra_device.is_none() && !o.expect.is_empty() && !o.expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(&hex)));
+        // The certificate of an Entra device is another one than the computer's own, and Windows renews it each day: it is the device that is
+        // compared. A record without one has nothing to compare; the person was asked about the certificate, and signed in to the
+        // computer by its name.
+        let host_differs = match &info.entra_device {
+            Some(d) => differs(&o.expect_devices, &d.fingerprint().hex()),
+            None => differs(&o.expect, &hex),
+        };
         let person = PersonState { by: o.by.clone(), host_id: o.host_id.clone(), host_differs, input: tokio::sync::Mutex::new(()), handing_over: AtomicBool::new(false) };
         // Before the session is in the list, where an agent could take its lease first. A new key: the hold cannot be refused.
         let _ = self.book.leases().hold_for_person(&ctx.id, &o.by);
@@ -417,5 +429,7 @@ mod tests {
         assert_eq!(name_base(&t("10.0.5.7", 3389), Some("dc01.example.test")), "user-dc01");
         assert_eq!(name_base(&t("10.0.5.7", 3389), Some("...")), "user-10-0-5-7");
         assert_eq!(registry_fingerprint("AB12"), "SHA256:ab12");
+        let known = ["SHA256:ab12".to_string()];
+        assert_eq!((differs(&known, "AB12"), differs(&known, "cd34"), differs(&[], "cd34")), (false, true, false));
     }
 }

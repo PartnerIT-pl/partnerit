@@ -52,7 +52,7 @@ use partnerit_rdp::entra::authority::is_user_name;
 use partnerit_rdp::entra::{Device, EntraAnswer, EntraError, EntraRequest, EntraTarget};
 use partnerit_rdp::{
     AuthEvidence, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions,
-    DriveStatus, Fingerprint, KnownHostsFile, MouseButton, Secret, Session, SessionError, Target, TextMode, TrustAnswer, TrustDecision, TrustFuture,
+    DriveStatus, Fingerprint, KnownDevice, KnownHostsFile, MouseButton, Secret, Session, SessionError, Target, TextMode, TrustAnswer, TrustDecision, TrustFuture,
     TrustQuestion,
 };
 use partnerit_secrets::IncidentSink;
@@ -263,9 +263,10 @@ impl RdpSession {
     }
 
     /// The registry host the person opened the session from, when the server's certificate is not the computer's own but the
-    /// one of its Entra device.
+    /// one of its Entra device. Not when that host's record holds another device.
     pub fn host_by_choice(&self) -> Option<&str> {
-        self.rdp.info().entra_device.and(self.person.as_ref()?.host_id.as_deref())
+        let person = self.person.as_ref().filter(|p| !p.host_differs)?;
+        self.rdp.info().entra_device.and(person.host_id.as_deref())
     }
 
     fn server(&self) -> String {
@@ -2428,12 +2429,12 @@ impl TrustDecision for Trust {
         self.store.known(target)
     }
 
-    fn known_device(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+    fn known_device(&self, target: &Target) -> Result<Option<KnownDevice>, String> {
         self.store.known_device(target)
     }
 
-    fn remember_device(&self, target: &Target, fingerprint: &Fingerprint) {
-        let _ = self.store.set_device(target, fingerprint);
+    fn remember_device(&self, target: &Target, device: &KnownDevice) {
+        let _ = self.store.set_device(target, device);
     }
 
     fn ask(&self, question: TrustQuestion) -> TrustFuture {

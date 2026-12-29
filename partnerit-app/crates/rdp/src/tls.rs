@@ -226,6 +226,14 @@ pub struct EntraDevice {
     pub name: Option<String>,
 }
 
+impl EntraDevice {
+    /// What stands for the device where its certificate would be new each day: the hash of the two ids. They are public, so
+    /// unlike a certificate's it proves nothing: a server can show the ids of another one.
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint::of_der(format!("entra-device:{}/{}", self.tenant, self.id).as_bytes())
+    }
+}
+
 const DEVICE_ISSUER: &str = "MS-Organization-P2P-Access";
 
 /// The first attribute of the name with this object identifier, as text. The crate's own `Display` writes a BMPString as

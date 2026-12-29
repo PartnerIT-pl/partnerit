@@ -1423,6 +1423,7 @@ pub(crate) mod tests {
             target: Target::new("192.0.2.10", 3389).unwrap(),
             presented: partnerit_rdp::Fingerprint::of_der(b"new"),
             known: Some(partnerit_rdp::Fingerprint::of_der(b"old")),
+            known_device: false,
             subject: Some("WIN11".into()),
             chain_valid: false,
             device: None,

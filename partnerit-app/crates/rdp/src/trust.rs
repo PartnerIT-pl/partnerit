@@ -25,14 +25,25 @@ pub struct TrustQuestion {
     /// `None`: the host is unknown. `Some`: the host is known with another certificate, so the certificate changed;
     /// the window should say so plainly and default to refusing.
     pub known: Option<Fingerprint>,
+    /// An Entra device was accepted for this host before. With `known` and `device` it is another one; without it `known` is the
+    /// computer's own certificate.
+    pub known_device: bool,
     /// The certificate's subject common name, for display (Windows puts the computer name there).
     pub subject: Option<String>,
     /// A certificate chain to the system's roots validated for the host name. Only `true` for a changed certificate
     /// (`known` is `Some`): an unknown host with a valid chain is not asked about.
     pub chain_valid: bool,
-    /// The certificate is the one of an Entra device. Windows gets a new one each day, so `known` is `None` then: another
-    /// fingerprint than yesterday's is no sign of anything. The names in it are what the server says of itself.
+    /// The certificate is the one of an Entra device. Windows gets a new one each day, so for the device accepted before `known`
+    /// is `None`: another fingerprint than yesterday's is no sign of anything. The names in it are what the server says of itself.
     pub device: Option<EntraDevice>,
+}
+
+/// The accepted certificate of a host's Entra device, and the device ([`EntraDevice::fingerprint`]), which stays when Windows
+/// renews the certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownDevice {
+    pub certificate: Fingerprint,
+    pub device: Fingerprint,
 }
 
 /// The human's answer.
@@ -56,10 +67,10 @@ pub trait TrustDecision: Send + Sync {
     fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String>;
     /// The same for the certificate of the host's Entra device ([`EntraDevice`]), which stands beside the computer's own and must
     /// not take its place. Without a store for it the person is asked each time.
-    fn known_device(&self, _target: &Target) -> Result<Option<Fingerprint>, String> {
+    fn known_device(&self, _target: &Target) -> Result<Option<KnownDevice>, String> {
         Ok(None)
     }
-    fn remember_device(&self, _target: &Target, _fingerprint: &Fingerprint) {}
+    fn remember_device(&self, _target: &Target, _device: &KnownDevice) {}
     /// Asks the human. Dropped when the connection attempt ends first.
     fn ask(&self, question: TrustQuestion) -> TrustFuture;
     /// Remembers an accepted fingerprint for this host and port.
@@ -96,19 +107,34 @@ pub(crate) async fn decide(
     device: Option<EntraDevice>,
     prompt_timeout: Duration,
 ) -> Result<TrustOutcome, ConnectError> {
-    if device.is_some() {
-        if trust.known_device(target).map_err(ConnectError::InvalidOptions)? == Some(presented) {
-            return Ok(TrustOutcome::Known);
-        }
-        let question = TrustQuestion { target: target.clone(), presented, known: None, subject, chain_valid, device };
-        return match tokio::time::timeout(prompt_timeout, trust.ask(question)).await.unwrap_or(TrustAnswer::Cancel) {
-            TrustAnswer::Accept => {
-                trust.remember_device(target, &presented);
-                Ok(TrustOutcome::AcceptedNew)
+    if let Some(d) = device {
+        let id = d.fingerprint();
+        let stored = || trust.known_device(target).map_err(ConnectError::InvalidOptions);
+        loop {
+            let device_known = stored()?;
+            // The daily certificate of the same device is asked about as an unknown one. Another device, or a device where only
+            // the computer's own certificate was accepted so far, is a change: a made-up certificate looks like this one.
+            let known = match device_known {
+                Some(k) if k.certificate == presented && k.device == id => return Ok(TrustOutcome::Known),
+                Some(k) if k.device == id => None,
+                Some(k) => Some(k.certificate),
+                None => trust.known(target).map_err(ConnectError::InvalidOptions)?,
+            };
+            let question = TrustQuestion { target: target.clone(), presented, known, known_device: device_known.is_some(), subject: subject.clone(), chain_valid, device: Some(d.clone()) };
+            match (tokio::time::timeout(prompt_timeout, trust.ask(question)).await.unwrap_or(TrustAnswer::Cancel), known) {
+                (TrustAnswer::Accept, _) => {
+                    // As below: another connection may have been answered meanwhile.
+                    if stored()?.map(|k| k.device) != device_known.map(|k| k.device) {
+                        continue;
+                    }
+                    trust.remember_device(target, &KnownDevice { certificate: presented, device: id });
+                    return Ok(if known.is_none() { TrustOutcome::AcceptedNew } else { TrustOutcome::AcceptedChange });
+                }
+                (TrustAnswer::Reject, None) => return Err(ConnectError::CertificateNotTrusted { fingerprint: presented }),
+                (TrustAnswer::Reject, Some(known)) => return Err(ConnectError::CertificateChanged { known, presented }),
+                (TrustAnswer::Cancel, _) => return Err(ConnectError::Cancelled),
             }
-            TrustAnswer::Reject => Err(ConnectError::CertificateNotTrusted { fingerprint: presented }),
-            TrustAnswer::Cancel => Err(ConnectError::Cancelled),
-        };
+        }
     }
     let stored = || trust.known(target).map_err(ConnectError::InvalidOptions);
     let mut known = stored()?;
@@ -119,7 +145,7 @@ pub(crate) async fn decide(
         if known == Some(presented) {
             return Ok(TrustOutcome::Known);
         }
-        let question = TrustQuestion { target: target.clone(), presented, known, subject: subject.clone(), chain_valid, device: None };
+        let question = TrustQuestion { target: target.clone(), presented, known, known_device: false, subject: subject.clone(), chain_valid, device: None };
         let answer = tokio::time::timeout(prompt_timeout, trust.ask(question)).await.unwrap_or(TrustAnswer::Cancel);
         match (answer, known) {
             (TrustAnswer::Accept, _) => {
@@ -140,8 +166,8 @@ pub(crate) async fn decide(
     }
 }
 
-/// Known certificates in a text file, one `host:port SHA256:<hex>` line per server, and a `host:port#entra` line for the
-/// certificate of its Entra device. Written atomically (a temporary file of
+/// Known certificates in a text file, one `host:port SHA256:<hex>` line per server, and for its Entra device a `host:port#entra` line
+/// (the certificate) and a `host:port#entra-id` line (the device). Written atomically (a temporary file of
 /// its own and a rename), one change at a time in this process, whoever opened the file. Public data only: fingerprints
 /// are not secrets.
 #[derive(Debug)]
@@ -196,17 +222,21 @@ impl KnownHostsFile {
         Ok(self.read()?.get(&key(label)).copied())
     }
 
-    fn device_label(target: &Target) -> String {
-        format!("{}#entra", target.label())
+    fn device_labels(target: &Target) -> [String; 2] {
+        ["entra", "entra-id"].map(|what| format!("{}#{what}", target.label()))
     }
 
     /// [`TrustDecision::known_device`].
-    pub fn known_device(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
-        self.at(&Self::device_label(target)).map_err(|e| self.unreadable(&e))
+    pub fn known_device(&self, target: &Target) -> Result<Option<KnownDevice>, String> {
+        let _g = CHANGES.lock().unwrap_or_else(|p| p.into_inner());
+        let all = self.read().map_err(|e| self.unreadable(&e))?;
+        let [certificate, device] = Self::device_labels(target).map(|l| all.get(&key(&l)).copied());
+        Ok(certificate.zip(device).map(|(certificate, device)| KnownDevice { certificate, device }))
     }
 
-    pub fn set_device(&self, target: &Target, fingerprint: &Fingerprint) -> io::Result<()> {
-        self.put(&Self::device_label(target), fingerprint)
+    pub fn set_device(&self, target: &Target, known: &KnownDevice) -> io::Result<()> {
+        let [certificate, device] = Self::device_labels(target);
+        self.put(&[(&certificate, &known.certificate), (&device, &known.device)])
     }
 
     /// [`KnownHostsFile::get`] for a [`TrustDecision`]: the error says what to do.
@@ -219,14 +249,14 @@ impl KnownHostsFile {
     }
 
     pub fn set(&self, target: &Target, fingerprint: &Fingerprint) -> io::Result<()> {
-        self.put(&target.label(), fingerprint)
+        self.put(&[(&target.label(), fingerprint)])
     }
 
-    fn put(&self, label: &str, fingerprint: &Fingerprint) -> io::Result<()> {
+    fn put(&self, entries: &[(&str, &Fingerprint)]) -> io::Result<()> {
         static TEMPORARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let _g = CHANGES.lock().unwrap_or_else(|p| p.into_inner());
         let mut all = self.read()?;
-        all.insert(key(label), *fingerprint);
+        all.extend(entries.iter().map(|(label, f)| (key(label), **f)));
         let text: String = all.iter().map(|(h, f)| format!("{h} {f}\n")).collect();
         let n = TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = self.path.with_extension(format!("{}-{n}.tmp", std::process::id()));
@@ -257,12 +287,12 @@ impl TrustDecision for FileTrust {
         self.file.known(target)
     }
 
-    fn known_device(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+    fn known_device(&self, target: &Target) -> Result<Option<KnownDevice>, String> {
         self.file.known_device(target)
     }
 
-    fn remember_device(&self, target: &Target, fingerprint: &Fingerprint) {
-        if let Err(e) = self.file.set_device(target, fingerprint) {
+    fn remember_device(&self, target: &Target, device: &KnownDevice) {
+        if let Err(e) = self.file.set_device(target, device) {
             tracing::warn!("could not store the certificate of the Entra device at {target}: {e}");
         }
     }
@@ -324,26 +354,36 @@ pub(crate) mod tests {
         Target::new("127.0.0.1", 33890).unwrap()
     }
 
-    /// Each day's certificate is asked about as an unknown one, and the computer's own stays known.
+    /// Each day's certificate of the accepted device is asked about as an unknown one, and the computer's own stays known. The
+    /// first device after the computer's own certificate, and another device, are asked about as a change (security audit of
+    /// v0.3.4): the certificate proves nothing, so whoever answers in the server's place could show one like it.
     #[tokio::test]
     async fn the_certificate_of_a_device_stands_beside_the_computers_own() {
         let dir = tempfile::tempdir().unwrap();
-        let (own, day1, day2) = (Fingerprint::of_der(b"own"), Fingerprint::of_der(b"day 1"), Fingerprint::of_der(b"day 2"));
+        let [own, day1, day2, day3] = [&b"own"[..], b"day 1", b"day 2", b"day 3"].map(Fingerprint::of_der);
         let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let seen = asked.clone();
+        let answer = std::sync::Arc::new(Mutex::new(TrustAnswer::Accept));
+        let (seen, says) = (asked.clone(), answer.clone());
         let trust = FileTrust::new(KnownHostsFile::new(dir.path().join("known")), move |q| {
-            seen.lock().unwrap().push((q.known, q.device.is_some()));
-            Box::pin(async { TrustAnswer::Accept })
+            seen.lock().unwrap().push((q.known, q.known_device));
+            let a = *says.lock().unwrap();
+            Box::pin(async move { a })
         });
-        trust.remember(&t(), &own);
-        let device = || Some(EntraDevice { id: "00000000-aaaa-bbbb-cccc-000000000001".into(), tenant: "00000000-aaaa-bbbb-cccc-000000000002".into(), name: Some("SRV01".into()) });
+        let device = |n: u8| EntraDevice { id: format!("00000000-aaaa-bbbb-cccc-00000000000{n}"), tenant: "00000000-aaaa-bbbb-cccc-000000000009".into(), name: Some("SRV01".into()) };
         let d = Duration::from_secs(1);
-        for (cert, outcome) in [(day1, TrustOutcome::AcceptedNew), (day1, TrustOutcome::Known), (day2, TrustOutcome::AcceptedNew)] {
-            assert_eq!(decide(&trust, &t(), cert, false, None, device(), d).await, Ok(outcome));
+        trust.remember(&t(), &own);
+        for (cert, outcome) in [(day1, TrustOutcome::AcceptedChange), (day1, TrustOutcome::Known), (day2, TrustOutcome::AcceptedNew)] {
+            assert_eq!(decide(&trust, &t(), cert, false, None, Some(device(1)), d).await, Ok(outcome));
         }
-        assert_eq!(*asked.lock().unwrap(), [(None, true), (None, true)]);
+        *answer.lock().unwrap() = TrustAnswer::Reject;
+        assert_eq!(decide(&trust, &t(), day3, false, None, Some(device(2)), d).await, Err(ConnectError::CertificateChanged { known: day2, presented: day3 }));
+        assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), [(Some(own), false), (None, true), (Some(day2), true)]);
         assert_eq!(decide(&trust, &t(), own, false, None, None, d).await, Ok(TrustOutcome::Known));
-        assert_eq!(trust.known_device(&t()), Ok(Some(day2)));
+        assert_eq!(trust.known_device(&t()), Ok(Some(KnownDevice { certificate: day2, device: device(1).fingerprint() })), "a refused one changes nothing");
+        // A server that was never seen: nothing to compare with.
+        let other = Target::new("other.example.test", 3389).unwrap();
+        assert_eq!(decide(&trust, &other, day1, false, None, Some(device(1)), d).await, Err(ConnectError::CertificateNotTrusted { fingerprint: day1 }));
+        assert_eq!(*asked.lock().unwrap(), [(None, false)]);
     }
 
     #[tokio::test]

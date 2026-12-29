@@ -85,6 +85,14 @@ impl Fingerprint {
         Ok(Self { kind, algorithm: algorithm.to_string(), value: value.to_string() })
     }
 
+    /// The algorithm label of a Microsoft Entra device's id, kept in place of its RDP certificate, which is a new one each day.
+    pub const ENTRA_DEVICE: &'static str = "entra-device";
+
+    /// The id of an Entra device: any server can show it, so it is no proof of a machine as a key is (crate documentation, rule 1).
+    pub fn is_entra_device(&self) -> bool {
+        self.algorithm == Self::ENTRA_DEVICE
+    }
+
     pub(crate) fn same(&self, other: &Fingerprint) -> bool {
         self.kind == other.kind && self.value == other.value
     }

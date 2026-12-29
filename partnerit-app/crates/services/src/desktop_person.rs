@@ -202,13 +202,19 @@ fn rdp_open(a: &UserRdpOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
     }
     // The registry's recorded port is SSH's: never a default for RDP.
     let port = a.port.map(i64::from).or_else(|| entry.and_then(|e| e.port));
+    let of_host = |device: bool| -> Vec<String> {
+        let all = host.map(|h| h.fingerprints.as_slice()).unwrap_or_default();
+        all.iter().filter(|f| f.kind == FingerprintKind::RdpCertificate && f.is_entra_device() == device).map(|f| f.value.clone()).collect()
+    };
+    let expect_devices = of_host(true);
     let expect = if a.expect_fingerprints.is_empty() {
-        host.map(|h| h.fingerprints.iter().filter(|f| f.kind == FingerprintKind::RdpCertificate).map(|f| f.value.clone()).collect()).unwrap_or_default()
+        of_host(false)
     } else {
-        a.expect_fingerprints.clone()
+        // The window sends what the record holds, without its kinds.
+        a.expect_fingerprints.iter().filter(|f| !expect_devices.contains(f)).cloned().collect()
     };
     let label = given(&a.label).or_else(|| host.and_then(|h| h.shown_name().map(str::to_string)));
-    Ok(RdpPersonOpen { host: address, port, account, domain, entra: a.entra, device_name, by, host_id: host.map(|h| h.id.clone()), label, expect, attempt: Default::default() })
+    Ok(RdpPersonOpen { host: address, port, account, domain, entra: a.entra, device_name, by, host_id: host.map(|h| h.id.clone()), label, expect, expect_devices, attempt: Default::default() })
 }
 
 /// `account@host[:port]` as a tunnel's SSH end.
@@ -342,6 +348,16 @@ mod tests {
         let o = rdp_open(&a, None, Some(&entry), String::new()).unwrap();
         assert_eq!((o.port, o.account.as_str(), o.expect.clone()), (Some(3389), "other", vec!["SHA256:ab".to_string()]), "the person's values win");
         assert!(!o.entra && o.device_name.is_none());
+        // The record's Entra device is compared with a device only, also when the window sends all of the record's fingerprints.
+        let dir = tempfile::tempdir().unwrap();
+        let fp = |algorithm: &str, value: &str| partnerit_feed::partnerit_systems::Fingerprint::new(FingerprintKind::RdpCertificate, algorithm, value).unwrap();
+        let seen = partnerit_feed::partnerit_systems::Evidence::new("win01.example.test", 3390, Some("WIN01"), vec![fp("x509", "SHA256:aa"), fp("entra-device", "SHA256:bb")]);
+        let host = partnerit_feed::partnerit_systems::Registry::open(dir.path()).unwrap().create_host(&seen).unwrap();
+        for sent in [vec![], vec!["SHA256:aa".to_string(), "SHA256:bb".to_string()]] {
+            let a = UserRdpOpen { expect_fingerprints: sent, ..Default::default() };
+            let o = rdp_open(&a, Some(&host), Some(&entry), String::new()).unwrap();
+            assert_eq!((o.expect, o.expect_devices), (vec!["SHA256:aa".to_string()], vec!["SHA256:bb".to_string()]));
+        }
         let a: UserRdpOpen = serde_json::from_str(r#"{"account":"tester@example.test","entra":true,"deviceName":" srv01 "}"#).unwrap();
         let o = rdp_open(&a, None, Some(&entry), String::new()).unwrap();
         assert_eq!((o.entra, o.device_name.as_deref(), o.domain), (true, Some("srv01"), None), "an Entra account has no Windows domain");

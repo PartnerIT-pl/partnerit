@@ -34,6 +34,8 @@
 //! - `known_fingerprint`: the certificate known before (only `certificate_changed`);
 //! - `server_name`: the certificate's subject (Windows puts the computer name there), may be absent;
 //! - `entra_device`: the server showed the certificate of its Entra device (its id), which Windows renews each day;
+//! - `known_entra`: with `entra_device` in a `certificate_changed`: the known certificate was another Entra device's (`true`), or the
+//!   computer's own, beside which the device's will be kept (`false`);
 //! - `chain_valid`: only `certificate_changed` can have `true`: a public authority vouches for the new certificate,
 //!   but another one was trusted for this host before (job-yd4.5 (5)); `false` for every other question;
 //! - `account`, `domain`: the account the agent named (only `password`; `domain` absent for a local account). The page
@@ -89,10 +91,13 @@ pub struct RdpQuestionView {
     pub fingerprint: String,
     pub known_fingerprint: Option<String>,
     pub server_name: Option<String>,
-    /// Only `certificate_unknown`, for the certificate of an Entra device: the device id. Windows gets such a certificate anew
-    /// each day, so the question comes again and says nothing bad.
+    /// Only the two certificate questions, for the certificate of an Entra device: the device id. Windows gets such a certificate anew
+    /// each day, so `certificate_unknown` comes again and says nothing bad.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entra_device: Option<String>,
+    /// Only `certificate_changed` with `entra_device`: the certificate known so far was another Entra device's, else the computer's own.
+    #[serde(default)]
+    pub known_entra: bool,
     /// A changed certificate that a public authority vouches for (see the module).
     pub chain_valid: bool,
     pub account: Option<String>,
@@ -390,6 +395,7 @@ impl RdpResponder for WindowRdpPrompts {
             known_fingerprint: q.known.map(|k| k.hex()),
             server_name: q.device.as_ref().and_then(|d| d.name.clone()).or_else(|| q.subject.clone()),
             entra_device: q.device.as_ref().map(|d| d.id.clone()),
+            known_entra: q.known.is_some() && q.known_device,
             chain_valid: q.chain_valid,
             account: None,
             domain: None,
@@ -416,6 +422,7 @@ impl RdpResponder for WindowRdpPrompts {
             fingerprint: req.fingerprint.hex(),
             known_fingerprint: None,
             entra_device: None,
+            known_entra: false,
             server_name: req.server_name,
             chain_valid: false,
             account: Some(req.account),
@@ -444,6 +451,7 @@ impl RdpResponder for WindowRdpPrompts {
             fingerprint: r.fingerprint.hex(),
             known_fingerprint: None,
             entra_device: None,
+            known_entra: false,
             server_name: r.server_name,
             chain_valid: false,
             account: Some(r.account),
@@ -486,7 +494,7 @@ mod tests {
         CertificateRequest {
             session: "ai-127-0-0-1-33890".into(),
             purpose: "RDP tester@127.0.0.1:33890".into(),
-            question: TrustQuestion { target: Target::new("127.0.0.1", 33890).unwrap(), presented: fp(1), known, subject: Some("partnerit-rdp-xrdp".into()), chain_valid: false, device: None },
+            question: TrustQuestion { target: Target::new("127.0.0.1", 33890).unwrap(), presented: fp(1), known, known_device: false, subject: Some("partnerit-rdp-xrdp".into()), chain_valid: false, device: None },
         }
     }
 
@@ -534,6 +542,23 @@ mod tests {
         let events = serde_json::to_string(&*seen.lock().unwrap()).unwrap();
         assert!(!events.contains("fake-rdp-password-0001"), "no answer is in what the page is told");
         assert!(events.contains("certificate_unknown") && events.contains("\"password\""));
+    }
+
+    #[tokio::test]
+    async fn another_entra_device_is_a_changed_certificate_and_says_what_was_known() {
+        let (p, _) = prompts();
+        let device = partnerit_rdp::EntraDevice { id: "00000000-aaaa-bbbb-cccc-000000000001".into(), tenant: "00000000-aaaa-bbbb-cccc-000000000002".into(), name: None };
+        for (known, known_device, kind, known_entra) in
+            [(None, true, "certificate_unknown", false), (Some(fp(2)), false, "certificate_changed", false), (Some(fp(2)), true, "certificate_changed", true)]
+        {
+            let mut req = certificate(known);
+            (req.question.known_device, req.question.device) = (known_device, Some(device.clone()));
+            let asked = p.certificate(req);
+            let q = p.view().questions[0].clone();
+            assert_eq!((q.kind, q.known_entra, q.entra_device.as_deref()), (kind, known_entra, Some(device.id.as_str())));
+            p.answer(q.id, RdpChoice::Cancel, None).unwrap();
+            assert_eq!(asked.await, TrustAnswer::Cancel);
+        }
     }
 
     #[tokio::test]
