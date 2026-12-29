@@ -59,7 +59,19 @@ function key(e: KeyboardEvent): void {
   e.stopPropagation()
 }
 
+// Notifications come at the bottom of the window as well: they stand above the bar when it is there.
+let shell: HTMLElement | null = null
+function foot(): void {
+  const low = [...(shell?.querySelectorAll<HTMLElement>('.term-search.low') ?? [])]
+  shell?.style.setProperty('--search-foot', `${Math.max(0, ...low.map((b) => b.offsetHeight))}px`)
+}
+let sizes: ResizeObserver | null = null
+watch(() => props.low || state.low, foot, { flush: 'post' })
+
 onMounted(() => {
+  shell = bar.value?.closest<HTMLElement>('.shell') ?? null
+  if (typeof ResizeObserver === 'function') (sizes = new ResizeObserver(foot)).observe(bar.value!)
+  foot()
   search.field = () => field.value
   field.value?.focus()
   field.value?.select()
@@ -67,6 +79,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   search.field = null
+  sizes?.disconnect()
+  void nextTick(foot)
   window.clearTimeout(said)
 })
 // The program has given the screen back, or taken it: other text is searched.

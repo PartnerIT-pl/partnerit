@@ -129,6 +129,8 @@ watch(
   { flush: 'sync' },
 )
 const after = computed(() => (current.value ? `${signsIn(current.value)} ${changes.value}` : ''))
+/** The words that the sign-in opens this computer. */
+const opens = ref<HTMLElement | null>(null)
 const own = computed(() => current.value?.opened_by === 'user' && !changes.value)
 /** The last change of `signing` was the end of a sign-in. */
 let ended = false
@@ -247,7 +249,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
         }}
       </p>
       <!-- The one thing to check: the sign-in opens this computer. An agent chose the name, so it stands out then. -->
-      <p v-if="current.kind === 'entra'" :class="{ message: current.opened_by !== 'user' }" :data-tone="current.opened_by !== 'user' ? 'warning' : undefined" data-testid="rdp-prompt-opens">
+      <p v-if="current.kind === 'entra'" ref="opens" :data-decided="returns === 'paste' || undefined" :class="{ message: current.opened_by !== 'user' }" :data-tone="current.opened_by !== 'user' ? 'warning' : undefined" data-testid="rdp-prompt-opens">
         <Icon v-if="current.opened_by !== 'user'" name="alert" /><span><PlainText :text="t(current.opened_by === 'agent' ? 'rdp.entra.opensAgent' : 'rdp.entra.opens', { device: current.device_name ?? '' })" /></span>
       </p>
       <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. -->
@@ -356,7 +358,8 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           </div>
           <TimeLeft :until="until" testid="rdp-prompt-time" />
           <button ref="cancelButton" type="button" class="btn" data-testid="rdp-prompt-cancel" :autofocus="current.opened_by !== 'user'" :aria-disabled="busy" @click="back(currentKey!)">{{ t(signing === 'open' ? 'rdp.entra.close' : signing === 'browser' ? 'rdp.entra.browser.stop' : 'prompt.cancel') }}</button>
-          <button v-if="returns === 'paste'" type="submit" form="rdp-entra-form" class="btn btn-primary" data-testid="rdp-entra-paste">{{ t('rdp.entra.browser.send') }}</button>
+          <!-- The address signs the person in to a computer that an agent asked for: the warning about it has been seen first. -->
+          <ApproveButton v-if="returns === 'paste'" type="submit" form="rdp-entra-form" class="btn btn-primary" data-testid="rdp-entra-paste" :own="own" :when="current.opened_by !== 'user'" :region="() => opens" :after="after">{{ t('rdp.entra.browser.send') }}</ApproveButton>
           <ApproveButton v-else-if="signing !== 'finishing' && !returns" :own="own" :when="signing === 'closed'" :after="after" class="btn btn-primary" data-testid="rdp-prompt-entra" :autofocus="current.opened_by === 'user'" :busy="busy" @approve="microsoft(currentKey!, 'window')"><Icon name="appWindow" />{{ t(signing === 'open' ? 'rdp.entra.show' : 'rdp.entra.signIn') }}</ApproveButton>
         </div>
       </template>

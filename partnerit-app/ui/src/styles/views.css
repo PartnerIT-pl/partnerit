@@ -5780,6 +5780,13 @@
   margin-block-start: var(--space-2);
 }
 
+/* It comes when the whole question was seen. Its room is there from the start: coming in, it would push the last line that was
+   just read out of view again. */
+.entra-browser-offer > .btn[hidden] {
+  display: inline-flex;
+  visibility: hidden;
+}
+
 .entra-browser {
   display: flex;
   flex-direction: column;
