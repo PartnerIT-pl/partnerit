@@ -56,7 +56,8 @@ current() {
   local out vers
   out="$(show)" || return 1
   vers="$(printf '%s\n' "$out" | awk '{print $NF}' | sort -u)"
-  if [ "$(printf '%s\n' "$vers" | wc -l)" != 1 ]; then
+  # Compared as a number: the wc of macOS pads its output with spaces.
+  if [ "$(printf '%s\n' "$vers" | wc -l)" -ne 1 ]; then
     echo "versions.sh: the manifests disagree about the version:" >&2
     printf '%s\n' "$out" | sed 's/^/  /' >&2
     return 1
