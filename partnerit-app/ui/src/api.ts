@@ -1362,11 +1362,14 @@ export interface RdpQuestion {
 }
 
 /** `rdp-entra`: the Microsoft sign-in of an `entra` question (entra-sign-in.ts): `open` in Microsoft's window, `browser` in the
- *  system browser (its last address has to be pasted), `finishing` after Microsoft's answer, `closed`. */
+ *  system browser, `finishing` after Microsoft's answer, `closed`. */
 export interface RdpEntraEvent {
   core: string
   id: number
   state: 'open' | 'browser' | 'finishing' | 'closed'
+  /** With `browser` only, how the browser's last address gets here: `itself` (the desktop hands it over, the person does nothing
+   *  in PartnerIT) or `paste` (`rdpEntraPaste`). */
+  returns?: 'itself' | 'paste'
 }
 
 export interface RdpPromptsView {
@@ -1952,9 +1955,11 @@ export const api = {
   rdpEntraSignIn: (q: RdpQuestion) => invoke<void>('rdp_entra_sign_in', { id: q.id, shown: q, ...on(q.core) }),
   /** An `entra` question: starts the sign-in in the system browser, or opens the same page there again; Microsoft's window
    *  closes. With `entra_browser_failed` the sign-in waits all the same: the person can open `rdpEntraAddress` by hand.
-   *  `entra_browser_busy`: a sign-in in the browser waits for another question. `q` as with `rdpEntraSignIn`. */
-  rdpEntraBrowser: (q: RdpQuestion) => invoke<void>('rdp_entra_browser', { id: q.id, shown: q, ...on(q.core) }),
-  /** The page of the waiting sign-in in the system browser, for copying. No secret, but it names the account. */
+   *  `entra_browser_busy`: a sign-in in the browser waits for another question. `q` as with `rdpEntraSignIn`.
+   *  `paste`: the browser did not hand its last address over (`returns: 'itself'`), so the person will copy it: a new sign-in
+   *  with a new page starts, `returns: 'paste'`, and the first page counts no more. Calls without it keep to that way then. */
+  rdpEntraBrowser: (q: RdpQuestion, paste = false) => invoke<void>('rdp_entra_browser', { id: q.id, shown: q, paste, ...on(q.core) }),
+  /** The page of the waiting sign-in in the system browser, for copying (with either way back). No secret, but it names the account. */
   rdpEntraAddress: (id: number, core?: string) => invoke<string>('rdp_entra_address', { id, ...on(core) }),
   /** The address at which the browser ended. It holds a one-time code: like a password, it is read from its field when it is
    *  sent and kept nowhere. After an `entra_paste_…` error the sign-in still waits, and the person can paste again. */

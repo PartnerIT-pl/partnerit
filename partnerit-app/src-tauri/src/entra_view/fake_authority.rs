@@ -1,5 +1,6 @@
 //! A fake of Microsoft's sign-in authority at 127.0.0.1, for the unit tests and the window's self-test. Its page signs the
-//! "person" in by itself after a moment, in one of the two ways Microsoft's pages end ([`Page`]). It checks PKCE and gives a visibly fake token. Not in a release build (`entra_view.rs`).
+//! "person" in by itself after a moment, in one of the two ways Microsoft's pages end ([`Page`]). It ends at the redirect it was
+//! asked for, checks PKCE and that the exchange names the same redirect, and gives a visibly fake token. Not in a release build (`entra_view.rs`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -29,6 +30,7 @@ pub enum Page {
 #[derive(Default)]
 struct Seen {
     challenge: String,
+    redirect: String,
 }
 
 /// Starts one that lives as long as the process; returns its port.
@@ -39,7 +41,7 @@ pub fn start(page: Page) -> u16 {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let seen = seen.clone();
-            std::thread::spawn(move || serve(stream, port, page, &seen));
+            std::thread::spawn(move || serve(stream, page, &seen));
         }
     });
     port
@@ -79,7 +81,7 @@ fn form(s: &str) -> HashMap<String, String> {
 }
 
 /// One request per connection.
-fn serve(mut s: TcpStream, port: u16, page: Page, seen: &Mutex<Seen>) {
+fn serve(mut s: TcpStream, page: Page, seen: &Mutex<Seen>) {
     let mut got = Vec::new();
     let (head, body) = loop {
         let mut b = [0; 4096];
@@ -99,7 +101,8 @@ fn serve(mut s: TcpStream, port: u16, page: Page, seen: &Mutex<Seen>) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let (status, more, answer) = match (method, path) {
         ("GET", "/common/oauth2/v2.0/authorize") => {
-            seen.lock().unwrap().challenge = form(query).remove("code_challenge").unwrap_or_default();
+            let mut asked = form(query);
+            *seen.lock().unwrap() = Seen { challenge: asked.remove("code_challenge").unwrap_or_default(), redirect: asked.remove("redirect_uri").unwrap_or_default() };
             let leave = match page {
                 Page::Stays => String::new(),
                 Page::Post => "const f = document.forms[0]; f.action = '/signed-in' + location.search; f.submit()".to_string(),
@@ -109,12 +112,15 @@ fn serve(mut s: TcpStream, port: u16, page: Page, seen: &Mutex<Seen>) {
         }
         ("GET" | "POST", "/signed-in") => {
             let state = form(query).remove("state").unwrap_or_default();
-            ("302 Found", format!("Location: http://127.0.0.1:{port}/common/oauth2/nativeclient?code={CODE}&state={state}\r\n"), String::new())
+            // As Microsoft: the host in lower case.
+            let end = seen.lock().unwrap().redirect.replace("Microsoft.AAD.BrokerPlugin", "microsoft.aad.brokerplugin");
+            ("302 Found", format!("Location: {end}?code={CODE}&state={state}\r\n"), String::new())
         }
         ("POST", "/common/oauth2/v2.0/token") => {
             let f = form(&body);
             let proof = URL_SAFE_NO_PAD.encode(Sha256::digest(f.get("code_verifier").map(String::as_bytes).unwrap_or_default()));
-            if f.get("code").map(String::as_str) == Some(CODE) && proof == seen.lock().unwrap().challenge {
+            let seen = seen.lock().unwrap();
+            if f.get("code").map(String::as_str) == Some(CODE) && proof == seen.challenge && f.get("redirect_uri") == Some(&seen.redirect) {
                 ("200 OK", String::new(), format!(r#"{{"token_type":"pop","access_token":"{TOKEN}","expires_in":3599}}"#))
             } else {
                 ("400 Bad Request", String::new(), r#"{"error":"invalid_grant","error_codes":[53003]}"#.to_string())

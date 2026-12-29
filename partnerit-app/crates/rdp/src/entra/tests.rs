@@ -475,3 +475,47 @@ fn a_pasted_address_is_taken_only_whole_and_of_this_sign_in() {
         assert_eq!(read(text.clone()).unwrap_err(), why, "{text}");
     }
 }
+
+/// The redirect that the system hands to the application: the other rules are the same.
+#[test]
+fn the_address_for_the_application_is_taken_by_scheme_host_path_and_state() {
+    let key = PopKey::generate().unwrap();
+    let new = || SignIn::new(&Client::default(), &Device::parse("srv01").unwrap(), ACCOUNT, key.id()).unwrap().in_own_browser();
+    let s = new().back_to_the_application();
+    let own = "ms-appx-web://Microsoft.AAD.BrokerPlugin/a85cf173-4192-42f8-81fa-777a763e6e2c";
+    assert_eq!((s.redirect_uri(), s.ends_at_the_application(), new().ends_at_the_application()), (own, true, false));
+    let asked: Vec<(String, String)> = url::form_urlencoded::parse(s.url().split_once('?').unwrap().1.as_bytes()).into_owned().collect();
+    let before: Vec<String> = url::form_urlencoded::parse(new().url().split_once('?').unwrap().1.as_bytes()).into_owned().map(|(k, _)| k).collect();
+    assert_eq!(asked.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), before, "the request is the same but for the redirect");
+    let asked: HashMap<_, _> = asked.into_iter().collect();
+    assert_eq!((asked["redirect_uri"].as_str(), asked["prompt"].as_str()), (own, "select_account"));
+    let state = &asked["state"];
+
+    let read = |text: String| s.pasted(&Secret::new(text));
+    // Microsoft lowers the case of the host.
+    let end = "ms-appx-web://microsoft.aad.brokerplugin/a85cf173-4192-42f8-81fa-777a763e6e2c";
+    for end in [end, own] {
+        assert_eq!(read(format!("{end}?code={CODE}&state={state}&session_state=x")).unwrap().unwrap().expose(), CODE);
+    }
+    assert!(matches!(read(format!("{end}?error=access_denied&state={state}")), Ok(Err(EntraError::Declined))));
+    for (text, why) in [
+        (format!("{end}/?code={CODE}&state={state}"), PasteError::NotTheAddress),
+        (format!("{}?code={CODE}&state={state}", end.replace("a85c", "A85C")), PasteError::NotTheAddress),
+        (format!("ms-appx-web://microsoft.aad.brokerplugin?code={CODE}&state={state}"), PasteError::NotTheAddress),
+        (format!("{}?code={CODE}&state={state}", end.replace("brokerplugin", "brokerplugin:99")), PasteError::NotTheAddress),
+        (format!("{}?code={CODE}&state={state}", end.replace("ms-appx-web", "ms-appx")), PasteError::NotTheAddress),
+        (format!("{}?code={CODE}&state={state}", end.replace("ms-appx-web", "https")), PasteError::NotTheAddress),
+        (format!("https://login.microsoftonline.com/common/oauth2/nativeclient?code={CODE}&state={state}"), PasteError::NotTheAddress),
+        (format!("{end}?code={}&state={state}", "a".repeat(20_000)), PasteError::NotTheAddress),
+        (format!("{end}?code={CODE}&state=another"), PasteError::OtherSignIn),
+        (format!("{end}?error=access_denied&state=another"), PasteError::OtherSignIn),
+        (format!("{end}?error=access_denied"), PasteError::Incomplete),
+        (format!("{end}?code={CODE}&state={state}&state={state}"), PasteError::Incomplete),
+    ] {
+        assert_eq!(read(text.clone()).unwrap_err(), why, "{text}");
+    }
+    // The other way round: a sign-in that ends at Microsoft's page does not take the application's address.
+    let page = new();
+    let state = form(page.url().split_once('?').unwrap().1)["state"].clone();
+    assert_eq!(page.pasted(&Secret::new(format!("{end}?code={CODE}&state={state}"))).unwrap_err(), PasteError::NotTheAddress);
+}

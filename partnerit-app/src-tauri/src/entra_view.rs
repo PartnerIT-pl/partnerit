@@ -10,19 +10,25 @@
 //!   the view to the front. Errors: `entra_question_changed` (nothing opens, the question stays), `entra_view_busy` (the view of another question is open), `prompt_not_found`,
 //!   `prompt_answer_kind` (not an `entra` question), `question_elsewhere` (another window asks it), `entra_view_failed
 //!   {detail}`, and those of the link (`core_not_linked`).
-//! - Command `rdp_entra_browser {id, coreId?, shown}`: starts the sign-in in the system browser, and waits for the pasted address.
-//!   A second call for the same question opens the same address again, so an answer of the first page still counts. Errors:
+//! - Command `rdp_entra_browser {id, coreId?, shown, paste?}`: starts the sign-in in the system browser, and waits for the
+//!   address at which it ends. That address comes back by itself or is pasted, see "The system browser"; the event's `returns`
+//!   says which. A second call for the same question opens the same address again, so an answer of the first page still counts.
+//!   With `paste: true` the address is pasted in any case: a sign-in that waits for its address to come back is replaced by a
+//!   new one, with a page of its own, and an answer of the first page counts no more. That is for a browser that did not hand
+//!   the address over; the calls after it keep to that way until the sign-in ends. Errors:
 //!   `entra_browser_failed` (no browser could be started; the sign-in waits all the same, see "The system browser") and
 //!   those of `rdp_entra_sign_in`.
-//! - Command `rdp_entra_address {id, coreId?}`: the address of the waiting sign-in in the system browser, for copying.
+//! - Command `rdp_entra_address {id, coreId?}`: the address of the waiting sign-in in the system browser, for copying; for both
+//!   ways back.
 //!   Error: `entra_browser_not_waiting`.
-//! - Command `rdp_entra_paste {id, coreId?, address}`: the address at which Microsoft ended, copied from the browser. It
-//!   returns when the address is taken; the exchange follows. `entra_paste_not_the_address`, `entra_paste_other_sign_in` and
+//! - Command `rdp_entra_paste {id, coreId?, address}`: the address at which Microsoft ended, copied from the browser (it is
+//!   taken for both ways back). It returns when the address is taken; the exchange follows. `entra_paste_not_the_address`, `entra_paste_other_sign_in` and
 //!   `entra_paste_incomplete` ([`PasteError`]) leave the sign-in waiting for another paste; `entra_browser_not_waiting`: no
 //!   sign-in in the browser waits for this question (never started, ended, or its address is taken already).
 //! - Command `rdp_entra_cancel {id, coreId?}`: closes the view or stops waiting for the browser, and stops a sign-in being
 //!   finished; the question stays open.
-//! - Event [`EVENT`] `{core, id, state}`: `open` (the view), `browser` (the pasted address is waited for), `finishing`
+//! - Event [`EVENT`] `{core, id, state, returns?}`: `open` (the view), `browser` (the browser's last address is waited for;
+//!   only here `returns`: `itself`, nothing is left for the person to do in PartnerIT, or `paste`), `finishing`
 //!   (Microsoft's answer came; the view is closed and the token is being fetched) and, always last, `closed`: the person or
 //!   `rdp_entra_cancel` closed the view, the question went, or the answer could not be sent. The question is then gone, or
 //!   open for another try.
@@ -44,15 +50,23 @@
 //! # The system browser
 //!
 //! For what the view cannot do: WebKitGTK has no WebAuthn, so passkeys and security keys fail there. The window opens the
-//! address of its own [`SignIn`], never one of the page. No local port waits for the answer (`authority.rs` says why), so
-//! the person carries it over.
+//! address of its own [`SignIn`], never one of the page. No local port can wait for the answer (`authority.rs` says why).
+//! It has two ways back:
+//!
+//! - `itself`: the sign-in ends at an address of the scheme `ms-appx-web`, which the browser gives to the program registered
+//!   for it, and that is a start of PartnerIT which hands it to this window (`entra_return.rs`). Used when that program is
+//!   found to be ours; so on Linux only, with an installed package. The address can come from any web page or program:
+//!   [`EntraViews::returned`] takes it only for a waiting sign-in with the same `state`, and drops any other without a word,
+//!   Microsoft's errors for another sign-in too. When it is taken, the window that asked comes to the front.
+//! - `paste`: the sign-in ends at Microsoft's page `nativeclient`, and the person copies its address. Microsoft made that
+//!   hard: the page warns of phishing and replaces its address after three seconds. It is what is left elsewhere.
 //!
 //! The address can be copied too. On Linux `xdg-open` starts well also where it finds no browser, so a failure is not
 //! always seen; and the browser with the person's passkey may not be the default one. The address is no secret: it holds
 //! the computer, the account, the `state` and the PKCE challenge, and gives nothing without the verifier, which stays here.
 //! It is not logged, because it names the account.
 //!
-//! The pasted address holds the one-time code. It is a [`Secret`] from the command on, and is in no log, event or error.
+//! The address at which it ends holds the one-time code. It is a [`Secret`] from its arrival on, and is in no log, event or error.
 //!
 //! # The view
 //!
@@ -178,7 +192,9 @@ struct Open {
     generation: u64,
     question: Question,
     in_browser: bool,
-    /// The sign-in in the system browser, until its address is pasted. The view's one is in its navigation handler.
+    /// The window whose person started it in the browser, for its return to the front.
+    asked_by: String,
+    /// The sign-in in the system browser, until its last address is there. The view's one is in its navigation handler.
     waiting: Option<SignIn>,
     finishing: bool,
     /// `None` while the window is being made, and after the redirect.
@@ -214,30 +230,36 @@ impl EntraViews {
         (self.emit)(EVENT, json!({ "core": q.core, "id": q.id, "state": state }));
     }
 
+    fn tell_browser(&self, q: &Question, sign_in: &SignIn) {
+        let returns = if sign_in.ends_at_the_application() { "itself" } else { "paste" };
+        (self.emit)(EVENT, json!({ "core": q.core, "id": q.id, "state": "browser", "returns": returns }));
+    }
+
     /// Takes the place of the one sign-in for `q`: in the system browser with `browser`, else in a view. The other way for
-    /// the same question ends. `None`: `q` has this way already (its view is in front now), or is being finished.
-    fn begin(&self, q: &Question, browser: Option<SignIn>) -> Result<Option<u64>, PageError> {
+    /// the same question ends, and with `renew` a sign-in in the browser too. `None`: `q` has this way already (its view is in
+    /// front now), or is being finished.
+    fn begin(&self, q: &Question, browser: Option<SignIn>, renew: impl FnOnce(&SignIn) -> bool) -> Result<Option<u64>, PageError> {
         let mut open = lock(&self.open);
         let in_browser = browser.is_some();
         match open.as_ref() {
             Some(o) if o.question != *q => return Err(PageError::new(if o.in_browser { "entra_browser_busy" } else { "entra_view_busy" })),
-            Some(o) if o.finishing || o.in_browser == in_browser => {
+            Some(o) if o.finishing || (o.in_browser == in_browser && !o.waiting.as_ref().is_some_and(renew)) => {
                 if let Some(view) = &o.view {
                     view.to_front();
                 }
                 // Again, for a window that came after the first time.
-                if in_browser && !o.finishing {
-                    self.tell(q, "browser");
+                if let Some(waiting) = &o.waiting {
+                    self.tell_browser(q, waiting);
                 }
                 return Ok(None);
             }
             _ => {}
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let before = open.replace(Open { generation, question: q.clone(), in_browser, waiting: browser, finishing: false, view: None, finish: None });
-        if in_browser {
-            self.tell(q, "browser");
+        if let Some(sign_in) = &browser {
+            self.tell_browser(q, sign_in);
         }
+        let before = open.replace(Open { generation, question: q.clone(), in_browser, asked_by: String::new(), waiting: browser, finishing: false, view: None, finish: None });
         // As in `end_if`.
         drop(open);
         if let Some(view) = before.and_then(|o| o.view) {
@@ -246,14 +268,18 @@ impl EntraViews {
         Ok(Some(generation))
     }
 
-    /// `rdp_entra_browser`: `start` opens an address in the system browser and says whether it could.
-    fn sign_in_in_browser(&self, prompts: &RdpPrompts, q: &Question, sign_in: SignIn, start: impl FnOnce(&str) -> bool) -> Result<(), PageError> {
-        self.begin(q, Some(sign_in))?;
+    /// `rdp_entra_browser` of the window `asked_by`: `start` opens an address in the system browser and says whether it could.
+    /// With `paste` a waiting sign-in whose address would come back by itself gives way to `sign_in`.
+    fn sign_in_in_browser(&self, prompts: &RdpPrompts, q: &Question, sign_in: SignIn, paste: bool, asked_by: &str, start: impl FnOnce(&str) -> bool) -> Result<(), PageError> {
+        self.begin(q, Some(sign_in), |waiting| paste && waiting.ends_at_the_application())?;
         // The question may have gone or changed since it was read.
         self.check(prompts);
         q.still_asked(prompts)?;
-        let url = match lock(&self.open).as_ref().filter(|o| o.question == *q) {
-            Some(Open { waiting: Some(s), .. }) => s.url().to_string(),
+        let url = match lock(&self.open).as_mut().filter(|o| o.question == *q) {
+            Some(Open { waiting: Some(s), asked_by: by, .. }) => {
+                *by = asked_by.to_string();
+                s.url().to_string()
+            }
             Some(_) => return Ok(()),
             None => return Err(PageError::new("prompt_not_found")),
         };
@@ -287,6 +313,23 @@ impl EntraViews {
         };
         self.redirected(generation, sign_in, code, send);
         Ok(())
+    }
+
+    /// An address that came back by itself, from anywhere: taken like a pasted one, for the waiting sign-in whose end it is.
+    /// Returns the window that asked. `None`: no sign-in waits for it, and nothing changed. `link` gives the way to a core.
+    fn returned<F, S>(self: &Arc<Self>, address: &Secret, link: impl FnOnce(&str, u64) -> Option<F>) -> Option<String>
+    where
+        F: FnOnce(Secret) -> S + Send + 'static,
+        S: Future<Output = Result<(), PageError>> + Send,
+    {
+        let (core, id, asked_by) = {
+            let open = lock(&self.open);
+            // One that waits for a pasted address gets none this way.
+            let o = open.as_ref().filter(|o| o.waiting.as_ref().is_some_and(SignIn::ends_at_the_application))?;
+            (o.question.core.clone(), o.question.id, o.asked_by.clone())
+        };
+        self.pasted(&core, id, address, link(&core, id)?).ok()?;
+        Some(asked_by)
     }
 
     /// The window is there. When the sign-in ended meanwhile, it goes again.
@@ -541,7 +584,7 @@ pub async fn rdp_entra_sign_in(app: AppHandle, webview: tauri::Webview, links: S
     let prompts = links.shared().rdp().prompts().clone();
     let q = Question::find(&prompts, &link, &core, id).await?.as_shown(&shown)?;
     let sign_in = SignIn::new(&client(), &q.device, &q.account, &q.req_cnf).map_err(refused)?;
-    let Some(generation) = views.begin(&q, None)? else { return Ok(()) };
+    let Some(generation) = views.begin(&q, None, |_| false)? else { return Ok(()) };
     // The question may have gone or changed since it was read.
     if let Err(e) = q.still_asked(&prompts) {
         views.end(generation);
@@ -566,13 +609,17 @@ pub async fn rdp_entra_sign_in(app: AppHandle, webview: tauri::Webview, links: S
 
 /// Starts the sign-in in the system browser (see the module).
 #[tauri::command]
-pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>, shown: Value) -> Result<(), PageError> {
+pub async fn rdp_entra_browser(webview: tauri::Webview, links: State<'_, Arc<Links>>, tabs: State<'_, Arc<TabWindows>>, views: State<'_, Arc<EntraViews>>, id: u64, core_id: Option<String>, shown: Value, paste: Option<bool>) -> Result<(), PageError> {
     let core = core_of(&webview, &links, &tabs, core_id.as_deref(), id)?;
     let link = links.route(Some(&core))?;
     let prompts = links.shared().rdp().prompts().clone();
     let q = Question::find(&prompts, &link, &core, id).await?.as_shown(&shown)?;
-    let sign_in = SignIn::new(&client(), &q.device, &q.account, &q.req_cnf).map_err(refused)?.in_own_browser();
-    let started = views.sign_in_in_browser(&prompts, &q, sign_in, start_browser);
+    let paste = paste.unwrap_or(false);
+    let mut sign_in = SignIn::new(&client(), &q.device, &q.account, &q.req_cnf).map_err(refused)?.in_own_browser();
+    if !paste && crate::entra_return::comes_back().await {
+        sign_in = sign_in.back_to_the_application();
+    }
+    let started = views.sign_in_in_browser(&prompts, &q, sign_in, paste, webview.label(), start_browser);
     match &started {
         Ok(()) => window_log!("the Microsoft sign-in for {} goes on in the system browser", q.device.as_str()),
         Err(e) => window_log!("the Microsoft sign-in in the system browser did not start: {}", e.code),
@@ -593,6 +640,28 @@ pub fn rdp_entra_paste(webview: tauri::Webview, links: State<'_, Arc<Links>>, ta
     let core = core_of(&webview, &links, &tabs, core_id.as_deref(), id)?;
     let link = links.route(Some(&core))?;
     views.pasted(&core, id, &address, move |value| answer(link, id, value))
+}
+
+/// The desktop handed over an address of the scheme `ms-appx-web` (`entra_return.rs`); `None`: something that is none. Called on
+/// a thread of the session bus.
+pub fn returned(app: &AppHandle, returned: Option<crate::entra_return::Returned>) {
+    // Nothing is logged for one that is dropped: a web page could fill the log.
+    let (Some(returned), Some(views), Some(links)) = (returned, app.try_state::<Arc<EntraViews>>(), app.try_state::<Arc<Links>>()) else { return };
+    let link = |core: &str, id: u64| links.route(Some(core)).ok().map(|link| move |value| answer(link, id, value));
+    let Some(asked_by) = views.returned(&returned.address, link) else { return };
+    window_log!("the Microsoft sign-in came back from the system browser");
+    let (handle, token) = (app.clone(), returned.token);
+    let _ = app.run_on_main_thread(move || {
+        #[cfg(target_os = "linux")]
+        if let Some(token) = &token {
+            crate::approval_notice::use_activation_token(token);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = token;
+        // The window of a tab may have gone meanwhile; its question is in the main window then.
+        let label = if handle.get_webview_window(&asked_by).is_some() { &asked_by } else { crate::tab_windows::MAIN };
+        crate::bring_window_forward(&handle, label);
+    });
 }
 
 /// Ends the sign-in of a question (see the module).

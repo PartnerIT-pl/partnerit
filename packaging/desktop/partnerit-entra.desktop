@@ -1,0 +1,12 @@
+# Hands the end of a Microsoft sign-in in the browser to the running PartnerIT window (partnerit-app/src-tauri/src/entra_return.rs).
+# Not a program of the menu: it opens no window. The packages' tools note the scheme in the desktop database (mimeinfo.cache).
+[Desktop Entry]
+Type=Application
+Name=PartnerIT
+Comment=Takes the end of a Microsoft sign-in back to PartnerIT
+Exec=/usr/bin/partnerit-app --entra-redirect %u
+Icon=partnerit-app
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+MimeType=x-scheme-handler/ms-appx-web;

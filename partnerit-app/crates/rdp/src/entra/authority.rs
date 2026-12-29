@@ -17,10 +17,18 @@
 //!   It needs no registration of ours and no secret. The person sees Microsoft's name on the page, not PartnerIT's, and
 //!   Microsoft gives no promise that other programs may go on using it. That is why an organisation can use its own
 //!   registration ([`Client::registered`]).
-//! - The redirect is Microsoft's `nativeclient` address, meant for an embedded web view
+//! - The redirect is a property of one [`SignIn`]: the same in the request, in recognising the answer and in the exchange.
+//!   This client accepts few, and none at `localhost` or 127.0.0.1 (tried on 2026-12-29), so no local port can wait for it.
+//! - The usual one is Microsoft's `nativeclient` address, meant for an embedded web view
 //!   (learn.microsoft.com/entra/identity-platform/msal-client-application-configuration). The view stops at it before it loads:
 //!   Tauri's `on_navigation` runs before the request, for a server's redirect too (wry: `decide_policy` of WebKitGTK,
-//!   `NavigationStarting` of WebView2). No local port is opened, so no other program can take the code.
+//!   `NavigationStarting` of WebView2).
+//! - In the person's own browser that page does load. It warns of phishing and after three seconds replaces its own address
+//!   (seen on 2026-12-29), so the code is gone from the address bar and from the history: copying it is a race.
+//! - So there the redirect can be [`SignIn::back_to_the_application`]: `ms-appx-web://Microsoft.AAD.BrokerPlugin/<client id>`, a
+//!   scheme the browser hands to the program registered for it. Microsoft sends the host back in lower case. Any program of
+//!   the person can register for the scheme, and the address passes through a command line, which other users of the
+//!   computer can read: the code is useless without the PKCE verifier, which stays in the [`SignIn`].
 //! - Messages: [MS-RDPBCGR] 5.4.5.4, 2.2.18, 4.11
 //!   (learn.microsoft.com/openspecs/windows_protocols/ms-rdpbcgr/dc43f040-d75d-49a9-90c6-0c9999281136). The approval of a client by
 //!   the tenant: learn.microsoft.com/graph/api/resources/remotedesktopsecurityconfiguration.
@@ -47,13 +55,17 @@ pub const AUTHORITY: &str = "https://login.microsoftonline.com";
 pub const CLIENT_ID: &str = "a85cf173-4192-42f8-81fa-777a763e6e2c";
 /// Any organisation: the account decides.
 pub const TENANT: &str = "common";
-/// Microsoft's redirect for applications with an embedded web view. The page behind it is never loaded.
+/// Microsoft's redirect for applications with an embedded web view, which never loads the page behind it.
 const REDIRECT_PATH: &str = "/common/oauth2/nativeclient";
+
+/// The scheme of the redirect that the system hands to an application ([`SignIn::back_to_the_application`]).
+pub const APP_SCHEME: &str = "ms-appx-web";
+const APP_HOST: &str = "Microsoft.AAD.BrokerPlugin";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ANSWER: usize = 256 * 1024;
-/// The most bytes of a pasted address. Microsoft's codes have one or two thousand.
-const MAX_PASTED: usize = 16 * 1024;
+/// The most bytes of the address at which a sign-in ends, when it comes from outside. Microsoft's codes have one or two thousand.
+pub const MAX_ADDRESS: usize = 16 * 1024;
 
 /// The application that asks for the sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +83,8 @@ impl Default for Client {
 
 impl Client {
     /// An organisation's own app registration (a GUID) and tenant (a GUID or a domain). The registration needs the
-    /// platform "Mobile and desktop applications" with the redirect `…/common/oauth2/nativeclient`, and has to be among the
+    /// platform "Mobile and desktop applications" with the redirect `…/common/oauth2/nativeclient` (and
+    /// `ms-appx-web://Microsoft.AAD.BrokerPlugin/<id>` for [`SignIn::back_to_the_application`]), and has to be among the
     /// approved client apps of the tenant's remote desktop configuration.
     pub fn registered(id: &str, tenant: &str) -> Option<Client> {
         let tenant_ok = !tenant.is_empty() && tenant.len() <= 253 && tenant.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)) && !tenant.contains("..") && !tenant.starts_with('.');
@@ -123,6 +136,7 @@ pub struct SignIn {
     key_id: String,
     state: Secret,
     verifier: Secret,
+    redirect: Url,
     url: Url,
 }
 
@@ -166,19 +180,20 @@ impl SignIn {
         }
         let (state, verifier) = (random()?, random()?);
         let scope = format!("{}/user_impersonation", device.resource());
+        let redirect = Url::parse(&format!("{}{REDIRECT_PATH}", client.authority)).map_err(|_| EntraError::BadAnswer)?;
         let mut url = Url::parse(&format!("{}/{}/oauth2/v2.0/authorize", client.authority, client.tenant)).map_err(|_| EntraError::BadAnswer)?;
         url.query_pairs_mut()
             .append_pair("client_id", &client.id)
             .append_pair("response_type", "code")
             .append_pair("response_mode", "query")
-            .append_pair("redirect_uri", &redirect_uri(client))
+            .append_pair("redirect_uri", redirect.as_str())
             // No `offline_access`: no refresh token. No `openid`: nothing about the person.
             .append_pair("scope", &scope)
             .append_pair("state", state.expose())
             .append_pair("code_challenge", &B64.encode(Sha256::digest(verifier.expose())))
             .append_pair("code_challenge_method", "S256")
             .append_pair("login_hint", account);
-        Ok(SignIn { client: client.clone(), scope, key_id: key_id.to_owned(), state, verifier, url })
+        Ok(SignIn { client: client.clone(), scope, key_id: key_id.to_owned(), state, verifier, redirect, url })
     }
 
     /// The same for the person's own browser, where another account may be signed in: Microsoft shows which one it takes.
@@ -187,14 +202,34 @@ impl SignIn {
         self
     }
 
+    /// The same with the redirect that the browser hands to the application registered for [`APP_SCHEME`] (see the module).
+    pub fn back_to_the_application(mut self) -> SignIn {
+        let redirect = Url::parse(&format!("{APP_SCHEME}://{APP_HOST}/{}", self.client.id)).expect("the client id is a GUID");
+        let pairs: Vec<(String, String)> = self.url.query_pairs().map(|(k, v)| if k == "redirect_uri" { (k.into(), redirect.to_string()) } else { (k.into(), v.into()) }).collect();
+        self.url.query_pairs_mut().clear().extend_pairs(pairs);
+        self.redirect = redirect;
+        self
+    }
+
+    /// Whether the sign-in ends at the application registered for [`APP_SCHEME`].
+    pub fn ends_at_the_application(&self) -> bool {
+        self.redirect.scheme() == APP_SCHEME
+    }
+
     /// The page to open.
     pub fn url(&self) -> &str {
         self.url.as_str()
     }
 
-    /// The address at which the web view stops.
-    pub fn redirect_uri(&self) -> String {
-        redirect_uri(&self.client)
+    /// The address at which the sign-in ends.
+    pub fn redirect_uri(&self) -> &str {
+        self.redirect.as_str()
+    }
+
+    /// `u` is the redirect address, whatever its query. The host in any case: `Url` lowers it only for the schemes it knows.
+    fn is_end(&self, u: &Url) -> bool {
+        let (host, own) = (u.host_str().unwrap_or_default(), self.redirect.host_str().unwrap_or_default());
+        u.scheme() == self.redirect.scheme() && host.eq_ignore_ascii_case(own) && u.port() == self.redirect.port() && u.path() == self.redirect.path()
     }
 
     /// Decides on a navigation of the web view (a server's redirect included; frames too, where the web view reports them).
@@ -202,22 +237,22 @@ impl SignIn {
         if matches!(url, "about:blank" | "about:srcdoc") {
             return Navigation::Allow;
         }
-        let (Ok(u), Ok(redirect)) = (Url::parse(url), Url::parse(&self.redirect_uri())) else { return Navigation::Block };
-        if u.origin() == redirect.origin() && u.path() == redirect.path() {
+        let Ok(u) = Url::parse(url) else { return Navigation::Block };
+        if self.is_end(&u) {
             return Navigation::Finished(self.code(&u));
         }
-        if u.scheme() == "https" || u.origin() == redirect.origin() {
+        if u.scheme() == "https" || u.origin() == self.redirect.origin() {
             Navigation::Allow
         } else {
             Navigation::Block
         }
     }
 
-    /// Reads the address the person copied from the system browser, by the rule of [`SignIn::navigation`]. It holds the
+    /// Reads the address at which the system browser ended, copied by the person or handed over by the system, by the rule of [`SignIn::navigation`]. It holds the
     /// one-time code, so it comes as a [`Secret`]. `Ok` is for [`SignIn::finish`], Microsoft's own refusal too.
     pub fn pasted(&self, text: &Secret) -> Result<Result<Secret, EntraError>, PasteError> {
         let text = text.expose().trim();
-        if text.len() > MAX_PASTED {
+        if text.len() > MAX_ADDRESS {
             return Err(PasteError::NotTheAddress);
         }
         match self.navigation(text) {
@@ -270,12 +305,11 @@ impl SignIn {
         }
         let code = code?;
         let http = http_client(self.client.authority.starts_with("https://"))?;
-        let redirect = self.redirect_uri();
         let form = [
             ("client_id", self.client.id.as_str()),
             ("grant_type", "authorization_code"),
             ("code", code.expose()),
-            ("redirect_uri", &redirect),
+            ("redirect_uri", self.redirect_uri()),
             ("scope", &self.scope),
             ("code_verifier", self.verifier.expose()),
             ("req_cnf", &self.key_id),
@@ -292,10 +326,6 @@ impl SignIn {
         let nonce: Nonce = serde_json::from_str(body.expose()).map_err(|_| EntraError::BadAnswer)?;
         SignedIn::new(access_token, Secret::new(nonce.nonce), token.expires_in, time).ok_or(EntraError::BadAnswer)
     }
-}
-
-fn redirect_uri(client: &Client) -> String {
-    format!("{}{REDIRECT_PATH}", client.authority)
 }
 
 /// The number in `AADSTS50105: …`.

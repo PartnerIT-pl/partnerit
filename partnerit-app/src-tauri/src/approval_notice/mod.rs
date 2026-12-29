@@ -19,6 +19,8 @@
 pub mod decide;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::use_activation_token;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

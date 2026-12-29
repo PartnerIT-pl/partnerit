@@ -17,6 +17,7 @@ mod core_link;
 mod cores;
 mod desktop_theme;
 mod display_windows;
+mod entra_return;
 mod entra_view;
 mod error;
 mod files;
@@ -94,9 +95,19 @@ fn typed<F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool, const N: usize>((f, name
 /// The bundle identifier of `tauri.conf.json`, the base of the single-instance guard's identifier.
 const BUNDLE_IDENTIFIER: &str = "pl.partnerit.app";
 
+/// The identifier of this window's single-instance guard (`mode::instance_id`).
+fn instance_id() -> String {
+    mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER, std::env::var("PARTNERIT_SELFTEST_DIR").ok().as_deref())
+}
+
 /// Shows the main window in front of the others, also when it is minimised.
 fn bring_forward(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    bring_window_forward(app, tab_windows::MAIN);
+}
+
+/// The same for the window `label`.
+fn bring_window_forward(app: &tauri::AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -109,8 +120,14 @@ fn bring_forward(app: &tauri::AppHandle) {
 fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.plugin(
         tauri_plugin_single_instance::Builder::new()
-            .dbus_id(mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER, std::env::var("PARTNERIT_SELFTEST_DIR").ok().as_deref()))
-            .callback(|app, _argv, _cwd| {
+            .dbus_id(instance_id())
+            .callback(|app, argv, _cwd| {
+                // The browser's answer of a Microsoft sign-in is no second start by the person: a page that sends a wrong
+                // address must not even bring the window to the front.
+                if let Some(returned) = entra_return::handed_over(&argv) {
+                    entra_view::returned(app, returned);
+                    return;
+                }
                 log_file::window_log!("a second start was handed over to this window");
                 bring_forward(app);
             })
@@ -126,6 +143,9 @@ fn main() {
     // works with `ssh.exe` as long as nothing attaches or allocates a console (docs/spikes/askpass.md, "Windows spike
     // for credential hand-off", B2).
     partnerit_ssh::askpass_mode::run_if_selected();
+    // The desktop's start with the address at which a Microsoft sign-in ended in the browser: handed to the running window,
+    // and exits here for the same reasons (`entra_return.rs`).
+    entra_return::run_if_selected();
     // The executable the endpoint names to `ssh` and expects of its requesters, read once at start (`own_exe`).
     let _ = partnerit_ssh::askpass_mode::own_exe();
     let builder = single_instance(tauri::Builder::default()).plugin(tauri_plugin_dialog::init()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default())).manage(Arc::new(files::Transfers::default())).manage(Arc::new(tab_windows::TabWindows::default()));

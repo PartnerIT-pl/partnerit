@@ -417,14 +417,19 @@ build_app() { # <os>
   # Every package carries THIRD_PARTY_NOTICES (secret rules, CLI marks): on Linux in the documentation folder, from
   # where the Arch packages take it with the rest of the .deb, elsewhere as a resource (in the .app's Resources, and next to
   # the programs in the Windows install folder; the NSIS template installs and removes resources).
+  # The packages that are installed also carry the hidden desktop entry that brings a Microsoft sign-in back from the browser
+  # (entra_return.rs). The desktop-file-utils of the distributions refresh the desktop database for every package that puts a
+  # file into /usr/share/applications (a dpkg trigger, an rpm file trigger, a pacman hook), so the packages need no scripts,
+  # but they recommend that package. An AppImage installs nothing: its window asks the person to copy the address.
   local linux_cfg="" notices_cfg=""
   if [ "$os" = linux ]; then
-    local doc_files="\"files\": { \"/usr/share/doc/partnerit/THIRD_PARTY_NOTICES\": \"$ROOT/THIRD_PARTY_NOTICES\" }"
+    local notices="\"/usr/share/doc/partnerit/THIRD_PARTY_NOTICES\": \"$ROOT/THIRD_PARTY_NOTICES\""
+    local package="\"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\", \"desktop-file-utils\"], \"files\": { $notices, \"/usr/share/applications/partnerit-entra.desktop\": \"$ROOT/packaging/desktop/partnerit-entra.desktop\" }"
     linux_cfg=",
     \"linux\": {
-      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\"], $doc_files },
-      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\"], $doc_files },
-      \"appimage\": { $doc_files }
+      \"deb\": { $package },
+      \"rpm\": { $package },
+      \"appimage\": { \"files\": { $notices } }
     }"
   else
     notices_cfg=",
