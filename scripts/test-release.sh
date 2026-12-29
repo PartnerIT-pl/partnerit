@@ -57,6 +57,16 @@ done
 release v0.9.1 --only core --os linux --publish --dry-run
 check "a dry run names the check" grep -q "check-release-has-no-test-driver.sh" "$W/release.out"
 
+echo "== the systems of a release"
+# macOS is not published. v0.3.4 asked for it by default, GitHub had no runner for it, and the run of a complete release was red.
+release v0.9.1 --publish --dry-run
+check "without --os: the published systems, not macOS" grep -qE '^  systems +: linux,linux-arm64,windows ' "$W/release.out"
+check "the tag asks for the same" grep -q 'release-os: linux,linux-arm64,windows;' "$W/release.out"
+release v0.9.1 --os linux,macos --publish --dry-run
+check "macOS is built when it is named" grep -qE '^  systems +: linux,macos ' "$W/release.out"
+check "the workflow has the same default, for a tag without an annotation and by hand" \
+  sh -c "[ \$(grep -cE '(oses=|default: )\"linux,linux-arm64,windows\"' '$ROOT/.github/workflows/release.yml') = 2 ]"
+
 echo "== the same release without them"
 rm "$W/bad"; : >"$W/log"
 release v0.9.1 --only app,core --os linux --publish; rc=$?

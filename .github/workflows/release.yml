@@ -9,7 +9,7 @@
 #     the files go to the GitHub release of <version> (the script creates it), otherwise they stay as run artifacts;
 #   - a pushed tag vMAJOR.MINOR.PATCH: the route of every release (scripts/release.sh --publish pushes the tag and does not
 #     dispatch, so a release has exactly one run). The annotation of the tag says what to build, in the lines release-os,
-#     release-only and release-repos that the script writes; a tag pushed by hand without them builds every system and the
+#     release-only and release-repos that the script writes; a tag pushed by hand without them builds the published systems (not macOS) and the
 #     image. The files go to the release, which the run creates when it is missing.
 #
 # Who may do what: a build runs the code of the dependencies, so the jobs "build <os>" and "image <platform>" have a token that
@@ -72,9 +72,9 @@ on:
         required: false
         type: string
       os:
-        description: "Systems, comma separated"
+        description: "Systems, comma separated (macos too when it is named; it is not published)"
         required: false
-        default: "linux,linux-arm64,windows,macos"
+        default: "linux,linux-arm64,windows"
         type: string
       only:
         description: "Components built here, comma separated (app, core, server)"
@@ -129,7 +129,7 @@ jobs:
         run: |
           set -eu
           if [ "$EVENT" = push ]; then
-            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows,macos"; only="app,core,server"; publish=true; repos=true
+            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows"; only="app,core,server"; publish=true; repos=true
             # What scripts/release.sh asked for, from the tag's annotation (a lightweight tag has none).
             read -r otype osha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$REF_NAME" --jq '.object.type + " " + .object.sha')
             if [ "$otype" = tag ]; then

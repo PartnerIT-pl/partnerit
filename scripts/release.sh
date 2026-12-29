@@ -18,7 +18,8 @@
 #                         and the pinned bd, for a jumphost (the layout of the installer's core component)
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (--os does not apply) and its compose
 #                         file partnerit-server-compose-<version>.yml
-#   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
+#   --os        operating systems to build for (default: linux,linux-arm64,windows, the published ones). macos is built only when it
+#               is named here: it is not published, and a release must not wait for a runner it does not need. linux is Linux x86_64 and
 #               linux-arm64 is Linux aarch64 (Raspberry Pi 4/5 with a 64-bit system).
 #   --publish   publish: the tag (pushed), the GitHub release, and the build of every requested system and of the image by the
 #               GitHub Actions workflow .github/workflows/release.yml (needs gh and the commit pushed to origin/main). The
@@ -81,7 +82,7 @@ die() { echo "release.sh: $*" >&2; exit 1; }
 usage_error() { echo "release.sh: $*" >&2; echo "usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--local] [--dry-run]" >&2; exit 2; }
 
 # ---------------------------------------------------------------- arguments
-version=""; only="app,core,server"; oses="linux,linux-arm64,windows,macos"; publish=0; local_flag=0; dry=0
+version=""; only="app,core,server"; oses="linux,linux-arm64,windows"; publish=0; local_flag=0; dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) [ $# -ge 2 ] || usage_error "--only needs a value"; only="$2"; shift 2 ;;
