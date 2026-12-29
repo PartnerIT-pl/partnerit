@@ -10,13 +10,12 @@
 import { listen } from '@tauri-apps/api/event'
 import { onBeforeUnmount, onMounted, reactive, type Ref } from 'vue'
 import { tabWindowsApi, TAB_DRAG_EVENT, type TabDropped } from './api'
-import { arrangement, inPair, partnerIn } from './split'
+import { fits, inPair, partnerIn, type Direction } from './split'
 import { moveTab, whyStuck } from './tab-moves'
 import { reordered } from './tab-window-rules'
 import { hearDrags } from './tab-windows'
 import { isTabWindow, windowLabel } from './window-kind'
-import { allTabs, companion, isViewTab, paneTab, putTab, showPair, split, twoShown, type StripTab } from './workspace'
-import { view } from './panels'
+import { allTabs, canPair, companion, isViewTab, paneTab, putTab, showPair, split, twoShown, widthsOf, workspace, type StripTab } from './workspace'
 
 /** How far the pointer moves before a press on a tab is a drag, in pixels. */
 const FAR = 6
@@ -59,15 +58,22 @@ export function useTabDrag(tablist: Ref<HTMLElement | null>, deck: Ref<HTMLEleme
 
   function half(tab: StripTab, x: number, y: number): DropPlace | null {
     const box = deck.value?.getBoundingClientRect()
-    if (!box || isViewTab(tab) || view() || x < box.left || x > box.right || y < box.top || y > box.bottom) return null
-    const layout = arrangement(split.direction, split.room)
-    if (layout === 'one') return null
-    const start = layout === 'columns' ? x < box.left + box.width / 2 : y < box.top + box.height / 2
+    // A tab that is always alone goes beside none, and none beside it.
+    const alone = [tab, allTabs().find((t) => t.key === workspace.activeKey)].some((t) => t && !canPair(t))
+    if (!box || alone || x < box.left || x > box.right || y < box.top || y > box.bottom) return null
     const pair = twoShown() ? split.pair : null
     const shown = paneTab()
-    const other = pair ? (inPair(pair, tab.key) ? partnerIn(pair, tab.key) : start ? pair.second : pair.first) : ((shown?.key === tab.key ? companion() : shown)?.key ?? null)
-    if (other === null) return null
-    const [first, second] = start ? [tab.key, other] : [other, tab.key]
+    const place = (layout: Direction) => {
+      const start = layout === 'columns' ? x < box.left + box.width / 2 : y < box.top + box.height / 2
+      const other = pair ? (inPair(pair, tab.key) ? partnerIn(pair, tab.key) : start ? pair.second : pair.first) : ((shown?.key === tab.key ? companion() : shown)?.key ?? null)
+      if (other === null) return null
+      const [first, second] = start ? [tab.key, other] : [other, tab.key]
+      // Which of the two is beside it depends on the half, and what fits on the two.
+      return split.room && !fits(layout, split.room, widthsOf({ first, second })) ? null : { layout, start, other, first, second }
+    }
+    const found = place(split.direction) ?? place(split.direction === 'columns' ? 'rows' : 'columns')
+    if (!found) return null
+    const { layout, start, other, first, second } = found
     // As it is already.
     if (pair && pair.first === first && pair.second === second) return null
     const part = layout === 'columns' ? { width: box.width / 2, height: box.height } : { width: box.width, height: box.height / 2 }

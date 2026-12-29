@@ -30,6 +30,7 @@ import IssueLine from './IssueLine.vue'
 import IssueOverview from './IssueOverview.vue'
 import EmptyState from './ui/EmptyState.vue'
 import { systemWords } from '../system-place'
+import { useViewKeyboard } from '../view-keyboard'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 
@@ -52,15 +53,7 @@ function onKey(e: KeyboardEvent): void {
   if (issues.selected) closeDetail()
   else close()
 }
-watch(
-  () => issues.open,
-  (open) => {
-    if (!open) return
-    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
-    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(() => (issues.selected && detail.value ? detail.value.focus() : heading.value?.focus())))
-  },
-  { immediate: true },
-)
+useViewKeyboard('issues', () => (issues.selected && detail.value ? detail.value.focus() : heading.value?.focus()))
 onBeforeUnmount(() => closeIssues())
 
 /** The issue that was shown has the keyboard again, in the list. */

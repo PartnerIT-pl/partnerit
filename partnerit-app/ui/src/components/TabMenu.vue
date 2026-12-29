@@ -9,7 +9,7 @@ import { closeTabByPerson } from '../agent-programs'
 import { keysOf } from '../keyboard'
 import { inPair } from '../split'
 import { tabTitle } from '../tab-name'
-import { activate, companion, focusActiveTerminal, isViewTab, leaveSplit, nameOf, nameTab, naming, canShift, canSearch, paneTab, searchTerminal, shiftTab, showBeside, split, swapPanes, type StripTab } from '../workspace'
+import { activate, canPair, companion, focusActiveTerminal, isViewTab, leaveSplit, nameOf, nameTab, naming, canShift, canSearch, paneTab, searchTerminal, shiftTab, showBeside, split, swapPanes, type StripTab } from '../workspace'
 import Icon from './ui/Icon.vue'
 import PointMenu from './ui/PointMenu.vue'
 import TabWindowEntries from './TabWindowEntries.vue'
@@ -20,14 +20,16 @@ const tab = shallowRef<StripTab | null>(null)
 
 const STEPS = [-1, 1] as const
 const plain = computed(() => (tab.value && !isViewTab(tab.value) ? tab.value : null))
+/** The tab can stand beside another one. */
+const able = computed(() => (tab.value && canPair(tab.value) ? tab.value : null))
 const paired = computed(() => inPair(split.pair, tab.value?.key ?? null))
 /** The two that the entry would show together: the tab worked in keeps its place at the start; on that tab itself, the one
  *  that the shortcut would take. */
 const pairing = computed(() => {
   const base = paneTab()
-  if (!plain.value || !base || paired.value) return null
-  const other = base.key === plain.value.key ? companion() : plain.value
-  return other ? { base, other, named: base.key === plain.value.key ? other : base } : null
+  if (!able.value || !base || paired.value) return null
+  const other = base.key === able.value.key ? companion() : able.value
+  return other ? { base, other, named: base.key === able.value.key ? other : base } : null
 })
 
 /** Opens it for `of` at a point; the keyboard comes back to where it was. */
@@ -76,6 +78,8 @@ defineExpose({ show, isOpen: () => Boolean(menu.value?.isOpen()) })
         <Icon name="search" /><span class="menu-label">{{ t('contentMenu.search') }}</span><span class="menu-keys" aria-hidden="true">{{ keysOf('search') }}</span>
       </button>
       <hr aria-hidden="true" class="menu-rule" />
+    </template>
+    <template v-if="able">
       <button v-if="pairing" type="button" class="menu-item" data-menu-item role="menuitem" data-testid="tab-menu-beside" @click="beside">
         <Icon name="columns" /><span class="menu-label">{{ t('split.beside', { name: tabTitle(t, pairing.named) }) }}</span>
       </button>
@@ -87,15 +91,15 @@ defineExpose({ show, isOpen: () => Boolean(menu.value?.isOpen()) })
           <Icon name="single" /><span class="menu-label">{{ t('split.leave') }}</span>
         </button>
       </template>
-      <TabWindowEntries :tab="plain" @choose="(then) => run(then)" />
     </template>
+    <TabWindowEntries v-if="plain" :tab="plain" @choose="(then) => run(then)" />
     <!-- What dragging along the strip does, without dragging. -->
     <template v-for="step in STEPS" :key="step">
       <button v-if="tab && canShift(tab.key, step)" type="button" class="menu-item" data-menu-item role="menuitem" :data-testid="step < 0 ? 'tab-menu-left' : 'tab-menu-right'" @click="run((key) => shiftTab(key, step))">
         <Icon :name="step < 0 ? 'arrowLeft' : 'arrowRight'" /><span class="menu-label">{{ t(step < 0 ? 'tabName.left' : 'tabName.right') }}</span>
       </button>
     </template>
-    <hr v-if="plain || (tab && STEPS.some((step) => canShift(tab!.key, step)))" aria-hidden="true" class="menu-rule" />
+    <hr v-if="plain || pairing || paired || (tab && STEPS.some((step) => canShift(tab!.key, step)))" aria-hidden="true" class="menu-rule" />
     <button type="button" class="menu-item" data-menu-item role="menuitem" data-testid="tab-menu-close" @click="run((key) => void closeTabByPerson(key))">
       <Icon name="x" /><span class="menu-label">{{ t('tabName.close') }}</span><span class="menu-keys" aria-hidden="true">{{ keysOf('closeTab') }}</span>
     </button>

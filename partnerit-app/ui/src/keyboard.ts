@@ -13,7 +13,7 @@
 // In a window of tabs (tab-moves.ts) the same shortcuts work: those that open a panel, a view or a new tab open it in the
 // main window, which has them, and bring that window forward.
 import { closeTabByPerson } from './agent-programs'
-import { activate, activateNeighbour, activeTab, canSearch, desktopControllable, focusActiveTerminal, isShown, searchTerminal, shownKeys, split, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
+import { activate, activateNeighbour, activeTab, canSearch, desktopControllable, focusActiveTerminal, isShown, paneKeyOf, searchTerminal, shownKeys, split, toggleDesktopControl, toggleSplit, twoShown, workspace } from './workspace'
 import { newTerminal, side, startAgent, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
@@ -57,8 +57,8 @@ function afterSplit(): void {
 /** From one of two panes to the other: forward from the first, backward from the second. */
 function otherPane(step: 1 | -1): boolean {
   if (!twoShown()) return false
-  const key = Number(document.activeElement?.closest('.term-panel')?.id.replace('panel-', '') || workspace.activeKey)
-  const next = shownKeys.value[shownKeys.value.indexOf(key) + step]
+  const key = paneKeyOf(document.activeElement) ?? workspace.activeKey
+  const next = shownKeys.value[shownKeys.value.findIndex((k) => k === key) + step]
   if (next === undefined || !isShown(next)) return false
   activate(next)
   return focusActiveTerminal()
@@ -132,14 +132,7 @@ function visible(el: Element | null): el is HTMLElement {
 function enter(r: Region): boolean {
   const root = [...document.querySelectorAll<HTMLElement>(`[data-region=${r}]`)].find((el) => visible(el))
   if (!root) return false
-  if (r === 'main') {
-    if (view()) {
-      const heading = [...root.querySelectorAll<HTMLElement>('.main-view')].find((v) => visible(v))?.querySelector<HTMLElement>('h2')
-      heading?.focus()
-      return Boolean(heading)
-    }
-    return focusActiveTerminal()
-  }
+  if (r === 'main') return focusActiveTerminal()
   if (r === 'side') {
     const heading = root.querySelector<HTMLElement>('h2')
     heading?.focus()

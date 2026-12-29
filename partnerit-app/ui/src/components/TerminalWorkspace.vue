@@ -20,7 +20,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { vMore } from '../scroll-ends'
-import { activate, agentTabFor, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, partnerOf, shownKeys, split, splitLayout, twoShown, type AnyTab, type StripTab, type Tab, type ViewTab } from '../workspace'
+import { activate, agentTabFor, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, paneKeyOf, partnerOf, shownKeys, split, splitLayout, twoShown, viewTabOf, widthsOf, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
 import { clampShare, inPair } from '../split'
 import { automaticTitle, shellTitle, tabCli, tabDetail, tabIcon, tabTitle, VIEW_ENTRY, viewControlled } from '../tab-name'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
@@ -55,6 +55,7 @@ import ShortcutsDialog from './ShortcutsDialog.vue'
 import StatusBar from './StatusBar.vue'
 import SyncPanel from './SyncPanel.vue'
 import TerminalPanel from './TerminalPanel.vue'
+import ViewPane from './ViewPane.vue'
 import ToolsFailed from './ToolsFailed.vue'
 import CoreLinkBand from './CoreLinkBand.vue'
 import { linkDown } from '../link'
@@ -77,7 +78,7 @@ import WorkspacesDialog from './WorkspacesDialog.vue'
 import { chosen as workspaceChosen, pathText, scope } from '../workspace-scope'
 import { connectAskOf } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
-import { askingOf } from '../ssh-questions'
+import { askingOf, lookedAt } from '../ssh-questions'
 import { connectUi } from '../access'
 import { waitingKeys } from '../session-wait'
 import { agentTitleOf } from '../agent-name'
@@ -120,6 +121,7 @@ const viewScope = (tab: ViewTab) => {
   const w = workspaceChosen[tab.page].value
   return w ? pathText(w) : ''
 }
+const viewTip = (tab: ViewTab) => (viewScope(tab) ? `${viewTitle(tab)} · ${viewScope(tab)}` : viewTitle(tab))
 /** The name of any tab of the strip, for the watchers that settle its layout. */
 const stripTitle = (tab: StripTab) => (isViewTab(tab) ? `${viewTitle(tab)} ${viewScope(tab)}` : title(tab))
 /** The agent's CLI by its name; for the sentences about the agent itself. */
@@ -535,7 +537,7 @@ onMounted(() => {
 onBeforeUnmount(() => deckObserver?.disconnect())
 function toPane(e: Event): void {
   if (!twoShown()) return
-  const key = Number((e.target as HTMLElement).closest('.term-panel')?.id.replace('panel-', ''))
+  const key = paneKeyOf(e.target as HTMLElement)
   if (key && key !== workspace.activeKey && isShown(key)) activate(key)
 }
 /** The panel of each kind of session that is a picture. */
@@ -544,21 +546,33 @@ const layout = computed(() => (twoShown() && splitLayout.value !== 'one' ? split
 /** The two tracks and the divider's; set by script, because the share is the person's. */
 const tracks = computed(() => {
   if (!layout.value) return undefined
-  const share = clampShare(split.share, layout.value, split.room)
+  const share = clampShare(split.share, layout.value, split.room, widthsOf(split.pair))
   const line = `minmax(0, ${share}fr) auto minmax(0, ${1 - share}fr)`
   return layout.value === 'columns' ? { gridTemplateColumns: line } : { gridTemplateRows: line }
 })
 /** What each panel is given: whether it is on screen, whether it is worked in, and its place of the two. */
-const pane = <T extends AnyTab>(tab: T) => ({ id: `panel-${tab.key}`, tab, shown: isShown(tab.key), active: tab.key === workspace.activeKey, 'data-pane': layout.value && isShown(tab.key) ? (split.pair?.first === tab.key ? 'first' : 'second') : undefined, 'data-active': layout.value && tab.key === workspace.activeKey ? 'true' : undefined })
+const place = (tab: StripTab) => ({ 'data-pane': layout.value && isShown(tab.key) ? (split.pair?.first === tab.key ? 'first' : 'second') : undefined, 'data-active': layout.value && tab.key === workspace.activeKey ? 'true' : undefined })
+const pane = <T extends AnyTab>(tab: T) => ({ id: `panel-${tab.key}`, tab, shown: isShown(tab.key), active: tab.key === workspace.activeKey, ...place(tab) })
+/** The views, each in a pane of its own; without its tab a view has only its place. */
+const VIEWS = { audit: AuditView, incidents: IncidentsView, issues: IssuesView, kb: KbView }
+const viewPane = (page: ViewName) => {
+  const tab = viewTabOf(page)
+  return { page, shown: Boolean(tab && isShown(tab.key)), ...(tab ? { id: `panel-${tab.key}`, ...place(tab) } : {}) }
+}
+/** The tab of a view that has a pane beside another one. */
+const paneOfView = (page: ViewName) => {
+  const tab = viewTabOf(page)
+  return layout.value && tab && isShown(tab.key) ? tab : undefined
+}
 /** The tab that this one is kept together with, for the strip. */
-const withOther = (tab: AnyTab) => {
+const withOther = (tab: StripTab) => {
   const other = partnerOf(tab.key)
-  return other ? t('split.withOther', { name: title(other) }) : ''
+  return other ? t('split.withOther', { name: tabTitle(t, other) }) : ''
 }
 
 const nameAt = (key: number | null) => {
-  const tab = plainStrip.value.find((x) => x.key === key)
-  return tab ? title(tab) : ''
+  const tab = strip.value.find((x) => x.key === key)
+  return tab ? tabTitle(t, tab) : ''
 }
 watch(
   () => split.pair,
@@ -699,11 +713,10 @@ if (main) watchMessages(t)
 // A clean end (the user typed `/exit`: exit code 0) closes the tab, as the user would have. Any other end keeps the
 // tab with the agent's last screen, and the bar above its terminal says how it ended and offers to close it
 // (TerminalPanel.vue). What the user is told depends on whether they were looking at that terminal: if they were, the
-// change is on screen and only announced for a screen reader; if not (another tab, or a view over the terminals), a
+// change is on screen and only announced for a screen reader; if not (another tab or a view is shown), a
 // notification says it (ui-components/persistent-toast-notifications: a short one that goes by itself for the clean
 // end, whose record stays in the audit log; one that stays, with "Show the tab", for the other, until the tab is
 // looked at or closed). Nothing here takes the keyboard from where it is.
-const lookedAt = (tab: Tab) => isShown(tab.key) && view() === null
 // What happens in the other tabs is marked on them (tab-news.ts).
 watch(() => workspace.tabs.map((tab) => ({ tab, seen: lookedAt(tab), activity: started(tab) && agentOf(tab.session.id, tab.session.core) ? activityOf(tab) : null })), followTabs, { immediate: true, flush: 'sync' })
 const endToast = (terminal: string, core?: string | null) => `agent-ended-${itemKey(core, terminal)}`
@@ -775,7 +788,7 @@ watch(
 
 // The notification of an agent that did not end cleanly goes once its tab is looked at or closed.
 watch(
-  () => [shownKeys.value.join(), workspace.tabs.length, view()],
+  () => [shownKeys.value.join(), workspace.tabs.length],
   () => {
     for (const e of services.ended) {
       const tab = tabOfTerminal(e.terminal, e.core ?? null)
@@ -856,9 +869,11 @@ watch(
           v-if="isViewTab(tab)"
           class="tab tab-page"
           :data-selected="tab.key === workspace.activeKey"
+          :data-pair="inPair(split.pair, tab.key) ? (split.pair!.first === tab.key ? 'first' : 'second') : undefined"
+          :data-shown="twoShown() && isShown(tab.key) ? 'true' : undefined"
           :data-page="tab.page"
           :data-testid="`tab-${tab.key}`"
-          :title="viewScope(tab) ? `${viewTitle(tab)} · ${viewScope(tab)}` : viewTitle(tab)"
+          :title="viewTip(tab)"
           @auxclick="onTabAux($event, tab)"
           @contextmenu="onTabContext($event, tab)"
         >
@@ -876,6 +891,7 @@ watch(
             <Icon :name="VIEW_ENTRY[tab.page].icon" />
             <span class="tab-name">
               <span class="tab-title" data-testid="tab-title">{{ viewTitle(tab) }}</span>
+              <span v-if="withOther(tab)" class="visually-hidden" data-testid="tab-with">, {{ withOther(tab) }}</span>
               <span v-if="viewScope(tab)" class="tab-core" data-testid="tab-scope"><span class="visually-hidden">, {{ t('workspaces.filter.label') }}: </span>{{ viewScope(tab) }}</span>
             </span>
           </button>
@@ -1137,11 +1153,11 @@ watch(
         </component>
         <SplitDivider v-if="layout" />
         <template v-if="main">
-          <StartScreen v-if="plainStrip.length === 0" :inert="view() !== null" />
-          <AuditView />
-          <IncidentsView />
-          <IssuesView />
-          <KbView />
+          <StartScreen v-if="plainStrip.length === 0 && !twoShown()" :inert="view() !== null" />
+          <ViewPane v-for="(of, page) in VIEWS" :key="page" v-bind="viewPane(page)">
+            <template #head><PaneHead v-if="paneOfView(page)" :tab="paneOfView(page)!" :tip="viewTip(paneOfView(page)!)" /></template>
+            <component :is="of" />
+          </ViewPane>
         </template>
         <!-- A window of tabs opens before its first tab is there. -->
         <div v-else-if="plainStrip.length === 0" class="center-screen"><LoadingState :label="t('tabWindow.starting')" :text="t('tabWindow.starting')" /></div>

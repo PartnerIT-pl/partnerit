@@ -49,7 +49,7 @@ export const shellTitle = (tab: StripTab): string => (isViewTab(tab) || isDeskto
 
 /** What stands quietly beside the tab's name where there is room: under a name of the person's what the tab really is, and
  *  for a plain terminal its program's title. */
-export const tabDetail = (t: T, tab: AnyTab): string | null => shellTitle(tab) || (nameOf(tab) ? automaticTitle(t, tab) : null)
+export const tabDetail = (t: T, tab: StripTab): string | null => (isViewTab(tab) ? null : shellTitle(tab) || (nameOf(tab) ? automaticTitle(t, tab) : null))
 
 /** The tab's name on screen: the person's, else the automatic one. */
 export const tabTitle = (t: T, tab: StripTab): string => (isViewTab(tab) ? t(VIEW_ENTRY[tab.page].label) : (nameOf(tab) ?? automaticTitle(t, tab)))

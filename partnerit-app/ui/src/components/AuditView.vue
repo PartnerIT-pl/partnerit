@@ -55,6 +55,7 @@ import PlainText from './ui/PlainText.vue'
 import PopoverPanel from './ui/PopoverPanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 import { choose, chosen as chosenIn } from '../workspace-scope'
+import { useViewKeyboard } from '../view-keyboard'
 import WorkspaceFilter from './WorkspaceFilter.vue'
 import WorkspaceFilterNote from './WorkspaceFilterNote.vue'
 
@@ -443,8 +444,8 @@ function onKey(e: KeyboardEvent): void {
   close()
 }
 
-// While the view is open it asks for new records; closed, it does nothing. Opening it gives the keyboard to its
-// heading, so a screen reader names the view and Tab continues into the filters.
+// While the view is on screen it asks for new records, also when the pane beside it is worked in; closed, it does nothing. The
+// keyboard starts at its heading, so a screen reader names the view and Tab continues into the filters.
 watch(
   () => audit.open,
   (open) => {
@@ -456,11 +457,10 @@ watch(
     void reload()
     void runVerify()
     pollTimer = window.setInterval(() => void poll(), POLL_MS)
-    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
-    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
   },
   { immediate: true },
 )
+useViewKeyboard('audit', () => heading.value?.focus())
 
 // A filter changed, here or by an Audit action of another view: the first page is read again, and the fields that keep
 // what is typed show what is in effect.

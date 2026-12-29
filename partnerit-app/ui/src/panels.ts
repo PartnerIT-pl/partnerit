@@ -13,7 +13,7 @@ import { closeKb, kb, openKb } from './kb'
 import { services, syncShown } from './services'
 import { inMain, type MainAsk } from './tab-moves'
 import { isTabWindow } from './window-kind'
-import { activate, activeView, closeViewTab, openTab, openViewTab, stripTabs, viewTabOf, workspace, type ViewName } from './workspace'
+import { activate, activeView, shownViews, closeViewTab, openTab, openViewTab, stripTabs, viewTabOf, workspace, type ViewName } from './workspace'
 
 export type Side = 'approvals' | 'sessions' | 'sync'
 export type View = ViewName
@@ -67,24 +67,25 @@ export function toggleSide(s: Side): void {
   else openSide(s)
 }
 
-/** The view whose tab is shown, or null. */
+/** The view that is worked in, or null: of two panes, that of the selected tab. */
 export function view(): View | null {
   return activeView()
 }
 
-// Each view is shown while its tab is the selected one (workspace.ts `ViewTab`); the open state stays where it was
-// (audit, inbox, issues, kb), so what reads it (a list read only while it is seen) works as before.
+// A view is open while it is on screen: alone, or in one of two panes, also when the other one is worked in (workspace.ts
+// `shownViews`). The open state stays where it was (audit, inbox, issues, kb), and a list is read only while its view is open.
+const OPEN: Record<View, { open: () => void; close: () => void }> = {
+  audit: { open: () => (audit.open = true), close: closeAudit },
+  incidents: { open: openInbox, close: closeInbox },
+  issues: { open: () => (issues.open = true), close: closeIssues },
+  kb: { open: openKb, close: closeKb },
+}
 watch(
-  activeView,
-  (v) => {
-    if (v !== 'audit') closeAudit()
-    if (v !== 'incidents') closeInbox()
-    if (v !== 'issues') closeIssues()
-    if (v !== 'kb') closeKb()
-    if (v === 'audit') audit.open = true
-    if (v === 'incidents') openInbox()
-    if (v === 'issues') issues.open = true
-    if (v === 'kb') openKb()
+  () => shownViews.value.join(),
+  (now, before) => {
+    const [on, was] = [now, before].map((names) => names.split(',').filter(Boolean) as View[])
+    for (const v of was) if (!on.includes(v)) OPEN[v].close()
+    for (const v of on) if (!was.includes(v)) OPEN[v].open()
   },
   { flush: 'sync' },
 )

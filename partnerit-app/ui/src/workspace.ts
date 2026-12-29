@@ -12,7 +12,8 @@ import { controlOf } from './session-control'
 import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen, type TerminalKind } from './person-sessions'
 import { app } from './state'
 import { endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
-import { arrangement, companionOf, inPair, partnerIn, shownOf, stripOrder, swapped, type Direction, type Pair, type Room } from './split'
+import { has } from './features'
+import { arrangement, companionOf, inPair, MIN_VIEW_WIDTH, MIN_WIDTH, partnerIn, shownOf, stripOrder, swapped, type Direction, type Pair, type Room, type Widths } from './split'
 import { cleanTabName } from './session-title'
 import { reordered } from './tab-window-rules'
 import { forgetTab, placedTab } from './tab-windows'
@@ -165,6 +166,16 @@ export function shiftTab(key: number, step: 1 | -1): void {
 
 // ---- two tabs shown together (split.ts has the rules)
 
+/** The views that can stand in a pane. */
+const IN_PANES: readonly ViewName[] = []
+/** A view's layout follows its pane by container queries: without them it is shown alone. */
+export const canPair = (tab: StripTab): boolean => !isViewTab(tab) || (has('containerQueries') && IN_PANES.includes(tab.page))
+/** The tabs that can be one of two, in the order of the strip. */
+export const paneTabs = (): StripTab[] => allTabs().filter(canPair)
+/** The least width of the tab's pane, in rem. */
+const leastWidth = (key: number | null): number => (workspace.views.some((v) => v.key === key) ? MIN_VIEW_WIDTH : MIN_WIDTH)
+export const widthsOf = (pair: Pair | null): Widths => [leastWidth(pair?.first ?? null), leastWidth(pair?.second ?? null)]
+
 /** The pair and how it is laid out; only in this window and until it closes, as the tabs themselves. */
 export const split = reactive({
   pair: null as Pair | null,
@@ -181,44 +192,50 @@ export const split = reactive({
 })
 
 /** How the pair is laid out in the room there is; `one`: only the selected tab of it fits. */
-export const splitLayout = computed(() => arrangement(split.direction, split.room))
+export const splitLayout = computed(() => arrangement(split.direction, split.room, widthsOf(split.pair)))
 /** The tabs on screen, in their order there: one, or the two of a pair. */
 export const shownKeys = computed(() => shownOf(split.pair, workspace.activeKey, splitLayout.value))
 export const isShown = (key: number): boolean => shownKeys.value.includes(key)
 /** Two panes are on screen. */
 export const twoShown = (): boolean => shownKeys.value.length === 2
 /** The other tab of the pair of `key`, whether it is on screen or not. */
-export const partnerOf = (key: number | null): AnyTab | undefined => stripTabs().find((t) => t.key === partnerIn(split.pair, key))
+export const partnerOf = (key: number | null): StripTab | undefined => allTabs().find((t) => t.key === partnerIn(split.pair, key))
 
-/** The terminals and sessions in the order they were shown, the last one first. */
+/** The views on screen: the one shown alone, or those of the two panes. Which of the panes is worked in, `activeView` says. */
+export const shownViews = computed<ViewName[]>(() => workspace.views.filter((v) => isShown(v.key)).map((v) => v.page))
+/** The tab whose pane an element is in, or null. */
+export const paneKeyOf = (el: Element | null | undefined): number | null => Number(el?.closest('.term-panel, .view-pane')?.id.replace('panel-', '')) || null
+
+/** The tabs that can be one of two in the order they were shown, the last one first. */
 const recent: number[] = []
 watch(
   () => workspace.activeKey,
   (key) => {
-    if (key === null || workspace.views.some((v) => v.key === key)) return
+    const view = workspace.views.find((v) => v.key === key)
+    if (key === null || (view && !canPair(view))) return
     if (recent.includes(key)) recent.splice(recent.indexOf(key), 1)
     recent.unshift(key)
   },
   { flush: 'sync' },
 )
 
-/** The terminal or session that another tab is put beside: the selected one, or, over a view, the one shown last. */
-export function paneTab(): AnyTab | undefined {
-  const tabs = stripTabs()
+/** The tab that another one is put beside: the selected one, or, when that is shown alone always, the one shown last. */
+export function paneTab(): StripTab | undefined {
+  const tabs = paneTabs()
   return tabs.find((t) => t.key === workspace.activeKey) ?? tabs.find((t) => t.key === recent.find((k) => tabs.some((x) => x.key === k)))
 }
 
 /** The tab that the shortcut would put beside the one shown. */
-export function companion(): AnyTab | undefined {
+export function companion(): StripTab | undefined {
   const tab = paneTab()
-  const tabs = stripTabs()
+  const tabs = paneTabs()
   const key = tab ? companionOf(tab.key, recent, tabs.map((t) => t.key)) : null
   return tabs.find((t) => t.key === key)
 }
 
 /** Shows `key` beside `base`, which keeps its place at the start and the keyboard: what is typed goes on where it went. */
 export function showBeside(key: number, base = paneTab()?.key): void {
-  if (base === undefined || base === key || ![base, key].every((k) => stripTabs().some((t) => t.key === k))) return
+  if (base === undefined || base === key || ![base, key].every((k) => paneTabs().some((t) => t.key === k))) return
   const back = split.last && inPair(split.last, key) && inPair(split.last, base) ? split.last : null
   split.pair = back ? { first: back.first, second: back.second } : { first: base, second: key }
   split.share = back?.share ?? 0.5
@@ -227,7 +244,7 @@ export function showBeside(key: number, base = paneTab()?.key): void {
 }
 /** Shows two tabs together in this order; the keyboard goes to `active`. */
 export function showPair(first: number, second: number, active: number): void {
-  if (first === second || ![first, second].every((k) => stripTabs().some((t) => t.key === k))) return
+  if (first === second || ![first, second].every((k) => paneTabs().some((t) => t.key === k))) return
   const same = inPair(split.pair, first) && inPair(split.pair, second)
   if (!same) split.share = 0.5
   else if (split.pair!.first !== first) split.share = 1 - split.share
@@ -268,7 +285,11 @@ export function leaveSplit(key?: number): void {
 function closeInPair(key: number): number | null {
   const other = partnerIn(split.pair, key)
   if (split.last && inPair(split.last, key)) split.last = null
-  if (other !== null) split.pair = null
+  if (other !== null) {
+    // The other one comes to the front before the pair ends: it is on screen all the time.
+    if (workspace.activeKey === key) workspace.activeKey = other
+    split.pair = null
+  }
   return other
 }
 
@@ -344,7 +365,8 @@ export async function releaseTab(tab: AnyTab): Promise<void> {
 /** The tab of a view, if it is open. */
 export const viewTabOf = (page: ViewName): ViewTab | undefined => workspace.views.find((v) => v.page === page)
 
-/** The view whose tab is shown, or null (a terminal, a desktop or the start screen). */
+/** The view that is worked in: shown alone, or in the pane of the selected tab. Null: a terminal, a desktop or the start screen.
+ *  Which views are on screen, `shownViews` says. */
 export function activeView(): ViewName | null {
   return workspace.views.find((v) => v.key === workspace.activeKey)?.page ?? null
 }
@@ -374,7 +396,9 @@ export function closeViewTab(key: number): void {
   const at = workspace.views.findIndex((v) => v.key === key)
   if (at < 0) return
   const place = allTabs().findIndex((t) => t.key === key)
+  closeInPair(key)
   workspace.views.splice(at, 1)
+  places.delete(key)
   if (workspace.activeKey === key) workspace.activeKey = nextAfter(place)
 }
 

@@ -3503,9 +3503,17 @@
 
 /* ---- the audit and incidents views: over the terminals, full width */
 
-.main-view {
+/* The view's place (ViewPane.vue): all of the work area, or one of two panes. */
+.view-pane {
   z-index: 2;
   display: flex;
+  flex-direction: column;
+}
+
+.main-view {
+  display: flex;
+  flex: 1 1 auto;
+  min-block-size: 0;
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4) 0;

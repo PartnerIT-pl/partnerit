@@ -73,6 +73,7 @@ import type { HostMoved } from '../host-move'
 import { systemWords, workspaceOfSystem } from '../system-place'
 import HostQuestion from './HostQuestion.vue'
 import { hostQuestionKey, hostQuestionsAbout } from '../host-questions'
+import { useViewKeyboard } from '../view-keyboard'
 import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
@@ -144,8 +145,6 @@ watch(
     if (!open) return
     kb.filter = ''
     seenAdded()
-    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
-    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(focusStart))
     void reloadKb().then(async () => {
       pruneWaiting()
       // The first reading brings the list: the keyboard goes on to it, unless the person moved it meanwhile.
@@ -155,6 +154,7 @@ watch(
   },
   { immediate: true },
 )
+useViewKeyboard('kb', focusStart)
 onBeforeUnmount(() => closeKb())
 followTargets()
 

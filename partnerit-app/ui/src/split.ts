@@ -24,8 +24,14 @@ export interface Room {
 
 /** The least width and height of a pane and the thickness of the divider, in rem: about 35 columns, or a bar and 5 lines. */
 export const MIN_WIDTH = 19
+/** The least width of a pane with a view (Audit, Incidents, Issues, Systems): its filters and one column of its list. */
+export const MIN_VIEW_WIDTH = 26
 export const MIN_HEIGHT = 9
 export const DIVIDER = 0.5
+
+/** The least widths of the two panes, the first and the second, in rem. */
+export type Widths = readonly [number, number]
+const EQUAL: Widths = [MIN_WIDTH, MIN_WIDTH]
 
 export const inPair = (pair: Pair | null, key: number | null): boolean => pair !== null && key !== null && (pair.first === key || pair.second === key)
 
@@ -38,15 +44,16 @@ export function partnerIn(pair: Pair | null, key: number | null): number | null 
 export const swapped = (pair: Pair): Pair => ({ first: pair.second, second: pair.first })
 
 const along = (direction: Direction, room: Room) => (direction === 'columns' ? room.width : room.height)
-const least = (direction: Direction, room: Room) => (direction === 'columns' ? MIN_WIDTH : MIN_HEIGHT) * room.rem
+const least = (direction: Direction, room: Room, widths: Widths, at: 0 | 1) => (direction === 'columns' ? widths[at] : MIN_HEIGHT) * room.rem
 
-export const fits = (direction: Direction, room: Room): boolean => along(direction, room) >= 2 * least(direction, room) + DIVIDER * room.rem
+export const fits = (direction: Direction, room: Room, widths: Widths = EQUAL): boolean =>
+  along(direction, room) >= least(direction, room, widths, 0) + least(direction, room, widths, 1) + DIVIDER * room.rem
 
 /** How the pair is laid out in the room there is. Before the room is measured it is as the person chose. */
-export function arrangement(chosen: Direction, room: Room | null): Direction | 'one' {
-  if (!room || fits(chosen, room)) return chosen
+export function arrangement(chosen: Direction, room: Room | null, widths: Widths = EQUAL): Direction | 'one' {
+  if (!room || fits(chosen, room, widths)) return chosen
   const other = chosen === 'columns' ? 'rows' : 'columns'
-  return fits(other, room) ? other : 'one'
+  return fits(other, room, widths) ? other : 'one'
 }
 
 /** The tabs on screen, in their order there. */
@@ -78,19 +85,22 @@ export function companionOf(active: number, recent: readonly number[], keys: rea
 }
 
 /** The least and the most of the first pane's share, so that both keep their least size. */
-export function shareLimits(direction: Direction, room: Room): { min: number; max: number } {
-  const min = Math.min(0.5, least(direction, room) / Math.max(1, along(direction, room) - DIVIDER * room.rem))
-  return { min, max: 1 - min }
+export function shareLimits(direction: Direction, room: Room, widths: Widths = EQUAL): { min: number; max: number } {
+  const both = Math.max(1, along(direction, room) - DIVIDER * room.rem)
+  const [first, second] = [least(direction, room, widths, 0), least(direction, room, widths, 1)]
+  // Too little room for the two: it is shared as they need it.
+  if (first + second >= both) return { min: first / (first + second), max: first / (first + second) }
+  return { min: first / both, max: 1 - second / both }
 }
 
-export function clampShare(share: number, direction: Direction, room: Room | null): number {
+export function clampShare(share: number, direction: Direction, room: Room | null, widths: Widths = EQUAL): number {
   if (!room) return share
-  const { min, max } = shareLimits(direction, room)
+  const { min, max } = shareLimits(direction, room, widths)
   return Math.min(max, Math.max(min, share))
 }
 
 /** The share that puts the divider's middle at `at` pixels from the start of the work area. */
-export function shareAt(at: number, direction: Direction, room: Room): number {
+export function shareAt(at: number, direction: Direction, room: Room, widths: Widths = EQUAL): number {
   const divider = DIVIDER * room.rem
-  return clampShare((at - divider / 2) / Math.max(1, along(direction, room) - divider), direction, room)
+  return clampShare((at - divider / 2) / Math.max(1, along(direction, room) - divider), direction, room, widths)
 }

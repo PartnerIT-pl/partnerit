@@ -7,12 +7,12 @@
 // technology knows where the focus is.
 import { useI18n } from 'vue-i18n'
 import { tabCli, tabDetail, tabIcon, tabTitle } from '../tab-name'
-import { leaveSplit, type AnyTab } from '../workspace'
+import { leaveSplit, type StripTab } from '../workspace'
 import CliMark from './ui/CliMark.vue'
 import Icon from './ui/Icon.vue'
 
 /** `tip`: the tab's tooltip, which has the real host or folder; `core`: the tab's core, when tabs name theirs. */
-defineProps<{ tab: AnyTab; tip: string; core?: string | null }>()
+defineProps<{ tab: StripTab; tip: string; core?: string | null }>()
 const { t } = useI18n()
 </script>
 

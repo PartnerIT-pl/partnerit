@@ -29,6 +29,7 @@ import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import { chosen } from '../workspace-scope'
+import { useViewKeyboard } from '../view-keyboard'
 import WorkspaceFilter from './WorkspaceFilter.vue'
 
 const { t, te } = useI18n()
@@ -188,10 +189,9 @@ watch(
       return
     }
     void loadPlaces()
-    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
-    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
   },
 )
+useViewKeyboard('incidents', () => heading.value?.focus())
 const viewEl = ref<HTMLElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
 const { whole } = useViewFlow(viewEl, listEl)

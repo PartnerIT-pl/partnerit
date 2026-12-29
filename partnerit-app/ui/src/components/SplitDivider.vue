@@ -7,7 +7,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { clampShare, shareAt, shareLimits } from '../split'
 import { tabTitle } from '../tab-name'
-import { focusActiveTerminal, shownKeys, split, splitLayout, stripTabs } from '../workspace'
+import { allTabs, focusActiveTerminal, shownKeys, split, splitLayout, widthsOf } from '../workspace'
 
 /** The keyboard's step, as a share. */
 const STEP = 0.02
@@ -16,11 +16,12 @@ const el = ref<HTMLElement | null>(null)
 const dragging = ref(false)
 
 const direction = computed(() => (splitLayout.value === 'rows' ? 'rows' : 'columns'))
-const share = computed(() => clampShare(split.share, direction.value, split.room))
-const limits = computed(() => (split.room ? shareLimits(direction.value, split.room) : { min: 0, max: 1 }))
+const widths = computed(() => widthsOf(split.pair))
+const share = computed(() => clampShare(split.share, direction.value, split.room, widths.value))
+const limits = computed(() => (split.room ? shareLimits(direction.value, split.room, widths.value) : { min: 0, max: 1 }))
 const percent = (n: number) => Math.round(n * 100)
 const words = computed(() => {
-  const [first, second] = shownKeys.value.map((key) => stripTabs().find((x) => x.key === key)).map((tab) => (tab ? tabTitle(t, tab) : ''))
+  const [first, second] = shownKeys.value.map((key) => allTabs().find((x) => x.key === key)).map((tab) => (tab ? tabTitle(t, tab) : ''))
   return t('split.dividerValue', { first, a: percent(share.value), second, b: 100 - percent(share.value) })
 })
 const rtl = () => getComputedStyle(el.value!).direction === 'rtl'
@@ -29,7 +30,7 @@ function move(e: PointerEvent): void {
   if (!dragging.value || !split.room || !el.value?.parentElement) return
   const box = el.value.parentElement.getBoundingClientRect()
   const at = direction.value === 'rows' ? e.clientY - box.top : rtl() ? box.right - e.clientX : e.clientX - box.left
-  split.share = shareAt(at, direction.value, split.room)
+  split.share = shareAt(at, direction.value, split.room, widths.value)
 }
 function press(e: PointerEvent): void {
   if (e.button !== 0) return
@@ -45,8 +46,8 @@ function release(): void {
 function onKey(e: KeyboardEvent): void {
   if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
   const [less, more] = direction.value === 'rows' ? ['ArrowUp', 'ArrowDown'] : rtl() ? ['ArrowRight', 'ArrowLeft'] : ['ArrowLeft', 'ArrowRight']
-  if (e.key === less) split.share = clampShare(share.value - STEP, direction.value, split.room)
-  else if (e.key === more) split.share = clampShare(share.value + STEP, direction.value, split.room)
+  if (e.key === less) split.share = clampShare(share.value - STEP, direction.value, split.room, widths.value)
+  else if (e.key === more) split.share = clampShare(share.value + STEP, direction.value, split.room, widths.value)
   else if (e.key === 'Home') split.share = limits.value.min
   else if (e.key === 'End') split.share = limits.value.max
   else if (e.key === 'Enter') split.share = 0.5

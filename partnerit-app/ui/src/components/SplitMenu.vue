@@ -9,7 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { keysOf, withKeys } from '../keyboard'
 import { inPair, type Direction } from '../split'
 import { tabCli, tabDetail, tabIcon, tabTitle } from '../tab-name'
-import { activate, focusActiveTerminal, leaveSplit, paneTab, showBeside, split, splitLayout, stripTabs, swapPanes, twoShown, type AnyTab } from '../workspace'
+import { activate, focusActiveTerminal, leaveSplit, paneTab, showBeside, split, splitLayout, paneTabs, swapPanes, twoShown, type StripTab } from '../workspace'
 import CliMark from './ui/CliMark.vue'
 import Icon from './ui/Icon.vue'
 import MenuButton from './ui/MenuButton.vue'
@@ -18,7 +18,7 @@ const { t } = useI18n()
 const menu = ref<InstanceType<typeof MenuButton> | null>(null)
 const tab = computed(() => paneTab())
 const paired = computed(() => inPair(split.pair, tab.value?.key ?? null))
-const others = computed(() => stripTabs().filter((x) => x.key !== tab.value?.key).sort((a, b) => a.key - b.key))
+const others = computed(() => paneTabs().filter((x) => x.key !== tab.value?.key).sort((a, b) => a.key - b.key))
 /** There is a tab to show beside this one, or two are together already. */
 const usable = computed(() => Boolean(tab.value && (paired.value || others.value.length)))
 watch(usable, (now) => now || menu.value?.close())
@@ -41,7 +41,7 @@ function choose(direction: Direction): void {
     if (tab.value) activate(tab.value.key)
   })
 }
-const beside = (other: AnyTab) => arrange(() => showBeside(other.key, tab.value?.key))
+const beside = (other: StripTab) => arrange(() => showBeside(other.key, tab.value?.key))
 function toDivider(): void {
   menu.value?.close()
   document.getElementById('split-divider')?.focus()

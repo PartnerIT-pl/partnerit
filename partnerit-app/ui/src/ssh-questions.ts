@@ -18,7 +18,6 @@
 import type { PromptNotice, Question } from './api'
 import { agentsFor, services, sessionOf } from './services'
 import { isShown, nameOf, workspace, type AnyTab, type Tab } from './workspace'
-import { view } from './panels'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 
@@ -42,9 +41,8 @@ export function tabOfAsker(a: Asker): Tab | undefined {
   return workspace.tabs.find((t) => t.view === a.session && t.of !== 'console' && t.session.core === core)
 }
 
-/** The person is looking at the tab: it is on screen, alone or beside another one, and no view (audit, incidents, systems)
- *  covers it. */
-export const lookedAt = (tab: AnyTab): boolean => isShown(tab.key) && view() === null
+/** The person is looking at the tab: it is on screen, alone or beside another tab, whichever of the two is worked in. */
+export const lookedAt = (tab: AnyTab): boolean => isShown(tab.key)
 
 /** What the tab waits for: a question of its ssh, a touch of a security key, or nothing. */
 export function askingOf(tab: AnyTab): 'question' | 'notice' | null {
