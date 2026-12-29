@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The workspace: one thin top bar, the work area and a status bar.
-//   Top bar, in two parts (job-ybud): the tabs of terminals, desktops and views (a tablist) in a recessed strip, with the list of all tabs when
+//   Top bar, in two parts (job-ybud): the button for two tabs together, then the tabs of terminals, desktops and views (a tablist) in a recessed strip, with the list of all tabs when
 //   they do not all fit; and a tray of tools at the window's end. The tray has one menu with everything that opens a
 //   panel or a view, each with its shortcut and count, then the settings and, under who is signed in, "Log out"
 //   (job-9etl). Beside the menu stands what must be seen without opening it: held commands, sessions that wait for the
@@ -13,7 +13,7 @@
 //   Two terminals or sessions can be shown together, side by side or one above the other (split.ts has the rules).
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the core in use, the synchronisation indicator, the work mode, the shortcut list.
-//   A window of tabs (window-kind.ts) has the strip, the menu of the tab and the work area of its own tabs; the rest is the main
+//   A window of tabs (window-kind.ts) has the strip with its button and the work area of its own tabs; the rest is the main
 //   window's. While the main window's tabs are in other windows, a button in its tray lists them.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
 // The keyboard model is in keyboard.ts.
@@ -436,12 +436,16 @@ function settleBar(): void {
   const tools = toolbar.value
   if (!bar || !strip || !tools) return
   const s = getComputedStyle(bar)
-  const room = bar.clientWidth - (parseFloat(s.paddingLeft) || 0) - (parseFloat(s.paddingRight) || 0)
+  // The button before the first tab has its place in either layout.
+  const lead = bar.querySelector<HTMLElement>('.split-menu')
+  const l0 = lead && getComputedStyle(lead)
+  const leadWidth = lead && l0 ? Math.ceil(lead.offsetWidth + (parseFloat(l0.marginLeft) || 0) + (parseFloat(l0.marginRight) || 0)) : 0
+  const room = bar.clientWidth - (parseFloat(s.paddingLeft) || 0) - (parseFloat(s.paddingRight) || 0) - leadWidth
   const gap = parseFloat(s.columnGap) || 0
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
   // The selected tab at its narrowest and, beside it, another one that can be read and pressed.
   const floor = Math.min(16 * rem, room / 2, strip.scrollWidth)
-  const others = rowWidth(tools) + gap
+  const others = tools.offsetWidth ? rowWidth(tools) + gap : 0
   // The list of tabs stands beside the strip as soon as the tabs do not all fit. A cramped bar has a whole row for them and
   // may not show the list, so there the question is whether they would fit on the single row: asked of the cramped row,
   // the answer would undo itself and the bar would change its rows for ever.
@@ -830,6 +834,8 @@ watch(
     <header ref="topbar" class="topbar" :data-cramped="cramped">
       <h1 class="visually-hidden">{{ t('app.title') }}</h1>
       <div class="tabs-area" data-region="tabs" :data-drop="tabDrag.coming || undefined">
+      <!-- Two tabs together, once there are two. Outside the list of tabs, so it stays when they scroll; a tab dropped on it stands first (tab-drag.ts). -->
+      <SplitMenu v-if="strip.length > 1" />
       <div
         ref="tablist"
         class="tabstrip"
@@ -993,7 +999,8 @@ watch(
         </button>
       </MenuButton>
       </div>
-      <div ref="toolbar" class="toolbar" role="toolbar" :aria-label="t('shell.toolbar')" data-region="toolbar">
+      <!-- A window of tabs has no tool of its own while nothing waits: then no empty tray stands at its end. -->
+      <div v-show="main || holds || away" ref="toolbar" class="toolbar" role="toolbar" :aria-label="t('shell.toolbar')" data-region="toolbar">
         <!-- Each stands here only while it counts something; its entry in the menu is always there. -->
         <button
           v-if="holds"
@@ -1030,8 +1037,6 @@ watch(
         </button>
         <!-- A new tab: always here. -->
         <NewTabMenu v-if="main" />
-        <!-- The tab worked in: another one beside it, its name. -->
-        <SplitMenu />
         <!-- Tabs in windows of their own: the way to each, and back. -->
         <MenuButton
           v-if="away"

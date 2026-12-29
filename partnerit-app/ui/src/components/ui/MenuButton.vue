@@ -28,8 +28,12 @@ const props = withDefaults(
     buttonAttrs?: Record<string, unknown>
     /** The menu opens over its button (the status bar); with a `menuClass` whose style says so too. */
     above?: boolean
+    /** The menu starts at the button's start edge and not at its end: for a button at the window's start. */
+    fromStart?: boolean
+    /** Nothing to choose now: the button stays, takes the keyboard, and its tooltip says why. */
+    disabled?: boolean
   }>(),
-  { label: undefined, buttonClass: 'btn', buttonTestid: undefined, menuTestid: undefined, buttonId: undefined, menuId: undefined, menuClass: undefined, buttonAttrs: undefined, above: false },
+  { label: undefined, buttonClass: 'btn', buttonTestid: undefined, menuTestid: undefined, buttonId: undefined, menuId: undefined, menuClass: undefined, buttonAttrs: undefined, above: false, fromStart: false, disabled: false },
 )
 const emit = defineEmits<{ open: [] }>()
 // Also the menu's anchor name, so every menu hangs under its own button.
@@ -54,6 +58,11 @@ function place(): void {
   const top = props.above ? (over >= 4 || !fits ? Math.max(4, over) : below) : fits ? below : Math.max(4, over)
   m.style.insetBlockStart = `${Math.round(top)}px`
   m.style.insetBlockEnd = 'auto'
+  if (props.fromStart) {
+    m.style.insetInlineStart = `${Math.round(Math.max(4, Math.min(b.left, clientWidth - m.offsetWidth - 4)))}px`
+    m.style.insetInlineEnd = 'auto'
+    return
+  }
   m.style.insetInlineEnd = `${Math.round(Math.max(4, Math.min(clientWidth - b.right, clientWidth - m.offsetWidth - 4)))}px`
   m.style.insetInlineStart = 'auto'
 }
@@ -73,7 +82,7 @@ function listen(on: boolean): void {
 }
 
 function show(at: 'first' | 'last' = 'first'): void {
-  if (open.value) return
+  if (open.value || props.disabled) return
   if (native) menu.value?.showPopover()
   else menu.value?.removeAttribute('hidden')
   open.value = true
@@ -136,6 +145,7 @@ defineExpose({ close })
       :aria-expanded="open"
       :aria-controls="menuId ?? id"
       :aria-label="label"
+      :aria-disabled="disabled || undefined"
       :data-testid="buttonTestid"
       v-bind="buttonAttrs"
       @click="open ? close() : show()"
@@ -147,7 +157,7 @@ defineExpose({ close })
       :id="menuId ?? id"
       ref="menu"
       class="menu"
-      :class="menuClass"
+      :class="[menuClass, { 'menu-from-start': fromStart }]"
       :style="{ positionAnchor: `--${id}` }"
       :popover="native ? 'auto' : undefined"
       :hidden="native ? undefined : !open"

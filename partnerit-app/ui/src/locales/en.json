@@ -1962,10 +1962,10 @@
     "closeView": "Close {view}"
   },
   "split": {
-    "entry": "This tab: beside another, name, window",
+    "entry": "Show two tabs together",
     "beside": "Show beside: {name}",
     "besideTitle": "Show beside {name}",
-    "none": "Open a second tab to show two side by side.",
+    "none": "Open a second terminal, agent or session to show two side by side.",
     "columns": "Side by side",
     "rows": "One above the other",
     "swap": "Swap the panes",
@@ -1998,7 +1998,6 @@
   },
   "tabName": {
     "entry": "Rename",
-    "entryNamed": "Rename {name}",
     "menu": "Tab {name}",
     "label": "Name of the tab",
     "hint": "Leave it empty for the automatic name, {name}. Enter saves, Escape cancels.",

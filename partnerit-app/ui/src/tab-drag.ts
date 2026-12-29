@@ -43,7 +43,8 @@ export function useTabDrag(tablist: Ref<HTMLElement | null>, deck: Ref<HTMLEleme
   let told = false
 
   const boxes = () => [...(tablist.value?.querySelectorAll<HTMLElement>('.tab') ?? [])].map((el) => el.getBoundingClientRect())
-  /** The place on the strip under a point: before which tab, or null when the point is not on the strip. */
+  /** The place on the strip under a point: before which tab, or null when the point is not on the strip. The button before the first tab
+   *  counts as the strip's beginning, and the list of all tabs as its end. */
   function onStrip(x: number, y: number): number | null {
     const box = tablist.value?.parentElement?.getBoundingClientRect()
     if (!box || x < box.left || x > box.right || y < box.top || y > box.bottom) return null

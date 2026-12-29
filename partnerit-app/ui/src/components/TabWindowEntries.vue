@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The entries of a tab's menus that take it to another window (tab-moves.ts): in the main window into a new one, in a window
+// The entries of a tab's menu that take it to another window (tab-moves.ts): in the main window into a new one, in a window
 // of tabs first back to the main window; and into each other window of tabs that is open. A tab that cannot go now has a
 // line that says when it can, in place of the entries. A display session has no entries: it has its own (DisplayPanel.vue).
 import { computed } from 'vue'

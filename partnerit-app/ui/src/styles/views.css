@@ -1931,6 +1931,13 @@
   padding-block-end: var(--border-width);
 }
 
+/* The button for two tabs together stands before the first tab and keeps its place when the tabs scroll. */
+.split-menu {
+  flex: none;
+  align-self: center;
+  margin-inline: var(--space-1);
+}
+
 .tab-list {
   flex: none;
   align-self: center;

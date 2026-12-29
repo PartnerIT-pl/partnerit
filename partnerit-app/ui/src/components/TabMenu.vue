@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The menu of one tab of the strip: the right button, a long press, the Menu key or Shift+F10 on the tab. All of it can
-// also be done without it: the menu beside the "+" (SplitMenu.vue), the X, F2 and Delete on the tab. Its groups, in this
+// also be done without it: the menu before the first tab (SplitMenu.vue), dragging the tab, the X, F2 and Delete on it. By the
+// keyboard this menu is the only way to another window. Its groups, in this
 // order: the name, and the search in its terminal; where the tab is shown (beside another, in another window, its place in the strip); closing it.
 import { computed, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'

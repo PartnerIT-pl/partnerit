@@ -1302,6 +1302,10 @@
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
     margin-block-start: var(--space-1);
   }
+
+  :root:not(.no-enhance) .menu[popover].menu-from-start:not(.menu-point) {
+    position-area: block-end span-inline-end;
+  }
 }
 
 .menu-anchor {

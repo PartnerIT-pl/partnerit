@@ -1962,10 +1962,10 @@
     "closeView": "Zamknij: {view}"
   },
   "split": {
-    "entry": "Ta karta: obok innej, nazwa, okno",
+    "entry": "Pokaż dwie karty razem",
     "beside": "Pokaż obok: {name}",
     "besideTitle": "Pokaż obok karty {name}",
-    "none": "Otwórz drugą kartę, żeby pokazać dwie obok siebie.",
+    "none": "Otwórz drugi terminal, agenta lub sesję, żeby pokazać dwie karty obok siebie.",
     "columns": "Obok siebie",
     "rows": "Jedna nad drugą",
     "swap": "Zamień miejscami",
@@ -1998,7 +1998,6 @@
   },
   "tabName": {
     "entry": "Zmień nazwę",
-    "entryNamed": "Zmień nazwę: {name}",
     "menu": "Karta {name}",
     "label": "Nazwa karty",
     "hint": "Puste pole przywraca nazwę automatyczną: {name}. Enter zapisuje, Escape anuluje.",
