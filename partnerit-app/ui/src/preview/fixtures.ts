@@ -215,6 +215,19 @@ export const rdpQuestions: Record<string, RdpQuestion> = {
     fingerprint: 'SHA256:FAKE11presented11FAKE11presented11FAKE11presented11FAKE11presented',
     known_fingerprint: 'SHA256:FAKE22trusted2222FAKE22trusted2222FAKE22trusted2222FAKE22trusted22', server_name: 'WIN-APP01', account: null, domain: null,
   },
+  // An Entra device's certificate where the server's own one was trusted, and where another device was.
+  'changed-entra-first': {
+    id: 38, kind: 'certificate_changed', session: 'user-srv01', opened_by: 'user', purpose: 'RDP tester@example.test@192.0.2.60:3389', target: '192.0.2.60:3389',
+    fingerprint: 'SHA256:FAKE33entra33333FAKE33entra33333FAKE33entra33333FAKE33entra33333',
+    known_fingerprint: 'SHA256:FAKE22trusted2222FAKE22trusted2222FAKE22trusted2222FAKE22trusted22', server_name: 'srv01', account: null, domain: null,
+    entra_device: '0000fa4e-0000-4000-8000-000000000001', known_entra: false,
+  },
+  'changed-entra-other': {
+    id: 39, kind: 'certificate_changed', session: 'user-srv01', opened_by: 'user', purpose: 'RDP tester@example.test@192.0.2.60:3389', target: '192.0.2.60:3389',
+    fingerprint: 'SHA256:FAKE33entra33333FAKE33entra33333FAKE33entra33333FAKE33entra33333',
+    known_fingerprint: 'SHA256:FAKE22trusted2222FAKE22trusted2222FAKE22trusted2222FAKE22trusted22', server_name: 'srv01', account: null, domain: null,
+    entra_device: '0000fa4e-0000-4000-8000-000000000002', known_entra: true,
+  },
   // The new certificate comes from a public authority (a server that moved from its self-signed one).
   vouched: {
     id: 34, kind: 'certificate_changed', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',

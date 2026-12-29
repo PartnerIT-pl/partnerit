@@ -2784,6 +2784,19 @@
       "entraDevice": "Identyfikator urządzenia w Microsoft Entra",
       "changed": "Serwer {target} przedstawił inny certyfikat niż ten, który był dotąd zaufany. Tak bywa po reinstalacji serwera albo odnowieniu certyfikatu, ale tak samo wygląda inna maszyna, która odpowiada zamiast niego.",
       "changedHelp": "Odmów, chyba że administrator serwera potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd.",
+      "changedEntraFirst": {
+        "title": "Pierwszy certyfikat Microsoft Entra z tego serwera",
+        "text": "Dotąd zaufany był własny certyfikat tego serwera. Teraz {target} przedstawia certyfikat urządzenia Microsoft Entra. Tak zwykle jest przy pierwszym logowaniu kontem Microsoft Entra, ale tak samo wyglądałaby inna maszyna, która odpowiada zamiast niego.",
+        "known": "Własny certyfikat serwera, już zaufany",
+        "help": "PartnerIT nie może sprawdzić, kto wystawił nowy certyfikat. Zaufaj mu tylko wtedy, gdy pod tym adresem spodziewasz się tego komputera; w razie wątpliwości odmów i porównaj identyfikator urządzenia z administratorem. Własny certyfikat serwera pozostanie zaufany obok nowego.",
+        "accept": "Zaufaj także temu certyfikatowi"
+      },
+      "changedEntraOther": {
+        "title": "Odpowiada tu inne urządzenie Microsoft Entra",
+        "text": "{target} przedstawia certyfikat innego urządzenia Microsoft Entra niż to, które było dotąd zaufane. Tak bywa, gdy komputer zainstalowano od nowa albo ponownie dołączono do Microsoft Entra, ale tak samo wygląda inna maszyna, która odpowiada zamiast niego. Codzienne odnowienie certyfikatu nie zmienia identyfikatora urządzenia.",
+        "help": "PartnerIT nie może sprawdzić, kto wystawił certyfikat. Odmów, chyba że administrator serwera potwierdził nowy identyfikator urządzenia. Zaufanie zastąpi urządzenie zaufane dotąd.",
+        "accept": "Zaufaj nowemu urządzeniu"
+      },
       "knownFingerprint": "Zaufany dotąd",
       "presentedFingerprint": "Przedstawiony teraz",
       "fingerprint": "Odcisk certyfikatu",

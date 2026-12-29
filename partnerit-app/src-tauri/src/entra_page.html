@@ -73,6 +73,12 @@ const texts = {{texts}}
 const at = (id) => document.getElementById(id)
 const main = document.querySelector('main')
 const link = at('open')
+/** Microsoft's page is opened from this empty frame, not from the page itself. A page may send the one that opened it to another
+ *  address: from there it reaches nothing of this page. `opener = null` and `noopener` would do that too, but a tab without its
+ *  opener cannot be closed. */
+const frame = document.createElement('iframe')
+frame.hidden = true
+document.body.append(frame)
 /** Microsoft's page, which this page may close because it opened it. */
 let tab = null
 let state = ''
@@ -104,7 +110,7 @@ if (account) {
 
 link.addEventListener('click', (event) => {
   closeTab()
-  tab = window.open(link.href, '_blank')
+  tab = frame.contentWindow.open(link.href, '_blank')
   if (tab) event.preventDefault()
   show('waiting')
 })

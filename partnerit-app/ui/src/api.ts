@@ -1358,9 +1358,12 @@ export interface RdpQuestion {
   domain: string | null
   /** `entra` only: the computer in Microsoft Entra that the sign-in opens (its name, or its device ID). */
   device_name?: string
-  /** `certificate_unknown` only: the certificate is that of the server's Microsoft Entra device, and this is the device's ID.
+  /** A certificate question: the certificate is that of the server's Microsoft Entra device, and this is the device's ID.
    *  Windows gets a new one every day. Who issued it is not checked. */
   entra_device?: string | null
+  /** `certificate_changed` with `entra_device`: what was trusted until now is another Entra device, which this one replaces.
+   *  Else it is the server's own certificate, which stays trusted beside this one. */
+  known_entra?: boolean
   /** `entra` only: the key the token will be bound to (public). Not shown; it goes back with the question (`rdpEntraSignIn`). */
   req_cnf?: string
 }

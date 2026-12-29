@@ -2784,6 +2784,19 @@
       "entraDevice": "Device ID in Microsoft Entra",
       "changed": "{target} presented a different certificate from the one trusted until now. A reinstalled server or a renewed certificate does this, but so does another machine answering in its place.",
       "changedHelp": "Refuse unless the server's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now.",
+      "changedEntraFirst": {
+        "title": "First Microsoft Entra certificate from this server",
+        "text": "Until now this server's own certificate was trusted. {target} now presents the certificate of a Microsoft Entra device. That is usual at the first sign-in with Microsoft Entra, but another machine answering in its place would look the same.",
+        "known": "The server's own certificate, already trusted",
+        "help": "PartnerIT cannot check who issued the new certificate. Trust it only if you expect this computer at this address; if in doubt, refuse and compare the device ID with the administrator. The server's own certificate stays trusted beside it.",
+        "accept": "Trust this certificate too"
+      },
+      "changedEntraOther": {
+        "title": "A different Microsoft Entra device answers here",
+        "text": "{target} presented the certificate of a different Microsoft Entra device from the one trusted until now. A computer that was reinstalled or joined to Microsoft Entra again does this, but so does another machine answering in its place. The daily renewal of the certificate does not change the device ID.",
+        "help": "PartnerIT cannot check who issued the certificate. Refuse unless the server's administrator has confirmed the new device ID. Trusting it replaces the device trusted until now.",
+        "accept": "Trust the new device"
+      },
       "knownFingerprint": "Trusted until now",
       "presentedFingerprint": "Presented now",
       "fingerprint": "Fingerprint of the certificate",

@@ -4538,6 +4538,10 @@
 }
 
 /* A question that warns (a changed certificate): the icon of the head takes the danger colour; the words say it. */
+.modal-head[data-tone='warning'] > .icon {
+  color: var(--warning);
+}
+
 .modal-head[data-tone='danger'] > .icon {
   color: var(--danger);
 }

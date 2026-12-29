@@ -20,15 +20,20 @@ const listen = (handler) => new Promise((r) => { const s = createServer(handler)
 let apart = false
 const referrers = []
 const hints = []
+/** What a page in Microsoft's tab managed to load in place of PartnerIT's. */
+const taken = []
 const microsoft = await listen((req, res) => {
+  if (req.url.startsWith('/taken')) taken.push(req.url)
   if (req.url.startsWith('/authorize')) {
     referrers.push(req.headers.referer ?? '')
     hints.push(new URL(req.url, authorize).searchParams.get('login_hint'))
   }
   res.writeHead(200, { 'content-type': 'text/html', ...(apart ? { 'cross-origin-opener-policy': 'same-origin' } : {}) })
-  res.end('<title>fake Microsoft</title>waiting')
+  // It tries to send the page that opened it elsewhere, as a hostile page in that tab would.
+  res.end(`<title>fake Microsoft</title>waiting<script>for (const to of [() => opener, () => opener.parent, () => opener.top]) try { to().location = '/taken' } catch {}</script>`)
 })
-const authorize = `http://127.0.0.1:${microsoft.address().port}/authorize?client_id=fake&state=fake`
+// Another site than PartnerIT's page, as the real one is.
+const authorize = `http://login.localhost:${microsoft.address().port}/authorize?client_id=fake&state=fake`
 let state = 'waiting'
 let lang = 'en'
 let computer = 'srv01'
@@ -51,7 +56,7 @@ const address = `http://127.0.0.1:${server.address().port}/fake/`
 
 // ---- Chromium
 const profile = mkdtempSync(join(tmpdir(), 'partnerit-entra-page-'))
-const chrome = spawn(CHROMIUM, ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-background-networking', '--disable-component-update', '--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank'], { stdio: 'ignore' })
+const chrome = spawn(CHROMIUM, ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-background-networking', '--disable-component-update', '--disable-gpu', '--host-resolver-rules=MAP login.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank'], { stdio: 'ignore' })
 process.on('exit', () => {
   chrome.kill('SIGKILL')
   try { rmSync(profile, { recursive: true, force: true, maxRetries: 5 }) } catch {}
@@ -143,7 +148,7 @@ apart = true
 await open()
 await enter()
 state = 'done'
-ok((await until('done')) && /still open/.test(await evaluate(`document.querySelector('#text').textContent`)), `Microsoft's page cut off from this one (${await tabs()} left): the text holds`)
+ok((await until('done')) && (await tabs()) === 1 && /still open/.test(await evaluate(`document.querySelector('#text').textContent`)), `Microsoft's page cut off from this one (${await tabs()} left): the text holds`)
 apart = false
 
 state = 'waiting'
@@ -160,6 +165,7 @@ ok(await until('ended'), 'three are', await now())
 ok(referrers.length >= 3 && referrers.every((r) => r === ''), "Microsoft does not get this page's address", referrers.join())
 
 ok(hints.length >= 3 && hints.every((h) => h === 'tester@example.test'), 'and gets the account, which PartnerIT gave to the browser only', hints.join())
+ok(!taken.length, "a page in Microsoft's tab cannot send this one to another address", taken.join())
 
 computer = 'SRV-<b>"&'
 state = 'waiting'

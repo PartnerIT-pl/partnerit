@@ -119,7 +119,7 @@
 //   auditcheck=broken|unread  with view=audit: the check of the log found a changed record, or could not read the log
 //   empty=1               no session, no agent, no incident, an empty audit log
 //   status=network        a failed login renewal in the status bar
-//   dialog=rdp-unknown|rdp-unknown-entra|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
+//   dialog=rdp-unknown|rdp-unknown-entra|rdp-changed|rdp-changed-entra-first|rdp-changed-entra-other|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
 //   dialog=rdp-entra|rdp-entra-agent  the sign-in with a Microsoft Entra account, of the person or of an agent;
 //                         entrareturns=itself: the browser hands its last address over, until the person asks to paste it;
 //                         entrawin=open|browser|finishing: Microsoft's window is open, the sign-in is in the browser, or it has answered; entrabusy=1: it is open for

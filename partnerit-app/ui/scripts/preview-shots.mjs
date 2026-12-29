@@ -709,6 +709,8 @@ const VIEWS = [
   ['entra-browser-itself', 'dialog=rdp-entra&entrawin=browser&entrareturns=itself'],
   ['entra-browser-itself-agent', 'dialog=rdp-entra-agent&entrawin=browser&entrareturns=itself'],
   ['entra-certificate', 'dialog=rdp-unknown-entra'],
+  ['entra-certificate-first', 'dialog=rdp-changed-entra-first'],
+  ['entra-certificate-other', 'dialog=rdp-changed-entra-other'],
   ['entra-browser-agent', 'dialog=rdp-entra-agent&entrawin=browser'],
   ['entra-finishing', 'dialog=rdp-entra-agent&entrawin=finishing'],
   ['entra-running', 'connectaddr=192.0.2.60:3389&connectsign=entra&connectaccount=tester@example.test&connectdevice=srv01&connectwait=slow&connectgo=1'],
@@ -5299,6 +5301,20 @@ const inTerm = '#panel-1 .xterm-screen'
     await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
     await sleep(900)
     ok(/every day/.test(await text('rdp-prompt')) && /cannot check who/.test(await text('rdp-prompt')) && (await text('rdp-prompt-entra-device')) === '0000fa4e-0000-4000-8000-000000000001' && (await text('rdp-prompt-computer')) === 'srv01' && (await active()) === 'rdp-prompt-reject', "an Entra device's certificate: new every day, not checked, with the device ID and the name; the keyboard is on the refusal", await active())
+    for (const [which, device, says, not, tone] of [
+      ['first', '1', /usual at the first sign-in.*would look the same/s, /replaces/, 'warning'],
+      ['other', '2', /different Microsoft Entra device.*another machine.*Refuse unless.*replaces the device/s, /usual/, 'danger'],
+    ]) {
+      await open(`dialog=rdp-changed-entra-${which}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+      await sleep(900)
+      const all = await text('rdp-prompt')
+      ok(says.test(all) && !not.test(all) && /cannot check who/.test(all) && (which === 'other' || /stays trusted beside/.test(all)), `a changed certificate, ${which} Entra device: it says what was trusted, what this can be and what trusting it does`, all)
+      ok((await text('rdp-prompt-entra-device')).endsWith(`0${device}`) && (await evaluate(`document.querySelector('[data-testid=rdp-prompt-changed]').dataset.tone`)) === tone && (await active()) === 'rdp-prompt-reject', `and it shows the device ID, as a ${tone}, with the keyboard on the refusal`, await active())
+      await key('Enter')
+      await sleep(200)
+      ok((await answers()) === '["reject"]', 'and Enter refuses', await answers())
+    }
     for (const lang of ['en', 'pl']) {
       await page('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false })
       await setup({ width: 800, height: 600, scale: 2 })

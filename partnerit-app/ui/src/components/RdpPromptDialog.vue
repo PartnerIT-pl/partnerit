@@ -10,6 +10,9 @@
 //     trusted before and the one presented now; "Refuse" is the default (it has the keyboard and is the primary
 //     button), trusting the new one is marked as the dangerous choice (ui-components/dialog: in a destructive
 //     confirmation the safe action has the focus).
+//     With the certificate of a Microsoft Entra device (`entra_device`) it is one of two other questions: such a certificate for
+//     the first time from a server trusted by its own one (usual, but not checked: a warning), or another device than the one
+//     trusted (`known_entra`; as grave as a changed certificate).
 //   - password: the Windows account's password. The account (and its domain) is shown as a fact, not as a field: the
 //     agent named it and the user types only the password, as in the original `rdp.sh connect`.
 //   - entra: the sign-in with a Microsoft Entra account (job-eblc), instead of the password. It names the computer the sign-in
@@ -91,6 +94,8 @@ const windowsSessionAsk = computed(() => {
 /** The suffix of the text that says who connects: the person, an agent, or (a core that does not say) neither. */
 const who = (q: RdpQuestion) => (q.opened_by === 'user' ? 'User' : q.opened_by === 'agent' ? 'Agent' : 'Neutral')
 const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
+/** A changed certificate that is an Entra device's: the `first` one from this server, or that of an `other` device; null for any other question. */
+const entraChange = computed(() => (current.value?.kind === 'certificate_changed' && current.value.entra_device ? (current.value.known_entra ? 'Other' : 'First') : null))
 /** What signing in with Microsoft stands for: the facts the window process compares (entra_view.rs). The core can change them in the same question. */
 const signsIn = (q: RdpQuestion) => JSON.stringify([q.device_name, q.target, account(q), q.session, q.opened_by, q.server_name, q.fingerprint, q.req_cnf])
 
@@ -229,19 +234,19 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
     @dismissed="dismissed(currentKey!)"
   >
     <div class="modal-body prompt" data-testid="rdp-prompt" :data-kind="current.kind" :data-install="installAsk || undefined">
-      <div class="modal-head" :data-tone="current.kind === 'certificate_changed' ? 'danger' : undefined">
+      <div class="modal-head" :data-tone="current.kind === 'certificate_changed' ? (entraChange === 'First' ? 'warning' : 'danger') : undefined">
         <Icon :name="ICON[current.kind]" />
-        <h2 id="rdp-prompt-title" data-testid="rdp-prompt-title">{{ t(`rdp.prompt.kind.${current.kind}`) }}</h2>
+        <h2 id="rdp-prompt-title" data-testid="rdp-prompt-title">{{ t(entraChange ? `rdp.prompt.changedEntra${entraChange}.title` : `rdp.prompt.kind.${current.kind}`) }}</h2>
       </div>
       <EntraBrowserSteps v-if="returns" :q="current" :returns="returns" :busy="busy" @browser="microsoft(currentKey!, 'browser')" @paste="microsoft(currentKey!, 'paste')" @window="microsoft(currentKey!, 'window')" />
       <!-- A changed certificate is said first and plainly, before anything else. -->
-      <p v-if="current.kind === 'certificate_changed'" id="rdp-prompt-changed" class="message" data-tone="danger" data-testid="rdp-prompt-changed">
-        <Icon name="alert" /><span><PlainText :text="t('rdp.prompt.changed', { target: current.target })" /></span>
+      <p v-if="current.kind === 'certificate_changed'" id="rdp-prompt-changed" class="message" :data-tone="entraChange === 'First' ? 'warning' : 'danger'" data-testid="rdp-prompt-changed" :data-entra="entraChange ?? undefined">
+        <Icon name="alert" /><span><PlainText :text="t(entraChange ? `rdp.prompt.changedEntra${entraChange}.text` : 'rdp.prompt.changed', { target: current.target })" /></span>
       </p>
       <!-- A fact about the certificate, not advice: the help and the main button stay as they are. It is read with the
            sentence above it, so it stays in view with it and does not scroll away with the fingerprints (job-2lid). -->
       <p v-if="current.kind === 'certificate_changed' && current.chain_valid" data-testid="rdp-prompt-vouched">{{ t('rdp.prompt.changedVouched') }}</p>
-      <p v-else id="rdp-prompt-text" class="field-hint" :hidden="signing === 'browser'">
+      <p v-else-if="!entraChange" id="rdp-prompt-text" class="field-hint" :hidden="signing === 'browser'">
         {{
           current.kind === 'password'
             ? installAsk
@@ -264,14 +269,18 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
              (at a large text size they are the part that scrolls). -->
         <template v-if="current.kind === 'certificate_changed'">
           <p class="prompt-fingerprint" data-testid="rdp-prompt-known">
-            <span class="quoted-label">{{ t('rdp.prompt.knownFingerprint') }}</span>
+            <span class="quoted-label">{{ t(entraChange === 'First' ? 'rdp.prompt.changedEntraFirst.known' : 'rdp.prompt.knownFingerprint') }}</span>
             <code class="fingerprint">{{ current.known_fingerprint }}</code>
           </p>
           <p class="prompt-fingerprint" data-testid="rdp-prompt-presented">
             <span class="quoted-label">{{ t('rdp.prompt.presentedFingerprint') }}</span>
-            <code class="fingerprint" data-tone="danger" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code>
+            <code class="fingerprint" :data-tone="entraChange === 'First' ? undefined : 'danger'" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code>
           </p>
-          <p class="field-hint">{{ t('rdp.prompt.changedHelp') }}</p>
+          <p v-if="entraChange" class="prompt-fingerprint">
+            <span class="quoted-label">{{ t('rdp.prompt.entraDevice') }}</span>
+            <code class="fingerprint" data-testid="rdp-prompt-entra-device">{{ current.entra_device }}</code>
+          </p>
+          <p class="field-hint" data-testid="rdp-prompt-changed-help">{{ t(entraChange ? `rdp.prompt.changedEntra${entraChange}.help` : 'rdp.prompt.changedHelp') }}</p>
         </template>
         <template v-else-if="current.kind === 'certificate_unknown'">
           <p class="prompt-fingerprint">
@@ -354,7 +363,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <div v-else-if="current.kind === 'certificate_changed'" class="actions">
         <TimeLeft :until="until" testid="rdp-prompt-time" />
         <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <ApproveButton class="btn btn-danger" data-testid="rdp-prompt-accept" :after="after" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</ApproveButton>
+        <ApproveButton class="btn" :class="{ 'btn-danger': entraChange !== 'First' }" data-testid="rdp-prompt-accept" :after="after" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t(entraChange ? `rdp.prompt.changedEntra${entraChange}.accept` : 'rdp.prompt.acceptChanged') }}</ApproveButton>
       </div>
       <template v-else-if="current.kind === 'entra'">
         <div class="actions">
