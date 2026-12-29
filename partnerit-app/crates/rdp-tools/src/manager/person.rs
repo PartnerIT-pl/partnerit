@@ -62,7 +62,8 @@ pub struct PersonOpened {
     pub desktop: (u16, u16),
     /// The server certificate's SHA-256 in hexadecimal.
     pub certificate_fingerprint: String,
-    /// The certificate is not among the expected fingerprints ("this is not the host you chose").
+    /// The certificate is not among the expected fingerprints ("this is not the host you chose"). Never with the
+    /// certificate of an Entra device, which cannot tell.
     pub host_differs: bool,
     /// Remarks for the person (the desktop did not report ready, Windows holds the logon).
     pub notes: Vec<String>,
@@ -149,7 +150,9 @@ impl RdpManager {
         let (session, dir) = self.client_connect(&ctx, &target, &o.account, o.domain.as_deref(), entra.as_ref(), &o.attempt).await?;
         let info = session.info();
         let hex = info.fingerprint.hex();
-        let host_differs = !o.expect.is_empty() && !o.expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(&hex)));
+        // The certificate of an Entra device is another one than the computer's own, and Windows renews it each day: it says nothing about
+        // the host that was chosen. The person was asked about it, and signed in to the computer by its name.
+        let host_differs = info.entra_device.is_none() && !o.expect.is_empty() && !o.expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(&hex)));
         let person = PersonState { by: o.by.clone(), host_id: o.host_id.clone(), host_differs, input: tokio::sync::Mutex::new(()), handing_over: AtomicBool::new(false) };
         // Before the session is in the list, where an agent could take its lease first. A new key: the hold cannot be refused.
         let _ = self.book.leases().hold_for_person(&ctx.id, &o.by);

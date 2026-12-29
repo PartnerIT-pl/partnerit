@@ -8,6 +8,7 @@ description = "The knowledge base at work: read-only collectors run through the 
 
 # Every dependency is already in the workspace lock file (no new crate in the build).
 [dependencies]
+sha2 = "0.10"
 partnerit-audit = { path = "../audit" }
 partnerit-beads = { path = "../beads" }
 partnerit-classify = { path = "../classify" }

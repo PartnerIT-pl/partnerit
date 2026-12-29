@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use partnerit_identity::ConversationId;
 use partnerit_systems::{Evidence, Fingerprint, FingerprintKind};
+use sha2::Digest as _;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -38,7 +39,8 @@ pub enum FarEnd {
     Unknown { reason: String },
     /// A record the core itself reached, by its identifier: the cluster a web session's `kubectl port-forward` runs
     /// against (job-kps7), or the cloud account a Session Manager port forward runs in (job-m9st), or the Google Cloud project of an IAP
-    /// forward (job-3ie8), or the Azure subscription of a Bastion tunnel (job-jh8v). `what` says how, for a message.
+    /// forward (job-3ie8), or the Azure subscription of a Bastion tunnel (job-jh8v). Or the host a person
+    /// opened a desktop from, when its certificate cannot tell. `what` says how, for a message.
     Record { record: String, what: String },
 }
 
@@ -181,6 +183,17 @@ pub fn rdp_far_end(host: &str, port: u16, server_name: Option<&str>, certificate
     }
 }
 
+/// The far end of an RDP session whose server showed the certificate of its Microsoft Entra device. That certificate is a new one
+/// each day, so the device's id, which stays, identifies the machine: hashed, in place of the certificate's fingerprint.
+pub fn rdp_device_far_end(host: &str, port: u16, server_name: Option<&str>, tenant: &str, device: &str) -> FarEnd {
+    let id = sha2::Sha256::digest(format!("entra-device:{}/{}", tenant.to_ascii_lowercase(), device.to_ascii_lowercase()));
+    let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    match Fingerprint::new(FingerprintKind::RdpCertificate, "entra-device", &format!("SHA256:{hex}")) {
+        Ok(fp) => FarEnd::Evidence { evidence: Evidence::new(host, port, server_name, vec![fp]), what: "the RDP server's Entra device".into() },
+        Err(_) => FarEnd::Unknown { reason: "the RDP server's Entra device could not be read".into() },
+    }
+}
+
 /// The far end of a VNC session through an SSH tunnel: to a server on the tunnel's own host, that host's SSH key; to
 /// another machine, that machine's address as the SSH host sees it. `ssh_target` is `account@host:port`, `remote` is
 /// `host:port`. A direct session is [`vnc_direct_far_end`]; `None` is a session whose address is not known.
@@ -266,6 +279,21 @@ pub fn web_far_end_via(origin: &str, tunnel: Option<(&str, &str, &[String])>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As at the owner's server (2026-12-29): the host was added by its address and name; the first Entra connection made a second
+    /// record named by the device id, and the certificate was another one the next day.
+    #[test]
+    fn an_entra_device_is_the_host_added_by_its_name_also_the_next_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = partnerit_systems::Registry::open(dir.path()).unwrap();
+        let added = registry.create_host(&Evidence::new("192.0.2.7", 33893, Some("SRV01"), vec![])).unwrap();
+        for name in ["SRV01", "SRV01.example.test"] {
+            let FarEnd::Evidence { evidence, .. } = rdp_device_far_end("192.0.2.7", 33893, Some(name), "00000000-aaaa-bbbb-cccc-000000000002", "00000000-AAAA-bbbb-cccc-000000000001") else { panic!() };
+            let seen = registry.observe(&evidence).unwrap();
+assert!(matches!(&seen, partnerit_systems::Observation::Known { host, .. } if host.id == added.id), "{seen:?}");
+        }
+        assert_eq!(registry.hosts().len(), 1);
+    }
 
     #[test]
     fn host_parts() {

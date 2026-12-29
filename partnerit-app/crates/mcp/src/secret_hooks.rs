@@ -793,6 +793,7 @@ impl SecretHooks {
             return;
         }
         match v {
+            Value::String(s) if is_picture(s) => {}
             Value::String(s) => {
                 let r = match of {
                     Some(of) => self.redact_told(conversation, field, s, of),
@@ -857,7 +858,7 @@ impl SecretHooks {
     /// an incident says it.
     fn redact_pair(&self, conversation: &ConversationId, name: &str, label: &str, v: &mut Value, found: &mut Found) -> bool {
         const SHORT: usize = 4096;
-        let Some(value) = v.as_str().filter(|s| s.len() <= SHORT && !TASK_FIELDS.contains(&name) && !ABOUT_FIELDS.contains(&name)) else { return false };
+        let Some(value) = v.as_str().filter(|s| s.len() <= SHORT && !is_picture(s) && !TASK_FIELDS.contains(&name) && !ABOUT_FIELDS.contains(&name)) else { return false };
         // What is a secret by itself is found in the value, where its marker belongs.
         if !self.redact(conversation, value).hits.is_empty() {
             return false;
@@ -869,6 +870,25 @@ impl SecretHooks {
         *v = value;
         true
     }
+}
+
+/// Whether a text is a picture in base64 and nothing else, as CLIs carry one in a tool result (a block of an MCP result, the `Read` of
+/// a picture). Its letters are chance: in a big one some rule for keys matches sooner or later, and a marker in it makes a picture that no
+/// model can open (seen 2026-12-29). What a picture shows is no text for these rules; the tools that make one look before.
+fn is_picture(s: &str) -> bool {
+    let s = s.strip_prefix("data:image/").and_then(|r| r.split_once(";base64,")).map_or(s, |(_, b)| b);
+    // PNG, JPEG, GIF, WebP.
+    if !["iVBORw0KGgo", "/9j/", "R0lGODdh", "R0lGODlh", "UklGR"].iter().any(|p| s.starts_with(p)) {
+        return false;
+    }
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(s).is_ok_and(|b| match b.as_slice() {
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, _, _, _, _, b'I', b'H', b'D', b'R', ..] => true,
+        [0xff, 0xd8, 0xff, .., 0xff, 0xd9] => true,
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', .., 0x3b] => true,
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => true,
+        _ => false,
+    })
 }
 
 /// Longest name of a field in an incident.
@@ -922,6 +942,7 @@ impl Found {
             return;
         }
         match v {
+            Value::String(s) if is_picture(s) => {}
             Value::String(s) => *s = self.hidden(s).unwrap_or_default(),
             Value::Array(a) => a.iter_mut().for_each(|x| self.hide_again(x)),
             Value::Object(m) if !self.values.is_empty() => {
@@ -1456,6 +1477,39 @@ mod tests {
         assert_eq!(o.incidents[0].incident.occurrences, 2);
         assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
         assert!(!serde_json::to_string(&o.incidents[0].incident).unwrap().contains(&t[4..]));
+    }
+
+    /// Seen on a real core: a screenshot whose base64 holds `BSA` and 30 letters came to the model with a marker in it.
+    #[test]
+    fn a_picture_stays_as_it_is_and_the_text_beside_it_is_read() {
+        use base64::Engine as _;
+        let engine = base64::engine::general_purpose::STANDARD;
+        let key = "BSAx7Kq2Vb9Lm4Tz8Rw3Yc6Nf1Hd5Pj0Gs";
+        let mut png = engine.decode("iVBORw0KGgoAAAANSUhEUgAA").unwrap();
+        png.extend(engine.decode(format!("////{key}//")).unwrap());
+        let picture = engine.encode(&png);
+        assert!(picture.contains(key) && !partnerit_secrets::redact(&picture).hits.is_empty(), "the rule matches in it: {picture}");
+        let h = SecretHooks::default();
+        for response in [
+            json!([{"type": "text", "text": "ok"}, {"type": "image", "data": picture, "mimeType": "image/png"}]),
+            json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": picture}}]),
+            json!({"type": "image", "file": {"base64": picture, "type": "image/png", "originalSize": 9}}),
+            json!({"url": format!("data:image/png;base64,{picture}")}),
+        ] {
+            let p = json!({"tool_name": "mcp__partnerit__tmux_web_screenshot", "tool_response": response});
+            let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+            assert!(o.decision.is_none() && o.incidents.is_empty(), "{:?}", o.decision);
+        }
+        let t = token();
+        let p = json!({"tool_name": "x", "tool_response": [{"type": "text", "text": t}, {"type": "image", "data": picture, "mimeType": "image/png"}]});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+        let Some(Decision::Replace { output }) = &o.decision else { panic!("{:?}", o.decision) };
+        assert!(!output[0]["text"].as_str().unwrap().contains(&t[4..]));
+        assert_eq!(output[1]["data"], json!(picture));
+        // Only a whole picture: a text that begins like one is read.
+        for text in [format!("{picture} {key}"), format!("/9j/{key}"), key.to_string()] {
+            assert!(!is_picture(&text), "{text}");
+        }
     }
 
     #[test]

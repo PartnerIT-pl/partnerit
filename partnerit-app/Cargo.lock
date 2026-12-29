@@ -4694,6 +4694,7 @@ dependencies = [
  "partnerit-tool-common",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "time",
  "tokio",

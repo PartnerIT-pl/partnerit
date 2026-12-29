@@ -42,14 +42,14 @@ use tokio::sync::mpsc;
 use crate::clipboard::{ClipBackend, ClipShared, DEFAULT_CLIPBOARD_LIMIT};
 use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource, Credentials};
 use crate::drive::{DriveBackend, DriveOptions, DriveShared};
-use crate::entra::{self, EntraAnswer, EntraError, EntraRequest, EntraTarget, PopKey, SignedIn, SIGN_IN_TIMEOUT};
+use crate::entra::{self, Device, EntraAnswer, EntraError, EntraRequest, EntraTarget, PopKey, SignedIn, SIGN_IN_TIMEOUT};
 use crate::limits::{new_image, Limits};
 use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, Stage, ENTRA_REQUIRED};
 use crate::manager::{Event, NoObserver, SessionObserver};
 use partnerit_credentials::{zero_bytes, zero_string};
 use crate::session::{Liveness, Session, Shared, TaskParts};
 use crate::target::Target;
-use crate::tls::{self, Fingerprint};
+use crate::tls::{self, EntraDevice, Fingerprint};
 use crate::trust::{self, TrustDecision, TrustOutcome};
 
 /// Which security the connection accepts.
@@ -156,8 +156,10 @@ pub struct ConnectInfo {
     pub tls_version: String,
     pub tls_cipher: String,
     pub fingerprint: Fingerprint,
-    /// The certificate's subject common name (on Windows the computer name).
+    /// The computer's name: the certificate's subject common name, or with `entra_device` its name, else the one of the sign-in.
     pub server_name: Option<String>,
+    /// The server showed the certificate of its Entra device, whose fingerprint is another one each day.
+    pub entra_device: Option<EntraDevice>,
     pub trust: TrustOutcome,
     pub desktop: (u16, u16),
     /// The failed attempts that were retried automatically, oldest first.
@@ -198,6 +200,15 @@ pub async fn connect_entra(
 pub(crate) enum SignIn<'a> {
     Password(&'a dyn CredentialSource<CredentialRequest, CredentialAnswer>),
     Entra(&'a EntraTarget, &'a dyn CredentialSource<EntraRequest, EntraAnswer>),
+}
+
+/// The computer's name: the certificate's, except where that is only the id of an Entra device.
+fn name_of(subject: Option<String>, device: Option<&EntraDevice>, sign_in: Option<&Device>) -> Option<String> {
+    let Some(shown) = device else { return subject };
+    shown.name.clone().or_else(|| match sign_in {
+        Some(Device::Name(n)) => Some(n.clone()),
+        Some(Device::Id(_)) | None => None,
+    })
 }
 
 pub(crate) async fn connect_with(
@@ -634,7 +645,12 @@ async fn attempt(
         .await?
         .map_err(|e| ConnectError::Tls(e.to_string()))?;
     let fingerprint = Fingerprint::of_der(&upgraded.presented.der);
-    let cert = tls::cert_info(&upgraded.presented.der).map_err(ConnectError::Tls)?;
+    let mut cert = tls::cert_info(&upgraded.presented.der).map_err(ConnectError::Tls)?;
+    // Only a sign-in with Entra knows this certificate. Nothing vouches for it, so with a password it is a certificate like any
+    // other: who shows a made-up one instead of the computer's own must get the question about a changed certificate.
+    if matches!(sign_in, SignIn::Password(_)) {
+        cert.device = None;
+    }
 
     // The trust decision, before any credential is sent.
     let trusted = match state.accepted {
@@ -648,6 +664,7 @@ async fn attempt(
                 fingerprint,
                 upgraded.presented.chain_valid,
                 cert.common_name.clone(),
+                cert.device.clone(),
                 options.prompt_timeout,
             )
             .await?;
@@ -693,7 +710,7 @@ async fn attempt(
                     account: to.account.clone(),
                     key_id: key.id().to_owned(),
                     fingerprint,
-                    server_name: cert.common_name,
+                    server_name: name_of(cert.common_name, cert.device.as_ref(), Some(&to.device)),
                 };
                 let signed = match tokio::time::timeout(SIGN_IN_TIMEOUT, source.credentials(request)).await.unwrap_or(EntraAnswer::Cancel) {
                     EntraAnswer::SignedIn(s) => s,
@@ -728,6 +745,11 @@ async fn attempt(
         result.message_channel_id,
         result.static_channels.get_channel_id_by_type::<ironrdp_dvc::DrdynvcClient>(),
     );
+    let device = match sign_in {
+        SignIn::Password(_) => None,
+        SignIn::Entra(to, _) => Some(&to.device),
+    };
+    let server_name = name_of(cert.common_name, cert.device.as_ref(), device);
     let info = ConnectInfo {
         target: target.clone(),
         nla,
@@ -735,7 +757,8 @@ async fn attempt(
         tls_version: upgraded.version,
         tls_cipher: upgraded.cipher,
         fingerprint,
-        server_name: cert.common_name,
+        server_name,
+        entra_device: cert.device,
         trust: trusted,
         desktop,
         retries: Vec::new(),
@@ -840,6 +863,18 @@ mod tests {
         assert!(matches!(bad.validate(), Err(ConnectError::InvalidOptions(_))));
         let bad = ConnectOptions { client_name: "a\nb".into(), ..ConnectOptions::default() };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn a_device_id_in_the_certificate_is_no_computer_name() {
+        let id = "00000000-aaaa-bbbb-cccc-000000000001";
+        let device = |name: Option<&str>| EntraDevice { id: id.into(), tenant: "00000000-aaaa-bbbb-cccc-000000000002".into(), name: name.map(Into::into) };
+        let to = Device::parse("srv01.example.test").unwrap();
+        let named = |d: Option<&EntraDevice>, to: Option<&Device>| name_of(Some(id.into()), d, to);
+        assert_eq!(named(Some(&device(Some("SRV02"))), Some(&to)).as_deref(), Some("SRV02"), "the server's own word");
+        assert_eq!(named(Some(&device(None)), Some(&to)).as_deref(), Some("srv01"));
+        assert_eq!(named(Some(&device(None)), Some(&Device::parse(id).unwrap())), None);
+        assert_eq!(name_of(Some("SRV01".into()), None, Some(&to)).as_deref(), Some("SRV01"), "the computer's own certificate");
     }
 
     /// Bytes behind the server's answer, before TLS: nothing of them is taken for the server's words.

@@ -89,5 +89,5 @@ pub use session::{
     live_session_tasks, DamageStream, Frame, FrameUpdate, Hand, Liveness, PointerShape, PointerState, Readiness, Region, Session, TYPE_DELAY,
 };
 pub use target::{InvalidTarget, Target, DEFAULT_PORT};
-pub use tls::Fingerprint;
+pub use tls::{EntraDevice, Fingerprint};
 pub use trust::{FileTrust, KnownHostsFile, TrustAnswer, TrustDecision, TrustFuture, TrustOutcome, TrustQuestion};

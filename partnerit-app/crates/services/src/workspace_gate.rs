@@ -128,8 +128,8 @@ pub struct Facts {
     /// The SSH host the session goes through, when `standing` and `evidence` are about what lies behind it: a tunnelled
     /// web session. (A VNC session's tunnel is its `evidence`: a VNC server has none of its own.)
     pub through: Option<Through>,
-    /// The record of the cluster or the cloud account a web session goes through by a forward of the core's own; `None`:
-    /// no such forward, or its record is not known.
+    /// The record of the cluster or the cloud account a web session goes through by a forward of the core's own, or the host the
+    /// person opened a desktop from when its certificate cannot tell; `None`: neither, or the record is not known.
     pub record: Option<String>,
 }
 
@@ -171,7 +171,11 @@ impl SessionFacts for OpenSessions {
             }
             "rdp" => {
                 let m = self.rdp.upgrade()?;
-                Some(Facts { standing: m.standing(session)?, evidence: seen(crate::kb_sources::rdp_end(&m, session)), ..Facts::default() })
+                let standing = m.standing(session)?;
+                Some(match crate::kb_sources::rdp_end(&m, session) {
+                    Some(FarEnd::Record { record, .. }) => Facts { standing, record: Some(record), ..Facts::default() },
+                    end => Facts { standing, evidence: seen(end), ..Facts::default() },
+                })
             }
             "vnc" => {
                 let m = self.vnc.upgrade()?;

@@ -33,6 +33,7 @@
 //!   trusted certificate the password will go to (`SHA256:<hex>`);
 //! - `known_fingerprint`: the certificate known before (only `certificate_changed`);
 //! - `server_name`: the certificate's subject (Windows puts the computer name there), may be absent;
+//! - `entra_device`: the server showed the certificate of its Entra device (its id), which Windows renews each day;
 //! - `chain_valid`: only `certificate_changed` can have `true`: a public authority vouches for the new certificate,
 //!   but another one was trusted for this host before (job-yd4.5 (5)); `false` for every other question;
 //! - `account`, `domain`: the account the agent named (only `password`; `domain` absent for a local account). The page
@@ -88,6 +89,10 @@ pub struct RdpQuestionView {
     pub fingerprint: String,
     pub known_fingerprint: Option<String>,
     pub server_name: Option<String>,
+    /// Only `certificate_unknown`, for the certificate of an Entra device: the device id. Windows gets such a certificate anew
+    /// each day, so the question comes again and says nothing bad.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entra_device: Option<String>,
     /// A changed certificate that a public authority vouches for (see the module).
     pub chain_valid: bool,
     pub account: Option<String>,
@@ -383,7 +388,8 @@ impl RdpResponder for WindowRdpPrompts {
             target: q.target.label(),
             fingerprint: q.presented.hex(),
             known_fingerprint: q.known.map(|k| k.hex()),
-            server_name: q.subject.clone(),
+            server_name: q.device.as_ref().and_then(|d| d.name.clone()).or_else(|| q.subject.clone()),
+            entra_device: q.device.as_ref().map(|d| d.id.clone()),
             chain_valid: q.chain_valid,
             account: None,
             domain: None,
@@ -409,6 +415,7 @@ impl RdpResponder for WindowRdpPrompts {
             purpose: req.purpose,
             fingerprint: req.fingerprint.hex(),
             known_fingerprint: None,
+            entra_device: None,
             server_name: req.server_name,
             chain_valid: false,
             account: Some(req.account),
@@ -436,6 +443,7 @@ impl RdpResponder for WindowRdpPrompts {
             target: r.target.label(),
             fingerprint: r.fingerprint.hex(),
             known_fingerprint: None,
+            entra_device: None,
             server_name: r.server_name,
             chain_valid: false,
             account: Some(r.account),
@@ -478,7 +486,7 @@ mod tests {
         CertificateRequest {
             session: "ai-127-0-0-1-33890".into(),
             purpose: "RDP tester@127.0.0.1:33890".into(),
-            question: TrustQuestion { target: Target::new("127.0.0.1", 33890).unwrap(), presented: fp(1), known, subject: Some("partnerit-rdp-xrdp".into()), chain_valid: false },
+            question: TrustQuestion { target: Target::new("127.0.0.1", 33890).unwrap(), presented: fp(1), known, subject: Some("partnerit-rdp-xrdp".into()), chain_valid: false, device: None },
         }
     }
 

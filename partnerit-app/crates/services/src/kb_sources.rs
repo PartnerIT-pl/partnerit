@@ -3,7 +3,8 @@
 //! RDP session's PowerShell worker.
 //!
 //! Each far end is the one the plan names (job-4lj.73): an RDP session's server certificate with the computer name it
-//! names; a VNC session's tunnel end (the SSH host key when the VNC server runs on the tunnel's host, else the
+//! names (with the certificate of an Entra device, which is a new one each day: the host the person chose, else the
+//! device's id with the computer's name); a VNC session's tunnel end (the SSH host key when the VNC server runs on the tunnel's host, else the
 //! server's address), or the server's address for a direct session; a web session's page origin. A person's session
 //! for a host the person chose names that host as well (`chosen_host`, job-9joi). The matching rules are `partnerit_kb_tools::sources`'.
 
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use partnerit_identity::ConversationId;
 use partnerit_console::{ConsoleManager, Destination, Interface};
-use partnerit_kb_tools::sources::{rdp_far_end, telnet_far_end, vnc_direct_far_end, vnc_far_end, web_far_end_via, BoxFuture};
+use partnerit_kb_tools::sources::{rdp_device_far_end, rdp_far_end, telnet_far_end, vnc_direct_far_end, vnc_far_end, web_far_end_via, BoxFuture};
 use partnerit_kb_tools::{Connection, FarEnd, KnowledgeLayer, PsOutput, SessionSource, SourceFail};
 use partnerit_rdp_tools::RdpManager;
 use partnerit_vnc_tools::VncManager;
@@ -42,7 +43,15 @@ fn not_judged() -> FarEnd {
 /// The far end of an RDP session, also before the workspace gate let it pass: for the gate itself.
 pub(crate) fn rdp_end(m: &RdpManager, session: &str) -> Option<FarEnd> {
     let s = m.session(session)?;
+    // Otherwise the person's connection to a host they chose would make a second record of it, or ask "the same machine?" where
+    // the person has said it.
+    if let Some(record) = s.host_by_choice() {
+        return Some(FarEnd::Record { record: record.to_string(), what: "the host the person opened it from".into() });
+    }
     let info = s.rdp().info();
+    if let Some(d) = &info.entra_device {
+        return Some(rdp_device_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &d.tenant, &d.id));
+    }
     Some(rdp_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &info.fingerprint.hex()))
 }
 

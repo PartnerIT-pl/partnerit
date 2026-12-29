@@ -414,6 +414,35 @@ async fn a_click_is_judged_by_a_named_element_above() {
     fx.m.end_all("ended_all", "test finished").await;
 }
 
+/// Icons as a panel of a storage device draws them (seen 2026-12-29): no role, so the text below the icon is all a snapshot shows.
+const TEXTS: Pages = &[("/", "<!doctype html><title>Texts</title><style>.t{width:120px;height:50px;margin:4px;position:relative}.t i{display:block;height:20px}</style>\
+    <div class=t id=info onclick=\"log('ran')\"><i></i><div>Information centre</div></div>\
+    <div class=t id=wipe onclick=\"log('ran')\"><i></i><div>Delete the volume</div></div>\
+    <div class=t id=named title='Remove host' onclick=\"log('ran')\"><div>Storage</div></div>\
+    <div class=t id=over>Shared folder<button style='position:absolute;inset:0;width:120px'>Delete it</button></div>\
+    <div class=t><span>Behind a veil</span><b style='position:absolute;inset:0;z-index:1'></b></div>\
+    <div id=host></div>{log}<script>document.getElementById('host').attachShadow({mode:'closed'}).innerHTML='<i>Text of a root</i>'</script>")];
+
+/// A click on a text goes to the element the text is in; the browser names that one under the point, never the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_on_a_text_is_a_click_on_its_element() {
+    let Some(fx) = fx(TEXTS, "/").await else { return };
+    for (text, says) in [("Delete the volume", "Delete the volume"), ("Storage", "Remove host"), ("Shared folder", "Delete it")] {
+        let r = fx.reference(&format!("StaticText \"{text}\"")).await;
+        let shown = fx.held(fx.m.click(&fx.who, None, &r, None).await);
+        assert!(shown.contains(says), "{text}: {shown}");
+    }
+    let r = fx.reference("StaticText \"Behind a veil\"").await;
+    assert!(refused(fx.m.click(&fx.who, None, &r, None).await, "wrong_element").contains(COVERED));
+    assert_eq!(fx.logged().await, "", "nothing reached the page");
+    for text in ["Information centre", "Text of a root"] {
+        let r = fx.reference(&format!("StaticText \"{text}\"")).await;
+        fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{text}: {} {}", f.kind, f.message));
+    }
+    assert_eq!(fx.logged().await, "click:info ran click:host");
+    fx.m.end_all("ended_all", "test finished").await;
+}
+
 /// An XHTML document names its elements in lower case: its fields and buttons are the same ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_xhtml_page_is_judged_like_an_html_one() {

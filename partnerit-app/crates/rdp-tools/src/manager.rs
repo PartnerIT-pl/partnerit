@@ -262,6 +262,12 @@ impl RdpSession {
         &self.ps_log
     }
 
+    /// The registry host the person opened the session from, when the server's certificate is not the computer's own but the
+    /// one of its Entra device.
+    pub fn host_by_choice(&self) -> Option<&str> {
+        self.rdp.info().entra_device.and(self.person.as_ref()?.host_id.as_deref())
+    }
+
     fn server(&self) -> String {
         let info = self.rdp.info();
         format!("{} ({})", info.server_name.unwrap_or_else(|| self.target.host.clone()), self.name())
@@ -2411,10 +2417,19 @@ impl TrustDecision for Trust {
         self.store.known(target)
     }
 
+    fn known_device(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+        self.store.known_device(target)
+    }
+
+    fn remember_device(&self, target: &Target, fingerprint: &Fingerprint) {
+        let _ = self.store.set_device(target, fingerprint);
+    }
+
     fn ask(&self, question: TrustQuestion) -> TrustFuture {
         let presented = question.presented.hex();
         let changed = question.known.is_some();
         let chain_valid = question.chain_valid;
+        let device = question.device.as_ref().map(|d| d.id.clone());
         let fut = self.responder.certificate(CertificateRequest { session: self.ctx.name(), purpose: self.purpose.clone(), question });
         let audit = self.audit.clone();
         let ctx = self.ctx.clone();
@@ -2429,7 +2444,11 @@ impl TrustDecision for Trust {
             } else {
                 format!("{a:?}")
             };
-            record(&audit, &ctx, "rdp_certificate_prompt", json!({"fingerprint": presented, "changed": changed, "chain_valid": chain_valid, "outcome": outcome}));
+            let mut data = json!({"fingerprint": presented, "changed": changed, "chain_valid": chain_valid, "outcome": outcome});
+            if let Some(d) = device {
+                data["entra_device"] = json!(d);
+            }
+            record(&audit, &ctx, "rdp_certificate_prompt", data);
             a
         })
     }

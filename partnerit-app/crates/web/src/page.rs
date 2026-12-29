@@ -538,6 +538,8 @@ impl WebSession {
     pub async fn field_state(&self, reference: &str) -> Result<FieldState> {
         let rt = self.resolve(reference)?;
         self.refuse_if_dialog(&rt.tab)?;
+        // The action on a text is one on its element, in the same document.
+        let rt = self.element_of_text(reference, &rt).await?;
         let object = self.isolated_object_of(reference, &rt).await?;
         let isolated = object.isolated;
         let v = self.call_object(reference, &rt, object, dom::FIELD_STATE_JS, vec![json!(isolated)]).await?;

@@ -1425,6 +1425,7 @@ pub(crate) mod tests {
             known: Some(partnerit_rdp::Fingerprint::of_der(b"old")),
             subject: Some("WIN11".into()),
             chain_valid: false,
+            device: None,
         };
         let answer = prompts.certificate("rdp:c", "PartnerIT link u@h:3389", &q);
         let shown = lock(&sink).last().unwrap().1["payload"]["questions"][0].clone();

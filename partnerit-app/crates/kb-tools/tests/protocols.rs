@@ -616,6 +616,16 @@ async fn a_direct_vnc_session_and_a_web_session_for_a_chosen_host_record_their_w
     tunnelled.person.lock().unwrap().push(("ai-vnc-db".into(), None));
     layer.record_session_connection("vnc", "ai-vnc-db");
     assert!(!of_tunnel().needs_confirmation, "the person's own session: {:?}", of_tunnel());
+
+    // The person's desktop with a certificate that names only an Entra device: the host they opened it from.
+    let rdp = Fake::new("rdp", vec![("user-db", FarEnd::Record { record: db.id.clone(), what: "the host the person opened it from".into() })]);
+    *rdp.connection.lock().unwrap() = Some(Connection { address: Some("db.example.test".into()), port: Some(3389), account: Some("tester@example.test".into()), ..Connection::default() });
+    rdp.person.lock().unwrap().push(("user-db".into(), None));
+    layer.add_session_source(rdp.clone());
+    layer.record_session_connection("rdp", "user-db");
+    let e = of("rdp");
+    assert_eq!((e.len(), e[0].port), (1, Some(3389)), "{e:?}");
+    assert!(systems.host(&db.id).unwrap().fingerprints.iter().all(|f| f.kind == partnerit_systems::FingerprintKind::SshHostKey), "a certificate that Windows renews is not kept");
     assert_eq!(systems.hosts().len(), 1, "no host was added");
     fx.finish().await;
 }

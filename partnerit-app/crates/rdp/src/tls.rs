@@ -210,6 +210,42 @@ pub(crate) struct CertInfo {
     pub public_key: Vec<u8>,
     /// The subject's common name (Windows: the computer name).
     pub common_name: Option<String>,
+    pub device: Option<EntraDevice>,
+}
+
+/// The Microsoft Entra device a server's certificate names. A Windows server that signs people in with Entra shows a
+/// certificate that Entra issues for the device: its subject is the device id and the tenant, and Windows gets a new one each day
+/// (seen 2026-12-29 at a real server: valid for one day, issuer `MS-Organization-P2P-Access [2026]`, sent without the issuer's
+/// certificate, so nothing here can check it). The id stays, so it stands for the computer where the fingerprint cannot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntraDevice {
+    /// The device id, a GUID in lower case.
+    pub id: String,
+    pub tenant: String,
+    /// The computer's name, from the subject alternative names.
+    pub name: Option<String>,
+}
+
+const DEVICE_ISSUER: &str = "MS-Organization-P2P-Access";
+
+fn entra_device(tbs: &x509_cert::TbsCertificate, subject: &str, common_name: Option<&str>) -> Option<EntraDevice> {
+    use x509_cert::ext::pkix::{name::GeneralName, SubjectAltName};
+    let guid = |s: &str| crate::entra::is_guid(s).then(|| s.to_ascii_lowercase());
+    let part = |name: &str, key: &str| name.split([',', '+']).find_map(|p| p.trim().strip_prefix(key).map(str::to_owned));
+    if !part(&tbs.issuer().to_string(), "CN=")?.starts_with(DEVICE_ISSUER) {
+        return None;
+    }
+    let (id, tenant) = (guid(common_name?)?, guid(&part(subject, "DC=")?)?);
+    let names = tbs.get_extension::<SubjectAltName>().ok().flatten().map(|(_, n)| n.0).unwrap_or_default();
+    // The computer's addresses stand there as DNS names too.
+    let name = names.iter().find_map(|n| match n {
+        GeneralName::DnsName(d) => match crate::entra::Device::parse(d.as_str()) {
+            Ok(crate::entra::Device::Name(name)) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    });
+    Some(EntraDevice { id, tenant, name })
 }
 
 pub(crate) fn cert_info(der: &[u8]) -> Result<CertInfo, String> {
@@ -228,7 +264,8 @@ pub(crate) fn cert_info(der: &[u8]) -> Result<CertInfo, String> {
         .filter_map(|part| part.trim().strip_prefix("CN="))
         .map(str::to_owned)
         .next();
-    Ok(CertInfo { public_key, common_name })
+    let device = entra_device(tbs, &subject, common_name.as_deref());
+    Ok(CertInfo { public_key, common_name, device })
 }
 
 #[cfg(test)]
@@ -291,7 +328,7 @@ mod tests {
         let result = match upgrade(client_io, &target.host).await {
             Ok(up) => {
                 let fp = Fingerprint::of_der(&up.presented.der);
-                crate::trust::decide(trust, &target, fp, up.presented.chain_valid, None, std::time::Duration::from_secs(5)).await
+                crate::trust::decide(trust, &target, fp, up.presented.chain_valid, None, None, std::time::Duration::from_secs(5)).await
             }
             Err(e) => Err(crate::ConnectError::Tls(e.to_string())),
         };
@@ -368,5 +405,31 @@ mod tests {
         assert!(!info.public_key.is_empty());
         // rcgen's default distinguished name is "CN=rcgen self signed cert".
         assert_eq!(info.common_name.as_deref(), Some("rcgen self signed cert"));
+        assert_eq!(info.device, None);
+    }
+
+    /// Built as the one of a real server (2026-12-29), with made-up values.
+    #[test]
+    fn the_certificate_of_an_entra_device() {
+        use rcgen::{CertificateParams, DnType, Issuer, KeyPair};
+        let (id, tenant) = ("00000000-AAAA-bbbb-cccc-000000000001", "00000000-aaaa-bbbb-cccc-000000000002");
+        let made = |issuer: &str, cn: &str, names: &[&str]| {
+            let (ca_key, key) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+            let mut ca = CertificateParams::default();
+            ca.distinguished_name = rcgen::DistinguishedName::new();
+            ca.distinguished_name.push(DnType::CommonName, issuer);
+            let mut p = CertificateParams::default();
+            p.subject_alt_names = names.iter().map(|n| rcgen::SanType::DnsName((*n).try_into().unwrap())).collect();
+            p.distinguished_name = rcgen::DistinguishedName::new();
+            p.distinguished_name.push(DnType::CustomDnType(vec![0, 9, 2342, 19200300, 100, 1, 25]), tenant);
+            p.distinguished_name.push(DnType::CommonName, cn);
+            cert_info(p.signed_by(&key, &Issuer::new(ca, ca_key)).unwrap().der()).unwrap()
+        };
+        let entra = "MS-Organization-P2P-Access [2026]";
+        let device = |name: Option<&str>| Some(EntraDevice { id: id.to_lowercase(), tenant: tenant.into(), name: name.map(Into::into) });
+        assert_eq!(made(entra, id, &["192.0.2.7", "SRV01", "169.254.0.1"]).device, device(Some("SRV01")), "an address is no name");
+        assert_eq!(made(entra, id, &[]).device, device(None));
+        assert_eq!(made(entra, "SRV01", &["SRV01"]).device, None);
+        assert_eq!(made("SRV01", id, &["SRV01"]).device, None);
     }
 }

@@ -277,9 +277,12 @@ impl WebSession {
     /// The activation of a click on the element and the point to click, in the tab's viewport.
     pub(crate) async fn aim(&self, reference: &str, rt: &RefTarget) -> Result<(Activation, f64, f64)> {
         let element = self.describe(reference).await?;
-        let hit = self.hit(reference, rt).await?;
+        let clicked = rt.backend;
+        let own = self.element_of_text(reference, rt).await?;
+        let hit = self.hit(reference, rt, &own).await?;
+        let rt = &own;
         let mut also = Vec::new();
-        if let Some(b) = hit.activates.filter(|b| *b != rt.backend) {
+        if let Some(b) = hit.activates.filter(|b| *b != clicked) {
             also.push(self.describe(&self.reference_of(&rt.tab, &rt.session, b)?).await?);
         }
         let mut said: Vec<String> = also.iter().chain([&element]).map(|e| words(e.judged_name())).collect();
@@ -346,9 +349,26 @@ impl WebSession {
         Ok((label.to_owned(), label.chars().take(500).collect()))
     }
 
-    async fn hit(&self, reference: &str, rt: &RefTarget) -> Result<Hit> {
-        let _ = self.node_call(reference, rt, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": rt.backend})).await;
-        let (x, y, w, h) = self.quad(reference, rt).await?.ok_or_else(|| WebError::WrongElement("the element is not displayed".into()))?;
+    /// The element a text is in, or the element itself. A snapshot has references of texts too, and the text below an icon is often all
+    /// that a page says of it, but the browser names an element under a point and never a text.
+    pub(crate) async fn element_of_text(&self, reference: &str, rt: &RefTarget) -> Result<RefTarget> {
+        let node = self.node_call(reference, rt, "DOM.describeNode", json!({"backendNodeId": rt.backend})).await?;
+        if node["node"]["nodeType"].as_i64() != Some(3) {
+            return Ok(rt.clone());
+        }
+        let object = self.isolated_object_of(reference, rt).await?;
+        let call = json!({"objectId": object.id, "functionDeclaration": "function(){const p=this.parentNode;return p&&p.nodeType===11?p.host||null:p}", "objectGroup": object.group});
+        let r = self.node_call(reference, rt, "Runtime.callFunctionOn", call).await?;
+        let Some(o) = r["result"]["objectId"].as_str().filter(|_| r.get("exceptionDetails").is_none()) else {
+            return Err(undetermined("the page does not say which element the text is in"));
+        };
+        Ok(RefTarget { backend: self.node_of(&rt.session, o).await?.0, ..rt.clone() })
+    }
+
+    /// `at`: what is clicked. `rt`: the element that gets the click, another one only for a text ([`Self::element_of_text`]).
+    async fn hit(&self, reference: &str, at: &RefTarget, rt: &RefTarget) -> Result<Hit> {
+        let _ = self.node_call(reference, rt, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": at.backend})).await;
+        let (x, y, w, h) = self.quad(reference, at).await?.ok_or_else(|| WebError::WrongElement("the element is not displayed".into()))?;
         // Whole CSS pixels: the hit test takes no others, and the click must go to the point that was tested.
         let (x, y) = ((x + w / 2.0).floor(), (y + h / 2.0).floor());
         let covered = || WebError::WrongElement(COVERED.into());
