@@ -166,10 +166,8 @@ export function shiftTab(key: number, step: 1 | -1): void {
 
 // ---- two tabs shown together (split.ts has the rules)
 
-/** The views that can stand in a pane. */
-const IN_PANES: readonly ViewName[] = ['audit', 'incidents']
-/** A view's layout follows its pane by container queries: without them it is shown alone. */
-export const canPair = (tab: StripTab): boolean => !isViewTab(tab) || (has('containerQueries') && IN_PANES.includes(tab.page))
+/** The tab can be one of two. A view's layout follows its pane by container queries: without them it is shown alone. */
+export const canPair = (tab: StripTab): boolean => !isViewTab(tab) || has('containerQueries')
 /** The tabs that can be one of two, in the order of the strip. */
 export const paneTabs = (): StripTab[] => allTabs().filter(canPair)
 /** The least width of the tab's pane, in rem. */

@@ -1,6 +1,8 @@
 /* The Systems view (KbView.vue and its panels) and the question "which system is this host?" (HostSystemDialog.vue).
  * Built on tokens.css and components.css; the layout follows the window's one width rule (70em, views.css): wider, the
- * list and the detail stand side by side; narrower, one pane at a time.
+ * list and the detail stand side by side; narrower, one pane at a time. Beside another tab the view's own pane is measured
+ * instead (`@container pane`, the same rules again after each `@media` block: CSS has no way to name both conditions, and
+ * scripts/check-split.mjs keeps the two alike).
  */
 
 /* ---- the view: the list and the detail */
@@ -411,28 +413,28 @@ details.kb-collector-groups > .kb-collectors {
 }
 
 /* In a wide window the buttons of the rows stand in one column right after the longest name, not at the far end of the
-   pane, where they would part from what they act on. */
+   pane, where they would part from what they act on. Not beside another tab: such a pane is seldom so wide. */
 @media (width >= 80em) {
   @supports (grid-template-columns: subgrid) {
-    .kb-detail .kb-placement-list {
+    .view-pane:not([data-pane]) .kb-detail .kb-placement-list {
       display: grid;
       grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr);
       column-gap: var(--space-6);
     }
 
     /* A way into a host has long lines under its name: they wrap before they part the buttons from it. */
-    .kb-detail .access-list {
+    .view-pane:not([data-pane]) .kb-detail .access-list {
       grid-template-columns: fit-content(36rem) minmax(max-content, 1fr);
     }
 
-    .kb-detail .kb-placement-list > li {
+    .view-pane:not([data-pane]) .kb-detail .kb-placement-list > li {
       display: grid;
       grid-column: 1 / -1;
       grid-template-columns: subgrid;
       column-gap: var(--space-6);
     }
 
-    .kb-detail .kb-placement-list > li > :nth-child(n + 2) {
+    .view-pane:not([data-pane]) .kb-detail .kb-placement-list > li > :nth-child(n + 2) {
       grid-column: 2;
       justify-content: flex-start;
       justify-self: start;
@@ -1181,6 +1183,40 @@ details.kb-collector-groups > .kb-collectors {
 /* ---- compact window: one pane at a time */
 
 @media (max-width: 70em) {
+  .kb-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kb-pane {
+    border-inline-end: 0;
+  }
+
+  .kb-list,
+  .kb-find {
+    padding-inline-end: var(--space-4);
+  }
+
+  .kb-view[data-pane='list'] .kb-detail,
+  .kb-view[data-pane='detail'] .kb-pane {
+    display: none;
+  }
+
+  .kb-back {
+    display: inline-flex;
+  }
+
+  .kb-detail-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kb-detail-head > .actions {
+    grid-column: 1;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
+}
+
+@container pane (max-width: 70rem) {
   .kb-layout {
     grid-template-columns: minmax(0, 1fr);
   }

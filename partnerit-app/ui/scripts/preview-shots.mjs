@@ -729,6 +729,12 @@ const VIEWS = [
   ['pair-tab-menu', 'tab=2&names=4:Production web&tabmenu=4'],
   // Tabs in windows of their own: the menus, a window of tabs, the main window while tabs are elsewhere, the drag, a question.
   ['win-menu', 'tab=2&names=4:Production web&tabmenu=4&away=rdp'],
+  ['pair-view-audit', 'tab=2&pair=2,audit'],
+  ['pair-view-incidents', 'tab=2&pair=incidents,2&incfilter=all'],
+  ['pair-view-issues', 'tab=2&pair=2,issues&work=second'],
+  ['pair-view-kb', 'tab=2&view=kb&pair=kb,2&kbsel=shop'],
+  ['pair-view-issue', 'tab=2&view=issues&pair=2,issues&work=second&issuelook=open&issuesel=shop-12'],
+  ['pair-views', 'pair=audit,incidents'],
   ['win-tab-split-menu', 'window=tab&owned=agent,ssh&splitmenu=1'],
   ['win-tab-pair-menu', 'window=tab&owned=agent,ssh,rdp&pair=1,2&splitmenu=1'],
   ['pair-menu-many', 'tab=last&tabs=mixed&splitmenu=1'],
@@ -2655,7 +2661,7 @@ async function keyChecks(mode, extra) {
   })
 
   // The views that stand in a pane (workspace.ts); without container queries each is shown alone, as before.
-  const PANE_VIEWS = ['audit', 'incidents']
+  const PANE_VIEWS = [['audit', ''], ['incidents', '&incfilter=all'], ['issues', '&issuelook=open', 'the list'], ['issues', '&issuelook=overview', 'the overview'], ['issues', '&issuelook=open&issuesel=shop-12', 'an issue'], ['kb', '', 'the list'], ['kb', '&kbsel=shop', 'a system'], ['kb', '&kbsel=web01', 'a host']]
   const screen = () => evaluate(`JSON.stringify([...document.querySelectorAll('.deck > .term-panel, .deck > .view-pane')].filter((p) => p.getClientRects().length).map((p) => { const r = p.getBoundingClientRect(); return [p.dataset.testid?.startsWith('view-pane-') ? p.dataset.testid.slice(10) : p.id.slice(6), Math.round(r.left), Math.round(r.top)] }).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map((x) => x[0]).join())`).then(JSON.parse)
   const worked = () => evaluate(`(() => { const p = document.activeElement?.closest('.deck > .term-panel, .deck > .view-pane'); return !p ? document.activeElement?.closest('[data-region]')?.dataset.region ?? 'nowhere' : p.matches('.view-pane') ? p.dataset.testid.slice(10) : p.id.slice(6) })()`)
   await group(mode, 'a view without container queries', async (ok) => {
@@ -2748,6 +2754,12 @@ async function keyChecks(mode, extra) {
     await sleep(400)
     ok((await screen()) === '2,incidents', 'and stands there', await screen())
 
+    // A question of ssh about the terminal, while the view beside it is worked in: it comes in the terminal's pane.
+    await open(`pair=2,audit&work=second&dialog=password&asker=agent${extra}`)
+    await sleep(400)
+    ok((await screen()) === '2,audit' && (await evaluate(`Boolean(document.querySelector('#panel-2 [data-testid=prompt-dialog]')?.getClientRects().length)`)), 'a question of ssh stands in the pane of its terminal', await evaluate(`document.querySelector('[data-testid=prompt-dialog]')?.closest('[id^=panel-], dialog')?.id ?? 'nowhere'`))
+    ok(!(await shown('toast-prompt')), 'and no notification sends there, since it is on screen', 'a notification')
+
     // Two views: both open, the one worked in alone when the other closes; the shortcut of the other goes to it.
     await open(`pair=incidents,audit${extra}`)
     ok((await screen()) === 'incidents,audit' && (await worked()) === 'incidents', 'two views stand beside each other', `${await screen()}, ${await worked()}`)
@@ -2768,15 +2780,22 @@ async function keyChecks(mode, extra) {
   await group(mode, 'the views at every width of a pane', async (ok) => {
     if (mode.includes('fallback')) return
     // The pane at its least width, at 40rem, and one half of a wide window; the terminal beside it takes its least.
-    for (const lang of ['pl', 'en']) for (const scale of [1, 2]) for (const wide of [26, 40, 60]) for (const name of PANE_VIEWS) {
+    for (const lang of ['pl', 'en']) for (const scale of [1, 2]) for (const wide of [26, 40, 60]) for (const [name, query, says] of PANE_VIEWS) {
       const rem = 16 * scale
       await setup({ width: Math.ceil((wide + 19 + 0.5) * rem), height: 814, scale })
-      await open(`tab=1&pair=${name},1&share=1&lang=${lang}&incfilter=all&kbsel=shop${extra}`)
+      await open(`tab=1&view=${name}&pair=${name},1&share=1&lang=${lang}${query}${extra}`)
       await sleep(250)
       const got = await evaluate(`Math.round(document.querySelector('[data-testid=view-pane-${name}]').getBoundingClientRect().width / ${rem})`)
       const wrong = [...(await evaluate(LINT)), ...(await evaluate(READ_LINT))].filter((f) => !ALLOWED.some(([re]) => re.test(f)))
       const over = await evaluate(`(() => { const v = document.querySelector('#${name}-view'), b = v.getBoundingClientRect(); return [...v.querySelectorAll('button, input, select, h2, h3, p')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && !e.closest('.visually-hidden') && (r.right > b.right + 1 || r.left < b.left - 1) }).map((e) => e.dataset.testid || e.className || e.tagName).slice(0, 5) })()`)
-      ok(Math.abs(got - wide) <= 1 && !wrong.length && !over.length, `${name} in a pane of ${wide}rem at ${scale * 100} % (${lang})`, `${got}rem; ${[...new Set(wrong)].slice(0, 6).join(' | ')}; past the edge: ${over}`)
+      // The list or the page, one at a time: no pane here has the 70rem for both.
+      const both = await evaluate(`[['.kb-pane', '.kb-detail'], ['.issues-pane', '.issue-detail']].some((two) => two.every((x) => document.querySelector(x)?.getClientRects().length))`)
+      if (both) wrong.push('the list and the page beside each other')
+      // The end of the content is reached by scrolling, also in a low pane.
+      const end = await evaluate(`(() => { const v = document.querySelector('#${name}-view'); const all = [...v.querySelectorAll('button, a, [tabindex], input, textarea')].filter((e) => e.checkVisibility() && !e.closest('.visually-hidden')); const e = all.at(-1); e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(), b = v.getBoundingClientRect(); const seen = Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top); return seen > Math.min(20, r.height - 2) ? '' : e.dataset.testid || e.className })()`)
+      if (end) wrong.push(`the last control cannot be reached: ${end}`)
+      if (/an issue|a system|a host/.test(says ?? '') && !(await evaluate(`Boolean(document.querySelector('${name === 'kb' ? '.kb-detail' : '.issue-detail'}')?.getClientRects().length)`))) wrong.push('its page is not shown')
+      ok(Math.abs(got - wide) <= 1 && !wrong.length && !over.length, `${name}${says ? `, ${says},` : ''} in a pane of ${wide}rem at ${scale * 100} % (${lang})`, `${got}rem; ${[...new Set(wrong)].slice(0, 6).join(' | ')}; past the edge: ${over}`)
     }
   })
 

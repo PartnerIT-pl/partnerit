@@ -82,6 +82,16 @@ is('dragged past the end: so does the other pane', Math.round((1 - shareAt(5000,
 is('a share kept from a larger window is brought inside the limits', clampShare(0.9, 'columns', room(800, 530)) <= shareLimits('columns', room(800, 530)).max, true)
 is('no room to spare: halves', shareLimits('columns', room(exact, 530)), { min: 0.5, max: 0.5 })
 
+// ---- a view in a pane: what a narrow window changes in its layout, a narrow pane changes as well (kb.css, issues.css)
+for (const [file, wanted] of [['kb.css', 1], ['issues.css', 4]]) {
+  const css = readFileSync(new URL(`../src/styles/${file}`, import.meta.url), 'utf8')
+  const blocks = [...css.matchAll(/^@(media|container pane) \(max-width: (\d+)(em|rem)\) (\{[\s\S]*?^\})/gm)].filter((m) => !m[4].includes('.term-bar-'))
+  const media = blocks.filter((m) => m[1] === 'media').map((m) => m[2] + m[4])
+  const panes = blocks.filter((m) => m[1] !== 'media').map((m) => m[2] + m[4])
+  is(`${file}: the rules of the window and of the pane are the same`, panes, media)
+  is(`${file}: and all are there`, panes.length, wanted)
+}
+
 // ---- names
 is('kept as typed', cleanTabName('Produkcja: baza (główna)'), 'Produkcja: baza (główna)')
 is('empty: the automatic name', [cleanTabName(''), cleanTabName('  \t ')], ['', ''])

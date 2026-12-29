@@ -1,6 +1,7 @@
 /* The Issues view (IssuesView.vue) and its parts, the open issues on a system's page (OpenIssues.vue), the switch of
  * workspaces and the line of a narrowed view. Built on tokens.css and components.css; the pages of the Systems view
- * (kb.css) are the model of the list and the detail, and the width rule is the window's one (70em, views.css).
+ * (kb.css) are the model of the list and the detail, and the width rule is the window's one (70em, views.css), or, beside another
+ * tab, the same for its pane (`@container pane`, see kb.css).
  */
 
 /* ---- the head: the looks and the filters */
@@ -315,6 +316,16 @@
   }
 }
 
+@container pane (max-width: 34rem) {
+  .issue-places .num {
+    inline-size: auto;
+  }
+
+  .issue-places tbody th {
+    overflow-wrap: break-word;
+  }
+}
+
 /* ---- one issue */
 
 .issue-detail {
@@ -492,7 +503,23 @@
   }
 }
 
+@container pane (max-width: 70rem) {
+  .issues-more {
+    display: inline-flex;
+  }
+
+  .issues-filters[data-more='false'] .issues-filter-more {
+    display: none;
+  }
+}
+
 @media (max-width: 34em) {
+  .issues-filters[data-more='false'] .issues-filter-place {
+    display: none;
+  }
+}
+
+@container pane (max-width: 34rem) {
   .issues-filters[data-more='false'] .issues-filter-place {
     display: none;
   }
@@ -500,6 +527,24 @@
 
 /* A compact window shows the list or the issue. With the issue the filters have nothing to say, so they make room. */
 @media (max-width: 70em) {
+  .issues-layout[data-split='true'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .issues-view[data-pane='detail'] :is(.issues-pane, .issues-bar, .issues-filters) {
+    display: none;
+  }
+
+  .issue-back {
+    display: inline-flex;
+  }
+
+  .issue-shut {
+    display: none;
+  }
+}
+
+@container pane (max-width: 70rem) {
   .issues-layout[data-split='true'] {
     grid-template-columns: minmax(0, 1fr);
   }
