@@ -71,7 +71,7 @@
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
 //   tabs=crowd            those and eight more terminals: more than fit at any width
 //   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
-//   pair=2,last           two tabs shown together, by their places in the order they were opened; layout=rows one above the
+//   pair=2,last           two tabs shown together, by their places in the order they were opened, or by a view's name (pair=2,audit); layout=rows one above the
 //                         other; share=0.6 the first one's part; work=second the keyboard in the second; then=3 a third tab selected
 //   names=2:Login form|4:Production  names a person gave to tabs; naming=2 the field of a tab's name; tabmenu=2 its menu; nametext= what stands in the field; shells=1 the shells give their terminals titles; copymenu=1 the menu of selected text; termmenu=1 that of a terminal; news=1 an agent finished and terminals wrote behind the shown tab; team=claude:working,codex:done agents and what they do (or `held`: a command waits for approval); find=error the search in the terminal, findsteps=3 so many matches earlier, findcase=1 by case, findalt=1 in a program on the whole screen; splitmenu=1
 //                         the menu before the first tab
@@ -312,7 +312,8 @@ import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
 import DisplayWindow from '../components/DisplayWindow.vue'
 import { DISPLAY_PLACE_EVENT, type DisplayView } from '../api'
-import { focusActiveTerminal, naming, nameTab, openTab, showBeside, split, stripTabs } from '../workspace'
+import { focusActiveTerminal, naming, nameTab, openTab, openViewTab, showBeside, split, stripTabs, type ViewName } from '../workspace'
+import { VIEW_ENTRY } from '../tab-name'
 import { vTip } from '../tooltip'
 import '../style.css'
 import * as D from './desktop-mock'
@@ -2499,6 +2500,7 @@ async function coresScenario(): Promise<void> {
 
 async function pairScenario(): Promise<void> {
   const keyAt = (at: string) => {
+    if (at in VIEW_ENTRY) return openViewTab(at as ViewName).key
     const keys = stripTabs().map((x) => x.key).sort((a, b) => a - b)
     return at === 'last' ? keys[keys.length - 1] : keys[Number(at) - 1]
   }

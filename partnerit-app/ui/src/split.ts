@@ -1,10 +1,12 @@
 // The rules of two tabs shown together (GitHub issue 4). No imports: scripts/check-split.mjs runs them.
 //
-//   - Two tabs at most, a pair. A pair is made of terminals, agents and sessions; a view (Audit, Incidents, Issues,
-//     Systems) is shown alone, because its tables need the width.
+//   - Two tabs at most, a pair, of any kind: terminals, agents, sessions and the views (Audit, Incidents, Issues, Systems). A
+//     view needs more width than a terminal. In a WebView without container queries a view is shown alone, since its
+//     layout could not follow its pane.
 //   - The pair is shown while one of its two tabs is the selected one. Any other tab that is selected is shown alone and
 //     the pair waits: selecting either of its tabs shows both again. Nothing the person opens or looks at breaks a pair.
-//   - The selected tab is the pane that is worked in: the keyboard goes there and the shortcuts act on it.
+//   - The selected tab is the pane that is worked in: the keyboard goes there and the shortcuts act on it. The other pane goes on
+//     as it is: a terminal runs, a view keeps its list up to date.
 //   - The person chooses side by side or one above the other. Where the chosen one does not fit, the other is used; where
 //     neither does, the selected tab is shown alone until there is room.
 //   - A pair ends when the person ends it or when one of the two is closed; the other one is then shown alone.

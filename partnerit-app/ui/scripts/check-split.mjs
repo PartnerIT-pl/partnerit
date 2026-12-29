@@ -3,7 +3,7 @@
 // Needs a Node that runs TypeScript files (22.18 or later).
 import { readFileSync } from 'node:fs'
 import { cleanTabName, TAB_NAME_MAX, typedTabName } from '../src/session-title.ts'
-import { arrangement, clampShare, companionOf, DIVIDER, fits, inPair, MIN_HEIGHT, MIN_WIDTH, partnerIn, shareAt, shareLimits, shownOf, stripOrder, swapped } from '../src/split.ts'
+import { arrangement, clampShare, companionOf, DIVIDER, fits, inPair, MIN_HEIGHT, MIN_VIEW_WIDTH, MIN_WIDTH, partnerIn, shareAt, shareLimits, shownOf, stripOrder, swapped } from '../src/split.ts'
 
 let failed = 0
 let ran = 0
@@ -58,6 +58,20 @@ is('the smallest window at 200 % text: one', arrangement('columns', room(800, 42
 is('not measured yet: as chosen', arrangement('rows', null), 'rows')
 const exact = (2 * MIN_WIDTH + DIVIDER) * 16
 is('the limit itself fits, a pixel less does not', [fits('columns', room(exact, 530)), fits('columns', room(exact - 1, 530))], [true, false])
+// A view needs more width than a terminal, on whichever side it stands; the height is the same.
+const [term, view] = [MIN_WIDTH, MIN_VIEW_WIDTH]
+is('a view needs 26 rem, a terminal 19', [view, term], [26, 19])
+for (const [what, widths] of [['a terminal and a view', [term, view]], ['a view and a terminal', [view, term]], ['two views', [view, view]]]) {
+  const least = (widths[0] + widths[1] + DIVIDER) * 16
+  is(`${what}: the limit itself fits, a pixel less does not`, [fits('columns', room(least, 530), widths), fits('columns', room(least - 1, 530), widths)], [true, false])
+  is(`${what}: a pixel less is one above the other`, arrangement('columns', room(least - 1, 530), widths), 'rows')
+  is(`${what}: a pixel less in a low window is one`, arrangement('columns', room(least - 1, 200), widths), 'one')
+  is(`${what}: at its limit the divider has one place`, [0, 0.5, 1].map((x) => Math.round(clampShare(x, 'columns', room(least, 530), widths) * 1000)), Array(3).fill(Math.round((1000 * widths[0]) / (widths[0] + widths[1]))))
+  const wide = room(1512, 800)
+  const px = 1512 - DIVIDER * 16
+  is(`${what}: neither pane is dragged under its least width`, [Math.round(shareAt(0, 'columns', wide, widths) * px), Math.round((1 - shareAt(1512, 'columns', wide, widths)) * px)], [widths[0] * 16, widths[1] * 16])
+}
+is('the smallest window holds a terminal and a view, not two views', [arrangement('columns', room(800, 530), [term, view]), arrangement('columns', room(800, 530), [view, view])], ['columns', 'rows'])
 is('and the least height', [fits('rows', room(800, (2 * MIN_HEIGHT + DIVIDER) * 16)), fits('rows', room(800, (2 * MIN_HEIGHT + DIVIDER) * 16 - 1))], [true, false])
 
 // ---- the divider

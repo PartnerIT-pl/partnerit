@@ -20,7 +20,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { vMore } from '../scroll-ends'
-import { activate, agentTabFor, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, paneKeyOf, partnerOf, shownKeys, split, splitLayout, twoShown, viewTabOf, widthsOf, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
+import { activate, agentTabFor, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, terminalKind, workspace, isShown, nameOf, naming, paneKeyOf, paneTabs, partnerOf, shownKeys, split, splitLayout, twoShown, viewTabOf, widthsOf, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
 import { clampShare, inPair } from '../split'
 import { automaticTitle, shellTitle, tabCli, tabDetail, tabIcon, tabTitle, VIEW_ENTRY, viewControlled } from '../tab-name'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
@@ -848,7 +848,7 @@ watch(
       <h1 class="visually-hidden">{{ t('app.title') }}</h1>
       <div class="tabs-area" data-region="tabs" :data-drop="tabDrag.coming || undefined">
       <!-- Two tabs together, once there are two. Outside the list of tabs, so it stays when they scroll; a tab dropped on it stands first (tab-drag.ts). -->
-      <SplitMenu v-if="strip.length > 1" />
+      <SplitMenu v-if="paneTabs().length > 1" />
       <div
         ref="tablist"
         class="tabstrip"

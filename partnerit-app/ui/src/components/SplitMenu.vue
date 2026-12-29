@@ -1,10 +1,9 @@
 <script setup lang="ts">
 // Two tabs together, at the start of the strip, before the first tab: what can be shown beside the tab that is worked in, and how
 // the two are laid out. It is there while the strip has two tabs or more (owner, 2026-12-29) and does not scroll with them, so it is
-// found without a shortcut or the right button. Where the other tabs are views, which are shown alone (split.ts), it is disabled and its hint
-// says what is missing. The name of a tab and its
-// way to another window are in the tab's own menu (TabMenu.vue). Over a view it is about the terminal or session shown last.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+// found without a shortcut or the right button. The name of a tab and its way to another window are in the tab's own menu
+// (TabMenu.vue).
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysOf, withKeys } from '../keyboard'
 import { inPair, type Direction } from '../split'
@@ -19,9 +18,6 @@ const menu = ref<InstanceType<typeof MenuButton> | null>(null)
 const tab = computed(() => paneTab())
 const paired = computed(() => inPair(split.pair, tab.value?.key ?? null))
 const others = computed(() => paneTabs().filter((x) => x.key !== tab.value?.key).sort((a, b) => a.key - b.key))
-/** There is a tab to show beside this one, or two are together already. */
-const usable = computed(() => Boolean(tab.value && (paired.value || others.value.length)))
-watch(usable, (now) => now || menu.value?.close())
 // It goes with the tab before the last one: the keyboard, when it was here or in the menu, goes to the tab that is left.
 onBeforeUnmount(() => {
   if (document.activeElement?.closest('.split-menu')) void nextTick(() => document.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus())
@@ -52,14 +48,13 @@ function toDivider(): void {
   <MenuButton
     ref="menu"
     class="split-menu"
-    :tip="usable ? withKeys(t('split.entry'), 'split') : t('split.none')"
+    :tip="withKeys(t('split.entry'), 'split')"
     :label="t('split.entry')"
     button-class="btn tool tool-new"
     button-testid="bar-split"
     menu-testid="bar-split-items"
     menu-class="tool-menu"
     from-start
-    :disabled="!usable"
   >
     <template #button><Icon name="columns" /></template>
     <template v-if="tab && paired">

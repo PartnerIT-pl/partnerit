@@ -1965,7 +1965,6 @@
     "entry": "Pokaż dwie karty razem",
     "beside": "Pokaż obok: {name}",
     "besideTitle": "Pokaż obok karty {name}",
-    "none": "Otwórz drugi terminal, agenta lub sesję, żeby pokazać dwie karty obok siebie.",
     "columns": "Obok siebie",
     "rows": "Jedna nad drugą",
     "swap": "Zamień miejscami",
@@ -1989,7 +1988,7 @@
     },
     "alone": {
       "title": "Otwarta jest tylko jedna karta",
-      "text": "Obok siebie można pokazać dwa terminale, agentów lub sesje. Najpierw otwórz drugą kartę."
+      "text": "Obok siebie można pokazać dwie karty. Najpierw otwórz drugą."
     },
     "room": {
       "title": "Nie ma teraz miejsca na dwie karty",

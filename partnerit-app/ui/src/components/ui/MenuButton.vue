@@ -30,10 +30,8 @@ const props = withDefaults(
     above?: boolean
     /** The menu starts at the button's start edge and not at its end: for a button at the window's start. */
     fromStart?: boolean
-    /** Nothing to choose now: the button stays, takes the keyboard, and its tooltip says why. */
-    disabled?: boolean
   }>(),
-  { label: undefined, buttonClass: 'btn', buttonTestid: undefined, menuTestid: undefined, buttonId: undefined, menuId: undefined, menuClass: undefined, buttonAttrs: undefined, above: false, fromStart: false, disabled: false },
+  { label: undefined, buttonClass: 'btn', buttonTestid: undefined, menuTestid: undefined, buttonId: undefined, menuId: undefined, menuClass: undefined, buttonAttrs: undefined, above: false, fromStart: false },
 )
 const emit = defineEmits<{ open: [] }>()
 // Also the menu's anchor name, so every menu hangs under its own button.
@@ -82,7 +80,7 @@ function listen(on: boolean): void {
 }
 
 function show(at: 'first' | 'last' = 'first'): void {
-  if (open.value || props.disabled) return
+  if (open.value) return
   if (native) menu.value?.showPopover()
   else menu.value?.removeAttribute('hidden')
   open.value = true
@@ -145,7 +143,6 @@ defineExpose({ close })
       :aria-expanded="open"
       :aria-controls="menuId ?? id"
       :aria-label="label"
-      :aria-disabled="disabled || undefined"
       :data-testid="buttonTestid"
       v-bind="buttonAttrs"
       @click="open ? close() : show()"

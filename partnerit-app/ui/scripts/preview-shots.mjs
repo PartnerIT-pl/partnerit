@@ -2654,6 +2654,132 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(order)) === '1,3,2,4', 'Move left in the menu moves the tab one place', await evaluate(order))
   })
 
+  // The views that stand in a pane (workspace.ts); without container queries each is shown alone, as before.
+  const PANE_VIEWS = ['audit', 'incidents']
+  const screen = () => evaluate(`JSON.stringify([...document.querySelectorAll('.deck > .term-panel, .deck > .view-pane')].filter((p) => p.getClientRects().length).map((p) => { const r = p.getBoundingClientRect(); return [p.dataset.testid?.startsWith('view-pane-') ? p.dataset.testid.slice(10) : p.id.slice(6), Math.round(r.left), Math.round(r.top)] }).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map((x) => x[0]).join())`).then(JSON.parse)
+  const worked = () => evaluate(`(() => { const p = document.activeElement?.closest('.deck > .term-panel, .deck > .view-pane'); return !p ? document.activeElement?.closest('[data-region]')?.dataset.region ?? 'nowhere' : p.matches('.view-pane') ? p.dataset.testid.slice(10) : p.id.slice(6) })()`)
+  await group(mode, 'a view without container queries', async (ok) => {
+    if (!mode.includes('fallback')) return
+    await open(`tabset=shell&view=audit${extra}`)
+    ok(!(await shown('bar-split')) && (await screen()) === 'audit', 'one terminal and a view: no button for two tabs together, and the view alone', await screen())
+    await key('E', CTRL | SHIFT)
+    ok((await screen()) === 'audit' && (await shown('toast-split')), 'the shortcut says that there is no second tab for it', await screen())
+  })
+  await group(mode, 'a view beside another tab', async (ok) => {
+    if (mode.includes('fallback')) return
+    // One terminal and one view: the button is there and works.
+    await open(`tabset=shell&view=audit${extra}`)
+    await evaluate(`document.querySelector('[data-testid=bar-split]').focus()`)
+    await key('Enter')
+    ok((await active()) === 'split-beside', 'with a terminal and a view the button offers the terminal', await active())
+    await key('Enter')
+    await sleep(300)
+    ok((await screen()) === 'audit,1' && (await worked()) === 'audit', 'the two are side by side, and the view keeps the keyboard', `${await screen()}, ${await worked()}`)
+    ok(await evaluate(`document.querySelector('[data-testid=view-pane-audit] [data-testid=pane-title]')?.textContent.trim() === 'Audit' && Boolean(document.querySelector('[data-testid=view-pane-audit] [data-testid=pane-keyboard]')?.getClientRects().length)`), 'its pane has a head that names it and says where the keyboard is', 'no head')
+
+    // What the shortcuts act on.
+    await open(`tab=2${extra}`)
+    await key('L', CTRL | SHIFT)
+    await sleep(200)
+    await key('E', CTRL | SHIFT)
+    await sleep(300)
+    ok((await screen()) === 'audit,2', 'Ctrl+Shift+E puts the tab shown before beside the view', await screen())
+    await key('F6', CTRL)
+    ok((await worked()) === '2', 'Ctrl+F6 goes from the view to the terminal', await worked())
+    await key('F6', CTRL | SHIFT)
+    ok((await worked()) === 'audit' && (await active()) === 'audit-title', 'and Ctrl+Shift+F6 back to its heading', `${await worked()}, ${await active()}`)
+    await key('F', CTRL | SHIFT)
+    await sleep(150)
+    ok(!(await shown('term-search')), 'the search in a terminal does not open while the view is worked in', 'open')
+    await key('F6', CTRL)
+    await key('F', CTRL | SHIFT)
+    await sleep(150)
+    ok(await shown('term-search'), 'and opens in the terminal when that is', 'not open')
+    await key('Escape')
+    // The view goes on while the terminal is worked in.
+    const polls = await count('audit_page')
+    await sleep(1800)
+    ok((await worked()) === '2' && (await count('audit_page')) > polls, 'the view asks for new records while the terminal has the keyboard', `${await count('audit_page')} after ${polls}`)
+    await evaluate(`document.querySelector('#tabbtn-1').click()`)
+    await sleep(200)
+    const alone = await count('audit_page')
+    await sleep(1800)
+    ok((await screen()) === '1' && (await count('audit_page')) === alone, 'covered by a third tab it asks for nothing', `${await screen()}: ${await count('audit_page')} after ${alone}`)
+    await evaluate(`document.querySelector('#tabbtn-2').click()`)
+    await sleep(400)
+    ok((await screen()) === 'audit,2' && (await worked()) === '2', 'the terminal of the pair brings both back and has the keyboard, not the view', `${await screen()}, ${await worked()}`)
+    // A click where nothing takes the keyboard, and one in a field.
+    const at = async (sel) => { const [x, y] = await evaluate(`(() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`); for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); await sleep(250) }
+    await evaluate(`document.querySelector('[data-testid=audit-filters-toggle]').click()`)
+    await key('F6', CTRL)
+    await at('#audit-filter-text')
+    ok((await active()) === 'audit-filter-text' && (await evaluate(`document.querySelector('[role=tab][aria-selected=true]').closest('.tab').dataset.page`)) === 'audit', 'a click in a field of the view leaves the keyboard there', await active())
+    // An approval, over the pair.
+    await key('A', CTRL | SHIFT)
+    await sleep(300)
+    ok(await evaluate(`(() => { const p = document.querySelector('[data-testid=approvals-panel]'); const r = p?.getBoundingClientRect(); return Boolean(r?.width) && p.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 20)) })()`), 'the panel of the held commands stands over or beside the two panes, never under them', 'covered')
+    await key('A', CTRL | SHIFT)
+    await sleep(200)
+    // Escape in a view closes its tab, as it does alone.
+    await evaluate(`document.querySelector('#audit-title').focus()`)
+    await key('Escape')
+    await sleep(400)
+    ok((await screen()) === '2' && (await worked()) === '2' && !(await evaluate(`Boolean(document.querySelector('.tab[data-page=audit]'))`)), 'Escape in the view closes it, and the terminal has the work area and the keyboard', `${await screen()}, ${await worked()}`)
+
+    // The menu of a view's tab, and dragging it.
+    await open(`tab=2${extra}`)
+    await key('X', CTRL | SHIFT)
+    await sleep(200)
+    await evaluate(`document.querySelector('.tab[data-page=incidents] [role=tab]').focus()`)
+    await key('F10', SHIFT)
+    await sleep(150)
+    const entries = await evaluate(`[...document.querySelectorAll('[data-testid=tab-menu] [data-menu-item]')].map((x) => x.dataset.testid).join()`)
+    ok(entries.includes('tab-menu-beside') && !/window|name|search/.test(entries), 'the menu of the tab of a view offers to show it beside another one, no name and no window of its own', entries)
+    await key('Escape')
+    const from = await evaluate(`(() => { const r = document.querySelector('.tab[data-page=incidents]').getBoundingClientRect(); return [r.left + 30, r.top + r.height / 2] })()`)
+    const to = await evaluate(`(() => { const r = document.querySelector('.deck').getBoundingClientRect(); return [r.left + r.width * 0.8, r.top + r.height / 2] })()`)
+    await evaluate(`document.querySelector('#tabbtn-2').click()`)
+    await sleep(200)
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: from[0], y: from[1], button: 'left', clickCount: 1 })
+    for (const f of [0.3, 0.7, 1]) await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from[0] + (to[0] - from[0]) * f, y: from[1] + (to[1] - from[1]) * f, button: 'left', buttons: 1 })
+    await sleep(100)
+    ok(await shown('tab-drop-half'), 'a view dragged over the work area marks the half it would take', 'nothing marked')
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to[0], y: to[1], button: 'left', clickCount: 1 })
+    await sleep(400)
+    ok((await screen()) === '2,incidents', 'and stands there', await screen())
+
+    // Two views: both open, the one worked in alone when the other closes; the shortcut of the other goes to it.
+    await open(`pair=incidents,audit${extra}`)
+    ok((await screen()) === 'incidents,audit' && (await worked()) === 'incidents', 'two views stand beside each other', `${await screen()}, ${await worked()}`)
+    await key('L', CTRL | SHIFT)
+    await sleep(300)
+    ok((await screen()) === 'incidents,audit' && (await worked()) === 'audit', 'the shortcut of the other view goes to its pane', `${await screen()}, ${await worked()}`)
+    await key('W', CTRL | SHIFT)
+    await sleep(400)
+    ok((await screen()) === 'incidents' && (await worked()) === 'incidents', 'and Ctrl+Shift+W closes that one, the other stays', `${await screen()}, ${await worked()}`)
+    // Not enough room side by side.
+    await setup({ width: 800, height: 600 })
+    await open(`pair=incidents,audit${extra}`)
+    ok((await evaluate(`document.querySelector('.deck').dataset.split`)) === 'rows', 'where two views do not fit side by side, one is above the other', await evaluate(`document.querySelector('.deck').dataset.split`))
+    await setup({ width: 800, height: 600, scale: 2 })
+    await sleep(500)
+    ok((await screen()) === 'incidents', 'and where neither fits, the one worked in is alone', await screen())
+  })
+  await group(mode, 'the views at every width of a pane', async (ok) => {
+    if (mode.includes('fallback')) return
+    // The pane at its least width, at 40rem, and one half of a wide window; the terminal beside it takes its least.
+    for (const lang of ['pl', 'en']) for (const scale of [1, 2]) for (const wide of [26, 40, 60]) for (const name of PANE_VIEWS) {
+      const rem = 16 * scale
+      await setup({ width: Math.ceil((wide + 19 + 0.5) * rem), height: 814, scale })
+      await open(`tab=1&pair=${name},1&share=1&lang=${lang}&incfilter=all&kbsel=shop${extra}`)
+      await sleep(250)
+      const got = await evaluate(`Math.round(document.querySelector('[data-testid=view-pane-${name}]').getBoundingClientRect().width / ${rem})`)
+      const wrong = [...(await evaluate(LINT)), ...(await evaluate(READ_LINT))].filter((f) => !ALLOWED.some(([re]) => re.test(f)))
+      const over = await evaluate(`(() => { const v = document.querySelector('#${name}-view'), b = v.getBoundingClientRect(); return [...v.querySelectorAll('button, input, select, h2, h3, p')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && !e.closest('.visually-hidden') && (r.right > b.right + 1 || r.left < b.left - 1) }).map((e) => e.dataset.testid || e.className || e.tagName).slice(0, 5) })()`)
+      ok(Math.abs(got - wide) <= 1 && !wrong.length && !over.length, `${name} in a pane of ${wide}rem at ${scale * 100} % (${lang})`, `${got}rem; ${[...new Set(wrong)].slice(0, 6).join(' | ')}; past the edge: ${over}`)
+    }
+  })
+
   await group(mode, 'the button before the tabs', async (ok) => {
     const look = () => evaluate(`JSON.stringify((() => { const box = (e) => e.getBoundingClientRect(); const b = box(document.querySelector('[data-testid=bar-split]')), s = box(document.querySelector('.tabstrip')), m = document.querySelector('[data-testid=bar-split-items]'), n = box(m); return { left: Math.round(b.left), before: b.right <= s.left + 1, first: Math.round(b.left) < 12, menu: m.getClientRects().length ? Math.abs(n.left - b.left) < 6 && n.left >= 0 && n.right <= innerWidth && n.top >= b.bottom - 1 && n.bottom <= innerHeight + 1 : null, top: b.top >= 0 && b.bottom <= box(document.querySelector('.topbar')).bottom } })())`).then(JSON.parse)
     const menuIds = () => evaluate(`[...document.querySelectorAll('[data-testid=bar-split-items] [data-menu-item]')].map((x) => x.dataset.testid).join()`)
@@ -2682,13 +2808,6 @@ async function keyChecks(mode, extra) {
     ok(!(await evaluate(`document.querySelector('.toolbar').getClientRects().length`)), 'a window of tabs with nothing waiting has no empty tray', 'shown')
     await open(`window=tab&owned=agent&holds=1${extra}`)
     ok(await shown('bar-approvals'), 'and has it when a command is held', 'hidden')
-    // A terminal and a view: nothing to show beside it.
-    await open(`tabset=shell&view=audit${extra}`)
-    const hint = await evaluate(`(() => { const b = document.querySelector('[data-testid=bar-split]'); return b.getAttribute('aria-disabled') + ' ' + (b.title || document.getElementById(b.getAttribute('aria-describedby'))?.textContent) })()`)
-    ok(hint === 'true Open a second terminal, agent or session to show two side by side.', 'beside a view it is disabled and its hint says what is missing', hint)
-    await evaluate(`document.querySelector('[data-testid=bar-split]').focus()`)
-    await key('ArrowDown')
-    ok((await active()) === 'bar-split' && !(await shown('bar-split-items')), 'it takes the keyboard, and opens nothing', await active())
     // The tab before the last one goes while the menu has the keyboard: the button goes too, the keyboard to the tab that is left.
     for (const menu of [false, true]) {
       await open(`tabset=shell,shell${extra}`)
