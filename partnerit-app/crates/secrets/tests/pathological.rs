@@ -320,11 +320,22 @@ fn pathological_inputs_stay_linear() {
 #[test]
 fn assignments_cost_what_words_cost() {
     let line = |word: &str| repeat_to(&format!("{}<<<x9Q7 ", word.repeat(2000 / word.len())), N);
-    let time = |text: &[u8]| (0..ROUNDS).map(|_| cpu_time(1, &mut scan(text))).min().unwrap();
-    let words = time(&line("bash "));
+    let words = line("bash ");
     for word in ["a= ", "sudo ", "docker "] {
-        let took = time(&line(word));
-        assert!(took <= words * 5, "{word:?}: {took:?}, plain words {words:?}");
+        let text = line(word);
+        let mut last = String::new();
+        // Measured in turn and more than once, as in `linear`: a computer that gets busy between two measurements slows one of them.
+        let passes = (0..ATTEMPTS).any(|_| {
+            let (mut plain, mut took) = (Duration::MAX, Duration::MAX);
+            for _ in 0..ROUNDS {
+                plain = plain.min(cpu_time(1, &mut scan(&words)));
+                took = took.min(cpu_time(1, &mut scan(&text)));
+            }
+            last = format!("{took:?}, plain words {plain:?} ({:.2} times)", took.as_secs_f64() / plain.as_secs_f64());
+            eprintln!("{word:?}: {last}");
+            took <= plain * 5
+        });
+        assert!(passes, "{word:?}: {last}");
     }
 }
 
