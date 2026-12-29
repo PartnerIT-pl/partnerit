@@ -2387,7 +2387,7 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  inline-size: min(34rem, calc(100% - 2 * var(--space-3)));
+  inline-size: min(var(--question-size), calc(100% - 2 * var(--space-3)));
   max-block-size: calc(100% - 2 * var(--space-3));
   margin: 0 auto;
   padding: 0;
@@ -4825,7 +4825,7 @@
 
 .handover-tab > .handover-card {
   box-sizing: border-box;
-  inline-size: min(34rem, calc(100% - 2 * var(--space-3)));
+  inline-size: min(var(--question-size), calc(100% - 2 * var(--space-3)));
   margin: 0 auto;
   padding: var(--space-3) var(--space-4);
   overflow: auto;
@@ -5168,7 +5168,7 @@
 }
 
 .desktop-panel > .handover-tab > .handover-card {
-  inline-size: min(34rem, 100%);
+  inline-size: min(var(--question-size), 100%);
 }
 
 .handover-panel > .handover-card {

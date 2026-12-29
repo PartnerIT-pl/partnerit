@@ -13,6 +13,8 @@
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--motion] [--scrollbars] [--shot <name>]
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --decisions [--only <substring>]
 //   (uses every button that approves or destroys something in a small window at 200 % text: preview-decisions.mjs)
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --rows [--only <substring>] [--part <n>/<of>] [--json <file>]
+//   (the buttons that end a dialog stand on one line in an ordinary window, in both languages: preview-rows.mjs)
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
 //
 // Every screenshot is followed by a layout check of the same page (`LINT` lines): a control outside the window or
@@ -1708,6 +1710,15 @@ const CRAMPED = new Set(['tab-team', 'tab-team-few', 'tab-team-list', 'tab-news'
 if (args.includes('--decisions')) {
   const { decisions } = await import('./preview-decisions.mjs')
   const failures = await decisions({ ui, views: VIEWS, only, setup, open, evaluate, sleep, shot })
+  ws.close()
+  cleanup()
+  process.exit(failures ? 1 : 0)
+}
+
+// ---- the check of the rows of buttons: scripts/preview-rows.mjs
+if (args.includes('--rows')) {
+  const { rows } = await import('./preview-rows.mjs')
+  const failures = await rows({ views: VIEWS, only, setup, openOrReport, evaluate, sleep, json: args.includes('--json') ? args[args.indexOf('--json') + 1] : null, part: args.includes('--part') ? args[args.indexOf('--part') + 1] : null })
   ws.close()
   cleanup()
   process.exit(failures ? 1 : 0)

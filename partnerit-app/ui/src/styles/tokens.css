@@ -157,6 +157,9 @@
      icons and the side panel lies over the work area instead of narrowing it. views.css repeats the number in its
      media queries (custom properties cannot be used there). */
   --measure: 65ch;
+  /* A question, as a dialog or on its tab: three buttons with Polish labels stand on one line in a wide system font
+     (scripts/preview-rows.mjs measures it). */
+  --question-size: 38rem;
 
   /* ---- motion: opacity and transform only; zero movement under reduced motion (base.css) */
   --duration-fast: 120ms;

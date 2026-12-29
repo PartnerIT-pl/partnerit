@@ -42,6 +42,7 @@
     "check:csp-bundle": "node scripts/check-csp-bundle.mjs",
     "check:desktop-picture": "node scripts/check-desktop-picture.mjs",
     "check:decisions": "node scripts/preview-shots.mjs --decisions",
+    "check:rows": "node scripts/preview-shots.mjs --rows",
     "screenshots": "node scripts/preview-shots.mjs"
   },
   "dependencies": {

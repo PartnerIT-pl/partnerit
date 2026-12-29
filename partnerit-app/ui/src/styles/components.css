@@ -186,8 +186,21 @@
   color: var(--text);
 }
 
+/* The line gives way before a button does: for the question of what fits on a line it counts with its longest word, takes
+   the room the buttons leave, and breaks into two lines itself when that is short. So the buttons stay on one line as
+   long as they fit there. */
 .actions > .time-left {
+  flex: 1 1 auto;
+  inline-size: min-content;
   margin-inline-end: auto;
+}
+
+/* Where the question is narrower than its size (large text in a small window) the line stands above two answers, which
+   stay together: beside them it would be one word wide, or part them. */
+@media (max-width: 40em) {
+  .actions:has(> .btn ~ .btn) > .time-left {
+    flex-basis: 100%;
+  }
 }
 
 /* A question card in a narrow side panel: the time on a line of its own above the two answers, which stay together. */
@@ -840,7 +853,7 @@
    actions (see "the row of actions" below). */
 .modal {
   box-sizing: border-box;
-  inline-size: min(34rem, calc(100% - 2 * var(--space-4)));
+  inline-size: min(var(--question-size), calc(100% - 2 * var(--space-4)));
   max-inline-size: none;
   max-block-size: calc(100% - 1.5rem);
   padding: 0;

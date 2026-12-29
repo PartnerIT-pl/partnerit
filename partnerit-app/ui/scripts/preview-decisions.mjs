@@ -15,7 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** What brings up a question that the address of the preview alone does not. */
-const FIRST = {
+export const FIRST = {
   'agent-notab-end': `document.querySelector('[data-testid=agent-end]')?.click()`,
   'decide-programs-kept': `document.querySelector('[data-testid=display-programs-end]')?.click()`,
   'decide-agent-programs': `(() => { const tab = [...document.querySelectorAll('[role=tab]')].find((x) => x.textContent.includes('demo-site')); tab.focus(); tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', code: 'Delete', bubbles: true, cancelable: true })) })()`,
@@ -23,7 +23,7 @@ const FIRST = {
 }
 
 /** Questions that no picture of the preview shows: only a press brings them up (FIRST). */
-const EXTRA = [
+export const EXTRA = [
   ['decide-programs-kept', 'tab=1&panel=sessions&programs=kept'],
   ['decide-agent-programs', 'tab=1&programs=running'],
   ['decide-link-several', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=several'],
