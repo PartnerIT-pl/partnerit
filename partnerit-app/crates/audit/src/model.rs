@@ -151,6 +151,52 @@ pub struct Reached {
     pub disk: Reach,
 }
 
+/// What a held answer to a menu on the screen of a server or a device chooses. The window reads it (`ui/src/held-menu.ts`); its
+/// texts are what stood on that screen, redacted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldMenu {
+    /// How the input chooses.
+    pub how: MenuChoice,
+    /// The key of a typed answer.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// The entry's words; `None` when they are not known (`unread`). With [`MenuChoice::Several`]: one of the entries.
+    #[serde(default)]
+    pub words: Option<String>,
+    /// The words are the answer to this question on the screen.
+    #[serde(default)]
+    pub question: Option<String>,
+    /// Why there are no words.
+    #[serde(default)]
+    pub unread: Option<MenuUnread>,
+    /// The row of the session's screen, from 1, of an entry that the agent may not see.
+    #[serde(default)]
+    pub row: Option<usize>,
+    /// The sentence about this choice among the hold's risks and the labels of its report.
+    pub says: String,
+}
+
+/// See [`HeldMenu::how`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuChoice {
+    /// A number or a letter, or Enter for the default that the menu's question names.
+    Typed,
+    /// Enter or Space on the highlighted entry.
+    Highlighted,
+    /// Keys that pass several entries.
+    Several,
+}
+
+/// See [`HeldMenu::unread`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuUnread {
+    NotOnScreen,
+    /// The menu is older than the agent's access to the session.
+    Hidden,
+}
+
 /// What happened. Serialised as `"kind":"<snake_case name>","data":{...}`.
 ///
 /// Open to additions: a stored record with a kind (or a payload) this version does not know is read as
@@ -190,6 +236,9 @@ pub enum Event {
         command: String,
         /// Measured impact (free text, redacted).
         impact_summary: String,
+        /// The entry of a menu that the input chooses (free texts, redacted).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        menu: Option<HeldMenu>,
     },
     /// The human approved.
     ApprovalApproved {
@@ -429,9 +478,12 @@ impl Event {
                 Outcome::Error { code } | Outcome::Pending { code } => apply("outcome.code", code),
                 Outcome::Refused { reason } => apply("outcome.reason", reason),
             },
-            Event::ApprovalRequested { command, impact_summary, .. } => {
+            Event::ApprovalRequested { command, impact_summary, menu, .. } => {
                 apply("command", command);
                 apply("impact_summary", impact_summary);
+                if let Some(HeldMenu { key, words, question, says, .. }) = menu {
+                    [key, words, question].into_iter().flatten().chain([says]).for_each(|t| apply("menu", t));
+                }
             }
             Event::ApprovalApproved { impact_summary, .. }
             | Event::ApprovalCancelled { impact_summary, .. }

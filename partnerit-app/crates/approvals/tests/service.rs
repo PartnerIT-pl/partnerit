@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use partnerit_approvals::{Approvals, Config, HoldSpec, PanelDecision, State};
-use partnerit_audit::{Redacted, Redactor, SystemClock, Writer, WriterConfig};
+use partnerit_audit::{HeldMenu, MenuChoice, Redacted, Redactor, SystemClock, Writer, WriterConfig};
 use partnerit_gate::report::{Outcome, Report};
 
 struct NoRedaction;
@@ -58,6 +58,7 @@ fn spec(cmd: &str, conv: &str, session: Option<&str>) -> HoldSpec {
         rule: None,
         risks: vec!["remove".into()],
         incident: None,
+        menu: None,
     }
 }
 
@@ -125,6 +126,34 @@ async fn cancel_approve_redeem_and_records() {
     let hold = fx.records().into_iter().find(|r| r["kind"] == "approval_hold").unwrap();
     assert_eq!(hold["data"]["risks"], serde_json::json!(["remove"]));
     assert_eq!(hold["session"], "ssh-1");
+    fx.verify();
+}
+
+/// The window reads the entry of a menu from the hold, from its end and from both records; another hold has no such field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_entry_of_a_menu_is_with_the_hold_and_its_records() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(60));
+    let menu = HeldMenu {
+        how: MenuChoice::Typed,
+        key: Some("5".into()),
+        words: Some("Reboot system".into()),
+        question: None,
+        unread: None,
+        row: None,
+        says: "menu entry 5: Reboot system".into(),
+    };
+    let st = svc.hold(&HoldSpec { risks: vec![menu.says.clone()], menu: Some(menu.clone()), ..spec("5", "conv-a", Some("ssh-1")) }, Report::default()).unwrap();
+    svc.hold(&spec("rm -rf build", "conv-a", Some("ssh-1")), report(1)).unwrap();
+    assert_eq!(panel.origin(&st.id).unwrap().menu, Some(menu.clone()));
+    panel.decide(&st.id, PanelDecision::Cancel).unwrap();
+    assert_eq!(panel.origin(&st.id).unwrap().menu, Some(menu), "after the decision too");
+    let json = serde_json::json!({"how": "typed", "key": "5", "words": "Reboot system", "question": null, "unread": null, "row": null, "says": "menu entry 5: Reboot system"});
+    for kind in ["approval_requested", "approval_hold"] {
+        let r: Vec<_> = fx.records().into_iter().filter(|r| r["kind"] == kind).collect();
+        assert_eq!((r.len(), &r[0]["data"]["menu"]), (2, &json), "{kind}");
+        assert!(r[1]["data"].get("menu").is_none(), "{kind}: {}", r[1]);
+    }
     fx.verify();
 }
 

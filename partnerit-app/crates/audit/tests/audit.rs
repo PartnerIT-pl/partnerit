@@ -249,6 +249,7 @@ fn torn_tail_sweep_at_every_byte_of_the_last_record() {
                 approval_id: "appr-1".into(),
                 command: "rm -rf /srv/fake-żółć".into(),
                 impact_summary: "3 files".into(),
+                menu: None,
             },
         )
         .unwrap();
@@ -350,6 +351,15 @@ fn no_secret_bytes_reach_the_file() {
         approval_id: "a1".into(),
         command: format!("export X={FAKE_TOKEN}"),
         impact_summary: format!("writes {FAKE_TOKEN} to a file"),
+        menu: Some(HeldMenu {
+            how: MenuChoice::Highlighted,
+            key: Some(FAKE_TOKEN.into()),
+            words: Some(format!("Delete {FAKE_TOKEN}")),
+            question: Some(format!("Delete {FAKE_TOKEN}?")),
+            unread: None,
+            row: None,
+            says: format!("the highlighted menu entry: Delete {FAKE_TOKEN}"),
+        }),
     })
     .unwrap();
     w.append(&c, Event::ToolCallFinished {
@@ -366,10 +376,10 @@ fn no_secret_bytes_reach_the_file() {
     assert!(!hay.contains(FAKE_TOKEN));
     assert!(!hay.contains("abc123XYZ"));
     assert!(hay.contains("[REDACTED:fake-secret:1]"));
-    assert_eq!(verify(&path).unwrap().count, 3 + 4); // 3 events + one secret record per hit (1 + 2 + 1)
+    assert_eq!(verify(&path).unwrap().count, 3 + 8); // 3 events + one secret record per hit (1 + 2 and 4 in the menu entry + 1)
     let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
     let secrets: Vec<_> = recs.iter().filter(|r| matches!(r.event, Event::SecretDetected { .. })).collect();
-    assert_eq!(secrets.len(), 4);
+    assert_eq!(secrets.len(), 8);
     match &secrets[0].event {
         Event::SecretDetected { rule, route, field, position, length, reached, format } => {
             assert_eq!(rule, "fake-secret");
@@ -478,7 +488,7 @@ fn every_event_kind_round_trips() {
         started(1),
         Event::ToolCallFinished { tool: "t".into(), call_id: "c".into(), outcome: Outcome::Ok, duration_ms: 5, output_bytes: 42 },
         Event::ToolCallFinished { tool: "t".into(), call_id: "c".into(), outcome: Outcome::Error { code: "E_X".into() }, duration_ms: 5, output_bytes: 0 },
-        Event::ApprovalRequested { approval_id: "a".into(), command: "ls".into(), impact_summary: "none".into() },
+        Event::ApprovalRequested { approval_id: "a".into(), command: "ls".into(), impact_summary: "none".into(), menu: None },
         Event::ApprovalApproved { approval_id: "a".into(), impact_summary: "none".into() },
         Event::ApprovalCancelled { approval_id: "a".into(), impact_summary: "none".into() },
         Event::ApprovalTimedOut { approval_id: "a".into(), impact_summary: "none".into() },

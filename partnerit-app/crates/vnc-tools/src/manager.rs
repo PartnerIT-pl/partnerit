@@ -1276,7 +1276,7 @@ impl VncManager {
             }
             let turn = s.vnc.turn();
             let Judged { block, text } = judged;
-            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what: "typed or clicked", shells: ANY_SHELL, secret: secret.as_ref() };
+            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what: "typed or clicked", shells: ANY_SHELL, secret: secret.as_ref(), menu: None };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             self.gate.gui(&self.audit, &call, block, || s.paused(), Some(s.server()), age, &mut sh).await?;
             // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,

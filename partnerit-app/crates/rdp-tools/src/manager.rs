@@ -1226,7 +1226,7 @@ impl RdpManager {
         // The parts are `partnerit_desktop_tools::gate` since work package 3.2; the order and the texts are unchanged. RDP
         // keeps its own measurement (the worker for `exec`), so it does not use the shared `Gate::gui`.
         let what = if tool == "exec" { "sent" } else { "typed or clicked" };
-        let call = GateCall { transport: Transport::Rdp, ctx: &s.ctx, who, tool, field, text, sent, approval, what, shells: partnerit_desktop_tools::guard::POWERSHELL, secret };
+        let call = GateCall { transport: Transport::Rdp, ctx: &s.ctx, who, tool, field, text, sent, approval, what, shells: partnerit_desktop_tools::guard::POWERSHELL, secret, menu: None };
         if let Some(Block::Secret(rule)) = &block {
             return Err(self.gate.refuse_secret(&self.audit, &call, rule));
         }

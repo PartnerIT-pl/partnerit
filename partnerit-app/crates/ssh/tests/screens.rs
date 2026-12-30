@@ -16,9 +16,29 @@ use partnerit_identity::ConversationId;
 use partnerit_ssh::askpass::PromptKind;
 use partnerit_ssh::{PersonOpen, PersonOpened, Phase, SshManager, Target};
 use partnerit_tool_common::person::{HandOverError, PersonSessions};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The field `menu` of the hold that a call met, without `says`: the same for the window and in both records, and `says` is one of the
+/// hold's risks and of the labels in its report.
+fn menu_of(fx: &Fx, panel: &Panel, f: &partnerit_ssh::Fail) -> Value {
+    let id = f.data["approval"].as_str().unwrap();
+    let mut menu = serde_json::to_value(panel.origin(&ApprovalId::from(id)).unwrap().menu).unwrap();
+    for kind in ["approval_requested", "approval_hold"] {
+        let r = fx.audit_records(kind).into_iter().find(|r| r["kind"] == kind && r["data"]["approval_id"] == id).unwrap();
+        assert_eq!(r["data"]["menu"], menu, "{kind}");
+        assert!(kind == "approval_requested" || r["data"]["risks"].as_array().unwrap().contains(&menu["says"]), "{r}");
+    }
+    let says = menu.as_object_mut().unwrap().remove("says").unwrap();
+    let p = panel.pending().into_iter().find(|p| p.id.as_str() == id).unwrap();
+    assert!(serde_json::to_value(&p.report).unwrap()["sections"][0]["outcome"]["labels"].as_array().unwrap().contains(&says), "{says}");
+    menu
+}
+
+fn entry(how: &str, key: Option<&str>, words: Option<&str>, question: Option<&str>) -> Value {
+    json!({"how": how, "key": key, "words": words, "question": question, "unread": null, "row": null})
+}
 
 async fn connect(fx: &Fx, script: &Script, c: &ConversationId, port: u16, user: &str, first: bool) -> Value {
     if first {
@@ -178,6 +198,10 @@ async fn an_appliance_menu_a_csh_and_a_program_on_the_main_screen() {
         assert!(panel.pending().iter().any(|p| format!("{:?}", p.report).contains(words)), "{key}: {}", f.message);
         err_of(m.keys(&c, None, &keys(&[key, "Enter"]), None).await, "held_for_approval");
     }
+    let f = err_of(m.send_raw(&c, None, "5", None).await, "held_for_approval");
+    assert_eq!(menu_of(&fx, &panel, &f), entry("typed", Some("5"), Some("Reboot system"), None));
+    let f = err_of(m.send_raw(&c, None, "42", None).await, "held_for_approval");
+    assert_eq!(menu_of(&fx, &panel, &f), json!({"how": "typed", "key": "42", "words": null, "question": null, "unread": "not_on_screen", "row": null}));
     // However the keys are written, and behind what earlier keys left.
     for k in [&["5", "Return"][..], &["5", "KPEnter"], &["5", "C-m"], &["5", "C-j"], &["C-u", "5", "Enter"], &["x", "BSpace", "5", "Enter"], &["5\r"], &["7", "Enter", "5", "Return"]] {
         let f = err_of(m.keys(&c, None, &keys(k), None).await, "held_for_approval");
@@ -296,6 +320,40 @@ async fn the_screenshot_of_a_dialog_shows_the_selection_and_no_secret() {
     fx.finish_checked(&[USER_PASSWORD, &token]).await;
 }
 
+/// A menu on the screen whose entry has a secret in its words: refused without a gate and held with one, and the value is in no record,
+/// result or field of the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_secret_in_the_words_of_an_entry_is_told_to_nobody() {
+    let Some(sshd) = Sshd::start_shells("secret_in_an_entry", "menus") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let c = conv(87);
+    // Visibly fake, built from parts so that the source holds no secret-shaped literal.
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    connect(&fx, &script, &c, sshd.port, "tbash", true).await;
+    sshd.exec(&format!("printf '%s\\n' \"whiptail --menu 'Pick one' 14 90 2 wipe 'Delete the key {token}' quit Leave 2>/tmp/choice\" > /usr/local/bin/key-menu; chmod 755 /usr/local/bin/key-menu"));
+    m.send_raw(&c, None, "key-menu", None).await.unwrap();
+    let words = |menu: &Value| {
+        let w = menu["words"].as_str().unwrap().to_string();
+        assert!(w.contains("Delete the key") && w.contains("[REDACTED:github-token") && menu["how"] == "highlighted", "{menu}");
+    };
+    let f = m.keys(&c, None, &keys(&["Enter"]), None).await.unwrap_err();
+    assert!(!f.message.contains(&token) && !f.data.to_string().contains(&token), "{}", f.message);
+    let blocked = fx.audit_records("ssh_command_blocked");
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    words(&blocked[0]["data"]["menu"]);
+    assert_eq!(blocked[0]["data"]["risks"][0], blocked[0]["data"]["menu"]["says"]);
+
+    let panel = gate(&fx);
+    let f = err_of(m.keys(&c, None, &keys(&["Enter"]), None).await, "held_for_approval");
+    words(&menu_of(&fx, &panel, &f));
+    assert!(!format!("{:?} {:?} {}", panel.pending(), panel.origin(&ApprovalId::from(f.data["approval"].as_str().unwrap())), f.data).contains(&token[4..20]));
+    m.disconnect(&c, None).await.unwrap();
+    drop(m);
+    fx.finish_checked(&[USER_PASSWORD, &token]).await;
+}
+
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
     let started = std::time::Instant::now();
     while !f() {
@@ -389,7 +447,9 @@ async fn a_persons_login_that_ends_in_a_menu_is_recognised() {
     let v = shot(&m, &c).await;
     assert!(!text(&v, "screen").contains("Reboot") && text(&v, "screen").contains("Enter an option:"), "{v}");
     // The entries are not the agent's to read, so what a number does is not known: held.
-    err_of(m.send_raw(&c, None, "5", None).await, "held_for_approval");
+    let f = err_of(m.send_raw(&c, None, "5", None).await, "held_for_approval");
+    // The hand-over took the person's rows out of the core's copy, so it knows no more than the agent.
+    assert_eq!(menu_of(&fx, &panel, &f), json!({"how": "typed", "key": "5", "words": null, "question": null, "unread": "not_on_screen", "row": null}));
     m.send_raw(&c, None, "", None).await.unwrap_or_else(|e| panic!("{}", e.message));
     assert!(text(&shot(&m, &c).await, "screen").contains("5) Reboot system"));
     err_of(m.send_raw(&c, None, "5", None).await, "held_for_approval");
@@ -447,9 +507,12 @@ async fn an_entry_chosen_with_the_arrows_is_held_by_its_words() {
         sshd.exec(&format!("printf '%s\\n' \"{program} {menu}\" > /usr/local/bin/{program}-menu; printf '%s\\n' \"{program} --yesno 'Reboot the system now?' 10 50\" > /usr/local/bin/{program}-yes; chmod 755 /usr/local/bin/*"));
         m.send_raw(&c, None, &format!("{program}-menu"), None).await.unwrap();
         // Two keys in one call: nobody has seen where Enter lands.
-        err_of(press(&["Down", "Enter"], None).await, "held_for_approval");
+        let f = err_of(press(&["Down", "Enter"], None).await, "held_for_approval");
+        assert_eq!(menu_of(&fx, &panel, &f), entry("several", None, Some("reboot Reboot system"), None), "{program}");
         press(&["Down"], None).await.unwrap();
-        let first = id_of(err_of(press(&["Enter"], None).await, "held_for_approval"));
+        let f = err_of(press(&["Enter"], None).await, "held_for_approval");
+        assert_eq!(menu_of(&fx, &panel, &f), entry("highlighted", None, Some("reboot Reboot system"), None), "{program}");
+        let first = id_of(f);
         assert!(told("Reboot system"), "{program}");
         err_of(press(&["Space"], None).await, "held_for_approval");
         err_of(m.send_raw(&c, None, "", None).await, "held_for_approval");
@@ -473,7 +536,8 @@ async fn an_entry_chosen_with_the_arrows_is_held_by_its_words() {
         assert_eq!(v["full_screen"], false, "{v}");
         // A yes to the box's question.
         m.send_raw(&c, None, &format!("{program}-yes"), None).await.unwrap();
-        err_of(press(&["Enter"], None).await, "held_for_approval");
+        let f = err_of(press(&["Enter"], None).await, "held_for_approval");
+        assert_eq!(menu_of(&fx, &panel, &f), entry("highlighted", None, Some("Yes"), Some("Reboot the system now?")), "{program}");
         press(&["Tab"], None).await.unwrap();
         press(&["Enter"], None).await.unwrap_or_else(|f| panic!("{program}: {}", f.message));
         run(&m, &c, "true").await;

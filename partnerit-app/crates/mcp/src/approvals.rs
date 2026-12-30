@@ -184,6 +184,7 @@ pub fn local_gate_on(
         rule: None,
         risks: kinds.clone(),
         incident,
+        menu: None,
     };
     match approvals.hold_local_on(&spec, command, risks, cwd.map(PathBuf::from), clusters) {
         Ok(st) => held(&st, false),

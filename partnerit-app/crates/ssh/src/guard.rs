@@ -29,7 +29,7 @@
 //!   forced command for the human's approval. Here the approval id is the only way through;
 //! - a refusal message names the rule, never the command text: it reaches the agent, the observer and the audit log.
 
-use partnerit_audit::{Context, Event, Writer};
+use partnerit_audit::{Context, Event, HeldMenu, Writer};
 use partnerit_classify::guard::{assess_posix, assess_typed_text, Assessment, Context as GuardContext, Refusal};
 use partnerit_secrets::{command_secret, redact_command, CommandSecret, CommandShell};
 use partnerit_term_proto::{keys::keys_bytes, Before, PreSendCheck, SendKind, SendRequest, TypedInput};
@@ -149,6 +149,8 @@ pub(crate) struct Judged {
     pub exact: String,
     /// For people and records.
     pub text: String,
+    /// The risky entry of a menu that the input selects.
+    pub menu: Option<HeldMenu>,
 }
 
 /// [`decide_typed`], and the entry of a menu on the screen that the input selects (`partnerit_tool_common::menu`). Its words belong to what the
@@ -156,16 +158,19 @@ pub(crate) struct Judged {
 pub(crate) fn judge(ctx: &SessionCtx, kind: SendKind, typed: &TypedInput) -> Judged {
     let (mut block, before) = decide_typed(kind, typed);
     let (mut exact, text) = (typed.exact_after(&before), typed.shown_after(&before));
+    let mut menu = None;
     if let Some(entry) = ctx.selects(typed) {
         exact.push_str(&format!("\n[{}]", entry.says));
-        let says = ctx.redact(&entry.says).text;
+        let held = entry.held(|t| ctx.redact(t).text);
+        let says = held.says.clone();
+        menu = Some(held);
         match &mut block {
             Some(Block::NeedsApproval { risks, .. }) => risks.push(says),
             Some(_) => {}
             None => block = Some(Block::NeedsApproval { rule: None, risks: vec![says] }),
         }
     }
-    Judged { block, exact, text }
+    Judged { block, exact, text, menu }
 }
 
 /// The text in which a secret of `keys` or `send_raw` is found: the input, or the line it completes.
@@ -212,7 +217,7 @@ pub struct SshGuard {
 }
 
 impl SshGuard {
-    pub(crate) fn record(audit: &Writer, ctx: &Context, session: &str, kind: SendKind, text: &str, b: &Block) {
+    pub(crate) fn record(audit: &Writer, ctx: &Context, session: &str, kind: SendKind, text: &str, b: &Block, menu: Option<&HeldMenu>) {
         let mut data = json!({"session": session, "send": kind_name(kind), "category": b.category()});
         match b {
             Block::Secret(rule) => {
@@ -227,6 +232,9 @@ impl SshGuard {
                 data["rule"] = json!(rule);
                 data["risks"] = json!(risks);
                 data["command"] = json!(written(text));
+                if let Some(menu) = menu {
+                    data["menu"] = json!(menu);
+                }
             }
         }
         let _ = audit.append(ctx, Event::Unknown { kind: "ssh_command_blocked".into(), data });
@@ -236,11 +244,11 @@ impl SshGuard {
 impl PreSendCheck for SshGuard {
     fn check(&self, req: &SendRequest<'_>) -> Result<(), String> {
         // `exact`: what the manager's gate bound the approval to. `text`: for the record.
-        let (block, exact, text) = match req.typed {
-            None => (decide(req.kind, req.text), req.text.to_string(), req.text.to_string()),
+        let (block, exact, text, menu) = match req.typed {
+            None => (decide(req.kind, req.text), req.text.to_string(), req.text.to_string(), None),
             Some(t) => {
                 let j = judge(&self.ctx, req.kind, t);
-                (j.block, j.exact, j.text)
+                (j.block, j.exact, j.text, j.menu)
             }
         };
         match block {
@@ -248,7 +256,7 @@ impl PreSendCheck for SshGuard {
             // Approved by the user for exactly this text: the permit is used up here.
             Some(Block::NeedsApproval { .. }) if self.ctx.take_permit(req.kind, &exact) => Ok(()),
             Some(b) => {
-                Self::record(&self.audit, &self.ctx.audit_context(), &self.ctx.name(), req.kind, &text, &b);
+                Self::record(&self.audit, &self.ctx.audit_context(), &self.ctx.name(), req.kind, &text, &b, menu.as_ref());
                 Err(b.message())
             }
         }

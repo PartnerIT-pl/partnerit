@@ -58,6 +58,7 @@
 //! It also takes some lists for a menu that are none: a framed list of commits with `restart` in one of them. The guard is against
 //! mistakes.
 
+use partnerit_audit::{HeldMenu, MenuChoice, MenuUnread};
 use partnerit_classify::guard::label_guard;
 use partnerit_term_proto::{Highlight, MenuKey, ScreenView, TypedInput};
 use regex::Regex;
@@ -93,6 +94,32 @@ pub struct Selected {
     pub read: bool,
     /// For the person and the agent: `menu entry 5: Reboot system`.
     pub says: String,
+    how: MenuChoice,
+    key: Option<String>,
+    words: Option<String>,
+    question: Option<String>,
+    unread: Option<MenuUnread>,
+    /// From 1.
+    row: Option<usize>,
+}
+
+impl Selected {
+    fn new(how: MenuChoice, read: bool, says: String) -> Selected {
+        Selected { read, says, how, key: None, words: None, question: None, unread: None, row: None }
+    }
+
+    /// An entry on a row that the caller of the tool may not see: what is told about it says nothing of its words.
+    fn hidden(how: MenuChoice, key: Option<String>, row: Option<usize>, says: String) -> Selected {
+        Selected { key, row, unread: Some(MenuUnread::Hidden), ..Selected::new(how, false, says) }
+    }
+
+    /// For the hold, the window and the records.
+    pub fn held(&self, redact: impl Fn(&str) -> String) -> HeldMenu {
+        let says = redact(&self.says);
+        // A secret may be recognised by the text around it, which a part alone does not have: a part tells no more than the sentence.
+        let part = |t: &Option<String>| t.as_deref().map(|t| Some(redact(t)).filter(|t| says.contains(t.as_str())).unwrap_or_else(|| "[REDACTED]".into()));
+        HeldMenu { how: self.how, key: self.key.clone(), words: part(&self.words), question: part(&self.question), unread: self.unread, row: self.row, says }
+    }
 }
 
 /// An entry of a menu with keys.
@@ -303,12 +330,14 @@ fn typed_entry(lines: &[String], answers: &Answers, full_screen: bool, cursor_vi
         // The exact letter first: `S` and `s` may be two entries. The lowest one: an earlier menu may still be on the screen.
         let of = |same: &dyn Fn(&str) -> bool| all.iter().rev().find(|e| same(&e.key)).filter(|_| menu);
         match of(&|k| k == key).or_else(|| of(&|k| is_key(k, &key))) {
-            Some(Keyed { words, .. }) if risky(words) => {
-                return Typed::Risky(Selected { read: true, says: format!("menu entry {key}: {words}") });
+            Some(Keyed { words, line, .. }) if risky(words) => {
+                let says = format!("menu entry {key}: {words}");
+                return Typed::Risky(Selected { words: Some(words.clone()), row: Some(line + 1), key: Some(key), ..Selected::new(MenuChoice::Typed, true, says) });
             }
             Some(_) => harmless = true,
             None if sure && asks && !matches!(key.as_str(), "y" | "Y" | "n" | "N" | "q" | "Q") => {
-                unread.get_or_insert(Selected { read: false, says: format!("menu entry {key}: its words could not be read from the screen, so it is not known what it does") });
+                let says = format!("menu entry {key}: its words could not be read from the screen, so it is not known what it does");
+                unread.get_or_insert(Selected { unread: Some(MenuUnread::NotOnScreen), key: Some(key), ..Selected::new(MenuChoice::Typed, false, says) });
             }
             None => {}
         }
@@ -333,7 +362,11 @@ pub fn selects(screen: &Screen, typed: &TypedInput) -> Option<Selected> {
     let (answers, keys, v) = (Answers::of(typed), typed.menu_keys(), &screen.view);
     let by_highlight = || highlighted(v, &keys, typed.earlier_unseen());
     match typed_entry(&screen.lines, &answers, v.full_screen, v.cursor_visible) {
-        Typed::Risky(s) => Some(s),
+        // The row is told only of an entry whose words are not. The question may be all that the caller sees of a menu.
+        Typed::Risky(s) => Some(match hidden_entry(v, &answers).filter(|h| !s.read && h.unread == Some(MenuUnread::Hidden) && h.key == s.key) {
+            Some(hidden) => Selected { says: s.says, ..hidden },
+            None => Selected { row: None, ..s },
+        }),
         // Only the one answer: an Enter before or after it takes what is highlighted.
         Typed::Harmless if one_answer(&keys) => None,
         Typed::Harmless => by_highlight(),
@@ -353,7 +386,7 @@ fn hidden_entry(v: &ScreenView, answers: &Answers) -> Option<Selected> {
         return None;
     }
     match typed_entry(&v.screen.iter().map(|r| r.text.clone()).collect::<Vec<_>>(), answers, v.full_screen, v.cursor_visible) {
-        Typed::Risky(s) if s.read => Some(Selected { read: false, says: "an entry of a menu that this conversation may not see (it is older than its access to the session); the entry's words are risky: read them in the terminal".into() }),
+        Typed::Risky(s) if s.read => Some(Selected::hidden(s.how, s.key, s.row, "an entry of a menu that this conversation may not see (it is older than its access to the session); the entry's words are risky: read them in the terminal".into())),
         Typed::Risky(s) => Some(s),
         _ => None,
     }
@@ -603,20 +636,21 @@ fn highlighted(v: &ScreenView, keys: &[MenuKey], unseen: bool) -> Option<Selecte
     let at = keys.iter().enumerate().position(|(i, k)| *k == MenuKey::Enter || *k == MenuKey::Space && !written(i))?;
     let c = choice(v)?;
     // The words of an entry on a row that the caller of the tool may not see are for the person alone, who sees the terminal.
-    let told = |r: usize, says: String| {
+    let told = |r: usize, says: String, words: String, question: Option<String>| {
         if v.screen.get(r).is_some_and(|r| r.hidden) {
-            Selected { read: false, says: format!("the highlighted entry on row {} of a menu that this conversation may not see (it is older than its access to the session); the entry's words are risky: read them in the terminal", r + 1) }
+            Selected::hidden(MenuChoice::Highlighted, None, Some(r + 1), format!("the highlighted entry on row {} of a menu that this conversation may not see (it is older than its access to the session); the entry's words are risky: read them in the terminal", r + 1))
         } else {
-            Selected { read: true, says }
+            Selected { words: Some(words), question, ..Selected::new(MenuChoice::Highlighted, true, says) }
         }
     };
     let cut = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>();
     let judge = |(r, t): &Entry| {
         let bare = t.trim_matches(|c: char| !c.is_alphanumeric());
         if YES.is_match(bare) {
-            return risky(&c.about).then(|| told(*r, format!("the highlighted answer {bare:?} to: {}", cut(&c.about))));
+            let question = cut(&c.about);
+            return risky(&c.about).then(|| told(*r, format!("the highlighted answer {bare:?} to: {question}"), bare.to_string(), Some(question)));
         }
-        risky(t).then(|| told(*r, format!("the highlighted menu entry: {}", cut(t))))
+        risky(t).then(|| told(*r, format!("the highlighted menu entry: {}", cut(t)), cut(t), None))
     };
     let first = keys[..at].iter().any(|k| if is_text(k) { c.all.len() > 1 } else { *k != MenuKey::Space });
     let again = keys[at + 1..].contains(&MenuKey::Enter) && keys[at] == MenuKey::Enter;
@@ -630,7 +664,8 @@ fn highlighted(v: &ScreenView, keys: &[MenuKey], unseen: bool) -> Option<Selecte
     }
     let of = c.all.iter().find_map(judge)?;
     let why = if first || again { "this call presses more than one key of a menu" } else { "the screen has not changed yet since the last keys (look at it again, then press this key alone)" };
-    Some(Selected { read: false, says: format!("{why}, so it is not known which entry Enter takes; {} is on the screen", of.says.trim_start_matches("the highlighted ")) })
+    let says = format!("{why}, so it is not known which entry Enter takes; {} is on the screen", of.says.trim_start_matches("the highlighted "));
+    Some(Selected { read: false, says, how: MenuChoice::Several, ..of })
 }
 
 #[cfg(test)]
@@ -923,5 +958,50 @@ Enter an option: ";
         v.screen.iter_mut().for_each(|r| r.hidden = true);
         let typed = |t: &str| hidden_entry(&v, &Answers::of(&TypedInput::of_calls(&[&[t]], false))).map(|s| s.says);
         assert!(typed("5").is_some_and(|s| !s.contains("Reboot")) && typed("1").is_none());
+    }
+
+    #[test]
+    fn a_hold_tells_the_parts_of_what_it_says() {
+        let on = |v: &ScreenView, keys: &[&str]| {
+            let lines = v.screen.iter().map(|r| if r.hidden { String::new() } else { r.text.clone() }).collect();
+            let s = selects(&Screen { lines, view: v.clone() }, &TypedInput::of_calls(&[keys], false)).unwrap_or_else(|| panic!("{keys:?}"));
+            let h = s.held(str::to_string);
+            assert_eq!((&h.says, h.words.is_none()), (&s.says, h.unread.is_some()));
+            (h.how, h.key, h.words, h.question, h.unread, h.row)
+        };
+        let some = |t: &str| Some(t.to_string());
+        let numbers = drawn(60, 12, b"1) Show the state\r\n5) Reboot system\r\n\r\nEnter an option: ");
+        assert_eq!(on(&numbers, &["05", "Enter"]), (MenuChoice::Typed, some("5"), some("Reboot system"), None, None, None));
+        assert_eq!(on(&numbers, &["42", "Enter"]), (MenuChoice::Typed, some("42"), None, None, Some(MenuUnread::NotOnScreen), None));
+        let menu = recorded("whiptail-menu-down");
+        assert_eq!(on(&menu, &["Enter"]), (MenuChoice::Highlighted, None, some("reboot Reboot system"), None, None, None));
+        assert_eq!(on(&menu, &["Down", "Enter"]).0, MenuChoice::Several);
+        assert!(on(&menu, &["Down", "Enter"]).2.is_some_and(|w| w.contains("Reboot system")));
+        assert_eq!(on(&recorded("whiptail-yes"), &["Enter"]), (MenuChoice::Highlighted, None, some("Yes"), some("Reboot the system now?"), None, None));
+
+        // Rows that the agent may not see: no words, and the row for the person.
+        let hide = |v: &ScreenView, but: &str| {
+            let mut v = v.clone();
+            v.screen.iter_mut().for_each(|r| r.hidden = but.is_empty() || !r.text.contains(but));
+            v
+        };
+        for but in ["", "Enter an option"] {
+            assert_eq!(on(&hide(&numbers, but), &["5"]), (MenuChoice::Typed, some("5"), None, None, Some(MenuUnread::Hidden), Some(2)), "{but:?}");
+        }
+        let row = menu.screen.iter().position(|r| r.text.contains("Reboot system")).unwrap() + 1;
+        assert_eq!(on(&hide(&menu, ""), &["Enter"]), (MenuChoice::Highlighted, None, None, None, Some(MenuUnread::Hidden), Some(row)));
+        let (how, _, words, _, unread, row) = on(&hide(&menu, ""), &["Down", "Enter"]);
+        assert!(how == MenuChoice::Several && words.is_none() && unread == Some(MenuUnread::Hidden) && row.is_some());
+    }
+
+    #[test]
+    fn a_part_tells_no_more_than_the_redacted_sentence() {
+        let v = drawn(60, 12, b"1) Show the state\r\n5) Delete the key fake-value\r\n\r\nEnter an option: ");
+        let s = selects(&Screen { lines: v.screen.iter().map(|r| r.text.clone()).collect(), view: v }, &TypedInput::of_calls(&[&["5"]], false)).unwrap();
+        let h = s.held(|t| t.replace("fake-value", "[REDACTED:test:1]"));
+        assert_eq!((h.words.as_deref(), h.says.as_str()), (Some("Delete the key [REDACTED:test:1]"), "menu entry 5: Delete the key [REDACTED:test:1]"));
+        // The rule needs the text in front of the words.
+        let h = s.held(|t| if t.starts_with("menu entry") { t.replace("fake-value", "[REDACTED:test:1]") } else { t.to_string() });
+        assert_eq!(h.words.as_deref(), Some("[REDACTED]"));
     }
 }

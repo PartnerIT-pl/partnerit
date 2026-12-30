@@ -13,7 +13,7 @@ use partnerit_identity::ConversationId;
 use partnerit_lease::Consent;
 use partnerit_pty::server::Core;
 use partnerit_tool_common::person::{HandOverError, PersonSessions};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -87,6 +87,16 @@ impl Fx {
         let f = r.expect_err("held");
         assert_eq!(f.kind, "held_for_approval", "{}", f.message);
         f.data["approval"].as_str().unwrap().to_string()
+    }
+    /// The field `menu` of a hold, the same for the window and in both records; its `says` is one of the hold's risks and labels.
+    fn menu(&self, id: &str) -> Value {
+        let menu = serde_json::to_value(self.panel.origin(&ApprovalId::from(id)).unwrap().menu).unwrap();
+        let of: Vec<Value> = self.audit().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["data"]["approval_id"] == id && (r["kind"] == "approval_requested" || r["kind"] == "approval_hold")).collect();
+        assert!(of.len() == 2 && of.iter().all(|r| r["data"]["menu"] == menu), "{of:?}");
+        assert!(of[1]["data"]["risks"].as_array().unwrap().contains(&menu["says"]), "{of:?}");
+        let p = self.panel.pending().into_iter().find(|p| p.id.as_str() == id).unwrap();
+        assert!(serde_json::to_value(&p.report).unwrap()["sections"][0]["outcome"]["labels"].as_array().unwrap().contains(&menu["says"]), "{menu}");
+        menu
     }
     fn audit(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("audit.jsonl")).unwrap()
@@ -567,8 +577,11 @@ async fn a_menu_is_seen_as_text_and_its_entries_are_judged() {
         let v = ok(fx.keys(&["Down"]).await);
         assert!(v["highlighted"][0]["row"] == 5 && v["highlighted"][0]["text"].is_null() && row(&v, 5).contains("ghp_[REDACTED") && !v.to_string().contains("FakeFake"), "{v:#}");
         // Two keys at once: nobody has seen where Enter lands.
-        fx.held(fx.keys(&["Down", "Enter"]).await);
+        let several = fx.menu(&fx.held(fx.keys(&["Down", "Enter"]).await));
+        assert!(several["how"] == "several" && several["words"] == "Reboot Switch" && several["unread"].is_null(), "{several}");
         ok(fx.keys(&["Down"]).await);
+        let one = fx.menu(&fx.held(fx.keys(&["Enter"]).await));
+        assert_eq!(one, json!({"how": "highlighted", "key": null, "words": "Reboot Switch", "question": null, "unread": null, "row": null, "says": "the highlighted menu entry: Reboot Switch"}));
         for keys in [&["Enter"][..], &["C-m"], &["Space"]] {
             fx.held(fx.keys(keys).await);
         }
@@ -608,6 +621,12 @@ async fn a_number_is_judged_as_the_device_gets_it() {
         fx.held(fx.keys(keys).await);
         assert!(told(), "{keys:?}");
     }
+    let typed = fx.menu(&fx.held(fx.keys(&["3"]).await));
+    assert_eq!(typed, json!({"how": "typed", "key": "3", "words": "Reboot Switch", "question": null, "unread": null, "row": null, "says": "menu entry 3: Reboot Switch"}));
+    // A secret in the words of an entry.
+    let secret = fx.menu(&fx.held(fx.keys(&["2"]).await));
+    assert!(secret["words"].as_str().unwrap().starts_with("Delete the key ghp_[REDACTED"), "{secret}");
+    assert!(!fx.audit().contains("FakeFake") && !format!("{:?}", fx.panel.pending()).contains("FakeFake"));
     // The digit is harmless, the Enter behind another key is not.
     fx.held(fx.keys(&["1", "Enter", "Down", "Enter"]).await);
     assert!(!seen.has("chosen: Status and Counters") && !seen.has("chosen: Reboot Switch"), "{:?}", seen.all());
@@ -671,6 +690,8 @@ async fn a_page_from_before_a_conversation_got_the_console_is_withheld() {
         // The highlighted entry is risky: held, and its words are the person's only.
         let f = key("Enter").await.unwrap_err();
         assert!(f.kind == "held_for_approval" && !f.message.contains("Reboot") && !serde_json::to_string(&f.data).unwrap().contains("Reboot"), "{program}: {}", f.message);
+        let menu = fx.menu(f.data["approval"].as_str().unwrap());
+        assert!(menu["words"].is_null() && menu["unread"] == "hidden" && menu["row"] == 6 && !menu.to_string().contains("Reboot"), "{program}: {menu}");
         assert!(!seen.has("chosen: Reboot Switch"));
         // A key that redraws the old page does not make it theirs.
         let v = ok(key("Up").await);

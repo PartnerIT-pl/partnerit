@@ -476,7 +476,7 @@ mod tests {
         let ctx = DesktopCtx::new(Transport::Rdp, 1, "ai-fake", None, "win.example.test");
         let who = ConversationId::native("conversation-measured").unwrap();
         let held = async |tool: &'static str| {
-            let call = GateCall { transport: Transport::Rdp, ctx: &ctx, who: &who, tool, field: "command", text: "Remove-Item x -Recurse", sent: None, approval: None, what: "sent", shells: POWERSHELL, secret: None };
+            let call = GateCall { transport: Transport::Rdp, ctx: &ctx, who: &who, tool, field: "command", text: "Remove-Item x -Recurse", sent: None, approval: None, what: "sent", shells: POWERSHELL, secret: None, menu: None };
             let block = Block::NeedsApproval { rule: None, risks: vec!["deletes files".into()] };
             let mut sh = Shield::new(None, Default::default(), Default::default(), "tmux_rdp_exec");
             let f = gate.gui(&audit, &call, Some(block), || false, None, None, &mut sh).await.unwrap_err();

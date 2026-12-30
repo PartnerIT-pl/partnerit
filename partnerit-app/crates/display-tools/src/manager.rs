@@ -597,7 +597,7 @@ impl DisplayManager {
                 }
             }
             let Judged { block, text } = judged;
-            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what, shells: ANY_SHELL, secret: secret.as_ref() };
+            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what, shells: ANY_SHELL, secret: secret.as_ref(), menu: None };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             let server = format!("display session {} ({})", s.name(), s.desktop.label);
             let person = s.person_inputs.load(Ordering::SeqCst);

@@ -126,7 +126,7 @@ fn a_record_larger_than_an_item_becomes_a_stub_that_keeps_the_chain() {
     call(&w, 1);
     let big = "ls -l /tmp ".repeat(25_000);
     assert!(big.len() > partnerit_feed::ITEM_LIMIT);
-    w.append(&Context::default(), Event::ApprovalRequested { approval_id: "ap-1".into(), command: big, impact_summary: "none".into() }).unwrap();
+    w.append(&Context::default(), Event::ApprovalRequested { approval_id: "ap-1".into(), command: big, impact_summary: "none".into(), menu: None }).unwrap();
     call(&w, 3);
     let (feeder, queue) = feeder_for(dir.path(), &log, 100);
     let report = feeder.pump_audit().unwrap();

@@ -879,7 +879,7 @@ impl SshManager {
             return Ok(());
         }
         let b = Block::Secret(w.rule().to_string());
-        SshGuard::record(&self.audit, &s.ctx.audit_context(), &s.name(), kind, "", &b);
+        SshGuard::record(&self.audit, &s.ctx.audit_context(), &s.name(), kind, "", &b, None);
         Err(Fail::new(code::BLOCKED, "blocked", b.message()).with("session", json!(s.name())))
     }
 
@@ -2110,7 +2110,7 @@ impl SshManager {
                 let b = Block::Secret(found.rule.clone());
                 let call = Sent { tool, field: "command", text: command, who: Some(who), approved: false };
                 partnerit_tool_common::command::refused(&*s.ctx, &self.incidents, call, &found);
-                SshGuard::record(&self.audit, &s.ctx_for(who).audit_context(), &s.name(), SendKind::Run, "", &b);
+                SshGuard::record(&self.audit, &s.ctx_for(who).audit_context(), &s.name(), SendKind::Run, "", &b, None);
                 return Err(Fail::new(code::BLOCKED, "blocked", b.message()).with("session", json!(s.name())));
             }
             self.refuse_if_paused(&s, who, tool)?;
@@ -2187,12 +2187,12 @@ impl SshManager {
         sh: &mut Shield,
         watch: &Option<Watch>,
     ) -> Result<(), Fail> {
-        let (block, text, permit) = match proposed {
-            Proposed::Command(c) => (crate::guard::decide(kind, c), c.to_string(), c.to_string()),
+        let (block, text, permit, menu) = match proposed {
+            Proposed::Command(c) => (crate::guard::decide(kind, c), c.to_string(), c.to_string(), None),
             Proposed::Typed(t) => {
                 // What the person reads is the whole line; what the approval holds for is every byte of it.
                 let j = crate::guard::judge(&s.ctx, kind, t);
-                (j.block, j.text, j.exact)
+                (j.block, j.text, j.exact, j.menu)
             }
         };
         let text = text.as_str();
@@ -2284,7 +2284,7 @@ impl SshManager {
                 sec.server = Some(place.clone());
             }
         }
-        let spec = HoldSpec { display, exact, conversation: who.as_str().to_string(), session: Some(key), origin, forced, rule, risks, incident: watch.as_ref().and_then(|w| w.incident_id()) };
+        let spec = HoldSpec { display, exact, conversation: who.as_str().to_string(), session: Some(key), origin, forced, rule, risks, incident: watch.as_ref().and_then(|w| w.incident_id()), menu };
         match a.hold(&spec, report) {
             Ok(st) => {
                 if let Some(w) = watch {

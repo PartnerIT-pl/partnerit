@@ -15,7 +15,7 @@ use crate::guard::{secret_in, written, Block};
 use crate::shield::{Shield, SinkSlot};
 use partnerit_tool_common::command::{SecretCommand, Sent};
 use partnerit_approvals::{Approvals, HoldSpec, State as ApprovalState, Status as ApprovalStatus};
-use partnerit_audit::Writer;
+use partnerit_audit::{HeldMenu, Writer};
 use partnerit_gate::report::{Note, Report, UnmeasuredAction};
 use partnerit_gate::{Executors, HoldItem, PosixExecutor, PowerShellExecutor};
 use partnerit_identity::ConversationId;
@@ -53,6 +53,8 @@ pub struct GateCall<'a> {
     pub shells: &'a [CommandShell],
     /// The secret in `text`.
     pub secret: Option<&'a SecretCall>,
+    /// The entry of a menu on a console that the input chooses (`HoldSpec::menu`).
+    pub menu: Option<&'a HeldMenu>,
 }
 
 impl GateCall<'_> {
@@ -166,7 +168,11 @@ impl Gate {
     pub fn refuse_without_gate(&self, audit: &Writer, call: &GateCall<'_>, rule: Option<String>, risks: Vec<String>) -> Fail {
         let ctx = call.ctx;
         let b = Block::NeedsApproval { rule: rule.clone(), risks: risks.clone() };
-        record_with(audit, &ctx.context_for(call.who), &ctx.name(), &call.blocked_kind(), json!({"tool": call.tool, "category": "needs_approval", "rule": rule, "risks": risks, "text": written(call.text, call.shells)}));
+        let mut data = json!({"tool": call.tool, "category": "needs_approval", "rule": rule, "risks": risks, "text": written(call.text, call.shells)});
+        if let Some(menu) = call.menu {
+            data["menu"] = json!(menu);
+        }
+        record_with(audit, &ctx.context_for(call.who), &ctx.name(), &call.blocked_kind(), data);
         Fail::new(code::BLOCKED, "blocked", b.message(call.transport, call.what)).with("session", json!(ctx.name()))
     }
 
@@ -235,7 +241,7 @@ impl Gate {
                 *it = sh.text("approval_report", it);
             }
         }
-        let spec = HoldSpec { display, exact: call.exact(), conversation: call.who.as_str().to_string(), session: Some(call.ctx.session_key()), origin: call.origin(), forced, rule, risks, incident: call.secret.and_then(|w| w.incident_id()) };
+        let spec = HoldSpec { display, exact: call.exact(), conversation: call.who.as_str().to_string(), session: Some(call.ctx.session_key()), origin: call.origin(), forced, rule, risks, incident: call.secret.and_then(|w| w.incident_id()), menu: call.menu.cloned() };
         match a.hold(&spec, report) {
             Ok(st) => {
                 if let Some(w) = call.secret {

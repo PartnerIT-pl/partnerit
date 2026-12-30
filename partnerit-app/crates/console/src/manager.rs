@@ -23,7 +23,7 @@ use crate::serial::{self, Line, LineRequest};
 use crate::transport::{self, End, Far, Wire};
 use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
-use partnerit_audit::{Event, Writer};
+use partnerit_audit::{Event, HeldMenu, Writer};
 use partnerit_core_client::{AttachOptions, Client, OWNER_LABEL};
 use partnerit_credentials::Secret;
 use partnerit_desktop_tools::ctx::{event, record, record_with};
@@ -1540,8 +1540,9 @@ impl ConsoleManager {
                     _ => text.to_string(),
                 },
             };
-            let (block, judged) = with_entry(&s, block, judged, &entry);
-            let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "send", field: "text", text: &judged, sent: Some(text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref() };
+            let menu = entry.as_ref().map(|e| e.held(|t| s.ctx.redact(t).text));
+            let (block, judged) = with_entry(block, judged, menu.as_ref());
+            let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "send", field: "text", text: &judged, sent: Some(text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref(), menu: menu.as_ref() };
             let approved = self.judge(&s, &call, block, &mut sh).await?;
             s.judge.before_typing(approved, &waits, false);
             *lock(&s.judge.entry) = entry.map(|e| e.says);
@@ -1661,8 +1662,9 @@ impl ConsoleManager {
                     _ => typed.shown().to_string(),
                 }),
             };
-            let (block, judged) = with_entry(&s, block, judged, &entry);
-            let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "keys", field: "keys", text: &judged, sent: Some(&text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref() };
+            let menu = entry.as_ref().map(|e| e.held(|t| s.ctx.redact(t).text));
+            let (block, judged) = with_entry(block, judged, menu.as_ref());
+            let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "keys", field: "keys", text: &judged, sent: Some(&text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref(), menu: menu.as_ref() };
             let approved = self.judge(&s, &call, block, &mut sh).await?;
             s.judge.before_typing(approved, &waits, sent.len() == 1);
             *lock(&s.judge.entry) = entry.map(|e| e.says);
@@ -1931,9 +1933,9 @@ fn cancelled(to: &Destination) -> Fail {
 /// The judgement with the menu entry that the input selects. The entry's words go into the text that the approval is for, so an
 /// approval of `Enter` on one entry is none for another. An answer that belongs to an approved command is judged too: the
 /// command did not say which entry of its menu would be chosen.
-fn with_entry(s: &ConsoleSession, block: Option<Block>, judged: String, entry: &Option<Selected>) -> (Option<Block>, String) {
+fn with_entry(block: Option<Block>, judged: String, entry: Option<&HeldMenu>) -> (Option<Block>, String) {
     let Some(entry) = entry else { return (block, judged) };
-    let says = s.ctx.redact(&entry.says).text;
+    let says = entry.says.clone();
     let judged = format!("{judged} ({says})");
     let block = match block {
         Some(Block::NeedsApproval { rule, mut risks }) => {

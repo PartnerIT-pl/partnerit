@@ -31,6 +31,7 @@ use crate::services::{hold_view, HoldView, OriginView};
 use crate::sessions::HolderView;
 use crate::ui::{self, UiPort};
 use partnerit_approvals::{EndedHold, Panel, State, Status};
+use partnerit_audit::HeldMenu;
 use partnerit_identity::ConversationId;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -51,6 +52,9 @@ pub struct EndedHoldView {
     pub reason: &'static str,
     /// Milliseconds since the epoch.
     pub ended_ms: u64,
+    /// As [`HoldView::menu`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu: Option<HeldMenu>,
 }
 
 /// The sessions now, for the names of the holds' origins.
@@ -129,7 +133,7 @@ impl HoldViews {
             .into_iter()
             .map(|EndedHold { status, reason, ended_ms }| {
                 let v = self.view(&status, &lists);
-                EndedHoldView { id: v.id, command: v.command, origin: v.origin, conversation: v.conversation, asker: v.asker, state: status.state, reason, ended_ms }
+                EndedHoldView { id: v.id, command: v.command, origin: v.origin, conversation: v.conversation, asker: v.asker, state: status.state, reason, ended_ms, menu: v.menu }
             })
             .collect();
         (pending, ended)
@@ -319,6 +323,7 @@ mod tests {
             rule: None,
             risks: vec!["remove".into()],
             incident: None,
+            menu: None,
         };
         let st = match session {
             Some(_) => fx.svc.hold(&spec, Report::default()),
@@ -363,6 +368,42 @@ mod tests {
             assert_eq!((&v["asker"], &v["conversation"], &v["origin"]), (&asker, &json!("conv-claude-1"), origin), "{way}");
             assert_eq!((&v["state"], &v["reason"]), (&json!("cancelled"), &json!("agent_ended")), "{way}");
         }
+    }
+
+    /// The page's `HeldMenu` (`ui/src/held-menu.ts`), while the hold waits and after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hold_of_a_menu_entry_and_its_end_name_the_entry() {
+        use partnerit_audit::{MenuChoice, MenuUnread};
+        let fx = fx(Duration::from_secs(600));
+        let of = |how, says: &str| HeldMenu { how, key: None, words: None, question: None, unread: None, row: None, says: says.into() };
+        let some = |t: &str| Some(t.to_string());
+        let menus = [
+            (HeldMenu { key: some("5"), words: some("Reboot system"), ..of(MenuChoice::Typed, "a") }, json!({"how": "typed", "key": "5", "words": "Reboot system", "question": null, "unread": null, "row": null, "says": "a"})),
+            (HeldMenu { words: some("Yes"), question: some("Erase the disk?"), ..of(MenuChoice::Highlighted, "b") }, json!({"how": "highlighted", "key": null, "words": "Yes", "question": "Erase the disk?", "unread": null, "row": null, "says": "b"})),
+            (HeldMenu { words: some("Halt"), ..of(MenuChoice::Several, "c") }, json!({"how": "several", "key": null, "words": "Halt", "question": null, "unread": null, "row": null, "says": "c"})),
+            (HeldMenu { key: some("42"), unread: Some(MenuUnread::NotOnScreen), ..of(MenuChoice::Typed, "d") }, json!({"how": "typed", "key": "42", "words": null, "question": null, "unread": "not_on_screen", "row": null, "says": "d"})),
+            (HeldMenu { unread: Some(MenuUnread::Hidden), row: Some(7), ..of(MenuChoice::Highlighted, "e") }, json!({"how": "highlighted", "key": null, "words": null, "question": null, "unread": "hidden", "row": 7, "says": "e"})),
+        ];
+        for (menu, json) in menus {
+            let spec = HoldSpec {
+                display: "Enter".into(),
+                exact: menu.says.clone(),
+                conversation: "conv-claude-1".into(),
+                session: Some("console-6".into()),
+                origin: "console keys".into(),
+                forced: false,
+                rule: None,
+                risks: vec![menu.says.clone()],
+                incident: None,
+                menu: Some(menu),
+            };
+            let id = fx.svc.hold(&spec, Report::default()).unwrap().id;
+            assert_eq!(serde_json::to_value(fx.views.pending()).unwrap()[0]["menu"], json);
+            fx.panel.decide(&id, PanelDecision::Approve).unwrap();
+            assert_eq!(serde_json::to_value(fx.views.ended()).unwrap()[0]["menu"], json);
+        }
+        hold(&fx, "rm -rf a", "conv-claude-1", Some("ssh-1"), "ssh run");
+        assert!(serde_json::to_value(fx.views.pending()).unwrap()[0].get("menu").is_none());
     }
 
     /// An agent that ended before any event named it is still named, a conversation the window did not start is `other`,

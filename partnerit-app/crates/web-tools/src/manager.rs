@@ -2372,7 +2372,7 @@ impl WebManager {
             }],
         };
         let sends = s.ctx.sends();
-        let spec = HoldSpec { display, exact: call.exact.clone(), conversation: who.as_str().to_string(), session: Some(key), origin: format!("web {}", call.tool), forced: rule.is_some(), rule, risks, incident: call.secret.and_then(|w| w.incident_id()) };
+        let spec = HoldSpec { display, exact: call.exact.clone(), conversation: who.as_str().to_string(), session: Some(key), origin: format!("web {}", call.tool), forced: rule.is_some(), rule, risks, incident: call.secret.and_then(|w| w.incident_id()), menu: None };
         // The picture is taken before the hold is announced, so the approval panel finds it at once (job-1re). The
         // application's own read: not counted as input.
         let picture = match &call.picture {

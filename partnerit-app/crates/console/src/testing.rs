@@ -107,7 +107,7 @@ impl<R: Read, W: Write> Switch<R, W> {
     /// the alternate one. `numbers`: the entries have numbers, and a digit takes one at once.
     fn menu(&mut self, alternate: bool, numbers: bool) -> Option<()> {
         // Visibly fake, built from parts so that the source holds no secret-shaped literal.
-        let key = format!("Show the key {}_{}", "ghp", "Fake".repeat(9));
+        let key = format!("{} the key {}_{}", if numbers { "Delete" } else { "Show" }, "ghp", "Fake".repeat(9));
         let entries = ["Status and Counters", key.as_str(), "Reboot Switch", "Logout"];
         self.say(if alternate { "\x1b[?1049h\x1b[?25l" } else { "\x1b[?25l" })?;
         let (mut at, mut last) = (0, String::new());
