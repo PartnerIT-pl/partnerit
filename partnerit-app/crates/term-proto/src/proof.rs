@@ -326,8 +326,12 @@ impl TermSession {
     /// in it now.
     pub(super) async fn after_csh_refusal(&self, lock: &Locked<'_>) -> Result<Option<Vec<String>>, TermError> {
         self.still(STILL, ECHO_WAIT).await;
-        if self.is_person_origin() || !self.with_model(|m| self.is_free(m)) {
+        if !self.with_model(|m| self.is_free(m)) {
             return Ok(None);
+        }
+        if self.is_person_origin() {
+            // It refused the line and stands at its prompt again: nothing to block the terminal for.
+            return Err(refused("The shell on the screen does not take the syntax of the application's commands (csh or tcsh), and the shell of a session that the person opened is not changed. With their agreement start /bin/sh in it (tmux_ssh_send_raw), and leave it with `exit` at the end"));
         }
         let Some(line) = self.with_model(|m| m.waiting_line()) else { return Ok(None) };
         match self.ask_shell(lock).await {

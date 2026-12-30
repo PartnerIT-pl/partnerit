@@ -529,6 +529,8 @@ pub struct SessionInfo {
     /// The login ended in a menu or another program of the server, and no shell has been found yet: the tools' state `NO_SHELL`.
     /// `state` is `BUSY` then (or `BLOCKED`), and `phase` [`Phase::Ready`].
     pub no_shell: bool,
+    /// With `no_shell`: what is on the screen now (`screen::no_shell_shows`): `program`, `prompt` or `unclear`. `None` otherwise.
+    pub no_shell_shows: Option<&'static str>,
     /// The conversation holding the lease, in full (the panel); `None` when free.
     pub holder: Option<ConversationId>,
     pub idle_secs: u64,
@@ -1931,6 +1933,10 @@ impl SshManager {
 
     /// [`SshManager::ensure_ready`] for a call that answers whatever waits: a login that ended in a program will do.
     async fn ensure_answerable(&self, s: &Arc<SshSession>) -> Result<(), Fail> {
+        // The shell that the menu of a person's session has started is theirs: it is probed for a command, not for an answer.
+        if s.person.is_some() && s.without_shell() && s.term.with_model(|m| m.is_live()) {
+            return Ok(());
+        }
         match self.ensure_ready(s).await {
             Err(f) if f.kind == "no_shell" => {
                 self.login_without_shell(s).await;
@@ -2459,6 +2465,7 @@ impl SshManager {
                     phase,
                     state,
                     no_shell: !closed && s.without_shell(),
+                    no_shell_shows: s.no_shell_shows().filter(|_| !closed),
                     idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
                     holder: holder.map(|h| h.holder),
                     identity: s.identity(),

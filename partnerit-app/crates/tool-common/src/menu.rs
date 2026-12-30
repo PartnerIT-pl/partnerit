@@ -94,6 +94,12 @@ fn entries(lines: &[String]) -> Vec<(String, String)> {
     out
 }
 
+/// Whether `lines` show the entries of a menu with keys: two or more with different ones.
+pub fn has_entries(lines: &[String]) -> bool {
+    let all = entries(lines);
+    all.iter().any(|(k, _)| *k != all[0].0)
+}
+
 /// The key as menus compare it: without zeros in front and without the signs around it.
 fn key_of(answer: &str) -> Option<String> {
     let a = answer.trim().trim_end_matches([')', '.']);

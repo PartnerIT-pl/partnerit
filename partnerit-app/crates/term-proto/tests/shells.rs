@@ -585,7 +585,10 @@ async fn tcsh_gets_a_plain_shell_inside() {
     let cfg = SessionConfig { probe_timeout: Duration::from_secs(5), ..config() };
     let s = login(&fx, &c, "ttcsh", cfg, COLS, ROWS).await;
     s.mark_person_origin();
-    assert!(matches!(s.run("true", RunOptions::default()).await.unwrap_err(), TermError::UnsupportedShell));
+    // The refusal says why, and the terminal is not blocked: the shell is at its prompt again.
+    let e = s.run("true", RunOptions::default()).await.unwrap_err();
+    assert!(matches!(&e, TermError::PromptNotProven { reason } if reason.contains("tcsh")), "{e:?}");
+    assert!(s.inner_shell().is_none() && s.dirty().is_none());
     drop(s);
     drop(c);
     fx.finish().await;

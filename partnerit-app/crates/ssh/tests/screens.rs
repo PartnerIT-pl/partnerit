@@ -14,7 +14,8 @@ use common::*;
 use partnerit_approvals::{ApprovalId, Approvals, Config, Panel, PanelDecision};
 use partnerit_identity::ConversationId;
 use partnerit_ssh::askpass::PromptKind;
-use partnerit_ssh::{Phase, SshManager, Target};
+use partnerit_ssh::{PersonOpen, PersonOpened, Phase, SshManager, Target};
+use partnerit_tool_common::person::{HandOverError, PersonSessions};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -287,6 +288,134 @@ async fn the_screenshot_of_a_dialog_shows_the_selection_and_no_secret() {
     fx.finish_checked(&[USER_PASSWORD, &token]).await;
 }
 
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !f() {
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn open_person(fx: &Fx, script: &Script, port: u16, user: &str, first: bool) -> PersonOpened {
+    if first {
+        script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    }
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let target = Target::parse(&format!("{user}@127.0.0.1"), Some(port.into())).unwrap();
+    fx.mgr().open_person(PersonOpen { target, by: "partnerit-test-user".into(), host_id: None, label: None, expect: vec![], cols: 100, rows: 30, attempt: Default::default() }).await.unwrap()
+}
+
+/// Waits until the terminal, as the person sees it, is like `f`.
+async fn shown(fx: &Fx, o: &PersonOpened, f: impl Fn(&str) -> bool) {
+    let started = std::time::Instant::now();
+    loop {
+        let t = fx.client().read(&o.terminal, 40, partnerit_core_client::HistoryPolicy::Allow).await.unwrap().text;
+        if f(t.trim_end()) {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{t}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The person's own login that ends in a menu (job-x81d): the core finds it by itself and types nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_login_that_ends_in_a_menu_is_recognised() {
+    let Some(sshd) = Sshd::start_shells("person_menu", "menus") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let panel = gate(&fx);
+    let c = conv(86);
+    let row = |id: u64| m.list().into_iter().find(|i| i.id == id).expect("the session is listed");
+    let proved = |id: u64| row(id).person.is_some_and(|p| p.logged_in && p.prompt_seen);
+    let types = |id: u64, t: &str| m.window_input(id, t.as_bytes(), 1024).unwrap();
+
+    let o = open_person(&fx, &script, sshd.port, "tmenu", true).await;
+    until("the menu", || row(o.id).no_shell && proved(o.id)).await;
+    let i = row(o.id);
+    assert_eq!((i.phase, i.state, i.no_shell_shows), (Phase::Ready, "BUSY", Some("program")));
+    until("the host's key and the record", || m.person_fingerprints(&o.session).is_some_and(|f| !f.is_empty()) && !fx.audit_records("ssh_connected").is_empty()).await;
+    let log = fx.audit_records("ssh_connected");
+    assert!(log.len() == 1 && log[0].to_string().contains("\"without_shell\":true") && log[0]["conversation"].is_null(), "{log:?}");
+    assert!(fx.audit_records("ssh_command_sent").is_empty(), "nothing is typed");
+
+    // The entry for a shell, typed by the person: a usual session, and nothing of it is typed by the application.
+    types(o.id, "8\r");
+    until("the shell", || !row(o.id).no_shell && row(o.id).state == "READY").await;
+    assert_eq!((row(o.id).phase, row(o.id).no_shell_shows), (Phase::Ready, None));
+    assert!(fx.audit_records("ssh_command_sent").is_empty() && fx.audit_records("ssh_connected").len() == 1);
+    m.disconnect_by_user(&o.session, "partnerit-test-user").await.unwrap();
+
+    // Keys before the menu was recognised reach it at once, and do not hide it: `1` leaves a mark and the menu comes again.
+    let o = open_person(&fx, &script, sshd.port, "tmenu", false).await;
+    shown(&fx, &o, |t| t.ends_with("Enter an option:")).await;
+    types(o.id, "1\r");
+    until("the typing counts as a login", || row(o.id).person.is_some_and(|p| p.logged_in)).await;
+    until("the menu", || row(o.id).no_shell && proved(o.id)).await;
+    assert_eq!(sshd.exec("cat /home/tmenu/chosen"), "1\n");
+
+    // Half an answer is the person's: no hand-over with it.
+    let ask = || PersonSessions::request(&*m, &o.session, &c).unwrap();
+    types(o.id, "5");
+    ask();
+    assert!(matches!(m.hand_over(&o.session, &c, 0).await, Err(HandOverError::NotReady(w)) if w.contains("command line")));
+    types(o.id, "\x15");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The table is a program without a line that waits.
+    types(o.id, "9\r");
+    shown(&fx, &o, |t| t.contains("table:")).await;
+    ask();
+    assert!(matches!(m.hand_over(&o.session, &c, 0).await, Err(HandOverError::NotReady(w)) if w.contains("full-screen")));
+    types(o.id, "q");
+    shown(&fx, &o, |t| t.ends_with("Enter an option:")).await;
+    // The key counts as text on the line, as in every session of the person.
+    types(o.id, "\x15");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    ask();
+    let h = m.hand_over(&o.session, &c, 0).await.unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(h.notes[0].contains("NO_SHELL") && fx.audit_records("ssh_command_sent").is_empty(), "nothing is typed at a menu: {:?}", h.notes);
+    assert!(m.host_evidence(&o.session).is_some_and(|e| !e.fingerprints.is_empty()), "the host can be recorded");
+    err_of(m.run(&c, None, "id", None, None).await, "no_shell");
+    let v = shot(&m, &c).await;
+    assert!(!text(&v, "screen").contains("Reboot") && text(&v, "screen").contains("Enter an option:"), "{v}");
+    // The entries are not the agent's to read, so what a number does is not known: held.
+    err_of(m.send_raw(&c, None, "5", None).await, "held_for_approval");
+    m.send_raw(&c, None, "", None).await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(text(&shot(&m, &c).await, "screen").contains("5) Reboot system"));
+    err_of(m.send_raw(&c, None, "5", None).await, "held_for_approval");
+    assert!(panel.pending().iter().any(|p| format!("{:?}", p.report).contains("Reboot system")));
+    // Back with the person at the menu, and once more to the agent, who finds the shell.
+    m.take_back(&o.session, "partnerit-test-user").unwrap();
+    assert!(row(o.id).no_shell);
+    ask();
+    let h = m.hand_over(&o.session, &c, 20).await.unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(!h.notes[0].contains("not shown to you"), "{:?}", h.notes);
+    assert!(text(&shot(&m, &c).await, "screen").contains("5) Reboot system"), "the lines that the person shared");
+    m.send_raw(&c, None, "8", None).await.unwrap_or_else(|e| panic!("{}", e.message));
+    // The application starts no shell inside the tcsh of a session that the person opened.
+    let f = err_of(m.run(&c, None, "id", None, None).await, "prompt_not_proven");
+    assert!(f.message.contains("start /bin/sh"), "{}", f.message);
+    m.send_raw(&c, None, "/bin/sh", None).await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(run(&m, &c, "cd /usr && pwd").await.0, "/usr\n");
+    let i = row(o.id);
+    assert!(!i.no_shell && i.identity.as_deref().is_some_and(|i| i.contains("tmenu@")), "{i:?}");
+    assert_eq!(sshd.exec("cat /home/tmenu/chosen").trim_start_matches("1\n").trim(), "", "no entry but the empty answer");
+    m.release(&c, None).unwrap();
+    m.disconnect_by_user(&o.session, "partnerit-test-user").await.unwrap();
+
+    // A shell whose prompt is not known, and one whose prompt says too little to tell.
+    for (user, shows) in [("tproof", "prompt"), ("tplain", "unclear")] {
+        let o = open_person(&fx, &script, sshd.port, user, false).await;
+        until("the login", || row(o.id).no_shell && proved(o.id)).await;
+        assert_eq!(row(o.id).no_shell_shows, Some(shows), "{user}");
+        m.disconnect_by_user(&o.session, "partnerit-test-user").await.unwrap();
+    }
+    drop(m);
+    fx.finish().await;
+}
+
 /// Enter on a highlighted entry (job-jbr1), with real programs: what they draw decides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_entry_chosen_with_the_arrows_is_held_by_its_words() {
@@ -420,6 +549,26 @@ async fn real_pfsense() {
     let v = m.status(&c, None).await.unwrap();
     assert_eq!((v["showing"].as_str(), v["full_screen"].as_bool()), (Some("question"), Some(false)), "{v}");
     m.disconnect(&c, None).await.unwrap();
+
+    // The person's own login: the menu, their entry 8, the way back.
+    script.push(PromptKind::Password, Answer::Text("pfsense"));
+    let target = Target::parse(&format!("admin@{address}"), None).unwrap();
+    let o = m.open_person(PersonOpen { target, by: "partnerit-test-user".into(), host_id: None, label: None, expect: vec![], cols: 100, rows: 30, attempt: Default::default() }).await.unwrap();
+    let row = || m.list().into_iter().find(|i| i.id == o.id).expect("the session is listed");
+    until("the person's menu", || row().no_shell && row().person.is_some_and(|p| p.prompt_seen)).await;
+    eprintln!("PERSON: {:?}", row());
+    assert_eq!((row().phase, row().state, row().no_shell_shows), (Phase::Ready, "BUSY", Some("program")));
+    PersonSessions::request(&*m, &o.session, &c).unwrap();
+    // An empty answer logs out there, so the menu is shown by sharing its lines.
+    let h = m.hand_over(&o.session, &c, 25).await.unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(h.notes[0].contains("NO_SHELL"));
+    let v = m.look(&c, None, 50, true, Duration::from_secs(10)).await.unwrap();
+    assert!(text(&v, "screen").contains("5) Reboot system"), "{v}");
+    err_of(m.send_raw(&c, None, "5", None).await, "held_for_approval");
+    m.take_back(&o.session, "partnerit-test-user").unwrap();
+    m.window_input(o.id, b"8\r", 1024).unwrap();
+    until("the person's shell", || !row().no_shell && row().state == "READY").await;
+    m.disconnect_by_user(&o.session, "partnerit-test-user").await.unwrap();
     drop(m);
     fx.finish().await;
 }

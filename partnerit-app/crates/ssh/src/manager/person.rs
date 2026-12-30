@@ -4,7 +4,8 @@
 //! - [`SshManager::open_person`] starts `ssh` as `tmux_ssh_connect` does (the same options, the askpass questions in
 //!   the window), named `user-<host>` (the owner's decision 11), with a person hold and no lease. Nothing is typed at
 //!   login: no shell probe and no `:`, so any shell works (fish and tcsh too). The session counts as logged in at the
-//!   first prompt the patterns recognise, or when the person first types (best effort); the host-key fingerprints are
+//!   first prompt the patterns recognise, when `ssh` has said that the login is over and a menu or another program waits (job-x81d;
+//!   `screen.rs`), or when the person first types (best effort); the host-key fingerprints are
 //!   read then, and the application's [`PersonHook`] records what it may (design 6.2: without the probe there is no
 //!   machine name, so the registry is not asked to observe the host until the hand-over).
 //! - The window's input ([`SshManager::window_input`]) passes while the person holds the session (or has paused the
@@ -15,6 +16,8 @@
 //!   clean, at a free prompt and with an empty command line, then runs the shell probe (where fish or tcsh is found),
 //!   moves the custody and the lease with a fresh baseline (or `share_lines` lines above the prompt, the person's
 //!   choice), moves the count of sends so that an approval measured earlier is withdrawn, and records the host fully.
+//!   At a menu there is no shell to probe: nothing is typed, the agent gets the session in the state `NO_SHELL`, and its first
+//!   call that finds a shell there finishes the login.
 //!   Take back and the conversation's end return the session to the person.
 //! - The session's end is recorded without the screen's last line (design 6.3), and the session leaves the list.
 //!
@@ -80,7 +83,8 @@ pub struct PersonInfo {
     pub host_key: Option<HostKey>,
     /// The login finished (a prompt was seen, or the person typed).
     pub logged_in: bool,
-    /// A prompt was seen, which proves the login; the person's typing alone does not (as in [`PersonHook::logged_in`]).
+    /// A prompt was seen, or a menu after `ssh`'s own word that the login is over, which proves the login; the
+    /// person's typing alone does not (as in [`PersonHook::logged_in`]).
     pub prompt_seen: bool,
 }
 
@@ -110,8 +114,8 @@ impl HostKey {
 pub trait PersonHook: Send + Sync {
     /// The session logged in: its fingerprints are read ([`SshManager::person_fingerprints`]); no machine name is known.
     /// `prompt_seen` is false when only the person's typing ended the wait for the login (their shell's prompt is not
-    /// recognised, or `ssh` still waits for an answer); it is called again with true when a prompt is seen later. What
-    /// needs a successful login (a new host in the registry) waits for true.
+    /// recognised, or `ssh` still waits for an answer); it is called again with true when a prompt, or a menu that the login ended
+    /// in, is seen later. What needs a successful login (a new host in the registry) waits for true.
     fn logged_in(&self, session: &str, prompt_seen: bool);
     /// The session was handed over: its host evidence, with the machine name the probe read, is set
     /// ([`SshManager::host_evidence`]), so the registry may observe it.
@@ -203,7 +207,7 @@ fn name_base(target: &Target, label: Option<&str>) -> String {
 /// person's screen.
 fn probe_not_ready(e: &TermError) -> String {
     match e {
-        TermError::UnsupportedShell => {
+        TermError::UnsupportedShell | TermError::PromptNotProven { .. } => {
             "the shell is not one the agents' tools work with (fish, csh or tcsh?): type bash or sh first, then grant again".into()
         }
         TermError::Timeout { .. } => "the shell did not answer the application's check in time".into(),
@@ -262,7 +266,7 @@ impl SshManager {
             extra["host_id"] = json!(h);
         }
         let (term, address, launch) =
-            self.launch_ssh_sized(&ctx, &o.target, &name, id, "ssh", &[], launch, "ssh_connect", "ssh_connect_failed", (cols, rows), extra).await?;
+            self.launch_ssh_sized(&ctx, &o.target, &name, id, "ssh", &screen::VERBOSE.map(String::from), launch, "ssh_connect", "ssh_connect_failed", (cols, rows), extra).await?;
         let cancelled = launch.watch_cancelled();
         let no_operator = launch.no_operator_flag();
         let questions = launch.questions();
@@ -349,7 +353,9 @@ impl SshManager {
             return;
         }
         let (shown, differs) = self.read_person_fingerprints(s, p).await;
-        if s.phase() == Phase::Connecting {
+        s.told_opened.store(true, Ordering::SeqCst);
+        let without_shell = s.without_shell();
+        if s.phase() == Phase::Connecting && !without_shell {
             s.set_phase(Phase::Ready);
         }
         event(&self.audit, &s.ctx, Event::SessionOpened { transport: "ssh".into() });
@@ -357,9 +363,24 @@ impl SshManager {
         if let Some(h) = &p.host_id {
             data["host_id"] = json!(h);
         }
+        if without_shell {
+            data["without_shell"] = json!(true);
+        }
         record(&self.audit, &s.ctx, "ssh_connected", data);
         if let Some(h) = self.person_hook.get() {
             h.logged_in(&s.name(), prompt_seen);
+        }
+    }
+
+    /// The login is proved after the person's typing had ended the wait for it.
+    async fn person_proved(&self, s: &Arc<SshSession>) {
+        // Read before the host key was accepted, they were empty.
+        if let Some(p) = &s.person {
+            self.read_person_fingerprints(s, p).await;
+            p.prompt_seen.store(true, Ordering::SeqCst);
+        }
+        if let Some(h) = self.person_hook.get() {
+            h.logged_in(&s.name(), true);
         }
     }
 
@@ -570,7 +591,11 @@ impl SshManager {
         if s.term.with_model(|m| m.full_screen()) {
             return Err(HandOverError::NotReady("a full-screen program is running".into()));
         }
-        if s.term.pane_state().state != PaneState::Free {
+        let at_a_menu = s.term.pane_state().state != PaneState::Free && s.without_shell();
+        if let Some(why) = s.not_waiting().filter(|_| at_a_menu) {
+            return Err(HandOverError::NotReady(why.into()));
+        }
+        if s.term.pane_state().state != PaneState::Free && !at_a_menu {
             let why = if s.phase() == Phase::Connecting { "the login has not finished" } else { "a program is running (the terminal is not at a free shell prompt)" };
             return Err(HandOverError::NotReady(why.into()));
         }
@@ -578,20 +603,29 @@ impl SshManager {
         // The shell probe and `:` as the application's internal lines: this is where fish or tcsh is found.
         let before = s.term.baseline();
         s.term.forget_shell();
-        s.ctx.set_internal(true);
-        let probed = async {
-            s.term.shell().await?;
-            s.term.run(":", RunOptions::default()).await
-        }
-        .await;
-        s.ctx.set_internal(false);
-        let o = match probed {
-            Ok(o) => o,
-            Err(TermError::TerminalGone { .. }) => return Err(HandOverError::Ended),
-            Err(e) => return Err(HandOverError::NotReady(probe_not_ready(&e))),
+        // At a menu the line would be an answer.
+        let identity = if at_a_menu {
+            None
+        } else {
+            s.ctx.set_internal(true);
+            let probed = async {
+                s.term.shell().await?;
+                s.term.run(":", RunOptions::default()).await
+            }
+            .await;
+            s.ctx.set_internal(false);
+            match probed {
+                Ok(o) => Some(o.identity),
+                Err(TermError::TerminalGone { .. }) => return Err(HandOverError::Ended),
+                Err(e) => return Err(HandOverError::NotReady(probe_not_ready(&e))),
+            }
         };
-        s.note_identity(&o.identity);
-        let machine = o.identity.split_once('@').map(|(_, h)| h.to_string()).filter(|h| !h.is_empty());
+        if let Some(i) = &identity {
+            s.note_identity(i);
+            // The menu before it may be the last thing that `watch` has seen.
+            s.opened();
+        }
+        let machine = identity.as_deref().and_then(|i| i.split_once('@')).map(|(_, h)| h.to_string()).filter(|h| !h.is_empty());
         let fingerprints = p.fingerprints.lock().unwrap_or_else(|x| x.into_inner()).clone().unwrap_or_default();
         *s.evidence.lock().unwrap_or_else(|x| x.into_inner()) = Some(partnerit_systems::Evidence::new(&s.target.host, s.target.port, machine.as_deref(), fingerprints));
         // 3. The custody and the lease move, with the baseline at the cursor after the probe, or `share_lines` lines
@@ -613,11 +647,18 @@ impl SshManager {
         if let Some(h) = self.person_hook.get() {
             h.handed_over(&s.name());
         }
-        let mut notes = vec![format!(
-            "The person handed you session '{}' ({}). The shell state is theirs: check the directory and the account before you start. Give it back with tmux_ssh_release when you are done; an agent never disconnects it.",
-            s.name(),
-            o.identity
-        )];
+        let mut notes = vec![match &identity {
+            Some(i) => format!(
+                "The person handed you session '{}' ({i}). The shell state is theirs: check the directory and the account before you start. Give it back with tmux_ssh_release when you are done; an agent never disconnects it.",
+                s.name()
+            ),
+            None => format!(
+                "The person handed you session '{}'. Its login ended in a menu or another program of the server, not in a shell (state NO_SHELL): read it with tmux_ssh_capture and answer with tmux_ssh_send_raw or tmux_ssh_keys. {} When the menu starts csh or tcsh, tmux_ssh_run does not work in it, and the application starts no other shell in a session of the person: with their agreement start /bin/sh there with tmux_ssh_send_raw, and leave it with `exit` before you give the session back. Give the session back with tmux_ssh_release when you are done; an agent never disconnects it.",
+                s.name(),
+                // pfSense logs out on an empty answer.
+                if share_lines > 0 { "" } else { "The menu that was on the screen before is not shown to you: ask the person to hand the session over again with its last lines shared. Do not press Enter to see it: with some menus an empty answer logs out." }
+            ),
+        }];
         if share_lines > 0 {
             notes.push(format!("The person let you see up to {share_lines} lines from before the hand-over: read them with tmux_ssh_capture."));
         }
@@ -698,12 +739,17 @@ fn of_connection(accepted: Option<&str>, mut known: Vec<Fingerprint>) -> Vec<Fin
 async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::sync::watch::Receiver<bool>, no_operator: Arc<AtomicBool>) {
     enum Out {
         Ready,
+        /// The login is over, and a program waits instead of a shell.
+        Program,
         Closed,
         Cancelled,
         PasswordChange,
     }
     let typed_any = || s.person.as_ref().is_some_and(|p| p.input().typed_any);
     let mut prompt_seen = true;
+    // Only looks: nothing is typed, and the person's keys go their own way ([`SshManager::window_input`]).
+    let program = s.program_waits();
+    tokio::pin!(program);
     let out = loop {
         let step = tokio::select! {
             r = s.term.wait_screen(Duration::from_millis(500), |m| match m.status() {
@@ -719,6 +765,7 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
                     std::future::pending::<()>().await;
                 }
             } => Some(Out::Cancelled),
+            _ = &mut program => Some(Out::Program),
         };
         match step {
             Some(o) => break o,
@@ -733,6 +780,10 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
         let Some(m) = me.upgrade() else { return };
         match out {
             Out::Ready => m.person_logged_in(&s, prompt_seen).await,
+            Out::Program => {
+                s.set_without_shell();
+                m.person_logged_in(&s, true).await;
+            }
             Out::Closed | Out::Cancelled | Out::PasswordChange => {
                 let was_cancel = matches!(out, Out::Cancelled) || *cancelled.borrow();
                 let changing = matches!(out, Out::PasswordChange);
@@ -759,22 +810,47 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
     }
     const LONG: Duration = Duration::from_secs(365 * 86_400);
     if !prompt_seen {
-        // Typing is no proof of a login (the person may type while the password is still asked): the first prompt is.
-        let seen = s.term.wait_screen(LONG, |m| match m.status() {
+        // Typing is no proof of a login (the person may type while the password is still asked): the first prompt is, or a program
+        // that waits after `ssh` has said that the login is over.
+        let seen = tokio::select! {
+            r = s.term.wait_screen(LONG, |m| match m.status() {
+                ModelStatus::Closed(_) => Some(false),
+                ModelStatus::Live if s.term.is_free_now(m) => Some(true),
+                _ => None,
+            }) => r == Some(true),
+            _ = &mut program => {
+                s.set_without_shell();
+                true
+            }
+        };
+        if seen {
+            let Some(m) = me.upgrade() else { return };
+            m.person_proved(&s).await;
+        }
+    }
+    // The menu's entry for a shell. An agent that has the session finishes the login with its own call (`finish_login`), which also
+    // learns the machine's name.
+    while s.without_shell() {
+        let free = s.term.wait_screen(Duration::from_secs(1), |m| match m.status() {
             ModelStatus::Closed(_) => Some(false),
             ModelStatus::Live if s.term.is_free_now(m) => Some(true),
             _ => None,
         });
-        if seen.await == Some(true) {
-            let Some(m) = me.upgrade() else { return };
-            // Read before the host key was accepted, they were empty.
-            if let Some(p) = &s.person {
-                m.read_person_fingerprints(&s, p).await;
-                p.prompt_seen.store(true, Ordering::SeqCst);
+        match free.await {
+            Some(false) => break,
+            Some(true) => {
+                // A page that is being drawn may end in a line like a prompt for a moment.
+                if !s.term.still(screen::STILL, screen::SETTLE).await || !s.term.with_model(|m| s.term.is_free_now(m)) {
+                    continue;
+                }
+                let Some(m) = me.upgrade() else { return };
+                if m.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.is_none()) {
+                    s.opened();
+                } else {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
             }
-            if let Some(h) = m.person_hook.get() {
-                h.logged_in(&s.name(), true);
-            }
+            None => {}
         }
     }
     s.term.wait_screen(LONG, |m| matches!(m.status(), ModelStatus::Closed(_)).then_some(())).await;

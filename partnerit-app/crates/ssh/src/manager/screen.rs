@@ -11,29 +11,30 @@
 //! `LogLevel=VERBOSE`, has written its line `Authenticated to <host> …`, which it does when the authentication is over; and no
 //! question of `ssh` or `su` is open in the password window. A server could write such a line into its banner. That gains it
 //! nothing: `ssh`'s own questions never read the terminal (`SSH_ASKPASS_REQUIRE=force`), so what is typed reaches that server
-//! in any case. A connection shared with another `ssh` (`ControlMaster`) has no such line; it stays `CONNECTING` until a shell
+//! in any case. The person's own sessions are started with the option too (job-x81d): `ssh` then writes that line into their terminal,
+//! and the core follows the login by itself (`person.rs`), because no call of an agent asks for it. A connection shared with another `ssh` (`ControlMaster`) has no such line; it stays `CONNECTING` until a shell
 //! prompt is recognised, as before.
 
 use super::*;
 use crate::shield::SCREEN_LEAD_LINES;
 use partnerit_term_proto::{reads_like_a_question, ScreenModel};
 use partnerit_tool_common::command::asks_for_password;
-use partnerit_tool_common::menu::Screen;
+use partnerit_tool_common::menu::{self, Screen};
 use partnerit_tool_common::screenshot;
 
 /// Longest `wait_s` of `tmux_ssh_capture`.
 pub(crate) const MAX_STILL_WAIT: Duration = Duration::from_secs(30);
 /// No output for this long: the screen is finished.
-const STILL: Duration = Duration::from_millis(300);
+pub(super) const STILL: Duration = Duration::from_millis(300);
 /// Longest wait for that after input.
-const SETTLE: Duration = Duration::from_secs(2);
+pub(super) const SETTLE: Duration = Duration::from_secs(2);
 /// How long a login's last line stands unchanged before it is taken for a program that waits.
 const WAITS: Duration = Duration::from_secs(3);
 /// The same when a call finds the login in that state.
 const WAITS_SHORT: Duration = Duration::from_millis(1500);
 const LOOK: Duration = Duration::from_millis(250);
 
-/// The options of an agent's session, for [`login_line`].
+/// The options of a session, for [`login_line`].
 pub(super) const VERBOSE: [&str; 2] = ["-o", "LogLevel=VERBOSE"];
 
 /// `Authenticated to web01 ([192.0.2.7]:22) using "password".`, `… (via proxy) …`.
@@ -96,7 +97,65 @@ impl Showing {
     }
 }
 
+/// What stands on the screen of a login without a shell, for the window (`SessionInfo::no_shell_shows`).
+pub mod no_shell_shows {
+    /// A menu, a question or a full-screen program: something of the server waits for an answer.
+    pub const PROGRAM: &str = "program";
+    /// One line at the cursor that ends as prompts do: most likely a shell whose prompt is not recognised.
+    pub const PROMPT: &str = "prompt";
+    /// Neither can be told from the screen.
+    pub const UNCLEAR: &str = "unclear";
+}
+
+/// Whether a line ends in a sign that prompts end with. Text ends in letters and in the marks of a sentence; a single colon asks for
+/// a value.
+fn ends_like_a_prompt(line: &str) -> bool {
+    let l = line.trim_end();
+    l.ends_with("::") || l.chars().last().is_some_and(|c| c == 'λ' || !c.is_alphanumeric() && !".,:;!?…()[]{}\"'*_-=".contains(c))
+}
+
+/// [`no_shell_shows`] for the line that waits at the cursor and the lines on the screen.
+fn line_shows(line: &str, lines: &[String]) -> &'static str {
+    match (menu::has_entries(lines), ends_like_a_prompt(line)) {
+        (true, false) => no_shell_shows::PROGRAM,
+        // A menu may ask with `> `, and a greeting above a prompt may have numbered lines.
+        (true, true) | (false, false) => no_shell_shows::UNCLEAR,
+        (false, true) => no_shell_shows::PROMPT,
+    }
+}
+
 impl SshSession {
+    /// What a login without a shell shows now; `None` for every other session.
+    pub(super) fn no_shell_shows(&self) -> Option<&'static str> {
+        self.without_shell().then(|| {
+            self.term.with_model(|m| match Showing::of(self, m) {
+                Showing::FullScreen | Showing::Password | Showing::Question => no_shell_shows::PROGRAM,
+                Showing::Line => line_shows(&m.waiting_line().unwrap_or_default(), &m.visible_lines()),
+                Showing::Output => no_shell_shows::UNCLEAR,
+            })
+        })
+    }
+
+    /// The login ended in a program: until a shell is found the phase stays (or, when the person's typing ended it, is again)
+    /// [`Phase::Connecting`], so that whoever needs a shell finishes the login first.
+    pub(super) fn set_without_shell(&self) {
+        let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
+        if *phase != Phase::Closed {
+            *phase = Phase::Connecting;
+            self.no_shell.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Why a person's session at a menu cannot change hands now; `None` when its program waits for a line.
+    pub(super) fn not_waiting(&self) -> Option<&'static str> {
+        match self.term.with_model(|m| Showing::of(self, m)) {
+            Showing::Question | Showing::Line => None,
+            Showing::Password => Some("the server asks for a password: answer it or leave the question, then grant again"),
+            Showing::FullScreen => Some("a full-screen program is running"),
+            Showing::Output => Some("a program is running (nothing on the screen waits for an answer)"),
+        }
+    }
+
     /// Whether `ssh` has finished the authentication (see the module).
     pub(super) fn logged_in(&self) -> bool {
         self.term.login_seen() && !self.question_open()
@@ -357,6 +416,23 @@ impl SshManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_and_a_prompt_that_is_not_known_are_told_apart() {
+        let shows = |screen: &str| {
+            let lines: Vec<String> = screen.lines().map(str::to_string).collect();
+            line_shows(lines.last().unwrap(), &lines)
+        };
+        for menu in [" 1) Status\n 2) Reboot\nYour input", "[S] Status  [Q] Quit\nPress a key"] {
+            assert_eq!(shows(menu), no_shell_shows::PROGRAM, "{menu}");
+        }
+        for prompt in ["Welcome\n10:00:00 ops ~ :: ", "web01 in ~ ➜ ", "/srv λ ", "fake-gw> ", "1. Read the rules\nweb01 | "] {
+            assert_eq!(shows(prompt), no_shell_shows::PROMPT, "{prompt}");
+        }
+        for unclear in [" 1) Status\n 2) Reboot\n> ", "1. Do not smoke\n2. Log out\nweb01 ~ ➜ ", "Loading the profile...", "Waiting for the lock"] {
+            assert_eq!(shows(unclear), no_shell_shows::UNCLEAR, "{unclear}");
+        }
+    }
 
     #[test]
     fn the_login_line_is_sshs_own() {

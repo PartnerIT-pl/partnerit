@@ -385,8 +385,8 @@ pub struct PersonView {
     pub host_key: Option<&'static str>,
     /// The login finished (a prompt was seen or the person typed).
     pub logged_in: bool,
-    /// The login is proved: for SSH a prompt was seen (the person's typing alone also sets `logged_in`); else as
-    /// `logged_in`. The window follows an attempt to connect until this is true.
+    /// The login is proved: for SSH a prompt was seen, or `ssh` said that the login is over and a menu or
+    /// another program waits (the person's typing alone also sets `logged_in`); else as `logged_in`. The window follows an attempt to connect until this is true.
     pub prompt_seen: bool,
 }
 
@@ -451,6 +451,9 @@ pub struct SessionRow {
     pub state: &'static str,
     /// SSH only: the login ended in a menu or another program of the server, and no shell has been found yet (`state` is `BUSY`).
     pub no_shell: bool,
+    /// With `no_shell`, what is on the screen: `program` (a menu, a question, a full-screen program of the server), `prompt` (one line
+    /// that ends as prompts do: most likely a shell whose prompt is not recognised) or `unclear` (the screen does not tell).
+    pub no_shell_shows: Option<&'static str>,
     pub holder: Option<HolderView>,
     /// Seconds until the holder's lease runs out when it stays idle; the page counts down from the moment of the event.
     pub lease_left_secs: Option<u64>,
@@ -575,6 +578,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                 },
                 state: i.state,
                 no_shell: i.no_shell,
+                no_shell_shows: i.no_shell_shows,
                 holder: i.holder.as_ref().map(|c| holder_view(agents, c)),
                 lease_left_secs: i.holder.as_ref().map(|_| ttl.saturating_sub(i.idle_secs)),
                 paused: i.paused.as_ref().map(|p| PausedView { by: p.by.clone(), since_ms: p.since_ms }),
@@ -635,6 +639,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, true)),
         no_shell: false,
+        no_shell_shows: None,
         powershell: Some(crate::rdp_powershell::view(&i.powershell, holder)),
         workspaces: Vec::new(),
         name: i.name,
@@ -675,6 +680,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
         no_shell: false,
+        no_shell_shows: None,
         powershell: None,
         workspaces: Vec::new(),
         name: i.name,
@@ -757,6 +763,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         vnc: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
         no_shell: false,
+        no_shell_shows: None,
         powershell: None,
         web: Some(WebPageView {
             tunnel_state: i.tunnel.as_ref().map(tunnel_state),
@@ -816,6 +823,7 @@ fn tunnel_row(f: ForwardInfo, opening: impl Fn(&str) -> bool) -> SessionRow {
         tunnel: Some(TunnelView { kind: "ssh", local: f.local, remote: f.remote, session_opening: opening(&f.name) }),
         person: None,
         no_shell: false,
+        no_shell_shows: None,
         powershell: None,
         workspaces: Vec::new(),
         name: f.name,
@@ -867,6 +875,7 @@ pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
             tunnel: Some(TunnelView { kind: t.kind, local: t.local, remote: t.remote, session_opening: state == "CONNECTING" }),
             person: None,
             no_shell: false,
+            no_shell_shows: None,
             powershell: None,
             workspaces: Vec::new(),
             name,
@@ -920,6 +929,7 @@ fn console_row(i: partnerit_console::SessionInfo, ttl: u64, holder: &impl Fn(&Co
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
         no_shell: false,
+        no_shell_shows: None,
         powershell: None,
         workspaces: Vec::new(),
         name: i.name,
@@ -1401,6 +1411,7 @@ mod tests {
             tunnel: None,
             person: None,
             no_shell: false,
+            no_shell_shows: None,
             powershell: None,
             workspaces: vec![],
         }

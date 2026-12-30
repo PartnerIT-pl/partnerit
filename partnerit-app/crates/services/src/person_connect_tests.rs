@@ -157,10 +157,28 @@ async fn a_typed_address_is_recorded_after_the_login_and_a_cancelled_attempt_lea
     assert!(f.is_err() && m.forwards().is_empty());
     until("the end of the tunnel's ssh", || ssh_processes(&fx).len() <= before).await;
 
+    // 7. A login that ends in a menu of the server (job-x81d) is one too, with nobody typing: the window's attempt is over, and the
+    //    machine and the way in are recorded.
+    if let Some(menus) = Sshd::start_shells("person_connect_menu", "menus") {
+        script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+        script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+        let a = begin(&services, Some("a-7"), "ssh", CODE).unwrap();
+        let attempt = a.attempt.clone();
+        let target = Target::parse("tmenu@127.0.0.1", Some(menus.port.into())).unwrap();
+        let o = m.open_person(PersonOpen { target, by: BY.into(), host_id: None, label: None, expect: vec![], cols: 100, rows: 30, attempt: attempt.clone() }).await.unwrap();
+        a.keep(Some(o.id));
+        let way = || systems.hosts().iter().any(|h| kb.access_entries(&h.id, &[], false).iter().any(|e| e.protocol == "ssh" && e.account.as_deref() == Some("tmenu")));
+        until("the way in", way).await;
+        assert_eq!((attempt.state(), systems.hosts().len()), (AttemptState::Succeeded, 2));
+        let row = m.list().into_iter().find(|i| i.id == o.id).unwrap();
+        assert!(row.no_shell && row.no_shell_shows == Some("program") && row.person.is_some_and(|p| p.prompt_seen));
+        m.disconnect_by_user(&o.session, BY).await.unwrap();
+    }
+
     // The attempts name the address in the audit log, also the cancelled ones.
     let started = fx.audit_records("ssh_connect");
-    assert!(started.len() >= 5 && started.iter().all(|r| r.to_string().contains("tester@127.0.0.1")), "{started:?}");
-    assert_eq!(fx.audit_records("ssh_session_disconnected_by_user").len(), 3);
+    assert!(started.len() >= 5 && started.iter().all(|r| ["tester@127.0.0.1", "tmenu@127.0.0.1"].iter().any(|t| r.to_string().contains(t))), "{started:?}");
+    assert_eq!(fx.audit_records("ssh_session_disconnected_by_user").len(), 4);
     drop(layer);
     drop(m);
     fx.finish_checked(&[USER_PASSWORD, WRONG_PASSWORD]).await;

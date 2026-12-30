@@ -2159,6 +2159,7 @@ mod tests {
             phase: partnerit_ssh::Phase::Ready,
             state: "READY",
             no_shell: false,
+            no_shell_shows: None,
             holder: None,
             idle_secs: 0,
             identity: None,
