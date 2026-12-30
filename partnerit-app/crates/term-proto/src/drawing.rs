@@ -11,6 +11,10 @@
 //! they leave, or when a line editor starts (bracketed paste on), for a program that was killed and left the modes on.
 //!
 //! The bytes are read here because `vt100` does not tell how the cursor came to its place.
+//!
+//! For the same reason the clearing of a page is followed here. A page has nothing older on it only when all of it was cleared:
+//! `CSI 2 J`, `CSI J` with the cursor in the corner, or mode 1049, which empties the alternate screen. Mode 47 shows the alternate
+//! screen as the last program left it, `CSI 3 J` clears the history alone, and `CSI J` below the first line leaves what is above.
 
 /// Reads the output for the signs above.
 #[derive(Debug, Default)]
@@ -20,12 +24,21 @@ pub(crate) struct Drawing {
     cursor_keys: bool,
     keypad: bool,
     hidden: bool,
+    /// The alternate screen as `vt100` knows it: modes 47 and 1049.
     alternate: bool,
+    /// Mode 1047, which `vt100` does not know.
+    alternate_1047: bool,
+    /// The cursor's rows count from the scroll region.
+    origin: bool,
     on: bool,
     /// The screen was cleared since the modes were switched on: nothing on it is older than the program.
     cleared: bool,
+    /// The cursor is in the first column of the first row.
     home: bool,
     pages: u64,
+    /// How many times a program took the alternate screen, and which of them last cleared it.
+    alternate_pages: u64,
+    alternate_cleared: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +46,14 @@ enum Scan {
     #[default]
     Text,
     Escape,
+    /// `ESC (` and the like: the next byte names a character set.
+    Set,
     Sequence,
+}
+
+/// Control characters that leave the cursor in the corner.
+fn stays(b: u8) -> bool {
+    matches!(b, 0x00 | 0x07 | 0x08 | 0x0d..=0x0f)
 }
 
 /// The line-drawing characters of the terminal's second character set.
@@ -118,17 +138,23 @@ impl Drawing {
         for &b in bytes {
             match (self.state, b) {
                 (_, 0x1b) => self.state = Scan::Escape,
-                (Scan::Text, _) => self.home &= b < 0x20,
+                (Scan::Text, _) => self.home &= stays(b),
                 (Scan::Escape, b'[') => {
                     self.state = Scan::Sequence;
                     self.params.clear();
                 }
+                (Scan::Escape, 0x20..=0x2f) => self.state = Scan::Set,
+                (Scan::Set, _) => self.state = Scan::Text,
                 (Scan::Escape, _) => {
                     match b {
                         b'=' => self.keypad = true,
                         b'>' => self.keypad = false,
-                        b'c' => *self = Drawing { pages: self.pages, ..Drawing::default() },
-                        _ => {}
+                        b'c' => {
+                            *self = Drawing { pages: self.pages, alternate_pages: self.alternate_pages, ..Drawing::default() };
+                            self.alternate_emptied();
+                        }
+                        b'7' => {}
+                        _ => self.home = false,
                     }
                     self.state = Scan::Text;
                     self.modes_changed();
@@ -143,7 +169,7 @@ impl Drawing {
                     self.sequence(b);
                 }
                 // A control character inside a sequence acts and the sequence goes on.
-                (Scan::Sequence, _) => {}
+                (Scan::Sequence, _) => self.home &= stays(b),
             }
         }
     }
@@ -157,7 +183,19 @@ impl Drawing {
                     match p {
                         "1" => self.cursor_keys = set,
                         "25" => self.hidden = !set,
-                        "47" | "1047" | "1049" => self.alternate = set,
+                        "6" => {
+                            self.origin = set;
+                            self.home = false;
+                        }
+                        "47" | "1049" => {
+                            self.alternate_pages += u64::from(set && !self.alternate);
+                            self.alternate = set;
+                            self.home = false;
+                            if set && p == "1049" {
+                                self.alternate_cleared = self.alternate_pages;
+                            }
+                        }
+                        "1047" => self.alternate_1047 = set,
                         "2004" if set => self.on = false,
                         _ => {}
                     }
@@ -165,15 +203,24 @@ impl Drawing {
                 self.modes_changed();
             }
             b'H' | b'f' => {
-                let row = params.split(';').next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(1);
-                self.home = row <= 1;
-                if row > 1 && self.modes() && !self.alternate && !self.on {
+                let mut at = params.split(';').map(|p| p.parse::<u32>().unwrap_or(1));
+                let (row, column) = (at.next().unwrap_or(1), at.next().unwrap_or(1));
+                self.home = row <= 1 && column <= 1 && !self.origin;
+                if row > 1 && self.modes() && !self.alternate && !self.alternate_1047 && !self.on {
                     self.on = true;
                     self.pages += 1;
                 }
             }
-            b'J' if params == "2" || params == "3" || (self.home && matches!(params.as_str(), "" | "0")) => self.cleared |= self.modes(),
-            _ => {}
+            b'J' if params == "2" || (self.home && matches!(params.as_str(), "" | "0")) => {
+                if self.alternate {
+                    self.alternate_cleared = self.alternate_pages;
+                } else {
+                    self.cleared |= self.modes();
+                }
+            }
+            // These do not move the cursor.
+            b'J' | b'K' | b'L' | b'M' | b'P' | b'X' | b'@' | b'm' | b'n' | b'c' | b'q' | b't' | b'h' | b'l' => {}
+            _ => self.home = false,
         }
     }
 
@@ -190,7 +237,7 @@ impl Drawing {
 
     /// After a repaint, which draws every screen with numbered rows: `page` is what the caller sees on it.
     pub(crate) fn repainted(&mut self, page: bool) {
-        self.on = page && self.modes() && !self.alternate;
+        self.on = page && self.modes() && !self.alternate && !self.alternate_1047;
         self.pages += u64::from(self.on);
         self.cleared = false;
     }
@@ -206,5 +253,24 @@ impl Drawing {
 
     pub(crate) fn pages(&self) -> u64 {
         self.pages
+    }
+
+    pub(crate) fn alternate_pages(&self) -> u64 {
+        self.alternate_pages
+    }
+
+    /// The number of the page on the alternate screen during which it was last cleared.
+    pub(crate) fn alternate_cleared(&self) -> u64 {
+        self.alternate_cleared
+    }
+
+    /// The alternate screen was emptied while it was not shown.
+    pub(crate) fn alternate_emptied(&mut self) {
+        self.alternate_cleared = self.alternate_pages + 1;
+    }
+
+    /// A new emulator shows the main screen.
+    pub(crate) fn restarted(&mut self) {
+        self.alternate = false;
     }
 }

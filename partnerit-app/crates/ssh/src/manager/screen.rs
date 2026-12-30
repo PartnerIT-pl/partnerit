@@ -298,20 +298,6 @@ impl SshManager {
         record(&self.audit, &s.ctx, "ssh_connected", json!({"target": s.target.destination(), "port": s.target.port, "without_shell": true, "showing": showing}));
     }
 
-    /// Asks the workspace gate again about a session that it judged without the machine's name, once a shell has told it.
-    pub(super) async fn judge_again(&self, s: &Arc<SshSession>) -> Result<(), Fail> {
-        if s.phase() != Phase::Ready || !s.judge_again.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        if let Some(who) = s.passage.opener().cloned() {
-            if let Some(gate) = self.gate.of(&who) {
-                self.identify(&gate, s, &who).await?;
-            }
-        }
-        s.judge_again.store(false, Ordering::SeqCst);
-        Ok(())
-    }
-
     /// The fields of a screenshot (see [`SshManager::capture`]).
     pub(super) fn picture(&self, s: &SshSession, who: &ConversationId, sh: &mut Shield) -> Result<Value, TermError> {
         let v = s.term.view(SCREEN_LEAD_LINES, s.baseline_for(who))?;
@@ -362,7 +348,7 @@ impl SshManager {
         s.term.refuse_if_held().map_err(|e| self.term_error(s, e).with("session", json!(s.name())))?;
         let t = self.lease(s, who, Duration::from_secs(60))?;
         if s.phase() == Phase::Closed || s.term.with_model(|m| matches!(m.status(), ModelStatus::Closed(_))) {
-            self.ensure_ready(s).await?;
+            self.ensure_ready(s, who).await?;
         }
         if s.phase() == Phase::Connecting && !s.logged_in() {
             return Err(self.connecting(s));
@@ -370,6 +356,8 @@ impl SshManager {
         if asks_for_password(&s.last_line()) {
             return refuse("prompt_not_proven", "the last line asks for a password. Only the user answers that, in the session's terminal; ask them, and do not ask for the value.".into());
         }
+        // Another conversation may have told the machine's name since this one joined.
+        self.judge_at_prompt(s, who).await?;
         if s.question_open() {
             return refuse("prompt_not_proven", "the user is answering a question in the password window.".into());
         }
@@ -394,7 +382,7 @@ impl SshManager {
         if first {
             drop(op);
             self.finish_connecting(s).await?;
-            self.judge_again(s).await?;
+            self.judge_again(s, who).await?;
         } else {
             s.ctx.set_internal(true);
             let r = s.term.run(":", RunOptions::default()).await;

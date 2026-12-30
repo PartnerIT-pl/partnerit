@@ -222,6 +222,10 @@ impl SshSession {
     /// session: after a repaint only the lines written since it.
     pub(crate) fn person_lines(&self) -> Vec<String> {
         let Some(b) = self.baseline.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|(_, b)| *b) else { return Vec::new() };
+        // The rows of the alternate screen have no line numbers.
+        if self.term.with_model(|m| m.alternate_screen()) {
+            return self.term.view_since(0, b).map(|v| v.screen.into_iter().filter(|r| !r.hidden).map(|r| r.text).collect()).unwrap_or_default();
+        }
         self.term.with_model(|m| {
             let from = if b.generation == m.generation() { Some(b.line) } else { m.first_line_after_repaint() };
             from.map(|f| m.lines_from(f.max(m.oldest_line())).0).unwrap_or_default()
@@ -291,7 +295,7 @@ impl SshManager {
             ops: tokio::sync::Mutex::new(()),
             no_shell: AtomicBool::new(false),
             told_opened: AtomicBool::new(false),
-            judge_again: AtomicBool::new(false),
+            judged_unnamed: Mutex::default(),
             person: Some(PersonState {
                 by: o.by.clone(),
                 host_id: o.host_id.clone(),

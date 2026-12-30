@@ -5,6 +5,10 @@
 //! ([`Passage`](partnerit_tool_common::workspace::Passage)): no tool resolves it, no list shows it, and its evidence is
 //! given to nobody who records hosts. A refusal, or a call that ends before the answer, disconnects it.
 //!
+//! A login that ends in a menu tells no machine's name. Such a session is judged by its address and its key, for each conversation
+//! that gets it, and again with the name: [`SshManager::judge_at_prompt`] looks for a shell's prompt before and after every call that
+//! types or reads, so an agent that goes from the menu to the shell with keys alone meets the question before it sees the shell.
+//!
 //! An agent without a workspace never comes here.
 
 use super::{code, Fail, ModelStatus, Phase, SshManager, SshSession, Target};
@@ -72,6 +76,20 @@ impl Drop for Asking {
     }
 }
 
+impl SshSession {
+    pub(super) fn is_judged_unnamed(&self, who: &ConversationId) -> bool {
+        self.judged_unnamed.lock().unwrap_or_else(|p| p.into_inner()).contains(who)
+    }
+
+    fn set_judged_unnamed(&self, who: &ConversationId, yes: bool) {
+        let mut l = self.judged_unnamed.lock().unwrap_or_else(|p| p.into_inner());
+        l.retain(|w| w != who);
+        if yes {
+            l.push(who.clone());
+        }
+    }
+}
+
 impl SshManager {
     /// Sets the gate (once). Sessions opened before it count as passed.
     pub fn set_workspace_gate(&self, gate: Arc<dyn WorkspaceGate>) -> bool {
@@ -96,8 +114,10 @@ impl SshManager {
         self.by_name(session).and_then(|s| s.host_evidence())
     }
 
+    /// A session that was judged without the machine's name stays there until the question with the name is answered: its next call
+    /// asks it.
     pub(super) fn usable(&self, who: &ConversationId) -> Vec<Arc<SshSession>> {
-        self.all().into_iter().filter(|s| self.gate.usable(who, PROTOCOL, &s.name())).collect()
+        self.all().into_iter().filter(|s| self.gate.usable(who, PROTOCOL, &s.name()) || s.is_judged_unnamed(who)).collect()
     }
 
     /// The refusal for a session that this conversation opened and that has not passed the gate.
@@ -151,7 +171,8 @@ impl SshManager {
 
     /// Finishes the login of a session this conversation opened, unless another of its calls did ([`SshManager::finish_connecting`]).
     async fn finish_once(&self, s: &Arc<SshSession>) -> Result<Option<Value>, Fail> {
-        self.ensure_ready(s).await.map_err(|f| {
+        // The question comes after it.
+        self.finish_login_of(s).await.map_err(|f| {
             // Whatever else went wrong would quote the screen of a machine that is not judged yet.
             let says_nothing = matches!(f.kind, "connecting" | "connect_failed" | "no_operator_window" | "no_shell");
             if !s.passage.passed() && f.kind == "no_shell" {
@@ -170,7 +191,6 @@ impl SshManager {
         let done = match self.finish_once(s).await {
             Err(f) if f.kind == "no_shell" => {
                 self.login_without_shell(s).await;
-                s.judge_again.store(true, Ordering::SeqCst);
                 None
             }
             r => r?,
@@ -205,7 +225,6 @@ impl SshManager {
                     Ok(_) => break,
                     Err(f) if f.kind == "no_shell" => {
                         self.login_without_shell(s).await;
-                        s.judge_again.store(true, Ordering::SeqCst);
                         break;
                     }
                     Err(f) if f.kind == "connecting" && Instant::now() < until => tokio::time::sleep(LOOK_EVERY).await,
@@ -234,8 +253,11 @@ impl SshManager {
 
     /// The second question. The opener's session passes or is disconnected; another conversation's stays as it is.
     pub(super) async fn identify(&self, gate: &Arc<dyn WorkspaceGate>, s: &Arc<SshSession>, who: &ConversationId) -> Result<(), Fail> {
+        let unnamed = s.without_shell();
         if s.passage.opener() != Some(who) {
-            return gate.identified(who, PROTOCOL, &s.name()).await.map_err(refused);
+            let r = gate.identified(who, PROTOCOL, &s.name()).await;
+            s.set_judged_unnamed(who, unnamed && r.is_ok());
+            return r.map_err(refused);
         }
         // Nobody takes the session over while the person reads the question.
         let held = self.lease(s, who, ANSWER_LIMIT + Duration::from_secs(30))?;
@@ -246,6 +268,7 @@ impl SshManager {
         if r.is_ok() {
             s.passage.pass();
         }
+        s.set_judged_unnamed(who, unnamed && r.is_ok());
         drop(asking);
         drop(held);
         if let Err(r) = r {
@@ -254,6 +277,49 @@ impl SshManager {
         }
         if s.term.with_model(|m| matches!(m.status(), ModelStatus::Closed(_))) {
             return Err(self.gone(s).await);
+        }
+        Ok(())
+    }
+
+    /// Asks the gate again about a session that it judged for this conversation without the machine's name, once a shell has told it.
+    pub(super) async fn judge_again(&self, s: &Arc<SshSession>, who: &ConversationId) -> Result<(), Fail> {
+        if s.phase() != Phase::Ready || !s.is_judged_unnamed(who) {
+            return Ok(());
+        }
+        match self.gate.of(who) {
+            Some(gate) => self.identify(&gate, s, who).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The same for a call that needs no shell: when one shows its prompt now, the login is finished first.
+    pub(super) async fn judge_at_prompt(&self, s: &Arc<SshSession>, who: &ConversationId) -> Result<(), Fail> {
+        if !s.is_judged_unnamed(who) {
+            return Ok(());
+        }
+        if s.phase() == Phase::Connecting {
+            // Nothing is typed for it while the person has the keyboard, nor into the shell of the person's own session.
+            if s.person.is_some() || s.paused().is_some() || !s.term.with_model(|m| s.term.is_free_now(m)) {
+                return Ok(());
+            }
+            match self.finish_connecting(s).await {
+                Ok(_) => {}
+                Err(f) if f.kind == super::TURN_OVER || s.phase() == Phase::Closed => return Err(f),
+                // The shell does not tell its name (it is not supported, the terminal is dirty): keys still have to work.
+                Err(_) => return Ok(()),
+            }
+        }
+        self.judge_again(s, who).await
+    }
+
+    /// [`SshManager::judge_at_prompt`] for what a call has just brought to the screen, before `v` tells it.
+    pub(super) async fn judge_shown(&self, s: &Arc<SshSession>, who: &ConversationId, v: &mut Value) -> Result<(), Fail> {
+        let before = s.name();
+        self.judge_at_prompt(s, who).await?;
+        let name = s.name();
+        if name != before {
+            v["session"] = json!(name);
+            v["notes"] = json!([format!("NOTE: the shell has told the host's name; the session is now called '{name}'.")]);
         }
         Ok(())
     }

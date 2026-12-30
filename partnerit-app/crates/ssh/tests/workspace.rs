@@ -137,13 +137,69 @@ async fn a_host_with_a_menu_is_judged_before_it_is_shown_and_again_with_its_name
     assert_eq!(v["state"], "NO_SHELL", "a repeated connect joins: {v}");
     let n = n.max(gate.calls().len());
 
-    // The shell tells the name: the gate is asked again, and its refusal ends the session before the command runs.
-    m.send_raw(&agent, None, "8", None).await.unwrap();
+    // The shell tells the name: the gate is asked again, and its refusal ends the session before the agent sees the shell.
     gate.answers(Some(true), Some(false));
-    err_of(m.run(&agent, None, "touch /tmp/too-early", None, None).await, "outside_workspace");
+    let f = err_of(m.send_raw(&agent, None, "8", None).await, "outside_workspace");
+    assert!(!f.message.contains("tmenu@") && !f.data.to_string().contains("tmenu@"), "{} {}", f.message, f.data);
     assert!(gate.calls().len() > n, "{:?}", gate.calls());
     gone(&fx).await;
-    assert_eq!(sshd.exec("test -e /tmp/too-early && echo yes"), "");
+    drop(m);
+    fx.finish().await;
+}
+
+/// From the menu to the shell with keys alone: the question with the machine's name comes before the shell is shown, for the agent that
+/// opened the session and for the one that joined it at the menu.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keys_that_reach_the_shell_of_a_menu_meet_the_question_with_the_name() {
+    let Some(sshd) = Sshd::start_shells("keys_that_reach_the_shell", "menus") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let (a, b) = (conv(1), conv(2));
+    let weak = std::sync::Arc::downgrade(&m);
+    let gate = ScriptedGate::new(&a, move |n| weak.upgrade().and_then(|m| m.standing(n)).is_some_and(|s| s.passed));
+    gate.knows_also(&b);
+    assert!(m.set_workspace_gate(gate.clone()));
+    let connect = |who: &partnerit_identity::ConversationId| {
+        let (m, who, t) = (m.clone(), who.clone(), Target::parse("tmenu@127.0.0.1", Some(sshd.port as i64)).unwrap());
+        async move { m.connect(&who, t, None, false, None).await }
+    };
+    let press = |who: &partnerit_identity::ConversationId, k: &'static [&'static str]| {
+        let (m, who, k) = (m.clone(), who.clone(), k.iter().map(|k| k.to_string()).collect::<Vec<_>>());
+        tokio::spawn(async move { m.keys(&who, None, &k, None).await })
+    };
+    gate.answers(Some(true), Some(true));
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    assert_eq!(connect(&a).await.unwrap()["state"], "NO_SHELL");
+    m.release(&a, None).unwrap();
+    let v = connect(&b).await.unwrap();
+    assert_eq!(v["state"], "NO_SHELL", "the second agent joins at the menu: {v}");
+    let name = v["session"].as_str().unwrap().to_string();
+
+    // At the menu nothing is asked.
+    let n = gate.calls().len();
+    press(&b, &["C-u"]).await.unwrap().unwrap();
+    m.capture(&b, None, 50).await.unwrap();
+    assert_eq!(gate.calls().len(), n, "{:?}", gate.calls());
+    gate.answers(Some(true), None);
+    let call = press(&b, &["8", "Enter"]);
+    gate.asked(n + 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!call.is_finished(), "the shell is shown after the answer");
+    assert_ne!(m.list()[0].name, name, "the shell was asked for the machine's name");
+    gate.answers(Some(true), Some(true));
+    let v = call.await.unwrap().unwrap();
+    assert!(v["session"] == m.list()[0].name && v["notes"].to_string().contains("now called"), "{v}");
+    m.capture(&b, None, 50).await.unwrap();
+    assert_eq!(gate.calls().len(), n + 1, "asked once: {:?}", gate.calls());
+    m.release(&b, None).unwrap();
+
+    // The first agent has not been asked with the name yet. Its reading is enough.
+    gate.answers(Some(true), Some(false));
+    err_of(m.capture(&a, None, 50).await, "outside_workspace");
+    assert_eq!(gate.calls().len(), n + 2, "{:?}", gate.calls());
+    gone(&fx).await;
     drop(m);
     fx.finish().await;
 }

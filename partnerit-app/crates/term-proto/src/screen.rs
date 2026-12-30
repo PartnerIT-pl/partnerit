@@ -222,8 +222,6 @@ pub struct ScreenModel {
     carry: Vec<u8>,
     /// Reused buffer of [`ScreenModel::process`].
     scratch: Vec<u8>,
-    /// How many times a full-screen program took the alternate screen ([`ScreenModel::page`]).
-    pages: u64,
     drawing: Drawing,
     frames: Frames,
     /// See [`ScreenModel::watch_for`].
@@ -338,7 +336,6 @@ impl ScreenModel {
             carry: Vec::new(),
             scratch: Vec::new(),
             osc: OscBound::default(),
-            pages: 0,
             drawing: Drawing::default(),
             frames: Frames::default(),
             watched: None,
@@ -367,6 +364,7 @@ impl ScreenModel {
         self.carry.clear();
         self.osc = OscBound::default();
         self.frames = Frames::default();
+        self.drawing.restarted();
         self.process(paint);
         self.drawing.repainted(self.text_below_cursor());
         // A paint draws rows with their attributes: the line is looked for in the text too.
@@ -401,7 +399,6 @@ impl ScreenModel {
             w.feed(bytes);
         }
         self.drawing.feed(bytes);
-        let full = self.alternate_screen();
         let bytes = self.neutralise(bytes);
         let bytes = self.osc.bound(bytes);
         let drawn = match self.frames.draw(&bytes) {
@@ -433,7 +430,6 @@ impl ScreenModel {
         for line in done {
             self.push_log(line);
         }
-        self.pages += u64::from(!full && self.alternate_screen());
     }
 
     /// Replaces marker characters that arrive in the output with U+10FFF0 (also one column), so only [`Self::tab`]
@@ -557,10 +553,9 @@ impl ScreenModel {
         self.parser.screen().alternate_screen()
     }
 
-    /// The number of the full-screen program on the screen (counted apart for the alternate screen and the main one), `None` without one. Two programs that follow each other
-    /// in one piece of output have the same number.
+    /// The number of the full-screen program on the screen (counted apart for the alternate screen and the main one), `None` without one.
     pub fn page(&self) -> Option<u64> {
-        self.full_screen().then_some(if self.alternate_screen() { self.pages } else { self.drawing.pages() })
+        self.full_screen().then_some(if self.alternate_screen() { self.drawing.alternate_pages() } else { self.drawing.pages() })
     }
 
     /// Whether a full-screen program has the terminal: it took the alternate screen, or it draws its page on the main one
@@ -569,10 +564,16 @@ impl ScreenModel {
         self.alternate_screen() || self.drawing.on()
     }
 
-    /// Whether a full-screen program's page has nothing on it from before the program: the alternate screen, or the main one that the
-    /// program cleared.
-    pub fn page_is_clean(&self) -> bool {
-        self.alternate_screen() || self.drawing.cleared()
+    /// How many full-screen programs have taken the alternate screen.
+    pub fn alternate_pages(&self) -> u64 {
+        self.drawing.alternate_pages()
+    }
+
+    /// Whether a full-screen program's page has nothing on it from an earlier one. On the main screen: the program cleared it. On the
+    /// alternate one: it was cleared by a program after the first `earlier` ([`ScreenModel::alternate_pages`]). Taking it is not
+    /// enough, because mode 47 shows what the last program left there.
+    pub fn page_is_clean(&self, earlier: u64) -> bool {
+        if self.alternate_screen() { self.drawing.alternate_cleared() > earlier } else { self.drawing.cleared() }
     }
 
     fn text_below_cursor(&self) -> bool {
@@ -792,7 +793,8 @@ impl ScreenModel {
         // are cleared, and `ESC 8` brings it back with the cursor.
         let clear = |rows: u16| -> String { (1..=rows).map(|r| format!("\x1b[{r};1H\x1b[2K")).collect() };
         if self.alternate_screen() {
-            // The rows shown are a program's. Mode 47 changes the screen and nothing else.
+            // The rows shown are a program's; [`ScreenModel::page_is_clean`] tells that they are still there when they are shown again.
+            // Mode 47 changes the screen and nothing else.
             let out = format!("\x1b[?47l\x1b7\x1b[?6l{}\x1b8\x1b[?47h", clear(self.rows));
             self.parser.process(out.as_bytes());
             self.parser.callbacks_mut().pending.clear();
@@ -800,6 +802,7 @@ impl ScreenModel {
         }
         // Entering it by mode 1049 empties the alternate screen; leaving it puts the cursor back.
         self.parser.process(b"\x1b[?1049h\x1b[?1049l");
+        self.drawing.alternate_emptied();
         if line <= self.log_total {
             return line;
         }

@@ -680,6 +680,12 @@ async fn a_page_from_before_a_conversation_got_the_console_is_withheld() {
         assert!(!secret(&v) && v["current_line"] == "sw-fake#", "{program}: {v:#}");
         let v = ok(fx.m.read(&other, Some(&name), Wanted { lines: Some(200), as_shown: true, ..Default::default() }).await);
         assert!(!secret(&v) && v["screen"].as_str().unwrap().contains("sw-fake#"), "{program}: {v:#}");
+        if program == "menu alt" {
+            // The page is still in the terminal, and showing it again does not make it theirs.
+            let v = ok(fx.m.send(&other, Some(&name), "menu back", None, Wanted::default()).await);
+            assert!(v["full_screen"] == true && !secret(&v), "{v:#}");
+            ok(key("q").await);
+        }
         let v = ok(fx.m.send(&other, Some(&name), program, None, Wanted::default()).await);
         assert!(v["screen"].as_str().unwrap().contains("Reboot Switch") && !v.to_string().contains("uptime"), "{program}: {v:#}");
         ok(key("q").await);

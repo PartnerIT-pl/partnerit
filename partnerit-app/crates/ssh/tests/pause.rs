@@ -313,3 +313,36 @@ async fn a_su_question_closed_in_a_pause_does_not_interrupt_the_person() {
     }
     fx.finish().await;
 }
+
+/// A page that the person had open when they handed the session back stays in the terminal's other screen, and a program can show it
+/// again. It is still the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_the_person_had_open_is_not_shown_again() {
+    const PAGE: &str = "page-of-the-user-0042";
+    let Some(sshd) = Sshd::start("a_page_the_person_had_open") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let c = conv(55);
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let name = s(&m.connect(&c, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap(), "session");
+    let id = m.list()[0].id;
+    m.pause(&name, "partnerit-test-user").unwrap();
+    m.window_input(id, format!("printf '\\033[?1049h\\033[H{PAGE}\\n'; read -r l; printf '\\033[?1049l'\r").as_bytes(), 4096).unwrap();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    m.resume(&name, "partnerit-test-user").unwrap();
+    let look = || async { m.look(&c, None, 50, true, Duration::ZERO).await.unwrap() };
+    let v = look().await;
+    assert!(v["full_screen"] == true && !v.to_string().contains(PAGE), "{v}");
+    m.keys(&c, None, &["Enter".to_string()], None).await.unwrap();
+    for (show, hidden) in [("printf '\\033[?47h'; read -r l; printf '\\033[?47l'", true), ("printf '\\033[?1049hmine-now\\n'; read -r l; printf '\\033[?1049l'", false)] {
+        let sent = m.send_raw(&c, None, show, None).await.unwrap();
+        let v = look().await;
+        assert!(v["full_screen"] == true && !v.to_string().contains(PAGE) && !sent.to_string().contains(PAGE), "{show}: {v}");
+        assert_eq!(s(&v, "screen").contains("mine-now"), !hidden, "{v}");
+        m.keys(&c, None, &["Enter".to_string()], None).await.unwrap();
+    }
+    assert_eq!(s(&m.run(&c, None, "echo again", None, None).await.unwrap(), "output").trim(), "again");
+    fx.finish().await;
+}

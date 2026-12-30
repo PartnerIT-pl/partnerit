@@ -35,7 +35,7 @@ use crate::detect::{classify_screen, ForegroundInfo, PaneReport, PaneState, Prom
 use crate::error::{NoObserver, Observer, PreSendCheck, SendKind, SendRequest, SessionEvent, TermError, AllowAll};
 use crate::protocol::{extract, new_id, wrap_command, Markers, Parsed, ProtoError};
 use crate::screen::{ModelStatus, ScreenModel, ScreenOptions};
-use crate::view::ScreenView;
+use crate::view::{Highlight, ScreenView};
 use crate::shell::{parse_version, shell_key, ShellInfo, ShellKind, PROBE, SILENCE_HISTORY};
 use crate::typed::{read, too_many_keys, Input, OnScreen, TypedInput, TypedLine, MAX_KEYS};
 use partnerit_core_client::{AttachedTerminal, Client, Output, Repainter, Subscription};
@@ -113,11 +113,13 @@ pub struct Baseline {
     pub line: u64,
     /// The full-screen program that was on the screen then ([`ScreenModel::page`]): lines say nothing about its rows.
     pub page: Option<u64>,
+    /// How many full-screen programs had taken the alternate screen: what one of them drew there may be shown again by a later one.
+    pub alternate_pages: u64,
 }
 
 impl Baseline {
     fn now(m: &ScreenModel) -> Baseline {
-        Baseline { generation: m.generation(), line: m.line_now(), page: m.page() }
+        Baseline { generation: m.generation(), line: m.line_now(), page: m.page(), alternate_pages: m.alternate_pages() }
     }
 }
 
@@ -277,6 +279,8 @@ struct InputGate {
     edit: Option<LineEdit>,
     /// When `keys` or `send-raw` last typed.
     typed_at: Option<tokio::time::Instant>,
+    /// The last of these inputs, while the screen may not show what it did.
+    unseen: Option<Unseen>,
 }
 
 impl InputGate {
@@ -289,6 +293,28 @@ impl InputGate {
 const LINE_QUIET: Duration = Duration::from_millis(150);
 /// Longest wait for that: a program may write all the time.
 const LINE_SETTLE: Duration = Duration::from_secs(1);
+
+/// How long an input that changed nothing on the screen is taken for one whose effect is still on its way. Longer than a call of
+/// `keys` waits, so it counts for calls that were sent together, over a link slower than [`LINE_QUIET`]; after that the key had no
+/// effect (`Down` on the last entry).
+const UNSEEN: Duration = Duration::from_secs(3);
+
+/// See [`TypedInput::earlier_unseen`].
+struct Unseen {
+    /// The screen before the input.
+    before: Snapshot,
+    /// The selection of a menu is often a change of colours only.
+    highlights: Vec<Highlight>,
+    at: tokio::time::Instant,
+    /// The input before it was not seen either: one change of the screen may be the effect of that one alone.
+    several: bool,
+}
+
+impl Unseen {
+    fn waits(&self, m: &ScreenModel) -> bool {
+        self.at.elapsed() < UNSEEN && (self.several || !self.before.differs(m) && self.highlights == m.highlights().0)
+    }
+}
 
 /// Longest part of the screen judged as one edited line, in lines.
 const MAX_EDITED_LINES: usize = 200;
@@ -1037,9 +1063,13 @@ impl TermSession {
             }
             let mut v = m.view(lead);
             let same = baseline.filter(|b| b.generation == m.generation());
-            let from = if m.full_screen() && (!person || m.page_is_clean()) {
-                let earlier = person && same.is_none_or(|b| b.page == m.page());
-                if earlier { u64::MAX } else { 0 }
+            let from = if m.full_screen() && !person {
+                0
+            } else if m.alternate_screen() {
+                // Its rows have no line numbers: all of the page or nothing.
+                if later_alternate(m, same) { 0 } else { u64::MAX }
+            } else if m.full_screen() && m.page_is_clean(0) {
+                if same.is_none_or(|b| b.page == m.page()) { u64::MAX } else { 0 }
             } else {
                 match (same, baseline) {
                     (Some(b), _) => b.line,
@@ -1144,7 +1174,8 @@ impl TermSession {
     fn reading(&self, gate: &InputGate, input: impl FnOnce(&ScreenModel) -> Input) -> (TypedInput, TypedLine, Vec<String>, Snapshot) {
         self.with_model(|m| {
             let input = input(m);
-            let (typed, left) = read(&gate.line, &input, &self.line_on_screen(m, gate));
+            let (mut typed, left) = read(&gate.line, &input, &self.line_on_screen(m, gate));
+            typed.unseen = gate.unseen.as_ref().is_some_and(|u| u.waits(m));
             (typed, left, input.echoes(), Snapshot::of(m))
         })
     }
@@ -1200,8 +1231,11 @@ impl TermSession {
         if kind == SendKind::Raw {
             self.state.lock().unwrap().pending_raw = Some(before.clone());
         }
+        let highlights = self.with_model(|m| m.highlights().0);
         self.attached.send_input(&typed.bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
-        gate.typed_at = Some(tokio::time::Instant::now());
+        let at = tokio::time::Instant::now();
+        gate.typed_at = Some(at);
+        gate.unseen = Some(Unseen { before: before.clone(), highlights, at, several: typed.unseen });
         gate.line = left;
         if !gate.line.unknown {
             gate.edit = None;
@@ -1292,6 +1326,11 @@ fn tail(lines: &[String], n: usize) -> String {
     lines[start..end].iter().map(|l| format!("{l}\n")).collect()
 }
 
+/// Whether nothing on the alternate screen is from before the baseline, which is `None` when none applies.
+fn later_alternate(m: &ScreenModel, same: Option<Baseline>) -> bool {
+    same.is_some_and(|b| m.page_is_clean(b.alternate_pages))
+}
+
 /// What a read of a person session shows in place of the lines it may not show.
 const PERSON_EARLIER: &str = "(the earlier screen belongs to the person; omitted)\n";
 
@@ -1338,7 +1377,11 @@ fn screen_tail(m: &ScreenModel, n: usize, baseline: Option<Baseline>, person: bo
 ///
 /// What is left out is replaced by one line saying the earlier screen belongs to the person.
 fn person_tail(m: &ScreenModel, n: usize, baseline: Option<Baseline>) -> String {
+    if m.alternate_screen() && !later_alternate(m, baseline.filter(|b| b.generation == m.generation())) {
+        return PERSON_EARLIER.to_string();
+    }
     let from = match baseline {
+        _ if m.alternate_screen() => Some(m.log_total()),
         Some(b) if b.generation == m.generation() => Some(b.line),
         Some(_) => m.first_line_after_repaint(),
         None => None,
@@ -1368,7 +1411,7 @@ mod tests {
         assert_eq!(screen_tail(&m, 2, Some(b), false), "out2\n$ \n");
         assert_eq!(screen_tail(&m, 30, None, false), "old1\nold2\n$ run\nout1\nout2\n$ \n");
         // A repaint since the baseline: only the screen.
-        let old = Baseline { generation: m.generation() - 1, line: 0, page: None };
+        let old = Baseline { generation: m.generation() - 1, line: 0, page: None, alternate_pages: 0 };
         assert_eq!(screen_tail(&m, 30, Some(old), false), "$ run\nout1\nout2\n$ \n");
     }
 
@@ -1384,6 +1427,21 @@ mod tests {
         // No baseline: nothing of the screen (an agent session shows the tail).
         assert_eq!(screen_tail(&m, 30, None, true), "(the earlier screen belongs to the person; omitted)\n");
         assert!(screen_tail(&m, 30, None, false).contains("secret1"));
+    }
+
+    #[test]
+    fn a_page_from_before_the_baseline_is_not_read_when_it_is_shown_again() {
+        let mut m = ScreenModel::new(20, 4, ScreenOptions::default());
+        m.repaint(b"$ less\r\n");
+        m.feed(b"\x1b[?1049h\x1b[Hsecret1\r\nsecret2\r\nsecret3");
+        let mut b = Baseline::now(&m);
+        b.line = m.forget_before(b.line);
+        for more in [b"".as_slice(), b"\x1b[?1049l$ ", b"\x1b[?47h"] {
+            m.feed(more);
+            assert!(!person_tail(&m, 30, Some(b)).contains("secret"), "{more:?}");
+        }
+        m.feed(b"\x1b[?47l\x1b[?1049h\x1b[2;1Hmine");
+        assert!(person_tail(&m, 30, Some(b)).contains("mine"));
     }
 
     #[test]

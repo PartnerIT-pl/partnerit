@@ -479,6 +479,22 @@ async fn an_entry_chosen_with_the_arrows_is_held_by_its_words() {
         run(&m, &c, "true").await;
     }
 
+    // Two calls sent together, and a program that has not drawn the effect of the first when the second is judged.
+    m.send_raw(&c, None, "whiptail-menu", None).await.unwrap();
+    sshd.exec("pkill -STOP -x whiptail");
+    let down = tokio::spawn(press(&["Down"], None));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let f = err_of(press(&["Enter"], None).await, "held_for_approval");
+    assert!(told("has not changed yet"), "{}", f.message);
+    sshd.exec("pkill -CONT -x whiptail");
+    down.await.unwrap().unwrap();
+    // On the last entry the key changes nothing, and after a while Enter is an ordinary one.
+    press(&["End"], None).await.unwrap();
+    press(&["Down"], None).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    press(&["Enter"], None).await.unwrap_or_else(|f| panic!("{}", f.message));
+    assert_eq!(run(&m, &c, "cat /tmp/choice; echo").await.0, "quit\n");
+
     sshd.exec("mkdir -p /srv/files && cd /srv/files && touch install reset.sh restore && printf 'Welcome\\nReboot the server\\nReset the switch\\nStop it\\n' > notes.txt && chown -R tbash /srv/files");
     // Programs with highlights of their own: ordinary work goes on.
     let work: &[(&str, &[&[&str]])] = &[

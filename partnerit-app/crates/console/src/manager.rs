@@ -304,7 +304,10 @@ impl Reader {
         if let Some(b) = self.since {
             if b.generation != m.generation() || b.page.is_some() && b.page != m.page() {
                 let line = m.first_line_after_repaint().filter(|_| b.generation != m.generation()).unwrap_or(m.line_now());
-                *self = Reader::since(&self.who, Baseline { generation: m.generation(), line, page: m.page().filter(|_| b.generation != m.generation()) });
+                let repainted = b.generation != m.generation();
+                // What the page left on the alternate screen stays older than they are.
+                let alternate_pages = if repainted { m.alternate_pages() } else { b.alternate_pages };
+                *self = Reader::since(&self.who, Baseline { generation: m.generation(), line, page: m.page().filter(|_| repainted), alternate_pages });
             }
         }
         from.max(self.first)
@@ -1284,7 +1287,8 @@ impl ConsoleManager {
                         // A repaint of the terminal brings the line back; the reader begins below it. A page that was theirs stays so.
                         let first = s.term.with_model(|m| r.readable(from, m));
                         let page = after.page.filter(|p| r.since.is_some_and(|b| b.page == Some(*p)));
-                        *r = Reader::since(&r.who, Baseline { line: first, page, ..after });
+                        let alternate_pages = r.since.map_or(0, |b| b.alternate_pages);
+                        *r = Reader::since(&r.who, Baseline { line: first, page, alternate_pages, ..after });
                     }
                     if next.how == "password" {
                         notes.push("The device asked for the password again: it did not accept the first answer.".into());

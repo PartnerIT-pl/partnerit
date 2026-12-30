@@ -160,7 +160,7 @@ impl ScreenModel {
         }
     }
 
-    fn highlights(&self) -> (Vec<Highlight>, usize) {
+    pub(crate) fn highlights(&self) -> (Vec<Highlight>, usize) {
         let (cols, rows) = self.size();
         let grid: Vec<Vec<Back>> = (0..rows).map(|r| (0..cols).map(|c| back(self, r, c)).collect()).collect();
         let regions = regions(&grid);
@@ -298,7 +298,7 @@ mod tests {
         assert!(!m.full_screen() && m.page().is_none());
         m.feed(b"\x1b[1;8r\x1b[m\x1b[4l\x1b[?1h\x1b=\x1b[H\x1b[2JpfTop: Up State\x1b[3;1HPR DIR\x1b[4");
         m.feed(b";1Htcp In\x1b[5;1Hcost $");
-        assert!(m.full_screen() && m.page_is_clean() && !m.alternate_screen());
+        assert!(m.full_screen() && m.page_is_clean(0) && !m.alternate_screen());
         assert_eq!((m.page(), classify_screen(&m, &PromptPatterns::default())), (Some(1), PaneState::AlternateScreen));
         m.feed(b"\x1b[2;1H\x1b[1L\x1b[8;1H\r\x1b[?1l\x1b>");
         assert!(!m.full_screen());
@@ -306,8 +306,43 @@ mod tests {
         assert_eq!(classify_screen(&m, &PromptPatterns::default()), PaneState::Free);
         // With only the cursor hidden, and with the cursor's row given to the other sequence.
         assert!(model(20, 5, b"\x1b[?25l\x1b[2;3fa").full_screen());
-        // Drawn over what was there.
-        assert!(!model(20, 5, b"old\x1b[?1h\x1b[3;1Hx").page_is_clean());
+        // Drawn over what was there, also after a clear that is none, or only one of the rows below.
+        for clear in ["", "\x1b[3J", "\x1b[H\n\x1b[J", "\x1b[H\x1b[2B\x1b[J", "\x1b[1;5H\x1b[J", "\x1b[2;5r\x1b[?6h\x1b[H\x1b[J", "\x1b[?47h\x1b[2J\x1b[?47l"] {
+            let m = model(20, 5, format!("old\r\nold\x1b[?1h{clear}\x1b[?6l\x1b[3;1Hx").as_bytes());
+            assert!(m.full_screen() && !m.page_is_clean(0) && m.visible_lines().concat().contains("old"), "{clear:?}: {:?}", m.visible_lines());
+        }
+        for clear in ["\x1b[2J", "\x1b[H\x1b[J", "\x1b[H\x1b(B\x1b[m\x1b[0J", "\x1b[1;1H\r\x1b[J"] {
+            let m = model(20, 5, format!("old\r\nold\x1b[?1h{clear}\x1b[3;1Hx").as_bytes());
+            assert!(m.page_is_clean(0) && !m.visible_lines().concat().contains("old"), "{clear:?}: {:?}", m.visible_lines());
+        }
+    }
+
+    #[test]
+    fn the_alternate_screen_is_clean_only_after_a_clear() {
+        let mut m = model(20, 5, b"$ ");
+        assert_eq!(m.alternate_pages(), 0);
+        m.feed(b"\x1b[?1049h\x1b[Hearlier\x1b[?1049l$ ");
+        let earlier = m.alternate_pages();
+        assert_eq!(earlier, 1);
+        // Shown again, and cleared by the next program.
+        m.feed(b"\x1b[?47h");
+        assert!(!m.page_is_clean(earlier) && m.visible_lines()[0].contains("earlier"));
+        m.feed(b"\x1b[2J");
+        assert!(m.page_is_clean(earlier) && m.page() == Some(2));
+        // The page that is open at the moment stays the earlier one, whatever it clears; two programs in one piece of output are two.
+        let now = m.alternate_pages();
+        m.feed(b"\x1b[2Jx");
+        assert!(!m.page_is_clean(now));
+        m.feed(b"\x1b[?47l\x1b[?47h");
+        assert!(!m.page_is_clean(now) && m.page() == Some(3));
+        m.feed(b"\x1b[?47l\x1b[?1049h");
+        assert!(m.page_is_clean(now) && m.page() == Some(4));
+        // Emptied while it was not shown.
+        m.feed(b"\x1b[?1049l$ ");
+        m.forget_before(m.line_now());
+        let now = m.alternate_pages();
+        m.feed(b"\x1b[?47h");
+        assert!(m.page_is_clean(now));
     }
 
     #[test]
@@ -329,7 +364,7 @@ mod tests {
         m.repaint(b"\x1bc\x1b[?1h\x1b=\x1b[1;1Hold\x1b[2;1H$ \x1b[2;3H");
         assert!(!m.full_screen());
         m.repaint(b"\x1bc\x1b[?1h\x1b=\x1b[1;1Ha\x1b[2;1Hb\x1b[1;1H");
-        assert!(m.full_screen() && !m.page_is_clean());
+        assert!(m.full_screen() && !m.page_is_clean(0));
     }
 
     #[test]

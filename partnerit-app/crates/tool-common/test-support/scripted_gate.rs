@@ -1,5 +1,5 @@
-//! A workspace gate for the tests of the session managers, which include this file with `#[path]`: it knows one agent, whose
-//! two questions the test answers.
+//! A workspace gate for the tests of the session managers, which include this file with `#[path]`: it knows one agent (or more, all
+//! alike), whose two questions the test answers.
 
 use partnerit_identity::ConversationId;
 use partnerit_tool_common::workspace::{Address, GateFuture, GateOutcome, GateRefusal, WorkspaceGate};
@@ -11,7 +11,7 @@ use tokio::sync::watch;
 type Passed = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct ScriptedGate {
-    who: ConversationId,
+    who: Mutex<Vec<ConversationId>>,
     passed: Passed,
     /// What was asked: `connect <protocol> <addresses>` and `identified <protocol> <session>`.
     calls: Mutex<Vec<String>>,
@@ -21,7 +21,12 @@ pub struct ScriptedGate {
 
 impl ScriptedGate {
     pub fn new(who: &ConversationId, passed: impl Fn(&str) -> bool + Send + Sync + 'static) -> Arc<ScriptedGate> {
-        Arc::new(ScriptedGate { who: who.clone(), passed: Box::new(passed), calls: Mutex::default(), address: watch::channel(None).0, identity: watch::channel(None).0 })
+        Arc::new(ScriptedGate { who: Mutex::new(vec![who.clone()]), passed: Box::new(passed), calls: Mutex::default(), address: watch::channel(None).0, identity: watch::channel(None).0 })
+    }
+
+    #[allow(dead_code)] // Not every manager's tests have two agents.
+    pub fn knows_also(&self, who: &ConversationId) {
+        self.who.lock().unwrap().push(who.clone());
     }
 
     /// The answers from now on; `None`: the question waits.
@@ -51,7 +56,7 @@ impl ScriptedGate {
 
 impl WorkspaceGate for ScriptedGate {
     fn scoped(&self, who: &ConversationId) -> bool {
-        *who == self.who
+        self.who.lock().unwrap().contains(who)
     }
 
     fn before_connect(&self, who: &ConversationId, to: &[Address], protocol: &str) -> GateFuture<'_> {
