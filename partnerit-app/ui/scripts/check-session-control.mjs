@@ -64,8 +64,12 @@ for (const kind of KINDS) {
     const s = row(kind, { holder: AGENT, state })
     expect(`ssh ${state}: control`, controlOf(s).who, 'agent')
     expect(`ssh ${state}: shell`, shellOf(s), state)
+    // A menu of the server instead of a shell: said in place of busy only.
+    expect(`ssh ${state}, no shell: control`, controlOf({ ...s, no_shell: true }).who, 'agent')
+    expect(`ssh ${state}, no shell: shell`, shellOf({ ...s, no_shell: true }), state === 'BUSY' ? 'NO_SHELL' : state)
   }
   if (kind !== 'ssh') expect(`${kind}: no shell`, shellOf(row(kind, { holder: AGENT })), null)
+  expect(`${kind}, no shell, then ended`, shellOf({ ...row(kind, { holder: AGENT }), state: kind === 'ssh' ? 'CLOSED' : 'ENDED', no_shell: true }), null)
 }
 expect('a tunnel', controlOf(row('tunnel', { state: 'OPEN' })), { who: 'none', why: 'tunnel', agent: null, pausedSince: null })
 

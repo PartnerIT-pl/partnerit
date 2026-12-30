@@ -3753,6 +3753,7 @@ const inTerm = '#panel-1 .xterm-screen'
       const CASES = {
         agents: [
           ['held-busy', 'agent', claude, '-', '-', 'holder'],
+          ['held-menu', 'agent', claude, '-', '-', 'holder'],
           ['held-paused', 'you', you, 'pause', 'edge', 'holder'],
           ['free', 'free', free, '-', '-', 'holder'],
           ['other-blocked', 'agent', other, '-', '-', 'holder'],
@@ -3776,6 +3777,12 @@ const inTerm = '#panel-1 .xterm-screen'
           ok(got === ['1', ...wanted].join(' | '), `${lang}: ${name}: "${wanted[1]}"`, got)
         }
       }
+    }
+    for (const [lang, busy, menu] of [['en', 'Shell busy', 'Server menu or program waits for an answer'], ['pl', 'Powłoka zajęta', 'Menu lub program na serwerze czeka na odpowiedź']]) {
+      await open(`panel=sessions&control=agents&lang=${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=session-row]')`)
+      const shell = (name) => evaluate(`document.querySelector('[data-testid=session-row][data-name=${name}] [data-testid=session-shell]').textContent.trim()`)
+      ok((await shell('held-busy')) === busy && (await shell('held-menu')) === menu, `${lang}: a login that ended in a menu is not called busy`, await shell('held-menu'))
     }
     // A handed-over session: its row opens it and changes control; taking it back is in the row's menu.
     await open(`panel=sessions&control=own${extra}`)

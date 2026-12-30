@@ -1078,6 +1078,7 @@
     "state": {
       "READY": "Powłoka gotowa",
       "BUSY": "Powłoka zajęta",
+      "NO_SHELL": "Menu lub program na serwerze czeka na odpowiedź",
       "BLOCKED": "Powłoka zablokowana po błędzie",
       "CONNECTING": "Łączenie"
     },

@@ -137,7 +137,7 @@ function badge(c: SessionControl): { tone: Tone; icon: IconName } {
   if (c.who === 'free') return { tone: 'neutral', icon: 'dot' }
   return c.pausedSince === null ? { tone: 'neutral', icon: 'user' } : { tone: 'warning', icon: 'keyboard' }
 }
-const SHELL_ICON = { READY: 'check', BUSY: 'clock', BLOCKED: 'ban', CONNECTING: 'refresh' } satisfies Record<string, IconName>
+const SHELL_ICON = { READY: 'check', BUSY: 'clock', NO_SHELL: 'list', BLOCKED: 'ban', CONNECTING: 'refresh' } satisfies Record<string, IconName>
 
 /** The commands of the desktop sessions, per kind. */
 const DESKTOP = {

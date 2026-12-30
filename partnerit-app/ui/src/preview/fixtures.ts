@@ -769,6 +769,7 @@ const controlRow = (kind: 'ssh' | 'rdp' | 'vnc' | 'web', name: string, change: P
 export const controlRows: Record<string, SessionRow[]> = {
   agents: [
     controlRow('ssh', 'held-busy', { holder: claudeHolds, state: 'BUSY' }),
+    controlRow('ssh', 'held-menu', { holder: claudeHolds, state: 'BUSY', no_shell: true }),
     controlRow('ssh', 'held-paused', { holder: claudeHolds, paused: pausedBy(ACCOUNT) }),
     controlRow('ssh', 'free', {}),
     controlRow('ssh', 'other-blocked', { holder: { kind: 'other', id: 'conv-b7e', cli: null, terminal: null }, state: 'BLOCKED' }),

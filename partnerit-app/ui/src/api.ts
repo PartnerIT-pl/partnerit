@@ -1100,6 +1100,9 @@ export interface SessionRow {
   /** SSH: READY, BUSY, BLOCKED, CONNECTING, CLOSED; RDP and VNC: READY, PAUSED (someone took control from the agents),
    * ENDED; a tunnel: OPEN, or CONNECTING while a forward of the core's own is being opened (`tunnel.local` is empty then). */
   state: 'READY' | 'BUSY' | 'BLOCKED' | 'CONNECTING' | 'CLOSED' | 'PAUSED' | 'ENDED' | 'OPEN'
+  /** SSH: the login ended in a menu or another program of the server and no shell was found yet; `state` is then BUSY, or
+   * BLOCKED. Absent from an older core. */
+  no_shell?: boolean
   holder: SessionHolder | null
   /** Seconds until the holder's lease runs out when it stays idle, when the event was sent. */
   lease_left_secs: number | null

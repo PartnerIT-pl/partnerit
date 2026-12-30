@@ -72,8 +72,13 @@ export const waitsForPerson = (s: SessionRow, askedInPage = false): boolean => {
   return who !== 'none' && (why === 'requested' || why === 'pausedByAgent' || askedInPage)
 }
 
-/** What an SSH session's shell is doing, beside who has control; null for the other kinds and for an ended session. */
-export function shellOf(s: SessionRow): 'READY' | 'BUSY' | 'BLOCKED' | 'CONNECTING' | null {
+/**
+ * What an SSH session's shell is doing, beside who has control; null for the other kinds and for an ended session. `NO_SHELL`:
+ * the login ended in a menu or another program of the server, which waits for an answer; the core calls that BUSY too, although
+ * no command runs. A session blocked after an error says so first.
+ */
+export function shellOf(s: SessionRow): 'READY' | 'BUSY' | 'NO_SHELL' | 'BLOCKED' | 'CONNECTING' | null {
+  if (s.kind === 'ssh' && s.no_shell && (s.state === 'BUSY' || s.state === 'READY')) return 'NO_SHELL'
   return s.kind === 'ssh' && (s.state === 'READY' || s.state === 'BUSY' || s.state === 'BLOCKED' || s.state === 'CONNECTING') ? s.state : null
 }
 
