@@ -58,6 +58,7 @@ const TOOLS: &[(Reach, &[&str])] = &[
             "tmux_rdp_type",
             "tmux_rdp_worker",
             "tmux_ssh_capture",
+            "tmux_ssh_prompt",
             "tmux_ssh_clean",
             "tmux_ssh_disconnect",
             "tmux_ssh_jobs",

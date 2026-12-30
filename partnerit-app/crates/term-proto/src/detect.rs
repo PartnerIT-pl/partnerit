@@ -4,7 +4,8 @@
 //! text of the command lands in a password field and in the server's logs. The decision is made in three steps,
 //! in the original order:
 //!
-//! 1. the alternate screen is active: a full-screen program (less, vim, top, htop) runs;
+//! 1. the alternate screen is active: a full-screen program (less, vim, top, htop) runs. Added by the port: one that draws its page
+//!    on the main screen counts too ([`ScreenModel::full_screen`]);
 //! 2. the last non-blank line matches [`INTERACTIVE_PATTERNS`] (case-insensitive): password, login, MFA, `[y/n]`,
 //!    pager, shell continuation prompt;
 //! 3. positive check: the terminal is free only when the last non-blank line ends like a shell prompt
@@ -13,8 +14,8 @@
 //! A line that as a whole is an ordinary prompt with the account, the host or a path is no question, whatever words
 //! those names contain (`SHELL_PROMPT_RE`).
 //!
-//! One addition of the port, in [`classify_screen`]: a prompt with a right-hand part (zsh `RPROMPT`) is judged by the
-//! text left of the cursor.
+//! Two additions of the port, in [`classify_screen`]: a prompt with a right-hand part (zsh `RPROMPT`) is judged by the
+//! text left of the cursor, and the unusual prompts of [`crate::prompts`] are known by their shape and the cursor.
 //!
 //! The foreground process (`terminal.get`, the counterpart of tmux's `#{pane_current_command}`) is deliberately
 //! *not* part of this decision. The original never consulted it here (its comment: over SSH it is always `ssh`, so
@@ -151,7 +152,8 @@ pub fn classify(alternate_screen: bool, last_line: &str, patterns: &PromptPatter
     PaneState::NotAtPrompt
 }
 
-/// [`classify`] on a screen model, with the port's one addition: a right-hand prompt.
+/// [`classify`] on a screen model, with the port's additions: a right-hand prompt, and the unusual prompts of
+/// [`crate::prompts`].
 ///
 /// Deliberate difference from the original (job-8vg.53): zsh's `RPROMPT` and one-line powerlevel10k prompts end the
 /// line with the right-hand text, so step 3 never saw a prompt and every command was refused until the user wrote a
@@ -160,13 +162,17 @@ pub fn classify(alternate_screen: bool, last_line: &str, patterns: &PromptPatter
 /// a prompt" into "free": a line the original takes for a question stays one, and a line it accepts (also through a
 /// configured prompt expression that covers the right-hand part) is accepted as before.
 pub fn classify_screen(m: &ScreenModel, patterns: &PromptPatterns) -> PaneState {
-    let state = classify(m.alternate_screen(), &m.last_nonblank_line(), patterns);
-    if state != PaneState::NotAtPrompt {
-        return state;
+    let state = classify(m.full_screen(), &m.last_nonblank_line(), patterns);
+    // The second addition (job-8wgj): the prompts of `crate::prompts`, which need the cursor to be told from other text.
+    let unusual = |state: PaneState| if crate::prompts::unusual_prompt(m, state == PaneState::InteractivePrompt) { PaneState::Free } else { state };
+    match state {
+        PaneState::InteractivePrompt => return unusual(state),
+        PaneState::NotAtPrompt => {}
+        _ => return state,
     }
     match m.left_of_right_prompt() {
         Some(left) if classify(false, &left, patterns) == PaneState::Free => PaneState::Free,
-        _ => state,
+        _ => unusual(state),
     }
 }
 

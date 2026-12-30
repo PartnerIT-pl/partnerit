@@ -20,6 +20,7 @@ pub mod client;
 mod evidence;
 pub mod guard;
 pub mod manager;
+mod menu;
 pub mod shield;
 mod su;
 pub mod tools;

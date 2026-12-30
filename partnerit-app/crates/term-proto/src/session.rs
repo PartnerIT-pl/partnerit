@@ -35,6 +35,7 @@ use crate::detect::{classify_screen, ForegroundInfo, PaneReport, PaneState, Prom
 use crate::error::{NoObserver, Observer, PreSendCheck, SendKind, SendRequest, SessionEvent, TermError, AllowAll};
 use crate::protocol::{extract, new_id, wrap_command, Markers, Parsed, ProtoError};
 use crate::screen::{ModelStatus, ScreenModel, ScreenOptions};
+use crate::view::ScreenView;
 use crate::shell::{parse_version, shell_key, ShellInfo, ShellKind, PROBE, SILENCE_HISTORY};
 use crate::typed::{read, too_many_keys, Input, OnScreen, TypedInput, TypedLine, MAX_KEYS};
 use partnerit_core_client::{AttachedTerminal, Client, Output, Repainter, Subscription};
@@ -47,6 +48,8 @@ use tokio::sync::watch;
 /// Settings of one session. The defaults are the original's.
 #[derive(Clone)]
 pub struct SessionConfig {
+    /// A line of the output that says that the login is over ([`TermSession::login_seen`]).
+    pub login_line: Option<regex::bytes::Regex>,
     /// Replaces the free-prompt expression (`AI_TMUX_PROMPT_RE`).
     pub prompt_re: Option<String>,
     /// Time limit of `run` (`AI_TMUX_TIMEOUT`, 100 s).
@@ -82,6 +85,7 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         SessionConfig {
+            login_line: None,
             prompt_re: None,
             default_timeout: Duration::from_secs(100),
             lock_wait: Duration::from_secs(300),
@@ -107,6 +111,14 @@ impl Default for SessionConfig {
 pub struct Baseline {
     pub generation: u64,
     pub line: u64,
+    /// The full-screen program that was on the screen then ([`ScreenModel::page`]): lines say nothing about its rows.
+    pub page: Option<u64>,
+}
+
+impl Baseline {
+    fn now(m: &ScreenModel) -> Baseline {
+        Baseline { generation: m.generation(), line: m.line_now(), page: m.page() }
+    }
 }
 
 /// Options of one `run`.
@@ -208,6 +220,8 @@ enum ExecFail {
     /// Nothing was typed ([`TermError::TurnOver`]).
     TurnOver,
     Timeout,
+    /// The shell said that it does not know the syntax.
+    Refused,
     Proto(String),
     Gone(String),
 }
@@ -223,6 +237,7 @@ pub struct TermSession {
     /// Taken for every byte this session types: a check and the typing it allows are one step ([`InputGate`]).
     input: Mutex<InputGate>,
     patterns: PromptPatterns,
+    learned: Mutex<proof::Learned>,
     pub(crate) cfg: SessionConfig,
     pump: tokio::task::JoinHandle<()>,
     repainter: Repainter,
@@ -391,7 +406,11 @@ impl TermSession {
     pub async fn open(client: Client, attached: AttachedTerminal, sub: Subscription, cols: u16, rows: u16, cfg: SessionConfig) -> Result<TermSession, TermError> {
         let patterns = PromptPatterns::new(cfg.prompt_re.as_deref()).map_err(|e| TermError::Usage(format!("the prompt expression does not compile: {e}")))?;
         let (changed, _) = watch::channel(0u64);
-        let shared = Arc::new(Shared { model: Mutex::new(ScreenModel::new(cols, rows, cfg.screen.clone())), changed });
+        let mut model = ScreenModel::new(cols, rows, cfg.screen.clone());
+        if let Some(line) = &cfg.login_line {
+            model.watch_for(line.clone());
+        }
+        let shared = Arc::new(Shared { model: Mutex::new(model), changed });
         let repainter = sub.repainter();
         let pump = tokio::spawn(pump(shared.clone(), repainter.clone(), sub));
         let s = TermSession {
@@ -403,6 +422,7 @@ impl TermSession {
             lock: tokio::sync::Mutex::new(()),
             input: Mutex::new(InputGate::default()),
             patterns,
+            learned: Mutex::default(),
             cfg,
             pump,
             repainter,
@@ -444,12 +464,12 @@ impl TermSession {
 
     /// The current point in the output, for [`TermSession::capture`].
     pub fn baseline(&self) -> Baseline {
-        self.with_model(|m| Baseline { generation: m.generation(), line: m.line_now() })
+        self.with_model(Baseline::now)
     }
 
     /// The point after everything the person typed and saw: the free prompt they left, or below the line they left unfinished.
     pub fn baseline_after_person(&self) -> Baseline {
-        self.with_model(|m| Baseline { generation: m.generation(), line: m.line_now() + u64::from(!self.is_free(m)) })
+        self.with_model(|m| Baseline { line: m.line_now() + u64::from(!self.is_free(m)), ..Baseline::now(m) })
     }
 
     /// Takes what stands above `b` out of the text this session can return ([`ScreenModel::forget_before`]); the result is
@@ -459,7 +479,7 @@ impl TermSession {
         if m.generation() != b.generation {
             return b;
         }
-        Baseline { generation: b.generation, line: m.forget_before(b.line) }
+        Baseline { line: m.forget_before(b.line), ..b }
     }
 
     /// Resizes the terminal and the model together.
@@ -490,7 +510,7 @@ impl TermSession {
     pub fn pane_state(&self) -> PaneReport {
         self.with_model(|m| {
             let last_line = m.last_nonblank_line();
-            PaneReport { state: classify_screen(m, &self.patterns), alternate_screen: m.alternate_screen(), last_line, foreground: None }
+            PaneReport { state: self.state_of(m), alternate_screen: m.alternate_screen(), last_line, foreground: None }
         })
     }
 
@@ -502,8 +522,26 @@ impl TermSession {
         Ok(r)
     }
 
+    /// The state of the screen: the general rules, then the prompts this session has proven ([`proof`]).
+    fn state_of(&self, m: &ScreenModel) -> PaneState {
+        match classify_screen(m, &self.patterns) {
+            s @ (PaneState::NotAtPrompt | PaneState::InteractivePrompt) if self.shows_learned(m, s == PaneState::InteractivePrompt) => PaneState::Free,
+            s => s,
+        }
+    }
+
     fn is_free(&self, m: &ScreenModel) -> bool {
-        m.is_live() && classify_screen(m, &self.patterns) == PaneState::Free
+        m.is_live() && self.state_of(m) == PaneState::Free
+    }
+
+    /// Whether the last line matches the question patterns.
+    pub fn is_question(&self, m: &ScreenModel) -> bool {
+        self.state_of(m) == PaneState::InteractivePrompt
+    }
+
+    /// Whether the line of [`SessionConfig::login_line`] has come.
+    pub fn login_seen(&self) -> bool {
+        self.with_model(|m| m.watched_seen())
     }
 
     /// The dirty mark, `<time> | <reason>`, if set.
@@ -623,7 +661,12 @@ impl TermSession {
 
     /// Port of `pane_exec`: one round of the marker protocol. The caller holds the lock and has checked the
     /// terminal.
-    async fn pane_exec(&self, _lock: &Locked<'_>, cmd: &str, timeout: Duration) -> Result<Parsed, ExecFail> {
+    async fn pane_exec(&self, lock: &Locked<'_>, cmd: &str, timeout: Duration) -> Result<Parsed, ExecFail> {
+        self.pane_exec_or(lock, cmd, timeout, |_| false).await
+    }
+
+    /// [`TermSession::pane_exec`] that ends with [`ExecFail::Refused`] at a complete line that `refuses`.
+    async fn pane_exec_or(&self, _lock: &Locked<'_>, cmd: &str, timeout: Duration, refuses: fn(&str) -> bool) -> Result<Parsed, ExecFail> {
         let markers = Markers::new(&new_id());
         let (generation, base) = self.with_model(|m| (m.generation(), m.line_now()));
         let send = |b: &[u8]| self.attached.send_input(b).map_err(|e| ExecFail::Gone(e.to_string()));
@@ -664,6 +707,9 @@ impl TermSession {
                     if markers.is_end(l) {
                         return Some(Ok(abs));
                     }
+                    if abs >= base && refuses(l) {
+                        return Some(Err(ExecFail::Refused));
+                    }
                 }
                 // Lines that have left the screen do not change any more.
                 scan_from = scan_from.max(m.log_total().min(now));
@@ -693,7 +739,7 @@ impl TermSession {
     fn exec_error(&self, f: ExecFail, what: &str) -> TermError {
         match f {
             ExecFail::TurnOver => TermError::TurnOver,
-            ExecFail::Timeout => {
+            ExecFail::Timeout | ExecFail::Refused => {
                 self.mark_dirty("timeout: the command did not return to the prompt");
                 TermError::Timeout { what: what.to_string(), blocked: true }
             }
@@ -731,13 +777,24 @@ impl TermSession {
     /// Port of `require_shell` with `detect_shell` and `silence_history`. Returns notes for the agent.
     pub(crate) async fn require_shell(&self, lock: &Locked<'_>) -> Result<Vec<String>, TermError> {
         let key = self.current_shell_key().await?;
-        if matches!(&self.state.lock().unwrap().shell, Some((k, _)) if *k == key) {
-            return Ok(Vec::new());
+        let mut notes = Vec::new();
+        if self.at_csh_prompt().is_none() && self.state.lock().unwrap().has_shell(&key) {
+            return Ok(notes);
         }
         self.require_live().await?;
         self.require_clean()?;
         self.require_free_prompt().await?;
-        let parsed = match self.pane_exec(lock, PROBE, self.cfg.probe_timeout).await {
+        // Back at the outer csh, after `exit` in the shell inside it.
+        notes.extend(self.enter_from_csh(lock).await?);
+        let shown = self.with_model(|m| m.waiting_line());
+        let mut answered = self.pane_exec_or(lock, PROBE, self.cfg.probe_timeout, proof::csh_refuses).await;
+        if matches!(answered, Err(ExecFail::Refused)) {
+            if let Some(more) = self.after_csh_refusal(lock).await? {
+                notes.extend(more);
+                answered = self.pane_exec(lock, PROBE, self.cfg.probe_timeout).await;
+            }
+        }
+        let parsed = match answered {
             Ok(p) => p,
             Err(ExecFail::Gone(r)) => return Err(TermError::TerminalGone { reason: r }),
             Err(ExecFail::TurnOver) => return Err(TermError::TurnOver),
@@ -746,8 +803,13 @@ impl TermSession {
                 return Err(TermError::UnsupportedShell);
             }
         };
+        {
+            let mut told = parsed.output.lines().skip(1);
+            self.learn(shown, told.next().unwrap_or_default(), told.next().unwrap_or_default());
+            self.keep_forms_of(&parsed.identity, false);
+        }
         let info = ShellInfo { kind: ShellKind::from_marker(&parsed.shell), version: parse_version(&parsed.output) };
-        let mut notes = vec![format!("Shell of the session: {} {}", info.kind.name(), info.version)];
+        notes.push(format!("Shell of the session: {} {}", info.kind.name(), info.version));
         self.cfg.observer.event(&SessionEvent::Shell { message: &format!("detected: {} {}", info.kind.name(), info.version) });
         let kind = info.kind.clone();
         self.state.lock().unwrap().shell = Some((key, info));
@@ -919,7 +981,9 @@ impl TermSession {
         self.refuse_after_turn()?;
         self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Run, text: cmd, line: None, typed: None });
         let p = self.exec_checked(&lock, cmd, opts.timeout.unwrap_or(self.cfg.default_timeout)).await?;
-        notes.extend(self.note_shell_change(&p.shell));
+        let changed = self.note_shell_change(&p.shell);
+        self.keep_forms_of(&p.identity, changed.is_some());
+        notes.extend(changed);
         self.cfg.observer.event(&SessionEvent::Result { exit_code: p.exit_code, lines: p.lines });
         Ok(RunOutput { output: p.output, lines: p.lines, exit_code: p.exit_code, shell: ShellKind::from_marker(&p.shell), identity: p.identity, notes })
     }
@@ -928,7 +992,8 @@ impl TermSession {
     pub(crate) async fn exec_internal(&self, lock: &Locked<'_>, cmd: &str) -> Result<Parsed, TermError> {
         self.require_shell(lock).await?;
         let p = self.exec_checked(lock, cmd, self.cfg.job_timeout).await?;
-        self.note_shell_change(&p.shell);
+        let changed = self.note_shell_change(&p.shell);
+        self.keep_forms_of(&p.identity, changed.is_some());
         Ok(p)
     }
 
@@ -943,6 +1008,43 @@ impl TermSession {
             ModelStatus::Closed(r) => Err(TermError::TerminalGone { reason: r.clone() }),
             ModelStatus::Unknown => Err(TermError::ScreenUnknown),
             ModelStatus::Live => Ok(screen_tail(m, n, baseline, self.is_person_origin())),
+        })
+    }
+
+    /// The screen as it is shown ([`crate::view`]), with `lead` lines of the history above it for the search for secrets. The
+    /// rows that `baseline` does not let the reader have are marked [`crate::ScreenRow::hidden`], and nothing in them is
+    /// highlighted.
+    ///
+    /// On the main screen those are the rows of earlier lines. A full-screen program's page has no line numbers: it is shown whole,
+    /// also when it was there at the baseline, because it is what runs now; but not in a session with a person's earlier
+    /// screen (see `person_tail`), where a page from before the baseline is the person's.
+    pub fn view(&self, lead: usize, baseline: Option<Baseline>) -> Result<ScreenView, TermError> {
+        let person = self.is_person_origin();
+        self.with_model(|m| {
+            match m.status() {
+                ModelStatus::Closed(r) => return Err(TermError::TerminalGone { reason: r.clone() }),
+                ModelStatus::Unknown => return Err(TermError::ScreenUnknown),
+                ModelStatus::Live => {}
+            }
+            let mut v = m.view(lead);
+            let same = baseline.filter(|b| b.generation == m.generation());
+            let from = if m.full_screen() && (!person || m.page_is_clean()) {
+                let earlier = person && same.is_none_or(|b| b.page == m.page());
+                if earlier { u64::MAX } else { 0 }
+            } else {
+                match (same, baseline) {
+                    (Some(b), _) => b.line,
+                    (None, Some(_)) if person => m.first_line_after_repaint().unwrap_or(u64::MAX),
+                    (None, None) if person => u64::MAX,
+                    _ => 0,
+                }
+            };
+            for r in &mut v.screen {
+                r.hidden = r.line < from;
+            }
+            let rows = &v.screen;
+            v.highlights.retain(|h| !rows[usize::from(h.row) - 1].hidden);
+            Ok(v)
         })
     }
 
@@ -1009,7 +1111,7 @@ impl TermSession {
             let (before, after) = m.cursor_line();
             if gate.line.is_empty() {
                 // zsh brings a line back that `push-line` put aside: nobody typed it at this prompt.
-                let brought_back = shown.is_none() && !m.alternate_screen() && gate.last_prompt.as_ref().is_some_and(|p| !p.is_empty() && before.strip_prefix(p.as_str()).is_some_and(|rest| !(rest.to_string() + &after).trim().is_empty()));
+                let brought_back = shown.is_none() && !m.full_screen() && gate.last_prompt.as_ref().is_some_and(|p| !p.is_empty() && before.strip_prefix(p.as_str()).is_some_and(|rest| !(rest.to_string() + &after).trim().is_empty()));
                 if brought_back {
                     gate.line.unknown = true;
                     gate.edit = Some(LineEdit { before: Snapshot::of(m), shown: true, generation: m.generation(), line: m.line_now(), echoes: Vec::new() });
@@ -1018,7 +1120,7 @@ impl TermSession {
                 if gate.prompt.is_some() {
                     gate.last_prompt = gate.prompt.clone();
                 }
-            } else if m.alternate_screen() {
+            } else if m.full_screen() {
                 // A program inside took what was typed (`q`), and its shell shows a prompt again. A sign alone may be text, and so
                 // may what ends with the typed text (`…$ ls #`).
                 let of_a_shell = |p: &String| !gate.line.unknown && !gate.line.ends(p) && p.trim().chars().count() > 1 && !gate.prompt.as_ref().is_some_and(|old| p.starts_with(old.as_str()));
@@ -1041,7 +1143,7 @@ impl TermSession {
     /// The prompt on the screen, when the cursor stands at one and nothing is right of it: of the shell, or of a shell inside
     /// a full-screen program (tmux on the server).
     fn prompt_shown(&self, m: &ScreenModel) -> Option<String> {
-        if m.alternate_screen() {
+        if m.full_screen() {
             let (before, after) = m.cursor_line();
             return Some(before).filter(|b| after.trim().is_empty() && ends_like_a_prompt(b));
         }
@@ -1052,7 +1154,7 @@ impl TermSession {
     fn line_on_screen(&self, m: &ScreenModel, gate: &InputGate) -> OnScreen {
         let (before, after) = m.cursor_line();
         let prompt = self.prompt_shown(m);
-        if m.alternate_screen() && !ends_like_a_prompt(&before) && !gate.prompt.as_ref().is_some_and(|p| before.starts_with(p.as_str())) {
+        if m.full_screen() && !ends_like_a_prompt(&before) && !gate.prompt.as_ref().is_some_and(|p| before.starts_with(p.as_str())) {
             return OnScreen::Program { before, after };
         }
         let Some(e) = &gate.edit else { return OnScreen::NotShown };
@@ -1148,6 +1250,10 @@ impl TermSession {
         Ok(self.after_input(&before, self.cfg.raw_wait, 20, baseline).await)
     }
 }
+
+#[path = "proof.rs"]
+mod proof;
+pub use proof::{Proof, PLAIN_SHELL};
 
 /// The text left of the cursor on a full-screen program's line, when a shell runs in it.
 fn ends_like_a_prompt(before: &str) -> bool {
@@ -1247,13 +1353,13 @@ mod tests {
     fn screen_tail_with_and_without_baseline() {
         let mut m = ScreenModel::new(20, 4, ScreenOptions::default());
         m.repaint(b"old1\r\nold2\r\n$ ");
-        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        let b = Baseline::now(&m);
         m.feed(b"run\r\nout1\r\nout2\r\n$ ");
         assert_eq!(screen_tail(&m, 30, Some(b), false), "(earlier lines of the terminal predate the baseline; omitted)\n$ run\nout1\nout2\n$ \n");
         assert_eq!(screen_tail(&m, 2, Some(b), false), "out2\n$ \n");
         assert_eq!(screen_tail(&m, 30, None, false), "old1\nold2\n$ run\nout1\nout2\n$ \n");
         // A repaint since the baseline: only the screen.
-        let old = Baseline { generation: m.generation() - 1, line: 0 };
+        let old = Baseline { generation: m.generation() - 1, line: 0, page: None };
         assert_eq!(screen_tail(&m, 30, Some(old), false), "$ run\nout1\nout2\n$ \n");
     }
 
@@ -1261,7 +1367,7 @@ mod tests {
     fn a_person_session_shows_nothing_from_before_the_baseline() {
         let mut m = ScreenModel::new(20, 4, ScreenOptions::default());
         m.repaint(b"secret1\r\nsecret2\r\n$ ");
-        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        let b = Baseline::now(&m);
         m.feed(b"run\r\nout1\r\n$ ");
         // The ordinary case: as for an agent session, with the person's note.
         assert_eq!(screen_tail(&m, 30, Some(b), true), "(the earlier screen belongs to the person; omitted)\n$ run\nout1\n$ \n");
@@ -1275,7 +1381,7 @@ mod tests {
     fn a_person_session_after_the_history_limit_shows_only_later_lines() {
         let mut m = ScreenModel::new(20, 3, ScreenOptions { log_max_lines: 3, log_max_bytes: 1 << 20 });
         m.repaint(b"secret1\r\nsecret2\r\n$ ");
-        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        let b = Baseline::now(&m);
         for i in 0..10 {
             m.feed(format!("out{i}\r\n").as_bytes());
         }
@@ -1294,7 +1400,7 @@ mod tests {
     fn a_person_session_after_a_repaint_shows_only_what_came_after_it() {
         let mut m = ScreenModel::new(20, 5, ScreenOptions::default());
         m.repaint(b"secret1\r\n$ ");
-        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        let b = Baseline::now(&m);
         m.feed(b"run\r\nout1\r\n$ ");
         // The core repaints (a new subscription): the paint holds the person's earlier screen too.
         m.repaint(b"secret1\r\n$ run\r\nout1\r\n$ ");

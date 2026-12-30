@@ -2,12 +2,14 @@
 //! `note_shell_change` (`tmux.sh:1009-1101`). The probing itself runs in [`crate::session`]; this module holds the
 //! texts and the parsing.
 //!
-//! Supported: bash, zsh and POSIX sh (dash, FreeBSD sh). fish, csh and tcsh do not understand the protocol's
-//! syntax; for them the probe gets no answer and the session refuses instead of hanging the terminal.
+//! Supported: bash, zsh and POSIX sh (dash, FreeBSD sh). fish does not understand the protocol's syntax; for it the probe gets
+//! no answer and the session refuses instead of hanging the terminal. In csh and tcsh a plain `/bin/sh` is started
+//! (`proof.rs`).
 
-/// The probe typed through the normal protocol (`detect_shell`, `tmux.sh:1042`). Its output is the version; the
-/// shell's name comes from the end marker.
-pub const PROBE: &str = r#"printf "%s\n" "${ZSH_VERSION:-${BASH_VERSION:-$(ps -p $$ -o comm= 2>/dev/null)}}""#;
+/// The probe typed through the normal protocol (`detect_shell`, `tmux.sh:1042`). Its first line is the version; the
+/// shell's name comes from the end marker. Added to the original's (job-8wgj): the directory and the home, by which the form of
+/// an unusual prompt is known ([`crate::PromptForm`]).
+pub const PROBE: &str = r#"printf "%s\n" "${ZSH_VERSION:-${BASH_VERSION:-$(ps -p $$ -o comm= 2>/dev/null)}}" "$PWD" "$HOME""#;
 
 /// Typed once after detection in bash and zsh (`silence_history`): the agent's commands are long marker-wrapped
 /// lines that would make the user's `~/.bash_history` / `~/.zsh_history` unreadable.

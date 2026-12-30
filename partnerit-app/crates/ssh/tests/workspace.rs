@@ -101,3 +101,49 @@ async fn the_two_questions_of_a_connect() {
     m.disconnect(&free, None).await.unwrap();
     fx.finish().await;
 }
+
+/// A login that ends in a menu (job-8wgj): the host is judged by its key before the agent sees the menu, and again when a shell has
+/// told the machine's name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_with_a_menu_is_judged_before_it_is_shown_and_again_with_its_name() {
+    let Some(sshd) = Sshd::start_shells("a_host_with_a_menu_is_judged", "menus") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let agent = conv(1);
+    let weak = std::sync::Arc::downgrade(&m);
+    let gate = ScriptedGate::new(&agent, move |n| weak.upgrade().and_then(|m| m.standing(n)).is_some_and(|s| s.passed));
+    assert!(m.set_workspace_gate(gate.clone()));
+    let connect = || {
+        let (m, who, t) = (m.clone(), agent.clone(), Target::parse("tmenu@127.0.0.1", Some(sshd.port as i64)).unwrap());
+        tokio::spawn(async move { m.connect(&who, t, None, false, None).await })
+    };
+    gate.answers(Some(true), None);
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let call = connect();
+    gate.asked(2).await;
+    let name = m.list()[0].name.clone();
+    assert_eq!(gate.calls()[1], format!("identified ssh {name}"));
+    assert_eq!(m.evidence_for_gate(&name).unwrap().fingerprints.len(), 1, "the host's key is known without a shell");
+    for f in [err_of(m.capture(&agent, None, 50).await, "connecting"), err_of(m.send_raw(&agent, None, "8", None).await, "connecting")] {
+        assert!(!f.message.contains("option") && !f.data.to_string().contains("option"), "{} {}", f.message, f.data);
+    }
+    gate.answers(Some(true), Some(true));
+    let v = call.await.unwrap().unwrap();
+    assert_eq!((v["state"].as_str(), v["showing"].as_str()), (Some("NO_SHELL"), Some("question")), "{v}");
+    let n = gate.calls().len();
+    let v = connect().await.unwrap().unwrap();
+    assert_eq!(v["state"], "NO_SHELL", "a repeated connect joins: {v}");
+    let n = n.max(gate.calls().len());
+
+    // The shell tells the name: the gate is asked again, and its refusal ends the session before the command runs.
+    m.send_raw(&agent, None, "8", None).await.unwrap();
+    gate.answers(Some(true), Some(false));
+    err_of(m.run(&agent, None, "touch /tmp/too-early", None, None).await, "outside_workspace");
+    assert!(gate.calls().len() > n, "{:?}", gate.calls());
+    gone(&fx).await;
+    assert_eq!(sshd.exec("test -e /tmp/too-early && echo yes"), "");
+    drop(m);
+    fx.finish().await;
+}

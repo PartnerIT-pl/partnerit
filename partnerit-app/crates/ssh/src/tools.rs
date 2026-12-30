@@ -27,6 +27,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "tmux_ssh_status",
     "tmux_ssh_sessions",
     "tmux_ssh_capture",
+    "tmux_ssh_prompt",
     "tmux_ssh_keys",
     "tmux_ssh_send_raw",
     "tmux_ssh_start",
@@ -150,7 +151,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_connect",
         Reach::Connects,
-        "Open an SSH session to a server in a terminal of the PartnerIT application, visible to the user. Ask the user for the host (DNS name or IP), the SSH port and the account name first; NEVER ask for a password. The user answers the password, MFA code, host-key question and security-key touch in the application's password window; you never see them. Returns the session name (ai-<host>) and the remote identity when the remote shell prompt appears. If it times out, the login is still waiting for the user. Do what the answer says: normally check with tmux_ssh_status and do not connect again; but when the answer tells you to call tmux_ssh_connect again with the same arguments (the user is being asked about a host outside your workspace), do that: the second call joins the pending connection and does not open another one. `twin` opens a second, separate session to the same target (when another conversation holds the first one).",
+        "Open an SSH session to a server in a terminal of the PartnerIT application, visible to the user. Ask the user for the host (DNS name or IP), the SSH port and the account name first; NEVER ask for a password. The user answers the password, MFA code, host-key question and security-key touch in the application's password window; you never see them. Returns the session name (ai-<host>) and the remote identity when the remote shell prompt appears. State NO_SHELL: the login is finished, but a menu or another program is on the screen instead of a shell (firewalls and other appliances), or a shell whose prompt is not known: read it with tmux_ssh_capture and do what `next` says. If it times out, the login is still waiting for the user. Do what the answer says: normally check with tmux_ssh_status and do not connect again; but when the answer tells you to call tmux_ssh_connect again with the same arguments (the user is being asked about a host outside your workspace), do that: the second call joins the pending connection and does not open another one. `twin` opens a second, separate session to the same target (when another conversation holds the first one).",
         schema(
             json!({
                 "target": {"type": "string", "description": "ACCOUNT@HOST, for example admin@web01.example.com or admin@10.0.0.5"},
@@ -192,7 +193,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_status",
         Reach::Session,
-        "State of an SSH session: READY, BUSY (a command runs or a prompt waits), BLOCKED (after a failure; check with tmux_ssh_capture), CONNECTING (the user is still logging in). Does not take the session.",
+        "State of an SSH session: READY, BUSY (not at a known shell prompt), NO_SHELL (logged in, but a menu or another program instead of a shell), BLOCKED (after a failure; check with tmux_ssh_capture), CONNECTING (the user is still logging in). `showing` says what is on the screen: full_screen_program, question, password_question, unrecognised_line or output (a command runs); `next` says what to do. Does not take the session.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.status(&c.conversation, str_arg(&a, "session")).await }),
     )?;
@@ -208,18 +209,41 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_capture",
         Reach::Session,
-        "Show the last lines of the session's terminal screen (only what appeared since this conversation took the session).",
-        schema(json!({"session": session_prop(), "lines": {"type": "integer", "description": "Number of lines (default 50)"}}), &[]),
+        "Look at the session's terminal: its last lines (only what appeared since this conversation took the session). While a full-screen program runs (top, less, an installer, a menu drawn with boxes), or with as_shown, you get a screenshot as text instead: `screen` has the rows exactly as displayed, with `size`, `cursor` and `highlighted` (rows, columns and text drawn in reverse video or on another background: usually the selected entry; rows and columns count from 1).",
+        schema(
+            json!({
+                "session": session_prop(),
+                "lines": {"type": "integer", "description": "Number of lines (default 50); not used for a screenshot"},
+                "as_shown": {"type": "boolean", "description": "Always give the screenshot form"},
+                "wait_s": {"type": "integer", "description": "First wait until the screen stops changing, at most this many seconds (1 to 30)"},
+            }),
+            &[],
+        ),
         handler(mgr, |m, c, a| async move {
             let n = lines(&a, "lines", 50)?;
-            m.capture(&c.conversation, str_arg(&a, "session"), n).await
+            let wait = secs(&a, "wait_s", crate::manager::screen::MAX_STILL_WAIT.as_secs(), "Look at the screen without a wait and call again later.")?.unwrap_or_default();
+            let as_shown = a.get("as_shown").and_then(Value::as_bool).unwrap_or(false);
+            m.look(&c.conversation, str_arg(&a, "session"), n, as_shown, wait).await
+        }),
+    )?;
+
+    // A tool of its own and not an option of `run`: it types something else than was asked for, and its success changes what the
+    // other tools accept.
+    reg(
+        "tmux_ssh_prompt",
+        Reach::Session,
+        "Tell the application that the last line on the screen is a shell prompt which it does not recognise (tmux_ssh_run refused, status BUSY or NO_SHELL with showing unrecognised_line). Look with tmux_ssh_capture first, and use it only when a shell waits for a command there; never at a question, a menu or a password field. The application types one harmless line (echo and pwd) and believes only the shell's answer; then the prompt is recognised for the rest of the session. csh and tcsh get a plain /bin/sh inside them for tmux_ssh_run.",
+        schema(json!({"line": {"type": "string", "description": "The last line of the screen, as tmux_ssh_capture showed it"}, "session": session_prop()}), &["line"]),
+        handler(mgr, |m, c, a| async move {
+            let line = need(&a, "line")?.to_string();
+            m.prompt(&c.conversation, str_arg(&a, "session"), &line).await
         }),
     )?;
 
     reg(
         "tmux_ssh_keys",
         Reach::Session,
-        "Send keys to the session's terminal, e.g. [\"C-c\"], [\"q\"], [\"Escape\"], [\"Enter\"]: to stop a command or leave a pager. Returns the screen. A shell prompt coming back clears the BLOCKED state. The keys are typed one after another with nothing between them; destructive or risky text, also when it completes what an earlier call typed, is held for the user's approval (see tmux_ssh_run). At a shell prompt send Enter in a call of its own after an editing key (an arrow, Tab, Escape, C-r): the result \"NOT SENT\" says so. Nothing is typed while the user answers the password question of tmux_ssh_su.",
+        "Send keys to the session's terminal, e.g. [\"C-c\"], [\"q\"], [\"Escape\"], [\"Enter\"]: to stop a command, leave a pager or work in a full-screen program (arrows, Tab, Space, F1 to F12, PageDown, M-x for Alt, S-Tab). In such a program press one key at a time and look at the returned screenshot before the next one. Returns the screen. A shell prompt coming back clears the BLOCKED state. The keys are typed one after another with nothing between them; destructive or risky text, also when it completes what an earlier call typed, is held for the user's approval (see tmux_ssh_run). At a shell prompt send Enter in a call of its own after an editing key (an arrow, Tab, Escape, C-r): the result \"NOT SENT\" says so. Nothing is typed while the user answers the password question of tmux_ssh_su.",
         schema(
             json!({"keys": {"type": "array", "items": {"type": "string"}, "description": "Key names (tmux send-keys syntax)"}, "session": session_prop(), "approval": approval_prop()}),
             &["keys"],
@@ -239,7 +263,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_send_raw",
         Reach::Session,
-        "Type text and Enter into the session's terminal without the shell-prompt check: to answer a program's question (y/n, a menu choice). Never use it for passwords; at a password prompt text with a secret is refused, and the user answers. Destructive or risky text is held for the user's approval (see tmux_ssh_run).",
+        "Type text and Enter into the session's terminal without the shell-prompt check: to answer a program's question (y/n, a menu choice). Never use it for passwords; at a password prompt text with a secret is refused, and the user answers. Destructive or risky text, and the number of a menu entry that resets, reboots, stops or changes something, is held for the user's approval (see tmux_ssh_run).",
         schema(json!({"text": {"type": "string", "description": "The text to type"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
             let text = a.get("text").and_then(Value::as_str).unwrap_or_default().to_string();

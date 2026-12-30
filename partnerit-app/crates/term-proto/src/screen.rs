@@ -79,6 +79,7 @@
 //! before the repaint; `run` reads the live stream, and a repaint during a run ends it with a protocol error rather
 //! than with output stitched from a paint.
 
+use crate::drawing::{Drawing, Frames};
 use partnerit_osc::OscBound;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -178,6 +179,29 @@ impl vt100::Callbacks for Harvest {
     }
 }
 
+/// A line looked for in the output ([`ScreenModel::watch_for`]).
+struct Watched {
+    line: regex::bytes::Regex,
+    /// The end of the output so far: the line may come in pieces.
+    last: Vec<u8>,
+    seen: bool,
+}
+
+/// The longest line [`Watched`] is found in.
+const WATCHED_LINE: usize = 2048;
+
+impl Watched {
+    fn feed(&mut self, bytes: &[u8]) {
+        if self.seen {
+            return;
+        }
+        self.last.extend_from_slice(bytes);
+        self.seen = self.line.is_match(&self.last);
+        let cut = if self.seen { self.last.len() } else { self.last.len().saturating_sub(WATCHED_LINE) };
+        self.last.drain(..cut);
+    }
+}
+
 /// See the module documentation.
 pub struct ScreenModel {
     parser: vt100::Parser<Harvest>,
@@ -198,6 +222,12 @@ pub struct ScreenModel {
     carry: Vec<u8>,
     /// Reused buffer of [`ScreenModel::process`].
     scratch: Vec<u8>,
+    /// How many times a full-screen program took the alternate screen ([`ScreenModel::page`]).
+    pages: u64,
+    drawing: Drawing,
+    frames: Frames,
+    /// See [`ScreenModel::watch_for`].
+    watched: Option<Watched>,
     /// Bounds an operating system command that has no end (job-fyd6); the model uses none of them.
     osc: OscBound,
 }
@@ -308,7 +338,22 @@ impl ScreenModel {
             carry: Vec::new(),
             scratch: Vec::new(),
             osc: OscBound::default(),
+            pages: 0,
+            drawing: Drawing::default(),
+            frames: Frames::default(),
+            watched: None,
         }
+    }
+
+    /// From now on [`ScreenModel::watched_seen`] tells whether a line of the output matched `line`, also when a program cleared
+    /// the screen right after it.
+    pub fn watch_for(&mut self, line: regex::bytes::Regex) {
+        self.watched = Some(Watched { line, last: Vec::new(), seen: false });
+    }
+
+    /// Whether the line of [`ScreenModel::watch_for`] has come.
+    pub fn watched_seen(&self) -> bool {
+        self.watched.as_ref().is_some_and(|w| w.seen)
     }
 
     /// Replaces the whole state with a fresh paint (`Output::Repaint`). Line numbers start again from zero.
@@ -321,7 +366,19 @@ impl ScreenModel {
         self.status = ModelStatus::Live;
         self.carry.clear();
         self.osc = OscBound::default();
+        self.frames = Frames::default();
         self.process(paint);
+        self.drawing.repainted(self.text_below_cursor());
+        // A paint draws rows with their attributes: the line is looked for in the text too.
+        if self.watched.as_ref().is_some_and(|w| !w.seen) {
+            let shown = format!("\n{}\n", self.visible_lines().join("\n"));
+            let at_start = self.cursor().1 == 0;
+            if let Some(w) = &mut self.watched {
+                w.seen = w.line.is_match(shown.as_bytes());
+                // What follows continues the painted line, or starts one; the paint's own sequences are neither.
+                w.last = if at_start { b"\n".to_vec() } else { b".".to_vec() };
+            }
+        }
         // What the paint showed is older than this moment. Below the cursor, rows the paint left blank can only be
         // written later; when it showed text below the cursor, only lines past its bottom row are later.
         let vis = self.visible();
@@ -340,8 +397,18 @@ impl ScreenModel {
     }
 
     fn process(&mut self, bytes: &[u8]) {
+        if let Some(w) = &mut self.watched {
+            w.feed(bytes);
+        }
+        self.drawing.feed(bytes);
+        let full = self.alternate_screen();
         let bytes = self.neutralise(bytes);
         let bytes = self.osc.bound(bytes);
+        let drawn = match self.frames.draw(&bytes) {
+            Cow::Owned(v) => Some(v),
+            Cow::Borrowed(_) => None,
+        };
+        let bytes = drawn.map_or(bytes, Cow::Owned);
         // Fast path: a chunk without a tab goes to the emulator whole (`contains` on bytes is a `memchr`).
         if !bytes.contains(&b'\t') {
             self.parser.process(&bytes);
@@ -366,6 +433,7 @@ impl ScreenModel {
         for line in done {
             self.push_log(line);
         }
+        self.pages += u64::from(!full && self.alternate_screen());
     }
 
     /// Replaces marker characters that arrive in the output with U+10FFF0 (also one column), so only [`Self::tab`]
@@ -487,6 +555,63 @@ impl ScreenModel {
     /// Port of `#{alternate_on}`: a full-screen program (less, vim, top) is active.
     pub fn alternate_screen(&self) -> bool {
         self.parser.screen().alternate_screen()
+    }
+
+    /// The number of the full-screen program on the screen (counted apart for the alternate screen and the main one), `None` without one. Two programs that follow each other
+    /// in one piece of output have the same number.
+    pub fn page(&self) -> Option<u64> {
+        self.full_screen().then_some(if self.alternate_screen() { self.pages } else { self.drawing.pages() })
+    }
+
+    /// Whether a full-screen program has the terminal: it took the alternate screen, or it draws its page on the main one
+    /// (`drawing.rs`).
+    pub fn full_screen(&self) -> bool {
+        self.alternate_screen() || self.drawing.on()
+    }
+
+    /// Whether a full-screen program's page has nothing on it from before the program: the alternate screen, or the main one that the
+    /// program cleared.
+    pub fn page_is_clean(&self) -> bool {
+        self.alternate_screen() || self.drawing.cleared()
+    }
+
+    fn text_below_cursor(&self) -> bool {
+        let screen = self.parser.screen();
+        screen.rows(0, self.cols).skip(usize::from(screen.cursor_position().0) + 1).any(|r| !r.trim().is_empty())
+    }
+
+    /// The cursor's line when the cursor stands directly after its text (at most two blanks between them) on the main screen, is
+    /// visible, and nothing stands right of it or below: where a shell or a question waits for input.
+    pub fn text_at_cursor(&self) -> Option<String> {
+        let screen = self.parser.screen();
+        let (row, col) = screen.cursor_position();
+        if self.full_screen() || screen.hide_cursor() || self.text_below_cursor() {
+            return None;
+        }
+        let near = (col.saturating_sub(3)..col).any(|c| screen.cell(row, c).is_some_and(|c| c.is_wide_continuation() || !c.contents().trim().is_empty()));
+        let (before, after) = self.cursor_line();
+        (near && after.trim().is_empty()).then_some(before)
+    }
+
+    /// [`ScreenModel::text_at_cursor`], or the part left of the cursor when the row has a right-hand prompt.
+    pub fn waiting_line(&self) -> Option<String> {
+        let right = || (!self.full_screen() && !self.parser.screen().hide_cursor()).then(|| self.left_of_right_prompt()).flatten();
+        self.text_at_cursor().or_else(right)
+    }
+
+    pub(crate) fn emulator(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
+    /// The text of each row, and whether the terminal wrapped it into the next one.
+    pub(crate) fn row_texts(&self) -> Vec<(String, bool)> {
+        let screen = self.parser.screen();
+        screen.rows(0, self.cols).enumerate().map(|(r, t)| (decode_tabs(&t).into_owned(), screen.row_wrapped(r as u16))).collect()
+    }
+
+    /// How much of the first row's line stands above the screen, in bytes.
+    pub(crate) fn above_first_row(&self) -> usize {
+        self.pending().len()
     }
 
     /// Cursor keys send `ESC O x` instead of `ESC [ x` (DECCKM).

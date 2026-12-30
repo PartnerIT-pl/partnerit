@@ -1,0 +1,27 @@
+# Test target for unusual prompts, login menus and full-screen programs (`crates/ssh/tests/screens.rs`): sshd and one account per
+# case. Run it only on 127.0.0.1, named `partnerit-...`, and remove it after the test. The passwords are visibly fake test
+# values, the same as in `tests/sshd`. Everything comes from Debian's own packages; `appliance-menu` and `table-page` are ours.
+FROM debian:stable-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        openssh-server bash dash tcsh less procps python3 whiptail dialog \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
+COPY appliance-menu table-page /usr/local/bin/
+RUN chmod 755 /usr/local/bin/appliance-menu /usr/local/bin/table-page && echo /usr/local/bin/appliance-menu >> /etc/shells
+# tmenu: a login that ends in a menu instead of a shell. tlambda, tframe: prompts known on sight. tproof: one that needs the
+# proof. tplain: one that has too little of its own to be remembered. tbash: an ordinary shell.
+RUN set -e; \
+    for a in tmenu:/usr/local/bin/appliance-menu tlambda:/bin/bash tframe:/bin/bash tproof:/bin/bash tplain:/bin/bash tbash:/bin/bash; do \
+        u="${a%%:*}"; s="${a#*:}"; useradd -m -s "$s" "$u"; echo "$u:fake-ssh-password-0001" | chpasswd; \
+    done; \
+    echo 'root:fake-root-password-0002' | chpasswd
+RUN printf '%s\n' "PS1=\$'\\\\w \\u03bb '" >> /home/tlambda/.bashrc \
+    && printf '%s\n' "PS1=\$'\\u256d\\u2500\\\\u@\\\\h \\\\w\\n\\u2570\\u2500 '" >> /home/tframe/.bashrc \
+    && printf '%s\n' "PS1='\\t ops \\w :: '" >> /home/tproof/.bashrc \
+    && printf '%s\n' "PS1='\\t ops \\w :: '" >> /root/.bashrc \
+    && printf '%s\n' "PS1=': '" >> /home/tplain/.bashrc
+RUN printf '%s\n' 'set prompt = "[1.0-TEST][%B%n%b@%m]%/: "' > /home/tmenu/.tcshrc
+# No message of the day in front of the cases.
+RUN rm -f /etc/motd && rm -rf /etc/update-motd.d
+COPY sshd_config /etc/ssh/sshd_config.d/partnerit-test.conf
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

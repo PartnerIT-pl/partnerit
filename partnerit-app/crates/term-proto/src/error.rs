@@ -47,8 +47,12 @@ pub enum TermError {
     #[error("STATE: the terminal's screen is not known yet (waiting for a repaint after the stream fell behind). Nothing was sent; try again.")]
     ScreenUnknown,
 
-    #[error("ERROR: the shell did not answer the protocol probe. Supported are bash, zsh and POSIX sh. fish, csh and tcsh do not understand the driver's syntax: ask the user to switch to bash (for example the command: bash). The terminal is blocked; check it: capture, then keys C-c.")]
+    #[error("ERROR: the shell did not answer the protocol probe. Supported are bash, zsh, POSIX sh, and csh and tcsh through a /bin/sh inside them. fish does not understand the driver's syntax: ask the user to switch to bash (for example the command: bash). The terminal is blocked; check it: capture, then keys C-c.")]
     UnsupportedShell,
+
+    /// [`crate::TermSession::prove_prompt`] did not find a shell.
+    #[error("REFUSED: {}.", .reason.trim_end_matches('.'))]
+    PromptNotProven { reason: String },
 
     #[error("{}", timeout_message(.what, *.blocked))]
     Timeout {
@@ -95,7 +99,7 @@ impl TermError {
         use exit_code::*;
         match self {
             TermError::TerminalGone { .. } => NO_TERMINAL,
-            TermError::NotReady { .. } | TermError::Dirty { .. } | TermError::ScreenUnknown | TermError::UnsupportedShell | TermError::LineUnknown { .. } => NOT_READY,
+            TermError::NotReady { .. } | TermError::Dirty { .. } | TermError::ScreenUnknown | TermError::UnsupportedShell | TermError::PromptNotProven { .. } | TermError::LineUnknown { .. } => NOT_READY,
             TermError::Timeout { .. } => TIMEOUT,
             TermError::Blocked { .. } => BLOCKED,
             TermError::Usage(_) => USAGE,
@@ -109,8 +113,14 @@ impl TermError {
 }
 
 fn not_ready_message(r: &PaneReport) -> String {
+    if r.state == PaneState::NotAtPrompt {
+        return format!(
+            "REFUSED: the last line is not a shell prompt the application knows: a program is still running in the foreground, or this shell has an unusual prompt.\nLast line of the terminal: {}\nNothing was sent, because the command could land in that program.\nIf a program runs: wait, or stop it with keys C-c. If you see on the screen (capture) that the shell waits for a command there, call tmux_ssh_prompt with that line: it finds out with a harmless test.",
+            r.last_line
+        );
+    }
     let what = match r.state {
-        PaneState::AlternateScreen => "a full-screen program (alternate screen: less, vim, top) is active",
+        PaneState::AlternateScreen => "a full-screen program (less, vim, top) is active",
         PaneState::InteractivePrompt => "the terminal is waiting for an interactive answer, not for a new command",
         PaneState::NotAtPrompt => "the last line is not a shell prompt: a program is still running in the foreground",
         PaneState::Free => "the terminal is free",

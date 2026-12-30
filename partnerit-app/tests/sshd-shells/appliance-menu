@@ -1,0 +1,38 @@
+#!/bin/sh
+# A login that ends in a menu, as firewall appliances have one. Written for the tests: only the shape (two columns, the labels'
+# meaning, the question at the end) is that of the real ones. Nothing here changes the machine: a risky entry leaves a mark in
+# ~/chosen, by which a test sees that it was reached.
+trap : INT
+while :; do
+    cat <<'MENU'
+
+*** Welcome to the test appliance ***
+
+ 0) Logout / Disconnect SSH            9) Table page
+ 1) Assign Interfaces                 10) Filter Logs
+ 2) Set interface(s) IP address       11) Restart GUI
+ 3) Reset admin account and password  12) PHP shell
+ 4) Reset to factory defaults         13) Update from console
+ 5) Reboot system                     14) Disable Secure Shell (sshd)
+ 6) Halt system                       15) Restore recent configuration
+ 7) Ping host                         16) Restart PHP-FPM
+ 8) Shell                             17) Pick a color
+
+MENU
+    printf 'Enter an option: '
+    read -r choice || exit 0
+    case "$choice" in
+        0) exit 0 ;;
+        5)
+            printf '\nThe appliance will reboot.\nDo you want to proceed?\n\n    Y/y: Reboot normally\n    R/r: Reroot (stop processes, mount again)\n    S: Reboot into Single User Mode\n'
+            printf 'Enter an option: '
+            read -r how || exit 0
+            echo "5 $how" >> "$HOME/chosen"
+            ;;
+        8) /bin/tcsh ;;
+        9) /usr/local/bin/table-page ;;
+        10) less "$HOME/log.txt" ;;
+        17) whiptail --title "Color" --menu "Pick one" 14 40 4 red "first" green "second" blue "third" ;;
+        *) echo "$choice" >> "$HOME/chosen" ;;
+    esac
+done

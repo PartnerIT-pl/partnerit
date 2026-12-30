@@ -1295,6 +1295,7 @@
       "ssh_terminal_dirty": "Terminal not at a prompt",
       "ssh_terminal_clean": "Terminal at a prompt",
       "ssh_shell": "Shell note",
+      "ssh_prompt_proven": "Unusual shell prompt confirmed",
       "ssh_su": "Switch of account",
       "askpass_prompt": "Password question",
       "ssh_lease_refused": "Refused: session held by another agent",

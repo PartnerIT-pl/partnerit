@@ -53,6 +53,12 @@ The tools run `ssh` in a terminal of the application that the user sees.
    or pagers (use `--no-pager`, `| cat`). For long work use `tmux_ssh_start`, then `tmux_ssh_log` and `tmux_ssh_wait`.
 4. When a command hangs or a program waits, look with `tmux_ssh_capture`; stop it with `tmux_ssh_keys` (`["C-c"]`,
    `["q"]`); answer a program's question with `tmux_ssh_send_raw`.
+   For a full-screen program (an installer, `top`, a boxed menu) the answer is a screenshot as text: the rows as
+   displayed, the cursor, and `highlighted`, which is usually the selected entry. Look, press one key, look at the
+   returned screen, and only then press the next. Prefer a command that ends by itself when there is one.
+   State NO_SHELL after a connect means that the login is done and a menu (firewalls, appliances) or a prompt the
+   application does not know is on the screen: choose the menu's entry for a shell, or, when a shell already waits
+   there, call `tmux_ssh_prompt` with its last line. Never do that at a question or a password field.
 5. `tmux_ssh_su` switches to root (or another account); the user types that password in the window.
 6. When done, `tmux_ssh_release` lets other conversations use the session; `tmux_ssh_disconnect` closes it.
 

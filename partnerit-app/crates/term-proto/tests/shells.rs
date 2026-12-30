@@ -2,8 +2,8 @@
 //! bash. Each account of the test containers (`tests/sshd-shells`, one login shell per account) is reached through a
 //! real `ssh` in a terminal of a private core, as the SSH tools reach a server, and goes through the same checks:
 //! detection, `run` on awkward input, what the wrapper leaves in the shell and its history, the dirty mark after a
-//! timeout, the free-prompt check, background jobs and `su`. fish and tcsh must be refused the way the original
-//! refuses them. One test per account, with the account in its name, so `cargo test --test shells zsh` runs one row.
+//! timeout, the free-prompt check, background jobs and `su`. fish must be refused the way the original refuses it, and in tcsh a
+//! plain `/bin/sh` is started. One test per account, with the account in its name, so `cargo test --test shells zsh` runs one row.
 //!
 //! Safety: the containers are this project's own (`partnerit-test-shells-...`), published on 127.0.0.1 only, removed when the
 //! test ends (also when it panics). The passwords are the images' visibly fake values; `ssh` reads the user password
@@ -497,7 +497,7 @@ async fn matrix_busybox_ash_with_bash_for_jobs() {
 
 // ---- refused shells
 
-/// fish and tcsh: the probe gets no answer, the terminal is marked dirty with the original's reason and the port's
+/// fish: the probe gets no answer, the terminal is marked dirty with the original's reason and the port's
 /// message (ask the user to switch to bash), nothing more is typed; after the user types `bash` the session works.
 async fn refused(user: &str) {
     let _serial = SERIAL.lock().await;
@@ -546,9 +546,49 @@ async fn refused_fish() {
     refused("tfish").await;
 }
 
+/// tcsh: the original refused it like fish. Here a plain `/bin/sh` is started inside (job-8wgj), the commands run there, `exit`
+/// goes back to tcsh, and the next command starts it again.
 #[tokio::test(flavor = "multi_thread")]
-async fn refused_tcsh() {
-    refused("ttcsh").await;
+async fn tcsh_gets_a_plain_shell_inside() {
+    let _serial = SERIAL.lock().await;
+    let fx = Fx::new().await;
+    let Some(c) = Container::start("tcsh_plain_shell", Image::Debian) else { return };
+    let s = login(&fx, &c, "ttcsh", config(), COLS, ROWS).await;
+    expect_state(&s, PaneState::Free, "tcsh's prompt").await;
+    let started = std::time::Instant::now();
+    let o = s.run("cd /etc && X=1 && f() { echo \"$X\"; return 4; }; f", RunOptions::default()).await.unwrap();
+    eprintln!("SCREEN of tcsh with sh inside ({:?}):\n{}", started.elapsed(), s.capture(60, None).unwrap());
+    assert_eq!((o.output.as_str(), o.exit_code, &o.shell), ("1\n", 4, &ShellKind::Sh));
+    assert!(o.notes.iter().any(|n| n.contains("tcsh") && n.contains("`exit`")), "{:?}", o.notes);
+    assert!(started.elapsed() < Duration::from_secs(12), "tcsh is known by its words, not by a time-out");
+    assert_eq!((run(&s, "pwd").await.output.as_str(), s.at_csh_prompt()), ("/etc\n", None));
+    assert!(s.inner_shell().is_some());
+    // Back in tcsh, whose own directory did not change.
+    s.send_raw("exit", None).await.unwrap();
+    for _ in 0..50 {
+        if s.at_csh_prompt().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(s.at_csh_prompt(), Some("tcsh"));
+    assert_eq!(s.inner_shell(), None);
+    let o = run(&s, "pwd").await;
+    assert_eq!(o.output, "/home/ttcsh\n");
+    assert!(o.notes.iter().any(|n| n.contains("tcsh")), "{:?}", o.notes);
+    assert!(s.dirty().is_none());
+    // Nothing of it in the account's history file but what a person sees in the terminal.
+    assert_eq!(c.exec("ls -A /home/ttcsh | grep -i hist; true"), "");
+    drop(s);
+
+    // The shell of a session that the person opened is not changed.
+    let cfg = SessionConfig { probe_timeout: Duration::from_secs(5), ..config() };
+    let s = login(&fx, &c, "ttcsh", cfg, COLS, ROWS).await;
+    s.mark_person_origin();
+    assert!(matches!(s.run("true", RunOptions::default()).await.unwrap_err(), TermError::UnsupportedShell));
+    drop(s);
+    drop(c);
+    fx.finish().await;
 }
 
 /// A right-hand prompt (zsh `RPROMPT`): the last line ends with the clock, not a prompt character. The original

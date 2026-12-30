@@ -142,6 +142,32 @@ pub fn decide_typed(kind: SendKind, typed: &TypedInput) -> (Option<Block>, Befor
     }
 }
 
+/// What the guard says about typed input on this session's screen.
+pub(crate) struct Judged {
+    pub block: Option<Block>,
+    /// What the approval is bound to.
+    pub exact: String,
+    /// For people and records.
+    pub text: String,
+}
+
+/// [`decide_typed`], and the entry of a menu on the screen that the input selects (`menu.rs`). Its words belong to what the
+/// approval is for: the same number in another menu needs another one.
+pub(crate) fn judge(ctx: &SessionCtx, kind: SendKind, typed: &TypedInput) -> Judged {
+    let (mut block, before) = decide_typed(kind, typed);
+    let (mut exact, text) = (typed.exact_after(&before), typed.shown_after(&before));
+    if let Some(entry) = ctx.selects(typed) {
+        exact.push_str(&format!("\n[{}]", entry.says));
+        let says = ctx.redact(&entry.says).text;
+        match &mut block {
+            Some(Block::NeedsApproval { risks, .. }) => risks.push(says),
+            Some(_) => {}
+            None => block = Some(Block::NeedsApproval { rule: None, risks: vec![says] }),
+        }
+    }
+    Judged { block, exact, text }
+}
+
 /// The text in which a secret of `keys` or `send_raw` is found: the input, or the line it completes.
 pub(crate) fn secret_text(typed: &TypedInput) -> String {
     match typed.continued() {
@@ -213,8 +239,8 @@ impl PreSendCheck for SshGuard {
         let (block, exact, text) = match req.typed {
             None => (decide(req.kind, req.text), req.text.to_string(), req.text.to_string()),
             Some(t) => {
-                let (block, before) = decide_typed(req.kind, t);
-                (block, t.exact_after(&before), t.shown_after(&before))
+                let j = judge(&self.ctx, req.kind, t);
+                (j.block, j.exact, j.text)
             }
         };
         match block {

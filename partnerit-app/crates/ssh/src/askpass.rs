@@ -276,6 +276,8 @@ struct LaunchState {
     closed: watch::Sender<bool>,
     /// Questions of `ssh` shown to the human (added for job-8vg.36: a failed login tells how many were asked).
     asked: Arc<AtomicU64>,
+    /// Questions that wait for the human's answer now.
+    open: AtomicU64,
     /// The conversation whose call made `ssh` or `su` ask ([`AskpassLaunch::set_conversation`]).
     conversation: Mutex<Option<String>>,
 }
@@ -372,6 +374,11 @@ impl AskpassLaunch {
     /// it as soon as `ssh` exits, before the connect reports why).
     pub fn no_operator_flag(&self) -> Arc<AtomicBool> {
         self.state.no_operator.clone()
+    }
+
+    /// Whether a question of this launch waits for the human's answer.
+    pub fn question_open(&self) -> bool {
+        self.state.open.load(Ordering::SeqCst) > 0
     }
 
     /// The number of `ssh`'s questions shown to the human so far; the handle stays valid after the launch ends.
@@ -565,6 +572,7 @@ impl AskpassService {
             no_operator: Arc::new(AtomicBool::new(false)),
             closed: watch::channel(false).0,
             asked: Arc::new(AtomicU64::new(0)),
+            open: AtomicU64::new(0),
             conversation: Mutex::new(None),
         });
         self.inner.lock().unwrap_or_else(|p| p.into_inner()).by_token.insert(token.clone(), state.clone());
@@ -607,6 +615,14 @@ impl AskpassService {
                 None => std::future::pending().await,
             }
         };
+        struct Open<'a>(&'a AtomicU64);
+        impl Drop for Open<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        st.open.fetch_add(1, Ordering::SeqCst);
+        let _open = Open(&st.open);
         let ask = self.responder.ask(req);
         st.no_operator.store(false, Ordering::SeqCst);
         tokio::select! {

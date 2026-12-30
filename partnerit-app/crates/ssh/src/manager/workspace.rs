@@ -153,7 +153,11 @@ impl SshManager {
     async fn finish_once(&self, s: &Arc<SshSession>) -> Result<Option<Value>, Fail> {
         self.ensure_ready(s).await.map_err(|f| {
             // Whatever else went wrong would quote the screen of a machine that is not judged yet.
-            let says_nothing = matches!(f.kind, "connecting" | "connect_failed" | "no_operator_window");
+            let says_nothing = matches!(f.kind, "connecting" | "connect_failed" | "no_operator_window" | "no_shell");
+            if !s.passage.passed() && f.kind == "no_shell" {
+                // For the callers here only, which ask the gate and then show the state.
+                return Fail::new(code::NOT_READY, "no_shell", "");
+            }
             if s.passage.passed() || says_nothing {
                 return f;
             }
@@ -163,7 +167,14 @@ impl SshManager {
 
     /// The login of a new session is done: the second question, then the result.
     pub(super) async fn finish_gated(&self, gate: &Arc<dyn WorkspaceGate>, s: &Arc<SshSession>, who: &ConversationId, notes: Vec<String>) -> Result<Value, Fail> {
-        let done = self.finish_once(s).await?;
+        let done = match self.finish_once(s).await {
+            Err(f) if f.kind == "no_shell" => {
+                self.login_without_shell(s).await;
+                s.judge_again.store(true, Ordering::SeqCst);
+                None
+            }
+            r => r?,
+        };
         self.identify(gate, s, who).await?;
         // `None`: another connect of this conversation finished the login.
         let mut v = done.unwrap_or_else(|| self.joined(s));
@@ -174,6 +185,9 @@ impl SshManager {
     }
 
     fn joined(&self, s: &SshSession) -> Value {
+        if s.without_shell() {
+            return self.no_shell_state(s);
+        }
         json!({
             "session": s.name(), "state": s.phase().as_str(), "target": s.target.label(),
             "message": "the connection already exists; not connecting a second time",
@@ -189,13 +203,18 @@ impl SshManager {
             loop {
                 match self.finish_once(s).await {
                     Ok(_) => break,
+                    Err(f) if f.kind == "no_shell" => {
+                        self.login_without_shell(s).await;
+                        s.judge_again.store(true, Ordering::SeqCst);
+                        break;
+                    }
                     Err(f) if f.kind == "connecting" && Instant::now() < until => tokio::time::sleep(LOOK_EVERY).await,
                     Err(f) if f.kind == "connecting" => return Err(self.still_waiting(s, wait)),
                     Err(f) => return Err(f),
                 }
             }
             drop(t);
-        } else if !s.passage.passed() || s.phase() != Phase::Ready {
+        } else if !s.passage.passed() || (s.phase() != Phase::Ready && !s.without_shell()) {
             // Another conversation's: its name and its holder are not for this one before the host is judged.
             return Err(Fail::new(
                 code::NOT_READY,
@@ -214,7 +233,7 @@ impl SshManager {
     }
 
     /// The second question. The opener's session passes or is disconnected; another conversation's stays as it is.
-    async fn identify(&self, gate: &Arc<dyn WorkspaceGate>, s: &Arc<SshSession>, who: &ConversationId) -> Result<(), Fail> {
+    pub(super) async fn identify(&self, gate: &Arc<dyn WorkspaceGate>, s: &Arc<SshSession>, who: &ConversationId) -> Result<(), Fail> {
         if s.passage.opener() != Some(who) {
             return gate.identified(who, PROTOCOL, &s.name()).await.map_err(refused);
         }

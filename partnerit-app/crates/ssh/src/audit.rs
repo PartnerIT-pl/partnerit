@@ -7,7 +7,8 @@
 //! | kind | the original's label | data |
 //! |---|---|---|
 //! | `ssh_connect` | `POŁĄCZENIE` | session, target, port |
-//! | `ssh_connected` | `WYNIK połączono`, `CEL` | session, target, port, identity |
+//! | `ssh_connected` | `WYNIK połączono`, `CEL` | session, target, port, identity; for a login that ended in a menu or another program (job-8wgj) `without_shell` and `showing` in place of the identity, and a second record with it when a shell is found |
+//! | `ssh_prompt_proven` | — | session, shell: an unusual prompt was tested and a shell answered (`tmux_ssh_prompt`); not the prompt |
 //! | `ssh_connect_failed` | `WYNIK połączenie nieudane` | session, target, port, reason, last line |
 //! | `session_opened` / `session_closed` | `SESJA-START` / `SESJA-KONIEC` | transport, reason |
 //! | `ssh_command_sent` | `RUN`, `KLAWISZE`, `SUROWE`, `START-ZADANIA` | session, send kind, text (redacted), internal |
@@ -125,6 +126,8 @@ pub struct SessionCtx {
 pub(crate) struct ScreenSource {
     pub(crate) read: Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>,
     pub(crate) sink: Arc<crate::shield::SinkSlot>,
+    /// The lines of a menu that may be on the screen ([`crate::manager::SshSession`]'s `menu_lines`).
+    pub(crate) menu: Box<dyn Fn() -> Option<(Vec<String>, bool)> + Send + Sync>,
     /// While a full-screen program shows (a pager, `watch`): how many lines its page has, without empty ones at the end.
     pub(crate) page: Box<dyn Fn() -> Option<usize> + Send + Sync>,
     pub(crate) jobs: Arc<JobOutputs>,
@@ -245,6 +248,12 @@ impl SessionCtx {
         let source = self.screen.get()?;
         let lines = (source.read)()?;
         Some(crate::shield::cut_tail(self, &source.sink, field, &lines, n))
+    }
+
+    /// The risky entry that `typed` selects in the menu on the screen (`menu.rs`).
+    pub(crate) fn selects(&self, typed: &TypedInput) -> Option<crate::menu::Selected> {
+        let (lines, full_screen) = (self.screen.get()?.menu)()?;
+        crate::menu::selects(&lines, full_screen, typed)
     }
 
     /// `true` the first time this session reports this secret, by any path; `false` after.

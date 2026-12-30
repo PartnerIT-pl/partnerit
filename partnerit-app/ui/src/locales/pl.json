@@ -1295,6 +1295,7 @@
       "ssh_terminal_dirty": "Terminal nie czeka na polecenie",
       "ssh_terminal_clean": "Terminal czeka na polecenie",
       "ssh_shell": "Uwaga o powłoce",
+      "ssh_prompt_proven": "Potwierdzony nietypowy znak zachęty",
       "ssh_su": "Zmiana konta",
       "askpass_prompt": "Pytanie o hasło",
       "ssh_lease_refused": "Odmowa: sesję ma inny agent",

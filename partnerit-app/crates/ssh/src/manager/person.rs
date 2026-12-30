@@ -285,6 +285,9 @@ impl SshManager {
             person_inputs: AtomicU64::new(0),
             inputs_at_pause: AtomicU64::new(0),
             ops: tokio::sync::Mutex::new(()),
+            no_shell: AtomicBool::new(false),
+            told_opened: AtomicBool::new(false),
+            judge_again: AtomicBool::new(false),
             person: Some(PersonState {
                 by: o.by.clone(),
                 host_id: o.host_id.clone(),
@@ -301,7 +304,7 @@ impl SshManager {
             asking: Default::default(),
         });
         let weak = Arc::downgrade(&s);
-        s.ctx.set_screen(crate::audit::ScreenSource { read: Box::new(move || weak.upgrade().map(|s| s.screen_lines())), sink: self.incidents.clone(), page: super::page_lines(&s), jobs: self.job_outputs.clone(), server: s.server() });
+        s.ctx.set_screen(crate::audit::ScreenSource { read: Box::new(move || weak.upgrade().map(|s| s.screen_lines())), sink: self.incidents.clone(), page: super::page_lines(&s), menu: super::menu_source(&s), jobs: self.job_outputs.clone(), server: s.server() });
         // A new key: no lease exists for it, so the hold cannot be refused.
         let _ = self.book.leases().hold_for_person(&s.id(), &o.by);
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
@@ -564,7 +567,7 @@ impl SshManager {
         if s.term.dirty().is_some() {
             return Err(HandOverError::NotReady("a program is running (the terminal is not at a free shell prompt)".into()));
         }
-        if s.term.with_model(|m| m.alternate_screen()) {
+        if s.term.with_model(|m| m.full_screen()) {
             return Err(HandOverError::NotReady("a full-screen program is running".into()));
         }
         if s.term.pane_state().state != PaneState::Free {
@@ -595,7 +598,7 @@ impl SshManager {
         //    above the prompt the probe was typed at (the person's choice; the probe's own lines are then shown too).
         let after = s.term.baseline();
         let baseline = if share_lines > 0 && before.generation == after.generation {
-            Baseline { generation: after.generation, line: before.line.saturating_sub(u64::from(share_lines)) }
+            Baseline { line: before.line.saturating_sub(u64::from(share_lines)), ..after }
         } else {
             after
         };
