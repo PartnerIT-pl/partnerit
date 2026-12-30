@@ -140,7 +140,8 @@
 //   unseen=1              with a held command, handover= or dialog=web-ask: the agent's texts have characters that are not
 //                         seen or turn the direction of the text, and are long
 //   heldmsg=…, incprompt=1  a message to an agent that was not sent: held-messages-mock.ts lists them; with holds=1 beside a command
-//   holds=menu            the entry of a server's menu, held; appliance=1 the session that shows the menu, in a tab of its own (tab=last)
+//   holds=menu            the entry of a server's menu, held (menu-enter, menu-answer, menu-unread, menu-hidden, menu-several, menu-long, menu-console: its other kinds); appliance=1 the session that shows the menu, in a tab of its own (tab=last)
+//   auditmenu=1           with view=audit: the held commands are answers to a menu
 //   release=0.3.5         the version the window and an installation name
 //   holds=rdp             one command held from an RDP session
 //   holds=secret          a held command with a secret in it (its original: incevidence=); inccommands=1: the incidents of
@@ -363,7 +364,7 @@ let endedHolds: EndedHoldView[] = q.get('ended') === '1' ? F.endedHolds : []
 function endHold(id: unknown, state: EndedHoldView['state'], reason: EndedHoldView['reason']): void {
   const h = holds.find((x) => x.id === id)
   if (!h) throw { code: 'approval_not_found' }
-  endedHolds = [{ id: h.id, command: h.command, origin: h.origin, conversation: h.conversation, asker: h.asker, state, reason, ended_ms: Date.now() }, ...endedHolds].slice(0, 20)
+  endedHolds = [{ id: h.id, command: h.command, menu: h.menu, origin: h.origin, conversation: h.conversation, asker: h.asker, state, reason, ended_ms: Date.now() }, ...endedHolds].slice(0, 20)
   holds = holds.filter((x) => x !== h)
   void emit('approvals-ended', endedHolds, askCore ?? undefined)
   void emit('approvals', holds, askCore ?? undefined)
@@ -371,7 +372,7 @@ function endHold(id: unknown, state: EndedHoldView['state'], reason: EndedHoldVi
 /** The oldest hold has ended, and the page does not know yet: the next decision on it comes too late. */
 function endHoldUnseen(): void {
   const h = holds[0]
-  endedHolds = [{ id: h.id, command: h.command, origin: h.origin, conversation: h.conversation, asker: h.asker, state: 'timed_out', reason: 'no_answer', ended_ms: Date.now() }, ...endedHolds]
+  endedHolds = [{ id: h.id, command: h.command, menu: h.menu, origin: h.origin, conversation: h.conversation, asker: h.asker, state: 'timed_out', reason: 'no_answer', ended_ms: Date.now() }, ...endedHolds]
   holds = holds.slice(1)
 }
 let holdNumber = 0
@@ -390,8 +391,8 @@ let holds: HoldView[] =
         ? [F.holdWeb]
       : q.get('holds') === 'console'
         ? [holdConsole]
-      : q.get('holds') === 'menu'
-        ? [F.holdMenu]
+      : F.holdMenus[q.get('holds') ?? '']
+        ? [F.holdMenus[q.get('holds')!]]
       : q.get('holds') === 'cluster'
         ? [F.holdCluster]
       : q.get('holds') === 'clusters'
@@ -2693,7 +2694,7 @@ async function scenario(): Promise<void> {
     /** The same, and the page does not know yet: the next decision on the old one comes too late. */
     replaceUnseen: (id: string) => {
       const old = holds.find((h) => h.id === id)!
-      endedHolds = [{ id: old.id, command: old.command, origin: old.origin, conversation: old.conversation, asker: old.asker, state: 'cancelled', reason: 'replaced', ended_ms: Date.now() }, ...endedHolds]
+      endedHolds = [{ id: old.id, command: old.command, menu: old.menu, origin: old.origin, conversation: old.conversation, asker: old.asker, state: 'cancelled', reason: 'replaced', ended_ms: Date.now() }, ...endedHolds]
       holds = holds.map((h) => (h === old ? { ...old, id: `hold-demo-${++holdNumber}-${calls.length}` } : h))
     },
     /** The audit log of the running tools: cannot be written (a key of F.auditFailures), or can again (null). */

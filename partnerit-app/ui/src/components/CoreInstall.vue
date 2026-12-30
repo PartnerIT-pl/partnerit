@@ -1131,7 +1131,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
 
     <!-- The run: its progress, the password sudo or su asks for, the steps' states. -->
     <template v-if="stage === 'running' || stage === 'outcome'">
-      <div v-if="stage === 'running'" ref="progressLine" class="install-progress" tabindex="-1" data-testid="core-install-progress">
+      <div v-if="stage === 'running'" ref="progressLine" class="install-progress" :data-docked="Boolean(uacShown && installRun.uac && plan)" tabindex="-1" data-testid="core-install-progress">
         <progress :value="finished" :max="Math.max(1, steps.length)" aria-labelledby="core-install-progress-text"></progress>
         <span id="core-install-progress-text">{{ t('cores.install.run.progress', { done: finished, total: steps.length }) }}</span>
         <!-- Cancel stays with the progress it stops, above the steps and the output, so it is in view while they grow. -->

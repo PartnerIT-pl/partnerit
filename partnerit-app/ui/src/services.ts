@@ -346,7 +346,7 @@ export function dropMessage(core: string | undefined, id: number): void {
 const places = new Map<string, number>()
 let lastPlace = 0
 export const sameCall = (a: HoldView, b: HoldView): boolean =>
-  a.core === b.core && a.command === b.command && a.conversation === b.conversation && JSON.stringify(a.origin) === JSON.stringify(b.origin)
+  a.core === b.core && a.command === b.command && a.menu?.says === b.menu?.says && a.conversation === b.conversation && JSON.stringify(a.origin) === JSON.stringify(b.origin)
 
 function setHolds(core: string, views: HoldView[]): void {
   const now = performance.now()

@@ -15,6 +15,8 @@
 // message over the list.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { shortCommand } from '../held-ends'
+import { menuLine, menuOf } from '../held-menu'
 import { logTime, timeOfDay } from '../datetime'
 import type { AuditRecord } from '../api'
 import {
@@ -174,6 +176,9 @@ function secretKind(rule: string): string {
 
 function sentence(r: AuditRecord): string | null {
   const d = r.data ?? {}
+  // A held answer to a menu: the entry it chooses, not the key alone.
+  const menu = menuOf(d.menu)
+  if (menu && typeof d.command === 'string') return menuLine(t, menu, shortCommand(d.command))
   if (isSecret(r)) {
     const reached = (d.reached ?? {}) as Record<string, unknown>
     return t(isUnchecked(r) ? `audit.secret.uncheckedSummary${uncheckedWhy(d.rule)}` : 'audit.secret.summary', {
@@ -252,7 +257,11 @@ function fields(r: AuditRecord): { key: string; value: string }[] {
     const v = r[k]
     if (v !== null && v !== undefined) out.push({ key: k, value: text(v) })
   }
-  for (const [k, v] of Object.entries(r.data ?? {})) out.push({ key: `data.${k}`, value: text(v) })
+  for (const [k, v] of Object.entries(r.data ?? {})) {
+    // The entry of a menu field by field; the whole record is under its JSON.
+    if (k === 'menu' && menuOf(v)) for (const [name, part] of Object.entries(v as object)) part !== null && name !== 'says' && out.push({ key: `data.menu.${name}`, value: text(part) })
+    else out.push({ key: `data.${k}`, value: text(v) })
+  }
   out.push({ key: 'prev', value: r.prev }, { key: 'hash', value: r.hash })
   return out
 }

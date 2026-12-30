@@ -2,6 +2,7 @@
 // and the calendar: src/secret-rules.ts, src/desktop-end.ts, src/audit-period.ts; and that a value
 // in the generated document starts no line of its own (src/components/KbMarkdown.ts). Node reads the TypeScript files as they are.
 import { countForm } from '../src/count-form.ts'
+import { CALLS, callTitle } from '../src/call-titles.ts'
 import { RISK_NAMES } from '../src/risk-names.ts'
 import { deleteReach, deletesForAll } from '../src/system-delete.ts'
 import { readFileSync } from 'node:fs'
@@ -94,6 +95,18 @@ for (const name of devices) risks.add(name)
 if (risks.size < 20 || risks.has(undefined)) wrong.push('the risks of the guards were not found in the core')
 expect('the risks with a name', [...RISK_NAMES].sort(), [...risks].sort())
 for (const l of ['en', 'pl']) for (const k of risks) if (!catalogue(l).approvals.risk[k]) wrong.push(`${l}: the risk ${k} has no name`)
+
+// ---- the names of a held call in front of a section's title (src/call-titles.ts)
+const calls = new Set()
+for (const [, name] of read('ssh/src/guard.rs').matchAll(/SendKind::\w+ => "([a-z_]+)"/g)) calls.add(`ssh ${name}`)
+for (const [, name] of read('console/src/manager.rs').matchAll(/transport: Transport::Console,[^}]*? tool: "([a-z_]+)"/g)) calls.add(`console ${name}`)
+for (const [, name] of read('web-tools/src/manager.rs').matchAll(/\btool: "([a-z_]+)",\n/g)) if (name !== 'ask_user') calls.add(`web ${name}`)
+for (const [transport, file] of [['rdp', 'rdp-tools'], ['vnc', 'vnc-tools'], ['display', 'display-tools']])
+  for (const [, name] of read(`${file}/src/manager.rs`).matchAll(/(?:\.input\(who,(?: name,| Some\(&s\.name\(\)\),)?|self\.gate\(s, who,) "([a-z_]+)"/g)) if (!['move', 'scroll'].includes(name)) calls.add(`${transport} ${name}`)
+expect('the held calls with a name', [...CALLS].sort(), [...calls].sort())
+for (const l of ['en', 'pl']) for (const c of calls) if (!catalogue(l).approvals.call[c.replace(' ', '_')]) wrong.push(`${l}: the call ${c} has no name`)
+expect('a title in words', callTitle((k) => k, 'ssh run · rm -rf'), 'approvals.call.ssh_run · rm -rf')
+expect('a title without a call', callTitle((k) => k, 'git clean'), 'git clean')
 
 // ---- a number with its noun, in Polish too
 expect('the forms of a counted noun', [1, 2, 4, 5, 11, 12, 14, 21, 22, 101, 102, 112].map(countForm), ['one', 'few', 'few', 'many', 'many', 'many', 'many', 'many', 'few', 'many', 'few', 'many'])

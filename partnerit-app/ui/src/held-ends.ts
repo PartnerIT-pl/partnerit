@@ -13,6 +13,7 @@ import { coreTag, itemKey } from './cores'
 import { notify, toasts } from './notify'
 import { showView } from './panels'
 import { plain } from './excerpt-lines'
+import { menuLine } from './held-menu'
 import { askerWords } from './person-text'
 import { cameTooLate, services, type EndedHold } from './services'
 import { holdEndText, originLine } from './text'
@@ -63,14 +64,14 @@ function say(t: T, te: Te): void {
       ...(others.length
         ? {
             title: t('approvals.ended.several', { n: ends.length }),
-            items: ends.slice(0, LISTED).map((h) => ({ text: `${how(h)} · ${agentOf(t, h)}`, code: shortCommand(h.command) })),
+            items: ends.slice(0, LISTED).map((h) => ({ text: [how(h), agentOf(t, h), h.menu && menuLine(t, h.menu, shortCommand(h.command))].filter(Boolean).join(' · '), ...(h.menu ? {} : { code: shortCommand(h.command) }) })),
             more: ends.length > LISTED ? t('approvals.more', { n: ends.length - LISTED }) : undefined,
           }
         : {
             title: t(cameTooLate(last) ? 'approvals.ended.late' : ranElsewhere(last) ? 'approvals.ended.ran' : 'approvals.ended.notRun'),
             text: holdEndText(t, te, last),
             from: holdFrom(t, last),
-            items: [{ code: shortCommand(last.command) }],
+            items: [last.menu ? { text: menuLine(t, last.menu, shortCommand(last.command)) } : { code: shortCommand(last.command) }],
           }),
       action: here ? { label: t('approvals.ended.audit'), run: () => showView('audit', { conversation }), testid: 'toast-hold-audit' } : undefined,
     },

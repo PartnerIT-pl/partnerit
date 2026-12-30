@@ -23,7 +23,7 @@ export interface Toast {
   /** Who and where it concerns, as one muted line. */
   from?: string
   /** The things the notification is about: a literal (a command) each, with a line of words where they differ. */
-  items?: { code: string; text?: string }[]
+  items?: { code?: string; text?: string }[]
   /** "and n more", when not every thing is listed. */
   more?: string
   action?: { label: string; run: () => void; testid?: string }

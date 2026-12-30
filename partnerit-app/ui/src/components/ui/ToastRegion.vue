@@ -119,7 +119,7 @@ function onFocusOut(e: FocusEvent): void {
       <ul v-if="toast.items?.length" class="toast-items" role="list">
         <li v-for="(item, i) in toast.items" :key="i">
           <span v-if="item.text"><PlainText :text="item.text" /></span>
-          <code><PlainText :text="item.code" /></code>
+          <code v-if="item.code"><PlainText :text="item.code" /></code>
         </li>
         <li v-if="toast.more">{{ toast.more }}</li>
       </ul>

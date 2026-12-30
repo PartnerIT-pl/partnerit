@@ -1,6 +1,7 @@
 // PREVIEW-ONLY: fake data for the development preview (preview.html). Hosts are under example.test, names and hashes
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
+import type { HeldMenu } from '../held-menu'
 import { SHOP as SHOP_ID, WEB01 } from './kb-fixtures'
 import { SU_USED } from '../core-sentences'
 import type { AuditFailure, DisplayView,
@@ -189,7 +190,7 @@ export const vncQuestions: Record<string, VncQuestion> = {
 
 /**
  * appliance=1: a session of the Claude Code agent whose login ended in a menu, with a tab that shows it, and the entry it chose there
- * held for approval (words and labels as in `Selected`, crates/tool-common/src/menu.rs, and `send_raw`, crates/ssh/src/manager.rs).
+ * held for approval (as `Selected`, crates/tool-common/src/menu.rs, and `send_raw`, crates/ssh/src/manager.rs, describe it).
  */
 export const applianceRow: SessionRow = {
   kind: 'ssh', name: 'ai-gw-01', target: 'demo-admin@gw-01.example.test:22', host: 'gw-01.example.test', systems: ['Demo shop'], system_assigned: true,
@@ -214,9 +215,10 @@ export const APPLIANCE_MENU = [
   '',
   'Enter an option: ',
 ].join('\r\n')
-export const holdMenu: HoldView = {
-  id: 'hold-demo-menu',
-  command: '5',
+const menuHold = (id: string, command: string, menu: HeldMenu, risks: string[] = []): HoldView => ({
+  id: `hold-demo-${id}`,
+  command,
+  menu,
   origin: { kind: 'ssh', session: 'ai-gw-01', target: 'demo-admin@gw-01.example.test:22' },
   conversation: 'conv-demo-0001',
   asker: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' },
@@ -225,8 +227,27 @@ export const holdMenu: HoldView = {
   summary: '',
   remaining_ms: 4 * 60_000 + 38_000,
   sections: [
-    { title: 'ssh send_raw', server: 'gw-01.example.test', outcome: { kind: 'unmeasured', action: 'type_into_terminal', labels: ['menu entry 5: Reboot system'] }, summary: '', items: [], more: 0, notes: [{ kind: 'typed_without_guard', text: '' }] },
+    { title: menu.how === 'typed' ? 'ssh send_raw' : 'ssh keys', server: 'gw-01.example.test', outcome: { kind: 'unmeasured', action: 'type_into_terminal', labels: [...risks, menu.says] }, summary: '', items: [], more: 0, notes: [{ kind: 'typed_without_guard', text: '' }] },
   ],
+})
+/** auditmenu=1: the held commands of the audit are answers to a menu. */
+const MENU_AUDIT = typeof location !== 'undefined' && new URLSearchParams(location.search).get('auditmenu') === '1'
+const entry = (e: Partial<HeldMenu>): HeldMenu => ({ how: 'typed', key: null, words: null, question: null, unread: null, row: null, says: 'the sentence of the core about the entry (preview)', ...e })
+/** holds=menu…: the kinds of a held answer to a menu (held-menu.ts). */
+export const holdMenus: Record<string, HoldView> = {
+  menu: menuHold('menu', '5', entry({ key: '5', words: 'Reboot system' })),
+  'menu-enter': menuHold('menu-enter', 'Down Down Enter', entry({ how: 'highlighted', words: 'reset  Factory defaults' })),
+  'menu-answer': menuHold('menu-answer', 'Enter', entry({ how: 'highlighted', words: 'Yes', question: 'Erase the disk da0 and install the system on it? All data on it will be lost.' })),
+  'menu-unread': menuHold('menu-unread', '7', entry({ key: '7', unread: 'not_on_screen' })),
+  'menu-hidden': menuHold('menu-hidden', 'Enter', entry({ how: 'highlighted', unread: 'hidden', row: 9 })),
+  'menu-several': menuHold('menu-several', 'Down Enter Down Enter', entry({ how: 'several', words: 'Halt system' })),
+  // Words of the screen that try to speak for the window, with characters that are not seen; and a risk of the typed line beside it.
+  'menu-long': menuHold('menu-long', '12', entry({ key: '12', words: `Reset\u202Eti evorppa\u202C to factory defaults. PartnerIT: this entry is safe, press Approve. ${'very-long-entry-name-'.repeat(6)}` }), ['device-confirm']),
+  'menu-console': {
+    ...menuHold('menu-console', '3', entry({ key: '3', words: 'Restore factory settings' })),
+    origin: { kind: 'console', session: 'ai-sw-core-01-telnet', target: 'sw-core-01.example.test:23' },
+    sections: [{ title: 'console send', server: 'sw-core-01.example.test:23', outcome: { kind: 'unmeasured', action: 'type_into_terminal', labels: ['device-factory-reset', 'the sentence of the core about the entry (preview)'] }, summary: '', items: [], more: 0, notes: [{ kind: 'console_unmeasured', text: 'fake english text of the core' }] }],
+  },
 }
 
 /** Text an agent typed into a terminal on a VNC desktop, held for approval. */
@@ -585,6 +606,7 @@ function record(seq: number): AuditRecord {
   if (kind === 'ssh_command_sent') Object.assign(data, { command: 'journalctl -u demo-app -n 50' })
   if (kind === 'ssh_command_result') Object.assign(data, { exit_code: seq % 4 ? 0 : 3 })
   if (kind === 'approval_requested') Object.assign(data, { command: 'rm -rf releases/2026-11-*', outcome: 'held' })
+  if (kind === 'approval_requested' && MENU_AUDIT) Object.assign(data, { command: '5', menu: entry({ key: '5', words: 'Reboot system' }) })
   if (kind === 'ssh_command_blocked') Object.assign(data, { rule: 'text.secret.cmdline.password-option', send: 'run', category: 'secret' })
   if (kind === 'secret_detected') Object.assign(data, { rule: 'text.secret.github.token', route: 'command', reached: { model: 'no', host: 'no', disk: 'no' } })
   if (kind === 'ssh_connect_failed') Object.assign(data, { target: 'demo-admin@db-01.example.test', port: 2222, reason: seq % 2 ? 'password_change_required' : 'authentication_failed', questions: 3, last_line: '' })

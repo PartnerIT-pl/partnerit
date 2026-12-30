@@ -121,8 +121,14 @@ async function show(asked = false): Promise<void> {
   if (desktop.value !== d || d.state.status !== 'running') return
   await nextTick()
   centre()
-  // The section comes into view with the prompt in it, then the session takes the keyboard.
-  section.value?.scrollIntoView({ block: 'nearest' })
+  // The section comes into view with the prompt in it, under the line with the progress and Cancel (it stays at the top, views.css), then
+  // the session takes the keyboard.
+  const s = section.value
+  const docked = s?.parentElement?.querySelector<HTMLElement>('.install-progress[data-docked=true]')
+  if (s) {
+    s.style.scrollMarginBlockStart = docked && getComputedStyle(docked).position === 'sticky' ? `${docked.offsetHeight + 4}px` : ''
+    s.scrollIntoView({ block: 'start' })
+  }
   // The session takes the keyboard when it appears, so the answer can start at once.
   if (asked || prompt.value !== 'silent') d.focus()
 }
@@ -174,7 +180,6 @@ defineExpose({ focus: () => desktop.value?.focus() })
       </p>
     </div>
     <p id="core-install-uac-how" class="install-uac-how" data-testid="core-install-uac-how">{{ t(uacText('uac.how.', prompt), where) }}</p>
-    <p v-if="prompt !== 'silent'" id="core-install-uac-empty" class="install-uac-keys" data-testid="core-install-uac-empty">{{ t('cores.install.uac.empty') }}</p>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-install-uac-problem">
       <Icon name="alert" /><span>{{ problem }}</span>
       <button v-if="session" type="button" class="btn btn-sm" data-testid="core-install-uac-again" @click="show(true)">{{ t('cores.install.uac.showAgain') }}</button>
@@ -198,5 +203,7 @@ defineExpose({ focus: () => desktop.value?.focus() })
       </div>
     </div>
     <p id="core-install-uac-keys" class="install-uac-keys" data-testid="core-install-uac-keys">{{ t(uacWords('uac.keys', prompt)) }}</p>
+    <!-- After the keys: in a window of 800 pixels this is what may be below the fold, not the prompt's buttons or how to leave it. -->
+    <p v-if="prompt !== 'silent'" id="core-install-uac-empty" class="install-uac-keys" data-testid="core-install-uac-empty">{{ t('cores.install.uac.empty') }}</p>
   </section>
 </template>

@@ -5,6 +5,7 @@
 // id on the window's list of cores (`listenCore`). A command about an object of a core (a terminal, a desktop view, a
 // question, a held command) names that core in `coreId`; a command that names none goes to the active core, the one
 // whose workspace the page shows (`shownCore`).
+import type { HeldMenu } from './held-menu'
 import type { EntraPage } from './entra-page'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -745,6 +746,8 @@ export interface HoldView {
   /** Who asks: the conversation's CLI, short id and tab, as a session row names its holder (`holderWords`); null when the
    * conversation is not known. */
   asker: SessionHolder | null
+  /** The entry of a menu on the session's screen that the held input chooses. */
+  menu?: HeldMenu | null
   forced: boolean
   measuring: boolean
   summary: string
@@ -765,6 +768,8 @@ export interface EndedHoldView {
   core?: string
   id: string
   command: string
+  /** As in `HoldView`. */
+  menu?: HeldMenu | null
   /** The session by its name, also when it has closed since. */
   origin: HoldOrigin
   conversation: string | null

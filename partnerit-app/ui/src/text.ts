@@ -1,6 +1,8 @@
 // Translated texts for things that come from Rust as codes plus data.
 import { CLOUD_BASES, CLOUD_SKIPS } from './cloud-notes'
 import { doubtKey } from './cluster-doubts'
+import { callTitle } from './call-titles'
+import type { HeldMenu } from './held-menu'
 import { RISK_NAMES } from './risk-names'
 import type { AgentEnded, AgentView, ApiError, ApprovalEndedData, HoldOrigin, HoldSection, NotGuardedBecause } from './api'
 import { connectError } from './connect-errors'
@@ -156,7 +158,8 @@ export function originParts(t: T, o: HoldOrigin): { label: string; detail: strin
     case 'local':
       return o.directory ? { label: t('approvals.origin.localIn'), detail: o.directory } : { label: t('approvals.origin.localUnknown'), detail: null }
     default:
-      return { label: t('approvals.origin.other', { origin: o.origin }), detail: null }
+      // The one origin of the core that has no kind of its own (`hold_view`, crates/services/src/services.rs).
+      return { label: o.origin === 'display session' ? t('approvals.origin.display') : t('approvals.origin.other', { origin: o.origin }), detail: null }
   }
 }
 
@@ -183,13 +186,14 @@ const list = (v: unknown) => (Array.isArray(v) ? v.map(String).join(' ') : '')
 /** The labels of an action that is not measured. For typed text and keys they are the risks the guards found, which have
  *  names here (`approvals.risk.*`, compared with the core's in scripts/check-window-words.mjs); of a click, the element's own words. */
 const RISKS = new Set(['type_into_terminal', 'type_into_desktop', 'send_keys', 'other'])
-function riskNames(t: T, o: Record<string, unknown>): string {
-  const labels = Array.isArray(o.labels) ? o.labels.map(String) : []
-  if (!RISKS.has(str(o.action)) || !labels.length) return list(o.labels)
+function riskNames(t: T, o: Record<string, unknown>, menu?: HeldMenu | null): string {
+  const labels = (Array.isArray(o.labels) ? o.labels.map(String) : []).filter((k) => k !== menu?.says)
+  if (!RISKS.has(str(o.action)) || !labels.length) return list(labels)
   return `(${labels.map((k) => (RISK_NAMES.has(k) ? t(`approvals.risk.${k}`) : k)).join(', ')})`
 }
 
-export function outcomeText(t: T, s: HoldSection, web = false): string {
+/** `menu`: the entry the input chooses, which the card names above; here stay the other risks. */
+export function outcomeText(t: T, s: HoldSection, web = false, menu?: HeldMenu | null): string {
   const o = s.outcome
   switch (o.kind) {
     case 'remove_files':
@@ -209,10 +213,11 @@ export function outcomeText(t: T, s: HoldSection, web = false): string {
     case 'forced':
       return t('approvals.outcome.forced')
     case 'failed':
-      return t('approvals.outcome.failed', { title: str(o.title) })
+      return t('approvals.outcome.failed', { title: callTitle(t, str(o.title)) })
     case 'too_many_fragments':
-      return t('approvals.outcome.too_many_fragments', { title: str(o.title) })
+      return t('approvals.outcome.too_many_fragments', { title: callTitle(t, str(o.title)) })
     case 'unmeasured':
+      if (menu) return [t('approvals.menu.unmeasured'), riskNames(t, o, menu)].filter(Boolean).join(' ')
       return t('approvals.outcome.unmeasured', { what: t(`approvals.${web ? 'actionWeb' : 'action'}.${str(o.action)}`), labels: riskNames(t, o) })
     case 'cloud': {
       const { effect, count } = cloudParts(t, s)!

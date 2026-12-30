@@ -959,6 +959,16 @@ const VIEWS = [
   ['readme-agent-approval', 'panel=approvals&tab=2'],
   ['readme-sessions', 'panel=sessions&tab=1&rowdetails=ssh-1'],
   ['readme-server-menu', 'appliance=1&tab=last&panel=approvals&holds=menu'],
+  // The kinds of a held answer to a menu.
+  ['held-menu-enter', 'appliance=1&tab=last&panel=approvals&holds=menu-enter'],
+  ['held-menu-answer', 'panel=approvals&holds=menu-answer'],
+  ['held-menu-unread', 'panel=approvals&holds=menu-unread'],
+  ['held-menu-hidden', 'panel=approvals&holds=menu-hidden'],
+  ['held-menu-several', 'panel=approvals&holds=menu-several'],
+  ['held-menu-long', 'panel=approvals&holds=menu-long'],
+  ['held-menu-console', 'panel=approvals&holds=menu-console'],
+  ['held-menu-toast', 'tab=1&holds=menu&toast=hold'],
+  ['held-menu-audit', 'view=audit&auditmenu=1'],
   ['readme-addresses', 'view=kb&kbsel=web01&kbwaiting=1'],
   ['readme-rdp', 'desktop=agent&panel=sessions'],
   ['readme-issues', 'view=issues&issuelook=open&issuesel=shop-12&issuemarkup=0&ws=tree&wssel=prod'],
@@ -1717,10 +1727,10 @@ const README_PICTURES = {
 const README_CLIP = {
   'core-install-question': { x: 160, y: 0, width: 960, height: 800 },
   'core-install-sudo': { x: 160, y: 92, width: 960, height: 770 },
-  'core-install-uac': { x: 336, y: 14, width: 608, height: 986 },
+  'core-install-uac': { x: 336, y: 0, width: 608, height: 771 },
 }
 // The heights end a list between two rows, or show the whole of what the picture is about.
-const README_HEIGHT = { systems: 925, incidents: 870, addresses: 928, rdp: 767, 'core-install-sudo': 900, 'core-install-uac': 1000 }
+const README_HEIGHT = { systems: 925, incidents: 870, addresses: 928, rdp: 767, 'core-install-sudo': 900 }
 // The version in the pictures: that of package.json, or of --release when the pictures are taken before the release sets it.
 const RELEASE = args.includes('--release') ? args[args.indexOf('--release') + 1] : JSON.parse(readFileSync(join(ui, 'package.json'), 'utf8')).version
 const VARIANTS = [
@@ -4045,7 +4055,7 @@ const inTerm = '#panel-1 .xterm-screen'
     await sleep(200)
     ok((await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'approval_decide').length`)) === 2, 'and Enter typed in the terminal decides nothing', 'a decision was sent')
     await setup({ width: 800, height: 600, scale: 2 })
-    for (const [lang, holds] of [['en', '1'], ['pl', '1'], ['en', 'web'], ['pl', 'web'], ['en', 'cluster'], ['pl', 'cluster'], ['en', 'clusters'], ['pl', 'clusters']]) {
+    for (const [lang, holds] of [['en', '1'], ['pl', '1'], ['en', 'web'], ['pl', 'web'], ['en', 'cluster'], ['pl', 'cluster'], ['en', 'clusters'], ['pl', 'clusters'], ['en', 'menu'], ['pl', 'menu'], ['en', 'menu-console'], ['pl', 'menu-console']]) {
       await open(`panel=approvals&holds=${holds}&lang=${lang}${extra}`)
       await waitFor(`document.activeElement?.dataset.testid === 'hold-cancel'`, 4000).catch(() => {})
       const out = await evaluate(`(() => {
@@ -4061,15 +4071,38 @@ const inTerm = '#panel-1 .xterm-screen'
         if (doubt && doubt.top < command.bottom) bad.push('hold-cluster-doubt stands before the command')
         // The first line of the command is read whole: above the row, and above the sign over it that says there is more (scroll-ends.ts).
         const words = document.createRange()
-        words.selectNodeContents(document.querySelector('[data-testid=hold-command]'))
+        words.selectNodeContents(document.querySelector('[data-testid=hold-menu-words]') ?? document.querySelector('[data-testid=hold-command]'))
         const line = words.getClientRects()[0], sign = getComputedStyle(document.querySelector('.hold-decision'), '::before')
         if (line.bottom > decision.top - (sign.content === 'none' ? 0 : parseFloat(sign.height) || 0) + 1) bad.push('hold-command')
         for (const id of ['hold-summary', 'hold-cancel', 'hold-approve']) if (!box(id).height || box(id).bottom > p.bottom + 1) bad.push(id)
         return bad.join()
       })()`)
-      ok(!out, `800 x 600 at 200 % (${lang}${{ 1: '', web: ', a web action', cluster: ', a cluster', clusters: ', two clusters' }[holds]}): the agent, the address, the command's start, the impact and the buttons are in view together`, out)
+      ok(!out, `800 x 600 at 200 % (${lang}${{ 1: '', web: ', a web action', cluster: ', a cluster', clusters: ', two clusters', menu: ', a menu', 'menu-console': ', the menu of a device' }[holds]}): the agent, the address, the command's start, the impact and the buttons are in view together`, out)
     }
     await setup({})
+  })
+
+  // A held answer to a menu is named by the words of its entry wherever it is named; the key never stands alone.
+  await group(mode, 'a held entry of a menu', async (ok) => {
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.replace(/\\s+/g, ' ').trim() ?? ''`)
+    await open(`panel=approvals&holds=menu${extra}`)
+    ok((await text('hold-menu-words')) === 'Reboot system' && (await text('hold-command')) === '5', 'the entry and the key that is sent', `${await text('hold-menu-words')} / ${await text('hold-command')}`)
+    ok(/as the screen shows it Reboot system$/.test(await evaluate(`document.querySelector('[data-testid=hold]').getAttribute('aria-labelledby').split(' ').map((id) => document.getElementById(id).textContent).join(' ')`)), "the card's name for a screen reader has the entry's words", 'they are missing')
+    ok(!/send_raw|preview\)/.test(await text('hold')) && /Text typed into the SSH session/.test(await text('hold')), "no name of the core's call and no sentence of the core is on the card", await text('hold'))
+    ok(!/type the|text typed into the terminal/.test(await text('hold-outcome')), 'the outcome speaks of the entry', await text('hold-outcome'))
+    await open(`panel=approvals&holds=menu-long${extra}`)
+    ok((await text('hold-menu-words')).includes('U+202E') && /confirms a restart/.test(await text('hold-outcome')), 'unseen characters of the screen are codes, and another risk stays', `${await text('hold-menu-words')} / ${await text('hold-outcome')}`)
+    for (const [kind, want] of [['unread', /entry 7 could not be read/], ['hidden', /row 9/]]) {
+      await open(`panel=approvals&holds=menu-${kind}${extra}`)
+      ok(want.test(await text('hold-menu-unread')) && !(await text('hold-menu-words')), `an entry without known words says so (${kind})`, await text('hold-menu-unread'))
+    }
+    await open(`panel=approvals&holds=menu-answer${extra}`)
+    ok(/Erase the disk/.test(await text('hold-menu-question')) && (await text('hold-menu-words')) === 'Yes', 'an answer stands under its question', await text('hold-menu'))
+    await open(`tab=1&holds=menu&toast=hold${extra}`)
+    await waitFor(`document.querySelector('[data-testid=toast-hold]')`, 4000)
+    ok(/“Reboot system” \(sent: 5\)/.test(await text('toast-hold')), 'the notification names the entry', await text('toast-hold'))
+    await open(`view=audit&auditmenu=1${extra}`)
+    ok(await evaluate(`[...document.querySelectorAll('[data-testid=audit-summary]')].some((e) => /“Reboot system” \\(sent: 5\\)/.test(e.textContent))`), 'the audit names the entry', 'no summary does')
   })
 
   // A hold that ends by itself says so and stays; the person's own decision and the ends of before the start do not.
@@ -7295,6 +7328,7 @@ const inTerm = '#panel-1 .xterm-screen'
     await waitFor(`document.querySelector('[data-testid=core-install-uac][data-view=running]')`, 4000)
     await sleep(400)
     ok((await active()) === 'core-install-uac-canvas', 'the session takes the keyboard when it appears', await active())
+    ok(await evaluate(`(() => { const box = (id) => document.querySelector('[data-testid=' + id + ']').getBoundingClientRect(); return innerWidth !== 1280 || (['core-install-progress', 'core-install-cancel', 'core-install-uac-time', 'core-install-uac-keys'].every((id) => box(id).top >= 0 && box(id).bottom <= innerHeight + 1) && box('core-install-uac-time').top >= box('core-install-progress').bottom - 1) })()`), 'the progress, Cancel, the time left and the keys are in view with the prompt at 1280 x 800', 'one of them is not')
     const left = Number(await evaluate(`document.querySelector('[data-testid=core-install-uac-time]')?.dataset.left`))
     ok(left > 240 && left <= 270, 'the time left counts to the deadline of a Yes (270 s), not to the window\'s wait', String(left))
     const keysBefore = await seen('key')

@@ -21,6 +21,8 @@ import { agentTab, askerWords } from '../person-text'
 import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
 import { answerMessage, messageKey } from '../held-messages'
+import { callTitle } from '../call-titles'
+import HoldMenu from './HoldMenu.vue'
 import HoldMessage from './HoldMessage.vue'
 import HoldPicture from './HoldPicture.vue'
 import HoldSecret from './HoldSecret.vue'
@@ -132,11 +134,15 @@ function clusters(h: HoldView): ReturnType<typeof clusterOf>[] {
   }
   return [...seen.values()]
 }
+/** What the outcome of a menu's entry says already: that nothing was measured. */
+const SAID_BY_MENU = new Set(['typed_without_guard', 'console_unmeasured'])
+/** Nothing beside the entry was found: its words above are what counts, and this line only says that nothing was measured. */
+const onlyMenu = (h: HoldView, s: HoldView['sections'][number]) => Boolean(h.menu) && Array.isArray(s.outcome.labels) && s.outcome.labels.every((l) => l === h.menu?.says)
 /** A command of one part has its cluster above; of several, each part also says which is its own. */
-const notesOf = (h: HoldView, notes: HoldNote[]) => (h.sections.length > 1 ? notes : notes.filter((n) => n.kind !== 'cloud_cluster'))
+const notesOf = (h: HoldView, notes: HoldNote[]) => notes.filter((n) => !(h.menu && SAID_BY_MENU.has(n.kind)) && (h.sections.length > 1 || n.kind !== 'cloud_cluster'))
 
 /** What Approve of this hold stands for, and where: the holds before it, the command and whether its impact is known yet. */
-const approves = (i: number, h: HoldView) => `${services.holds.slice(0, i).map((x) => itemKey(x.view.core, x.view.id)).join()} ${h.command} ${h.measuring}`
+const approves = (i: number, h: HoldView) => `${services.holds.slice(0, i).map((x) => itemKey(x.view.core, x.view.id)).join()} ${h.command} ${h.menu?.says ?? ''} ${h.measuring}`
 
 /** Longer than two lines at 200 % text in the smallest window: such a summary does not stay over the buttons there. */
 const LONG_SUMMARY = 100
@@ -163,9 +169,11 @@ function summaryParts(h: HoldView): { what: string; rest: string } {
   const [first, ...others] = h.sections
   if (!first) return { what: h.forced ? t('approvals.forced') : '', rest: '' }
   const more = others.length ? t('approvals.more', { n: others.length }) : ''
+  // The other risks of a menu's entry are read above, before Approve works: here they would push the entry's words out of a short panel.
+  if (h.menu) return { what: t('approvals.menu.summary'), rest: '' }
   const cloud = cloudParts(t, first)
   if (cloud?.count) return { what: `${cloud.effect}.`, rest: [cloud.count, more].filter(Boolean).join(' ') }
-  return { what: outcomeText(t, first, isWeb(h)), rest: more }
+  return { what: outcomeText(t, first, isWeb(h), h.menu), rest: more }
 }
 const summary = (h: HoldView): string => Object.values(summaryParts(h)).filter(Boolean).join(' ')
 
@@ -245,7 +253,7 @@ function showTab(tab: Tab): void {
       data-testid="hold"
       :data-id="h.view.id"
       :data-core="h.view.core"
-      :aria-labelledby="`${domId(h.view)}-what`"
+      :aria-labelledby="h.view.menu ? `${domId(h.view)}-what ${domId(h.view)}-words` : `${domId(h.view)}-what`"
     >
       <div class="entry-line">
         <StatusBadge tone="warning" icon="shield" class="hold-mark">{{ t('approvals.held') }}</StatusBadge>
@@ -278,8 +286,11 @@ function showTab(tab: Tab): void {
       <p v-if="coreTag(t, h.view.core)" class="hold-where" data-testid="hold-core" :data-core="h.view.core">
         <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, h.view.core) }) }}</span>
       </p>
-      <p class="hold-label hold-what" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
-      <pre v-more class="command" data-testid="hold-command" tabindex="0"><PlainText :text="h.view.command" lines /></pre>
+      <HoldMenu v-if="h.view.menu" :menu="h.view.menu" :command="h.view.command" :id-base="domId(h.view)" />
+      <template v-else>
+        <p class="hold-label hold-what" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
+        <pre v-more class="command" data-testid="hold-command" tabindex="0"><PlainText :text="h.view.command" lines /></pre>
+      </template>
       <HoldSecret v-if="h.view.incident" :incident="h.view.incident" :core="h.view.core" />
       <template v-if="isWeb(h.view)">
         <p class="hold-label">{{ t('approvals.element') }}</p>
@@ -290,8 +301,8 @@ function showTab(tab: Tab): void {
       <p v-if="h.view.measuring" class="muted" data-testid="hold-measuring">{{ t('approvals.measuring') }}</p>
       <section v-for="(s, j) in h.view.sections" :key="j" class="hold-section">
         <!-- The part of the command a section measures is named only when the command has several parts. -->
-        <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title"><PlainText :text="s.title" /><span v-if="s.server" class="muted"> · <PlainText :text="t('approvals.server', { server: s.server })" /></span></p>
-        <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind"><PlainText :text="outcomeText(t, s, isWeb(h.view))" /></p>
+        <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title"><PlainText :text="callTitle(t, s.title)" /><span v-if="s.server" class="muted"> · <PlainText :text="t('approvals.server', { server: s.server })" /></span></p>
+        <p class="hold-outcome" data-testid="hold-outcome" :data-quiet="onlyMenu(h.view, s) || undefined" :data-kind="s.outcome.kind"><PlainText :text="outcomeText(t, s, isWeb(h.view), h.view.menu)" /></p>
         <ul v-if="s.items.length" class="hold-items">
           <li v-for="item in s.items" :key="item" class="mono"><PlainText :text="item" /></li>
           <li v-if="s.more" class="muted">{{ t('approvals.more', { n: s.more }) }}</li>

@@ -31,6 +31,7 @@ import { agentOf, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSession
 import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { holdFrom, shortCommand, watchHoldEnds } from '../held-ends'
+import { menuLine } from '../held-menu'
 import { watchMessages } from '../held-messages'
 import { notify, announce, toasts, withdraw } from '../notify'
 import { closeAgentStart, openSide, showView, side, toggleSide, ui } from '../panels'
@@ -697,7 +698,7 @@ watch(
       if (side() === 'approvals') announce(title, 'assertive')
       else
         notify(
-          { key: holdKey(h.view), tone: 'danger', icon: 'shield', title, text: shortCommand(h.view.command), code: true, from: holdFrom(t, h.view), testid: 'toast-hold', action: { label: t('toast.hold.review'), run: () => openSide('approvals'), testid: 'toast-hold-review' } },
+          { key: holdKey(h.view), tone: 'danger', icon: 'shield', title, text: h.view.menu ? menuLine(t, h.view.menu, shortCommand(h.view.command)) : shortCommand(h.view.command), code: !h.view.menu, from: holdFrom(t, h.view), testid: 'toast-hold', action: { label: t('toast.hold.review'), run: () => openSide('approvals'), testid: 'toast-hold-review' } },
           'assertive',
         )
     }

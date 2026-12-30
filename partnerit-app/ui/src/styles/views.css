@@ -920,6 +920,25 @@
   margin-inline-start: auto;
 }
 
+/* While the UAC prompt waits, the progress and Cancel stay at the top and the Windows session scrolls under them. Not where a
+   short window would lose too much of the prompt. */
+@media (min-height: 40em) {
+  .install-progress[data-docked='true'] {
+    position: sticky;
+    /* To the edge of the area that scrolls, over its padding: nothing shows above it. */
+    inset-block-start: calc(-1 * var(--space-5));
+    z-index: 1;
+    margin-block: calc(-1 * var(--space-1));
+    padding-block: var(--space-1);
+    background: var(--bg);
+  }
+
+  .modal .install-progress[data-docked='true'] {
+    inset-block-start: calc(-1 * var(--space-4));
+    background: var(--surface);
+  }
+}
+
 /* The password sudo or su asks for: inline in the run's view, set apart by a line on its start edge. Its heading lines
    up with the facts and the field under it (the dialog's own head padding does not apply here). */
 .install-sudo {
@@ -1004,7 +1023,7 @@
   box-sizing: border-box;
   inline-size: 0;
   min-inline-size: 100%;
-  max-block-size: min(640px, 75vh);
+  max-block-size: min(640px, 73vh);
   min-block-size: 12rem;
   padding: var(--space-2);
   overflow: auto;
@@ -3883,6 +3902,38 @@
   overflow-wrap: anywhere;
 }
 
+/* The entry of a menu that a held answer chooses (HoldMenu.vue): its words, then what is sent, as one group. */
+.hold-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.hold-menu > .hold-label ~ .hold-label {
+  margin-block-start: var(--space-1);
+}
+
+.hold-menu-words {
+  font-weight: var(--weight-strong);
+}
+
+.hold-menu .hold-menu-unread {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+}
+
+.hold-menu-unread > .icon {
+  flex: none;
+  margin-block-start: 0.2em;
+  color: var(--warning);
+}
+
+.hold-menu-sent {
+  overflow-wrap: anywhere;
+}
+
 .hold-where {
   display: flex;
   align-items: flex-start;
@@ -3983,6 +4034,10 @@
   font-weight: var(--weight-strong);
 }
 
+.hold-outcome[data-quiet='true'] {
+  font-weight: inherit;
+}
+
 .hold-items {
   margin: 0;
   padding-inline-start: var(--space-4);
@@ -4057,7 +4112,7 @@
     order: 2;
   }
 
-  .hold > :is(.hold-where, .command, .hold-message-title) {
+  .hold > :is(.hold-where, .hold-menu, .command, .hold-message-title) {
     order: 0;
   }
 
@@ -4086,7 +4141,8 @@
     order: 1;
   }
 
-  .hold > .command {
+  .hold > .command,
+  .hold-menu > .command {
     max-block-size: 5.5rem;
     padding-block: var(--space-1);
     flex: none;
