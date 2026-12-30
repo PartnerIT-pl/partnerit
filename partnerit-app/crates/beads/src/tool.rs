@@ -573,6 +573,9 @@ fn find_host(view: &View, host: &str) -> Result<partnerit_systems::Host, ToolErr
         return Ok(h);
     }
     let named = view.hosts_named(host);
+    if let (true, Some(kept)) = (named.is_empty(), view.merged_into(host)) {
+        return Err(fail("unknown_host", format!("The record {:?} was merged into {}, which is the same machine. Nothing was done. Repeat the call with that id.", shown(host), self::named(&kept))));
+    }
     match &named[..] {
         [only] => Ok(only.clone()),
         [_, _, ..] => Err(fail(

@@ -221,7 +221,7 @@ impl PersonRecorder {
         let (Some(ssh), Some(systems)) = (self.ssh.upgrade(), self.systems.as_ref().and_then(Weak::upgrade)) else { return };
         let Some(info) = ssh.list().into_iter().find(|i| i.name == session) else { return };
         let Some(seen) = ssh.person_fingerprints(session) else { return };
-        let chosen = info.person.as_ref().and_then(|p| p.host_id.clone());
+        let chosen = info.person.as_ref().and_then(|p| p.host_id.as_deref()).map(|id| systems.current_id(id));
         // The row's target is `account@host:port` (`Target::label`).
         let (destination, port) = info.target.rsplit_once(':').unwrap_or((&info.target, "22"));
         let target = Target::parse(destination, port.parse().ok()).ok();

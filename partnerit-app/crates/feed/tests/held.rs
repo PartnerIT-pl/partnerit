@@ -173,6 +173,29 @@ fn a_record_joined_into_another_is_still_known_as_a_cluster() {
     assert_eq!(core.mentions(&other.id), 0);
 }
 
+/// The changes of a record that is merged before they were sent go out all the same, once, with the merge after them: the
+/// server ends with the absorbed record in no system.
+#[test]
+fn unsent_changes_of_a_merged_host_do_not_stop_the_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path());
+    let feeder = core.feeder(dir.path(), Config { hold_other_kinds: false, ..small() });
+    pump(&feeder);
+    let other = core.registry.create_host(&Evidence::new("192.0.2.9", 22, None, vec![])).unwrap();
+    core.registry.assign(&other.id, &core.system).unwrap();
+    core.fact(&other.id, "of the absorbed one");
+    core.kb.add_note(&Target::host(&other.id).unwrap(), Some(&core.system), &NoteInput { kind: NoteKind::Observation, text: "Not sent yet.".into(), basis: "looked".into(), author: "user:1".into(), refs: vec![] }).unwrap();
+    core.kb.merge_host(&core.web, &other.id).unwrap();
+    core.registry.merge_claimed_hosts(&core.web, &other.id).unwrap();
+    core.kb.write_document(&Target::host(&core.web).unwrap(), &partnerit_feed::catalog_of(&core.registry)).unwrap();
+    pump(&feeder);
+    core.assert_all_sent_once();
+    let last = items(&core.queue, Stream::Registry).into_iter().rfind(|p| p["host_id"] == other.id.as_str()).unwrap();
+    assert_eq!((last["kind"].as_str(), last["system_id"].as_str()), (Some("host_unassigned"), Some(core.system.as_str())));
+    assert_server_accepts(&core.queue, DEVICE);
+    assert_eq!(feeder.pump_all().enqueued(), 0);
+}
+
 #[test]
 fn what_is_about_a_system_deleted_on_the_server_waits_until_the_server_has_it_again() {
     let dir = tempfile::tempdir().unwrap();

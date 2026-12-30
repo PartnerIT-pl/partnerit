@@ -23,7 +23,7 @@ use crate::reader::{granted, granted_refusal, granted_text};
 use crate::layer::{clean, host_label, HostOf, KnowledgeLayer, SessionRef};
 
 /// Names of every tool this module registers.
-pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact", "kb_retract", "kb_add_system", "kb_add_host", "kb_targets", "kb_add_cluster", "kb_set_scope", "kb_add_cloud_account"];
+pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact", "kb_retract", "kb_add_system", "kb_add_host", "kb_merge_hosts", "kb_targets", "kb_add_cluster", "kb_set_scope", "kb_add_cloud_account"];
 
 /// The most hosts of a system whose cores `kb_system` lists, and of the hits whose cores `kb_search` lists.
 const SYSTEM_HOSTS_SHOWN: usize = 50;
@@ -179,6 +179,10 @@ impl KnowledgeLayer {
         if found.len() > 1 {
             let list = found.iter().take(30).map(|h| format!("{} [{}]", host_label(h), h.id)).collect::<Vec<_>>().join("; ");
             return fail("ambiguous_host", format!("{:?} names {} hosts: {list}. Nothing was done. Repeat the call with the id of the one you mean.", clean(&given.chars().take(80).collect::<String>()), found.len()));
+        }
+        // Only a kept record of the view: outside the workspace nothing is said about the merge either.
+        if let Some(kept) = view.merged_into(given) {
+            return fail("unknown_host", format!("The record {:?} was merged into {} [{}], which is the same machine. Nothing was done. Repeat the call with that id.", clean(&given.chars().take(80).collect::<String>()), host_label(&kept), kept.id));
         }
         fail("unknown_host", format!("There is no host {:?}. {} Nothing was changed.", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
     }
@@ -867,7 +871,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     reg(
         "kb_add_host",
         ToolReach::Registry,
-        "Add a host you found (in an inventory, a configuration, a monitoring panel, the user's words) to the registry without connecting to it, and place it in a system; or place a known host in a system (`host` and `system`). Notes, facts and issues about it work at once. The host is marked as not connected yet until the first connection to exactly this address and port, which completes the record with the host key or certificate; that connection still asks the user about the key. An address the registry has returns that host, not a second record. Hosts that may be the same machine are listed in a refusal (`similar_host`, `host_ambiguous`, `address_in_use`): use one of them, or repeat with `another_host` true when yours is another machine. The user is notified. Do not scan for hosts: add what you read or were told, and only a host you are sure exists, because a host record cannot be deleted, by the user either. There is no tool to take a host out of a system: ask the user. Never put a secret in any argument.",
+        "Add a host you found (in an inventory, a configuration, a monitoring panel, the user's words) to the registry without connecting to it, and place it in a system; or place a known host in a system (`host` and `system`). Notes, facts and issues about it work at once. The host is marked as not connected yet until the first connection to exactly this address and port, which completes the record with the host key or certificate; that connection still asks the user about the key. An address the registry has returns that host, not a second record. Hosts that may be the same machine are listed in a refusal (`similar_host`, `host_ambiguous`, `address_in_use`): use one of them, or repeat with `another_host` true when yours is another machine. The user is notified. Do not scan for hosts: add what you read or were told, and only a host you are sure exists, because you cannot delete a host record. A second record of one machine is joined to the first with kb_merge_hosts. There is no tool to take a host out of a system: ask the user. Never put a secret in any argument.",
         obj(
             json!({
                 "address": {"type": "string", "description": "The host name or IP address a connection would use, without account, port or scheme, for example web01.example.com"},
@@ -882,6 +886,21 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
         ),
         &[],
         |l, c, a| Box::pin(async move { l.tool_add_host(c, a).await }),
+    )?;
+    reg(
+        "kb_merge_hosts",
+        ToolReach::Registry,
+        "Merge two host records that are one machine, for example a second record you added by mistake: `absorb` disappears, and `keep` gets its addresses, systems, facts, notes and issues. It works at once when at least one of the two has no key or certificate yet (nobody connected to it over SSH or RDP) and their machine names do not differ; that record is then the one that disappears, whichever you name, and the result says which was kept. The user is notified. Two records that both have a key are merged only by the user (`needs_person`), and so are two with different machine names (`machine_names_differ`): tell the user, who can do it in the Systems view. A merge cannot be undone: a similar name or a shared address alone is no proof (a forwarded port, a cluster address and a cloned machine look the same), so be sure, or ask. Only for hosts, not for clusters or cloud accounts. Never put a secret in any argument.",
+        obj(
+            json!({
+                "keep": {"type": "string", "description": "The host that stays: its name, id or short id"},
+                "absorb": {"type": "string", "description": "The record that disappears: its name, id or short id"},
+                "how": {"type": "string", "description": "How you know that the two are one machine, one line (at most 500 characters); shown to the user"},
+            }),
+            &["keep", "absorb", "how"],
+        ),
+        &[],
+        |l, c, a| Box::pin(async move { l.tool_merge_hosts(c, a).await }),
     )?;
     reg(
         "kb_targets",

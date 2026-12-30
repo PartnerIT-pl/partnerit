@@ -47,6 +47,7 @@ pub mod rdp_powershell;
 pub mod rdp_prompts;
 pub mod rdp_view;
 pub mod registry;
+pub mod host_merge;
 pub mod host_move;
 pub mod host_questions;
 pub mod registry_person;

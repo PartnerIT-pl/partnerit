@@ -63,6 +63,8 @@ pub struct KnowledgeLayer {
     pub(crate) new_host: Mutex<Option<NewHostCallback>>,
     /// Told of a system an agent created (see [`KnowledgeLayer::on_new_system`]).
     pub(crate) new_system: Mutex<Option<NewSystemCallback>>,
+    /// Told of two records this layer joined (see [`KnowledgeLayer::on_hosts_joined`]).
+    pub(crate) hosts_joined: Mutex<Option<crate::merge_hosts::HostsJoinedCallback>>,
     /// The sessions of the other protocols (see [`KnowledgeLayer::add_session_source`]).
     pub(crate) sources: Mutex<Vec<Arc<dyn SessionSource>>>,
     /// This core ([`KnowledgeLayer::set_core`]): the core whose sessions this layer resolves to hosts.
@@ -677,11 +679,20 @@ impl KnowledgeLayer {
             }
         };
         let shown = self.options.issues_shown;
+        // The labels of records that were merged into this host and whose issues do not have its label yet.
+        let waiting = self.systems.person().merges_with_issues_pending().into_iter().filter(|m| m.kept == host.id).map(|m| format!("host:{}", partnerit_kb::short_id(&m.absorbed)));
+        let labels: Vec<Option<String>> = match label {
+            None => vec![None],
+            Some(own) => std::iter::once(own).chain(waiting).map(Some).collect(),
+        };
         let read = tokio::task::spawn_blocking(move || -> Result<Vec<partnerit_beads::Issue>, String> {
-            match beads.existing(target).map_err(|e| e.to_string())? {
-                None => Ok(Vec::new()),
-                Some(db) => db.list(&Filter { labels: label.into_iter().collect(), ..Filter::default() }).map_err(|e| e.to_string()),
+            let Some(db) = beads.existing(target).map_err(|e| e.to_string())? else { return Ok(Vec::new()) };
+            let mut found: Vec<partnerit_beads::Issue> = Vec::new();
+            for label in labels {
+                let list = db.list(&Filter { labels: label.into_iter().collect(), ..Filter::default() }).map_err(|e| e.to_string())?;
+                found.extend(list.into_iter().filter(|i| !found.iter().any(|f| f.id == i.id)).collect::<Vec<_>>());
             }
+            Ok(found)
         });
         match tokio::time::timeout(self.options.issues_wait, read).await {
             Ok(Ok(Ok(mut list))) => {
@@ -712,16 +723,19 @@ impl KnowledgeLayer {
     }
 
     /// The hosts an issue is tied to, from its labels `host:<short id>`: `{host, host_label, this_host?, note?}`. The label
-    /// stays when the host leaves the system or its record is merged into another; `note` says so, because the label
-    /// alone would point to nothing unnoticed.
+    /// stays when the host leaves the system; `note` says so, because the label alone would point to nothing unnoticed. A
+    /// merge gives it the kept host ([`crate::merge_hosts`]).
     fn issue_hosts(&self, labels: &[String], this: &Host, system: Option<&System>, view: &View) -> Vec<Value> {
         let hosts = view.hosts();
+        // A label that the merge of its record has not reached yet is read as the kept host's.
+        let current = |short: &str| view.merged_into(short).map_or_else(|| short.to_string(), |h| h.short_id());
         labels
             .iter()
             .filter_map(|l| l.strip_prefix("host:"))
-            .map(|short| match hosts.iter().find(|h| h.short_id() == short) {
+            .map(|short| (short, current(short)))
+            .map(|(short, now)| match hosts.iter().find(|h| h.short_id() == now) {
                 Some(h) => {
-                    let mut v = json!({"host": short, "host_label": host_label(h)});
+                    let mut v = json!({"host": now, "host_label": host_label(h)});
                     if h.id == this.id {
                         v["this_host"] = json!(true);
                     }
@@ -732,7 +746,7 @@ impl KnowledgeLayer {
                 }
                 // The same words for a host outside the workspace and for none.
                 None if view.workspace().is_some() => json!({"host": clean(short), "note": "no host of your workspace has this id"}),
-                None => json!({"host": clean(short), "note": "no host of this registry has this id: its record was deleted or merged into another, or the issue comes from another core"}),
+                None => json!({"host": clean(short), "note": "no host of this registry has this id: its record was deleted, or the issue comes from another core"}),
             })
             .collect()
     }

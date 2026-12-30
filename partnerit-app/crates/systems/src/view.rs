@@ -48,7 +48,10 @@ impl AgentRegistry {
     /// The registry as a launch sees it: `workspace` is the launch's workspace (`None`: it sees everything), `granted` the
     /// hosts the person allowed it.
     pub fn view(&self, workspace: Option<&str>, granted: &[String]) -> View {
-        View { registry: self.registry.clone(), workspace: workspace.map(str::to_string), granted: granted.iter().cloned().collect() }
+        // A permission for a record that was merged holds for the machine, which is the kept record now; not when only an agent
+        // said that the two are one.
+        let followed = |id: &String| self.registry.read(|st| st.merged(id).filter(|m| !m.claimed).map_or_else(|| id.clone(), |m| m.kept.clone()));
+        View { registry: self.registry.clone(), workspace: workspace.map(str::to_string), granted: granted.iter().map(followed).collect() }
     }
 }
 
@@ -196,6 +199,10 @@ impl View {
         self.workspace.as_deref()
     }
 
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
     fn read<R>(&self, f: impl FnOnce(&State, &Sight<'_>) -> R) -> R {
         self.registry.read(|st| f(st, &Sight { view: self, tree: st.tree() }))
     }
@@ -251,8 +258,10 @@ impl View {
         self.read(|st, sight| st.hosts.iter().filter_map(|h| sight.show(st, h)).collect())
     }
 
+    /// The record of an identifier that the application holds (of a session, a permission); one that was merged leads to the
+    /// record that was kept. What an agent wrote is looked up with [`View::find_host`], which does not follow it.
     pub fn host(&self, id: &str) -> Option<Host> {
-        self.read(|st, sight| st.hosts.iter().find(|h| h.id == id).and_then(|h| sight.show(st, h)))
+        self.read(|st, sight| st.current(id).and_then(|h| sight.show(st, h)))
     }
 
     /// The record an agent names by its identifier or its short one, in any letter case.
@@ -268,9 +277,9 @@ impl View {
         self.read(|st, sight| st.hosts.iter().filter(|h| h.is_host() && (has(&h.given_name) || has(&h.machine_name))).filter_map(|h| sight.show(st, h)).collect())
     }
 
-    /// Why the host is in view; `None` when it is not, or there is no such host.
+    /// Why the host is in view; `None` when it is not, or there is no such host. A merged record is followed, as in [`View::host`].
     pub fn standing(&self, host: &str) -> Option<Standing> {
-        self.read(|st, sight| st.hosts.iter().find(|h| h.id == host).and_then(|h| sight.standing(st, h)))
+        self.read(|st, sight| st.current(host).and_then(|h| sight.standing(st, h)))
     }
 
     /// The systems in view that the host is placed in, in placement order.

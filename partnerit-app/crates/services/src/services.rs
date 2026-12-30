@@ -38,7 +38,7 @@
 //!
 //! The knowledge base (`partnerit-kb`, through `partnerit-feed`) is opened at `<data directory>/kb/` after the registry, like it
 //! released between logins; its change list and the registry's are sources of the feeder (`kb`, `registry`). The
-//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, `kb_retract`, `kb_add_system`, `kb_add_host`, `kb_targets`, `kb_add_cluster`, `kb_add_cloud_account`, `kb_set_scope`, and the digest after a
+//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, `kb_retract`, `kb_add_system`, `kb_add_host`, `kb_merge_hosts`, `kb_targets`, `kb_add_cluster`, `kb_add_cloud_account`, `kb_set_scope`, and the digest after a
 //! connect) are registered after the incident sink is set, with the window's knowledge base, registry, Beads handle,
 //! audit writer and sink; without the registry or the knowledge base they are absent (one log line). The layer is kept
 //! in [`Running::knowledge`] for the view's settings (`kb_view.rs`), which also sends `kb_changed` while the services
@@ -183,6 +183,8 @@ pub struct Running {
     observed: Mutex<Vec<crate::registry::LookupView>>,
     /// The latest systems agents created, for `registry_systems_observed`.
     added_systems: Mutex<Vec<crate::registry::SystemHead>>,
+    /// The merges of host records by agents ([`crate::host_merge`]).
+    merged: Mutex<Vec<crate::host_merge::MergedView>>,
 }
 
 impl Running {
@@ -219,6 +221,14 @@ impl Running {
 
     pub(crate) fn added_systems(&self) -> Vec<crate::registry::SystemHead> {
         lock(&self.added_systems).clone()
+    }
+
+    pub(crate) fn note_merged(&self, view: crate::host_merge::MergedView) {
+        crate::host_merge::keep(&mut lock(&self.merged), view);
+    }
+
+    pub(crate) fn merged_hosts(&self) -> Vec<crate::host_merge::MergedView> {
+        lock(&self.merged).clone()
     }
 
     pub fn incident_store(&self) -> &Arc<IncidentStore> {
@@ -1220,6 +1230,10 @@ impl Services {
                         layer.on_new_host(Arc::new(move |host| announce_recorded(&me, host)));
                         let me = self.me.clone();
                         layer.on_new_system(Arc::new(move |system| crate::registry::announce_new_system(&me, &system)));
+                        let me = self.me.clone();
+                        layer.on_hosts_joined(Arc::new(move |joined| crate::host_merge::announce_joined(&me, joined)));
+                        // What an earlier run of the core could not finish (a missing `bd`, a crash).
+                        layer.move_issues_in_background();
                         // The RDP, VNC and web sessions: the tools find their hosts too, and the Windows collectors run
                         // through an RDP session's worker.
                         crate::kb_sources::attach(&layer, &rdp.mgr, &vnc.mgr, &web.mgr, &console.mgr);
@@ -1432,6 +1446,7 @@ impl Services {
             login_user: user,
             observed: Mutex::new(Vec::new()),
             added_systems: Mutex::new(Vec::new()),
+            merged: Mutex::new(Vec::new()),
         });
         running.discover_contexts();
         Ok(running)

@@ -491,6 +491,9 @@ fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d
     // The server's list is the whole truth about the other cores: one it no longer names is dropped. Without a matched
     // host on the server there is no list to follow, and nothing is dropped.
     registry.sync_reach(&host.id, &reach, !matched.is_empty())?;
+    // A record this core merged into another one stays on the server until the merge is uploaded, and after that without a
+    // system. What it held was moved to the kept record here under new identifiers, so it would come back as a second copy.
+    let matched: Vec<String> = matched.into_iter().filter(|h| registry.current_id(h) == *h).collect();
     let mut unreadable_values = 0;
     let facts = d
         .facts

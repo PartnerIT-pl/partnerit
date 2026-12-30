@@ -81,6 +81,13 @@ pub fn bind_host_id(key: &str, host_id: &str) {
     }
 }
 
+/// The registry merged the record `old` into `new`: the records of the sessions bound to it name `new` from now on.
+pub fn rebind_host_id(old: &str, new: &str) {
+    for (_, id) in lock().map.values_mut().filter_map(|e| e.host_id.as_mut()).filter(|(_, id)| id == old) {
+        *id = new.to_string();
+    }
+}
+
 fn unbind(key: &str) {
     let mut b = lock();
     if b.map.remove(key).is_some() {
@@ -188,6 +195,18 @@ mod tests {
         assert_eq!(server_of(key), Some(Server { label: "one.example.test".into(), host_id: Some("host-fake-1".into()) }));
         bind_session(key, "/not a host");
         assert_eq!(server_of(key), None);
+    }
+
+    #[test]
+    fn a_session_of_a_merged_record_names_the_kept_one() {
+        let (moved, other) = ("ssh-test-merged", "ssh-test-not-merged");
+        for (key, host) in [(moved, "host-fake-absorbed"), (other, "host-fake-other")] {
+            bind_session(key, "one.example.test");
+            bind_host_id(key, host);
+        }
+        rebind_host_id("host-fake-absorbed", "host-fake-kept");
+        let of = |key| server_of(key).unwrap().host_id.unwrap();
+        assert_eq!((of(moved).as_str(), of(other).as_str()), ("host-fake-kept", "host-fake-other"));
     }
 
     #[test]

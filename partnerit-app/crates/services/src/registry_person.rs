@@ -358,7 +358,7 @@ fn confirm_name(row: &HostRow) -> String {
 
 /// The issues tied to the host in every issue database of this core: the general one, those of the systems (also of the
 /// ones the host has left) and of the areas. The second number counts databases that could not be read.
-fn tied_issues(s: &Stores<'_>, host: &Host) -> (Vec<(partnerit_beads::Database, partnerit_beads::Issue)>, usize) {
+pub(crate) fn tied_issues(s: &Stores<'_>, host: &Host) -> (Vec<(partnerit_beads::Database, partnerit_beads::Issue)>, usize) {
     let filter = Filter { labels: vec![format!("host:{}", host.short_id())], all: true, ..Filter::default() };
     let (mut found, mut unread) = (Vec::new(), 0);
     for db in s.beads.map(Beads::databases).unwrap_or_default() {
@@ -444,7 +444,7 @@ fn reaches(host: &Host, target: &str, far: Option<&FarEnd>) -> bool {
 }
 
 /// The open sessions of this core to the host: agents' and the person's, of every protocol, and tunnels through it.
-fn sessions_to(running: &Running, host: &Host) -> Vec<OpenSession> {
+pub(crate) fn sessions_to(running: &Running, host: &Host) -> Vec<OpenSession> {
     crate::sessions::rows_of(running)
         .into_iter()
         .filter(|r| r.phase != "closed")
@@ -452,6 +452,11 @@ fn sessions_to(running: &Running, host: &Host) -> Vec<OpenSession> {
             let far = match r.kind {
                 "ssh" => running.ssh.host_evidence(&r.name).map(|evidence| FarEnd::Evidence { evidence, what: String::new() }),
                 kind => running.knowledge.as_ref().and_then(|k| k.far_end(kind, &r.name)),
+            };
+            // The record of a session may have been merged into another one since it opened.
+            let far = match (far, &running.systems) {
+                (Some(FarEnd::Record { record, what }), Some(registry)) => Some(FarEnd::Record { record: registry.current_id(&record), what }),
+                (far, _) => far,
             };
             r.person.as_ref().and_then(|p| p.host_id.as_deref()) == Some(host.id.as_str()) || reaches(host, &r.target, far.as_ref())
         })

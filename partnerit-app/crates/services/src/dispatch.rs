@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, console, display, handover, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_powershell, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
+use crate::{access, access_probe, agents, audit_view, console, display, handover, host_merge, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_powershell, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -155,6 +155,7 @@ pub const COMMANDS: &[&str] = &[
     "registry_systems_list",
     "registry_hosts_observed",
     "registry_systems_observed",
+    "registry_hosts_merged",
     "registry_hosts_unassigned",
     "registry_system_create",
     "registry_host_assign",
@@ -182,6 +183,8 @@ pub const COMMANDS: &[&str] = &[
     "host_address_split",
     "host_move_preview",
     "host_move",
+    "host_merge_info",
+    "host_merge",
     "registry_targets_list",
     "registry_context_link",
     "registry_profile_link",
@@ -835,6 +838,7 @@ impl Commands {
             "registry_systems_list" => done(registry::registry_systems_list(s)),
             "registry_hosts_observed" => done(registry::registry_hosts_observed(s)),
             "registry_systems_observed" => done(registry::registry_systems_observed(s)),
+            "registry_hosts_merged" => done(host_merge::registry_hosts_merged(s)),
             "registry_hosts_unassigned" => done(registry::registry_hosts_unassigned(s)),
             "registry_system_create" => {
                 #[derive(Deserialize)]
@@ -991,6 +995,9 @@ impl Commands {
             "host_move_preview" | "host_move" if link.is_none() => Err(ApiError::new("window_only")),
             "host_move_preview" => done(host_move::host_move_preview(s, args(raw)?).await),
             "host_move" => done(host_move::host_move(s, args(raw)?).await),
+            "host_merge_info" | "host_merge" if link.is_none() => Err(ApiError::new("window_only")),
+            "host_merge_info" => done(host_merge::host_merge_info(s, args(raw)?).await),
+            "host_merge" => done(host_merge::host_merge(s, args(raw)?).await),
             "registry_host_update" => done(registry_person::registry_host_update(s, args(raw)?).await),
             "registry_host_delete_info" => {
                 #[derive(Deserialize)]
@@ -1371,9 +1378,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 196);
+        assert_eq!(COMMANDS.len(), 199);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 196);
+        assert_eq!(unique.len(), 199);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
@@ -1393,7 +1400,7 @@ mod tests {
     fn what_only_the_person_may_do_is_for_the_window_only() {
         let c = commands();
         crate::rt::block_on(async {
-            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password", "secret_prompts_pending", "secret_prompt_answer", "incident_dismiss"] {
+            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "host_merge_info", "host_merge", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password", "secret_prompts_pending", "secret_prompt_answer", "incident_dismiss"] {
                 assert_eq!(c.call_from(None, name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
                 assert_ne!(c.call_from(Some(1), name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
             }

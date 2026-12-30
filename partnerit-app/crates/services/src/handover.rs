@@ -506,7 +506,10 @@ impl HandOver {
             .with("session", json!(name))
         };
         let family = self.family(protocol).ok_or_else(no_session)?;
-        let ps = family.person_session(&name).ok_or_else(no_session)?;
+        let mut ps = family.person_session(&name).ok_or_else(no_session)?;
+        if let (Some(id), Some(gate)) = (ps.host_id.as_mut(), self.gate()) {
+            *id = gate.current_host(id);
+        }
         match &ps.delegate {
             Some(d) if d == who => {
                 return Err(Refusal::new(

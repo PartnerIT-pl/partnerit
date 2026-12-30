@@ -185,12 +185,19 @@ async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host(
     assert_eq!(w.systems.hosts().len(), 1);
     assert_eq!(w.kb.notes(&KbTarget::host(&id).unwrap()).len(), 2);
     assert_eq!(w.fx.audit_records("kb_host_merged").len(), 1);
-    // The issue of the absorbed record keeps its label, and the list says that the label names no host any more; the same
-    // for a host that left the system.
+    // The issues of the absorbed record are the known host's now (on a thread of their own: the connect does not wait for them).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !w.systems.merges_with_issues_pending().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the issues were not moved");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let v = w.ok("bd", json!({"system": "general", "args": ["list", format!("--label=host:{short}")]})).await;
+    assert!(v.to_string().contains("About the other address"), "{v}");
+    // The list says when a host has left the system.
     let issues_of = |v: &Value, t: &str| v["open_issues"]["first"].as_array().unwrap().iter().find(|i| i["title"] == json!(t)).unwrap()["hosts"][0].clone();
     let seen = w.ok("kb_system", json!({"system": "shop"})).await;
     let h = issues_of(&seen, "Tied to the record that goes");
-    assert!(h["host"] == json!(gone) && h["note"].as_str().unwrap().contains("merged"), "{seen}");
+    assert!(h["host"] == json!(short) && h.get("note").is_none(), "{seen}");
     let shop = w.systems.systems().into_iter().find(|s| s.prefix == "shop").unwrap();
     w.systems.unassign(&id, &shop.id).unwrap();
     let seen = w.ok("kb_system", json!({"system": "shop"})).await;

@@ -667,6 +667,23 @@ async fn a_hand_over_gives_the_permission_for_the_host_and_shows_where_it_is() {
     assert!(f.gate.outside_of_session(&a, "ssh", "user-db01", Some(&f.theirs.id)).is_none());
 }
 
+/// The record a session was opened from may be merged while it is open: the question names the kept one, and a permission given
+/// for the old identifier holds for it.
+#[tokio::test]
+async fn a_session_of_a_merged_record_is_on_the_kept_host() {
+    let f = fx();
+    let a = f.agent("a");
+    let mut facts = own(&a, "192.0.2.77:22", None, true);
+    facts.standing.opener = None;
+    f.session("ssh", "user-old", facts);
+    let old = f.registry.create_host(&evidence("192.0.2.77", "db01", 9)).unwrap();
+    f.registry.merge_hosts(&f.theirs.id, &old.id).unwrap();
+    let view = f.gate.outside_of_session(&a, "ssh", "user-old", Some(&old.id)).unwrap();
+    assert_eq!(view.hosts.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), [f.theirs.id.as_str()]);
+    assert!(f.host.launches().grant(&a, std::slice::from_ref(&old.id)));
+    assert!(f.gate.outside_of_session(&a, "ssh", "user-old", Some(&old.id)).is_none());
+}
+
 #[tokio::test]
 async fn records_recognised_without_a_session_and_the_site_of_an_outside_host() {
     let f = fx();

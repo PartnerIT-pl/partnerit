@@ -482,6 +482,29 @@ fn refresh_brings_new_reach_and_agent_facts_marks_the_download_and_changes_nothi
     assert!(!refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap().back);
 }
 
+/// Before the merge is uploaded the server still lists both records of this core in the system, each with its key.
+#[test]
+fn a_record_merged_here_does_not_come_back_from_the_server_and_its_content_is_not_doubled() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    // The record another core has of the machine, and the one this core had and merges.
+    let certificate = Fingerprint::new(FingerprintKind::RdpCertificate, "x509", "SHA256:fakecert").unwrap();
+    let gone = r.create_host(&Evidence::new("192.0.2.7", 3389, None, vec![certificate])).unwrap();
+    let mut d: Value = serde_json::from_str(&description("Billing").to_string().replace(OTHER_HOST, &gone.id)).unwrap();
+    d["hosts"][1]["machine_name"] = Value::Null;
+    d["hosts"][1]["fingerprints"] = json!([{"kind": "rdp-certificate", "algorithm": "x509", "value": "SHA256:fakecert"}]);
+    let d: partnerit_sync::SystemDescription = serde_json::from_value(d).unwrap();
+    r.merge_hosts(&host.id, &gone.id).unwrap();
+    let host = r.host(&host.id).unwrap();
+    partnerit_feed::attach_described(&r, &kb, &host, SYS, "user-a", &d).unwrap();
+    assert_eq!(r.hosts().len(), 1, "the absorbed record does not come back");
+    assert!(kb.notes(&Target::host(&host.id).unwrap()).is_empty(), "its note was moved here by the merge; the server's copy is not imported");
+    assert!(kb.agent_facts(&host.id, &[SYS.into()]).iter().any(|f| f.key == "svc[nginx].role"), "what other cores know of the machine is");
+    assert!(!kb.agent_facts(&host.id, &[SYS.into()]).iter().any(|f| f.key == "svc[exim].role"));
+}
+
 #[test]
 fn a_host_deleted_here_does_not_come_back_from_the_server_and_a_new_connection_is_a_new_record() {
     let dir = tempfile::tempdir().unwrap();

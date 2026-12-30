@@ -4,7 +4,8 @@
 //! Nobody is asked: the owner wants it so, and the person can undo it in the window. Instead every creation is recorded
 //! (`kb_system_added`, `kb_host_added`, `kb_host_placed`, with the conversation and the reason) and announced
 //! ([`KnowledgeLayer::on_new_system`], [`KnowledgeLayer::on_new_host`]), and the record keeps the agent and the reason.
-//! There is no tool to rename, delete, merge or take a host out of a system: those stay the person's. Like `kb_note` the
+//! There is no tool to rename, delete or take a host out of a system: those stay the person's. A second record of one
+//! machine is joined to the first with `kb_merge_hosts` ([`crate::merge_hosts`]). Like `kb_note` the
 //! tools write only to the application's own data, so they pass no approval gate and no session's pause applies to them.
 //!
 //! The registry does the checks and the matching in one step ([`Registry::create_system_by_agent`],
@@ -21,7 +22,7 @@ use partnerit_systems::{Error as RegistryError, Evidence, Host, HostAddition, St
 use serde_json::{json, Map, Value};
 
 use crate::layer::{clean, host_label, KnowledgeLayer};
-use crate::settings::SettingsTarget;
+use crate::merge_hosts::{joining, MERGED_KIND, PERSONS_MERGE};
 use crate::reader::{granted, granted_refusal, granted_text};
 use crate::tools::{author_of, fail, output, registry_failure, str_arg, system_list};
 
@@ -170,10 +171,10 @@ impl KnowledgeLayer {
                         return refused("address_in_use", format!("The address belongs to a host recorded under another machine name: {}. If it is the same machine, repeat the call with `host` set to its id. If another machine answers there now, connect to it: the connection tells the two apart.", candidates(self, &view, &[h])))
                     }
                     HostAddition::SameAddress(list) => {
-                        return refused("host_ambiguous", format!("Several hosts have this address: {}. Name the one you mean with `host`; when you cannot tell, ask the user.", candidates(self, &view, &list)))
+                        return refused("host_ambiguous", format!("Several hosts have this address: {}. Name the one you mean with `host`; when some of them are one machine, kb_merge_hosts joins their records; when you cannot tell, ask the user.", candidates(self, &view, &list)))
                     }
                     HostAddition::Similar(list) => {
-                        return refused("similar_host", format!("These hosts have the same host name or IP address at another port, or the same machine name: {}. If one of them is the machine you mean, use its id (with `host` and `system` this tool places it; another port is a way in, which kb_fact records under `access.<protocol>[<port>].port`). If yours is a different machine, repeat the call with `another_host` true. When you cannot tell, ask the user.", candidates(self, &view, &list)))
+                        return refused("similar_host", format!("These hosts have the same host name or IP address at another port, or the same machine name: {}. If one of them is the machine you mean, use its id (with `host` and `system` this tool places it; another port is a way in, which kb_fact records under `access.<protocol>[<port>].port`). If two of the records listed are one machine, kb_merge_hosts joins them. If yours is a different machine, repeat the call with `another_host` true. When you cannot tell, ask the user.", candidates(self, &view, &list)))
                     }
                 }
             }
@@ -262,39 +263,26 @@ impl KnowledgeLayer {
     /// A known host was reached at an address for which an agent or a person had added a record: the record was about this machine, so
     /// its notes, facts and placements go to the known host and it disappears. Returns the host as it is then.
     /// For an agent in a workspace both records must be in it: an address alone does not join two workspaces, and a record that
-    /// is only added there would disappear from the other one. The person can join them in the window.
+    /// is only added there would disappear from the other one. The person can join them in the window (`host_merge`).
     pub(crate) fn join_added(&self, host: Host, evidence: &Evidence, view: &View) -> Host {
         let mut kept = host;
         // person(): the join is the application's own work, limited to records of the view.
         let registry = self.systems.person();
         let own = |id: &str| view.standing(id) == Some(Standing::InScope);
         for gone in registry.added_duplicates(&kept.id, &evidence.address).into_iter().filter(|g| own(&g.id) && own(&kept.id)).collect::<Vec<_>>() {
-            // The knowledge base first: its merge can be repeated after a crash, the registry's removes the record.
-            let joined = self.join_records(registry, &kept.id, &gone.id);
-            match joined {
-                Ok((moved, h)) => {
+            match self.join_records(&joining(), &kept.id, &gone.id, None, false) {
+                Ok(joined) => {
+                    let (moved, h) = (joined.moved, joined.kept);
                     let ctx = Context { user_id: self.ssh().and_then(|m| m.settings().user_id.clone()), host_id: Some(h.id.clone()), ..Context::default() };
                     let data = json!({"kept": h.id, "absorbed": gone.id, "facts": moved.facts, "agent_facts": moved.agent_facts, "notes": moved.notes, "evidence": "address-of-added-host"});
-                    let _ = self.audit.append(&ctx, Event::Unknown { kind: "kb_host_merged".into(), data });
-                    self.sync_placement(&h);
-                    self.write_documents(&h);
+                    let _ = self.audit.append(&ctx, Event::Unknown { kind: MERGED_KIND.into(), data });
+                    self.move_issues_in_background();
                     kept = view.host(&h.id).unwrap_or(h);
                 }
                 Err(e) => eprintln!("[PartnerIT] the added record of host {} could not be joined: {e}", kept.short_id()),
             }
         }
         kept
-    }
-
-    /// Joins two records of one machine. What the person switched off on either stays off on the kept one.
-    pub(crate) fn join_records(&self, registry: &partnerit_systems::Registry, keep: &str, absorb: &str) -> Result<(partnerit_kb::HostMerge, Host), String> {
-        registry.check_merge(keep, absorb).map_err(|e| e.to_string())?;
-        // Before the knowledge base, whose merge can be repeated after a crash; the registry's removes the record.
-        self.settings.join_hosts(keep, absorb).map_err(|e| format!("the switches of the collection could not be written: {e}"))?;
-        let moved = self.kb.merge_host(keep, absorb).map_err(|e| e.to_string())?;
-        let host = registry.merge_hosts(keep, absorb).map_err(|e| e.to_string())?;
-        let _ = self.settings.remove(&SettingsTarget::Host(absorb.to_string()));
-        Ok((moved, host))
     }
 
     /// For the connect of `host`: the records that were added for one of its addresses and did not become it, because the
@@ -304,7 +292,7 @@ impl KnowledgeLayer {
             view.hosts().into_iter().filter(|h| h.is_host() && h.id != host.id && h.awaits_identity() && h.addresses.iter().any(|a| host.addresses.iter().any(|b| b.address == a.address))).collect();
         (!waiting.is_empty()).then(|| {
             format!(
-                "A host had been added for this address, before anyone connected, under another machine name, and this machine is not it: {}. That record was left as it is. Tell the user, who decides whether its notes are about this machine.",
+                "A host had been added for this address, before anyone connected, under another machine name, and this machine is not it: {}. That record was left as it is. Tell the user, who decides whether it is about this machine: {PERSONS_MERGE}.",
                 candidates(self, view, &waiting)
             )
         })

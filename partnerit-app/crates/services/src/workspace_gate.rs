@@ -369,9 +369,16 @@ impl WindowGate {
         self.outside_view(who, &self.hosts_of_person_session(who, protocol, session, host_id))
     }
 
+    /// The identifier of a record now: one that was merged leads to the kept one.
+    pub(crate) fn current_host(&self, id: &str) -> String {
+        self.systems.as_ref().map_or_else(|| id.to_string(), |s| s.person().current_id(id))
+    }
+
     fn hosts_of_person_session(&self, who: &ConversationId, protocol: &str, session: &str, host_id: Option<&str>) -> Vec<Host> {
         let Some(view) = self.view(who) else { return Vec::new() };
         let mut hosts = self.sessions.facts(protocol, session).map(|f| self.outside_now(&view, &f)).unwrap_or_default();
+        let current = host_id.map(|id| self.current_host(id));
+        let host_id = current.as_deref();
         // The host the person opened it from, also when the session itself shows no identity yet.
         let named = host_id.filter(|id| view.standing(id).is_none() && !hosts.iter().any(|h| h.id == *id));
         hosts.extend(named.and_then(|id| self.systems.as_ref()?.person().host(id)));

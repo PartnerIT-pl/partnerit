@@ -303,6 +303,9 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
         ("kb_add_host", json!({"address": "192.0.2.30", "port": 22, "machine_name": "alpha-new", "system": "alpha", "how": HOW}), true),
         ("kb_add_host", json!({"host": t.shared.id, "system": "alphal", "how": HOW}), true),
         ("kb_add_host", json!({"address": "192.0.2.20", "port": 22, "how": HOW}), true),
+        ("kb_merge_hosts", json!({"keep": t.shared.id, "absorb": t.web.id, "how": HOW}), false),
+        ("kb_merge_hosts", json!({"keep": t.shared.id, "absorb": "alpha-new", "how": HOW}), false),
+        ("kb_merge_hosts", json!({"keep": t.shared.id, "absorb": "nothing", "how": HOW}), false),
         ("bd", json!({"system": "alpha", "args": ["list"]}), true),
         ("bd", json!({"system": "alpha", "args": ["list"], "host": t.shared.short_id()}), true),
         ("bd", json!({"system": "area:own", "args": ["create", "--title=Choose an owner", "--type=task"]}), true),
@@ -327,6 +330,9 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
     let note_outside = t.w.kb.notes_in(&shared, Some(&t.bravo.id)).remove(0).id;
     let unplaced = NoteInput { kind: NoteKind::Observation, text: "The bravomk rack is full.".into(), basis: HOW.into(), author: "claude:conv-example".into(), refs: Vec::new() };
     let note_unplaced = t.w.kb.add_note(&shared, None, &unplaced).unwrap().id;
+    // A record outside that was merged into another one outside: not even that it was merged is said.
+    let merged = machine(&t.w, "bravomk-old", "198.51.100.44").id;
+    t.w.systems.merge_hosts(&t.db.id, &merged).unwrap();
     let named: Vec<(&str, Value, &str, String)> = vec![
         ("kb_system", json!({"system": "X"}), absent, "bravomk".into()),
         ("kb_system", json!({"system": "X"}), absent_id, t.bravo.id.clone()),
@@ -350,6 +356,10 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
         ("kb_set_scope", json!({"system": "alpha", "account": "X", "regions": ["eu-central-1"], "how": HOW}), absent, "bravomk-account".into()),
         ("kb_add_host", json!({"address": "192.0.2.40", "port": 22, "system": "X", "how": HOW}), absent, "bravomk".into()),
         ("kb_add_host", json!({"host": "X", "system": "alpha", "how": HOW}), absent_id, t.db.id.clone()),
+        ("kb_merge_hosts", json!({"keep": t.shared.id, "absorb": "X", "how": HOW}), absent_id, t.db.id.clone()),
+        ("kb_merge_hosts", json!({"keep": "X", "absorb": t.shared.id, "how": HOW}), absent_id, t.db.id.clone()),
+        ("kb_merge_hosts", json!({"keep": t.shared.id, "absorb": "X", "how": HOW}), absent_id, merged.clone()),
+        ("kb_system", json!({"host": "X"}), absent_id, merged.clone()),
         ("kb_add_system", json!({"name": "Alpha third", "prefix": "alphat", "areas": ["X"], "why": HOW}), absent, "mixed".into()),
         ("bd", json!({"system": "X", "args": ["list"]}), absent, "bravomk".into()),
         ("bd", json!({"system": "area:X", "args": ["list"]}), absent, "mixed".into()),
@@ -374,9 +384,15 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
     assert!(!v.to_string().contains("bravomk"), "{v}");
     assert!(t.person.asked().is_empty(), "none of this asks the person");
 
+    // Two records of the workspace, one of them also of another: joined, and nothing of the other side comes back.
+    let second = t.ok(&me, "kb_add_host", json!({"address": "192.0.2.31", "port": 22, "system": "alpha", "how": HOW})).await["host"].as_str().unwrap().to_string();
+    let v = t.ok(&me, "kb_merge_hosts", json!({"keep": second, "absorb": t.shared.id, "how": HOW})).await;
+    assert_eq!((&v["host"], &v["absorbed"]["host"]), (&json!(t.shared.id), &json!(second)), "{v}");
+    t.clean("a merge with a shared host", &v.to_string());
+
     let offered: Vec<String> = t.w.host.registry().specs().into_iter().filter(|s| s.reach == Reach::Registry).map(|s| s.name).collect();
     let missing: Vec<&String> = offered.iter().filter(|n| !called.contains(&n.as_str())).collect();
-    assert!(missing.is_empty() && offered.len() == 10, "Registry tools without a call in this test: {missing:?} (offered {offered:?})");
+    assert!(missing.is_empty() && offered.len() == 11, "Registry tools without a call in this test: {missing:?} (offered {offered:?})");
 }
 
 /// The same questions from an agent without a workspace are answered with everything, and nobody is asked.
@@ -501,6 +517,8 @@ async fn a_permitted_host_shows_its_facts_and_nothing_else() {
         ("kb_fact", json!({"host": id, "system": "alpha", "subject": "role", "value": "v", "basis": HOW, "protocol": "other"})),
         ("kb_add_host", json!({"host": id, "system": "alpha", "how": HOW})),
         ("kb_add_host", json!({"address": "198.51.100.77", "port": 22, "system": "alpha", "how": HOW})),
+        ("kb_merge_hosts", json!({"keep": t.web.id, "absorb": id, "how": HOW})),
+        ("kb_merge_hosts", json!({"keep": id, "absorb": t.web.id, "how": HOW})),
         ("bd", json!({"system": "alpha", "host": t.db.short_id(), "args": ["create", "--title=x", "--type=task"]})),
     ] {
         let text = t.refused(&inside(), tool, args, "outside_workspace").await;

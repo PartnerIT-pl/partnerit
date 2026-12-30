@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::merged::MergedHost;
 use crate::model::{Change, ChangeKind, DeletedSystem, Host, System};
 use crate::workspace::{DeletedWorkspace, Workspace};
 
@@ -71,6 +72,9 @@ pub(crate) struct State {
     /// Kept for good, as `deleted_systems`: what still names a deleted workspace is read through its tombstone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_workspaces: Vec<DeletedWorkspace>,
+    /// The records that were merged into others; see [`crate::merged`](mod@crate::merged).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged_hosts: Vec<MergedHost>,
     /// Append-only.
     pub changes: Vec<Change>,
 }
@@ -115,7 +119,7 @@ impl State {
     }
 
     pub fn empty() -> Self {
-        Self { version: FORMAT_VERSION, hosts: Vec::new(), systems: Vec::new(), deleted_systems: Vec::new(), workspaces: Vec::new(), deleted_workspaces: Vec::new(), changes: Vec::new() }
+        Self { version: FORMAT_VERSION, hosts: Vec::new(), systems: Vec::new(), deleted_systems: Vec::new(), workspaces: Vec::new(), deleted_workspaces: Vec::new(), merged_hosts: Vec::new(), changes: Vec::new() }
     }
 }
 

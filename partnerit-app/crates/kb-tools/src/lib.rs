@@ -14,7 +14,8 @@
 //!   at once what it learned about a host's architecture during any work, kept beside the collected facts with its
 //!   source and audited as `kb_fact_added`; `kb_retract` ([`retract`]), which takes back what an agent recorded by mistake
 //!   and is audited as `kb_retracted`; `kb_add_system` and `kb_add_host` ([`add`]), with which an agent adds a system
-//!   and hosts it found to the registry, without a connection.
+//!   and hosts it found to the registry, without a connection; `kb_merge_hosts` ([`merge_hosts`]), with which it joins a second
+//!   record of a machine to the first when nothing but its word is needed for it.
 //! - **Clusters for the agents** ([`targets`], [`clusters`]): the index in the start instructions, the digest of a cluster in
 //!   `kb_system`, the correction of a `kubectl` command without a context, the cluster's name for a held command, and the
 //!   tools `kb_targets`, `kb_add_cluster` and `kb_set_scope`.
@@ -53,6 +54,7 @@ pub mod gcp_check;
 pub mod collect;
 mod connection;
 mod hook;
+pub mod merge_hosts;
 pub mod kube;
 pub mod kube_check;
 pub mod kube_forward;
@@ -127,7 +129,7 @@ pub fn register_tools_with(
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), azure: Default::default(), gcp: Default::default(), last_collections: Default::default(), gate: Default::default(), scopes: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), hosts_joined: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), azure: Default::default(), gcp: Default::default(), last_collections: Default::default(), gate: Default::default(), scopes: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

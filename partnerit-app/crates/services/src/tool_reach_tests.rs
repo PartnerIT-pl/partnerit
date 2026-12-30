@@ -28,7 +28,7 @@ const TOOLS: &[(Reach, &[&str])] = &[
         ],
     ),
     // `kb_targets` with `verify` also connects: it asks the gate itself.
-    (Registry, &["bd", "kb_add_host", "kb_add_system", "kb_fact", "kb_note", "kb_retract", "kb_search", "kb_set_scope", "kb_system", "kb_targets"]),
+    (Registry, &["bd", "kb_add_host", "kb_add_system", "kb_fact", "kb_merge_hosts", "kb_note", "kb_retract", "kb_search", "kb_set_scope", "kb_system", "kb_targets"]),
     (Connects, &["kb_add_cloud_account", "kb_add_cluster", "session_request", "tmux_console_connect", "tmux_rdp_connect", "tmux_ssh_connect", "tmux_vnc_connect", "tmux_web_open"]),
     (
         Session,

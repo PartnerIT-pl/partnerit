@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use partnerit_audit::{Context, Event, Reach, Reached};
 use partnerit_identity::ConversationId;
-use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target, Value as FactValue, SSH_HOST_KEYS_KEY};
+use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target};
 use partnerit_secrets::{incident_id, Detected, Incident, Location, Origin, Route, State, Where, Who};
 use partnerit_systems::{Host, Identification, System};
 use serde::Serialize;
@@ -562,13 +562,7 @@ impl KnowledgeLayer {
         let own = |id: &str| view.standing(id) == Some(partnerit_systems::Standing::InScope);
         // person(): the comparison and the join are the application's own work; what is named comes from the view.
         let registry = self.systems.person();
-        let keys: Vec<partnerit_systems::Fingerprint> = match self.kb.facts(&host.id).into_iter().find(|f| f.key == SSH_HOST_KEYS_KEY) {
-            Some(f) => match f.value {
-                FactValue::List(l) => l.iter().filter_map(|k| crate::sources::parse_ssh_fingerprint(k)).collect(),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
+        let keys = crate::merge_hosts::reported_keys(&self.kb, &host.id);
         if keys.is_empty() {
             return;
         }
@@ -580,8 +574,9 @@ impl KnowledgeLayer {
                 host_label(&other)
             )),
             Ok(Identification::SameMachine { keep, absorb }) if !own(&keep) || !own(&absorb) => Some(NOT_JOINED.to_string()),
-            Ok(Identification::SameMachine { keep, absorb }) => match self.join_records(registry, &keep, &absorb) {
-                Ok((moved, joined)) => {
+            Ok(Identification::SameMachine { keep, absorb }) => match self.join_records(&crate::merge_hosts::joining(), &keep, &absorb, None, false) {
+                Ok(joined) => {
+                    let (moved, joined) = (joined.moved, joined.kept);
                     let ctx = Context {
                         user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),
                         conversation: Some(caller.conversation.clone()),
@@ -590,10 +585,10 @@ impl KnowledgeLayer {
                         session_key: session_key.map(str::to_string),
                     };
                     let data = json!({"session": session, "kept": keep, "absorbed": absorb, "facts": moved.facts, "agent_facts": moved.agent_facts, "notes": moved.notes, "evidence": "ssh-host-key"});
-                    let _ = self.audit.append(&ctx, Event::Unknown { kind: "kb_host_merged".into(), data });
+                    let _ = self.audit.append(&ctx, Event::Unknown { kind: crate::merge_hosts::MERGED_KIND.into(), data });
                     *host = view.host(&joined.id).unwrap_or(joined);
                     *systems = self.systems_of(host, &view);
-                    self.sync_placement(host);
+                    self.move_issues_in_background();
                     Some(format!(
                         "This machine's SSH host key is the one the host {} was recorded with over SSH: the two records were one machine and are joined ({} fact(s), {} agent fact(s), {} note(s) moved).",
                         partnerit_kb::short_id(&absorb),

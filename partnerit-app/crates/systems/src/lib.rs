@@ -86,6 +86,7 @@
 
 mod cluster;
 mod error;
+mod merged;
 mod model;
 mod person;
 mod store;
@@ -101,6 +102,7 @@ pub use cluster::{
     azure_group_name, cluster_address, same_azure_group, AccountAddition, AccountEvidence, Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, PlacementScope, MAX_RESOURCE_GROUPS, ProductionMark, Provider, ScopeChange,
 };
 pub use error::{Error, Result};
+pub use merged::{Claim, MergedHost};
 pub use model::{
     format_address, validate_area, validate_areas, validate_machine_name, ListRule, AREAS, MAX_AREAS, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedOnServer, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
     Host, HostAddition, Identification, IssueHome, Lookup, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
@@ -951,9 +953,21 @@ impl Registry {
     /// Two clusters or two accounts can be joined the same way (their hints, scopes and marks too); records of different
     /// kinds are refused with [`Error::WrongKind`], which [`Registry::check_merge`] tells before anything is merged.
     ///
+    /// The registry remembers which record went where ([`Registry::current_id`], [`Registry::merged_into`]).
+    ///
     /// Returns the merged host. The caller merges the knowledge base first (its `merge_host` can be repeated), so a
     /// crash between the two leaves two records that the next call joins.
     pub fn merge_hosts(&self, keep: &str, absorb: &str) -> Result<Host> {
+        self.merge(keep, absorb, false)
+    }
+
+    /// [`Registry::merge_hosts`] on an agent's word alone, after [`Registry::judge_claim`]: the merge is remembered as such
+    /// ([`MergedHost::claimed`]).
+    pub fn merge_claimed_hosts(&self, keep: &str, absorb: &str) -> Result<Host> {
+        self.merge(keep, absorb, true)
+    }
+
+    fn merge(&self, keep: &str, absorb: &str, claimed: bool) -> Result<Host> {
         self.mutate(|st, now| {
             let (k, a) = mergeable(st, keep, absorb)?;
             let gone = st.hosts[a].clone();
@@ -1010,6 +1024,7 @@ impl Registry {
                 push_change(st, now, ChangeKind::HostUnassigned { host: absorb.to_string(), system: s.clone() });
             }
             st.hosts.remove(a);
+            st.note_merge(keep, absorb, claimed, now);
             let k = host_index(st, keep)?;
             Ok(st.hosts[k].clone())
         })

@@ -413,17 +413,20 @@ pub struct IssueRow {
     pub comment_count: u64,
 }
 
-/// The registry's hosts by short identifier, for the label `host:<short id>`.
-struct Hosts(HashMap<String, (String, Option<String>)>);
+/// The registry's hosts by short identifier, for the label `host:<short id>`: `(short id, id, name)`. The short identifier of a
+/// record whose merge has not reached the labels yet leads to the kept host.
+struct Hosts(HashMap<String, (String, String, Option<String>)>);
 
 impl Hosts {
     fn of(registry: &Registry) -> Self {
-        Hosts(registry.hosts().into_iter().map(|h| (h.short_id(), (h.id.clone(), h.shown_name().map(shown)))).collect())
+        let entry = |h: Host| (h.short_id(), h.id.clone(), h.shown_name().map(shown));
+        let merged = registry.merges_with_issues_pending().into_iter().filter_map(|m| Some((partnerit_feed::partnerit_kb::short_id(&m.absorbed), entry(registry.host(&m.kept)?))));
+        Hosts(merged.chain(registry.hosts().into_iter().map(|h| (h.short_id(), entry(h)))).collect())
     }
 
     fn get(&self, short: &str) -> HostRef {
         let known = self.0.get(short);
-        HostRef { short_id: short.to_string(), host_id: known.map(|k| k.0.clone()), name: known.and_then(|k| k.1.clone()) }
+        HostRef { short_id: known.map_or_else(|| short.to_string(), |k| k.0.clone()), host_id: known.map(|k| k.1.clone()), name: known.and_then(|k| k.2.clone()) }
     }
 }
 
@@ -1545,6 +1548,14 @@ mod tests {
         let db01 = host(&f, "db01.example.test", Some(&billing.id));
         let t = TargetRef::system(&shop.id);
         let db = open(&f.c, &t, true).unwrap();
+
+        // The label of a record that was merged shows the kept host until it is moved, and not longer.
+        let old = host(&f, "192.0.2.77", None);
+        f.c.registry.merge_hosts(&db01.id, &old.id).unwrap();
+        let shown_as = |f: &Fx| Hosts::of(&f.c.registry).get(&old.short_id());
+        assert_eq!((shown_as(&f).short_id, shown_as(&f).host_id), (db01.short_id(), Some(db01.id.clone())));
+        f.c.registry.merge_issues_done(&old.id).unwrap();
+        assert_eq!(shown_as(&f).host_id, None);
 
         // Create: the person is the actor; the host is in the system; the audit note has no text.
         let args = CreateArgs { description: Some("State: due next week".into()), issue_type: Some("task".into()), priority: Some(1), host: Some(web.short_id()), ..new_args(&t, "Renew the TLS certificate") };

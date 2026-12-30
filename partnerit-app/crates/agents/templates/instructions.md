@@ -334,8 +334,8 @@ only when your tool list has them. A `session` argument names a session of any c
    call with `another_system` or `another_host` only when you know that yours is a different one. The user is told of
    every addition. A host added like this is marked as not connected yet; its first connection to the same address and
    port completes the record and still asks the user about the host key or certificate. You cannot rename or delete a
-   system, merge hosts or take a host out of a system: ask the user. A host record cannot be deleted at all, so add
-   only hosts you are sure exist.
+   system, delete a host or take it out of a system: ask the user. So add only hosts you are sure exist. When you find
+   that two host records are one machine, join them with `kb_merge_hosts`; when both were connected to, only the user can.
 
 ## Commands that need the user's approval
 

@@ -296,6 +296,7 @@ impl Registry {
         self.mutate(|st, now| {
             let i = index_of_kind(st, host, RecordKind::Host)?;
             let gone = st.hosts.remove(i);
+            st.merged_hosts.retain(|m| m.kept != gone.id);
             for s in &gone.systems {
                 push_change(st, now, ChangeKind::HostUnassigned { host: gone.id.clone(), system: s.clone() });
             }
@@ -317,6 +318,7 @@ impl Registry {
                 return Err(Error::WrongKind { host: record.to_string(), found: RecordKind::Host, needed: RecordKind::Cluster });
             }
             let gone = st.hosts.remove(i);
+            st.merged_hosts.retain(|m| m.kept != gone.id);
             for s in &gone.systems {
                 push_change(st, now, ChangeKind::HostUnassigned { host: gone.id.clone(), system: s.clone() });
             }
