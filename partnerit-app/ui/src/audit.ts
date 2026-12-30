@@ -11,6 +11,7 @@ import {
   type AuditVerify,
 } from './api'
 import { dayBounds } from './audit-period'
+import { keptOf, mergesOf, sameHost, type Merges } from './host-merge-rules'
 import { kbApi, type HostRow } from './kb-api'
 import { choose, chosen as chosenIn } from './workspace-scope'
 
@@ -65,6 +66,8 @@ export const audit = reactive({
   verify: { running: false, result: null as AuditVerify | null, problem: null as string | null, at: null as number | null },
   /** The registry's records by id: what a record names by an id only (a cluster, an account) is shown by its name. */
   places: {} as Record<string, Place>,
+  /** Which host record was merged into which, as the log tells it: records about the absorbed one stay as they were written. */
+  merges: {} as Merges,
   /** The names of the registry's systems by id. */
   systems: {} as Record<string, string>,
 })
@@ -139,8 +142,9 @@ export function buildFilter(sel: Selection, facets: AuditFacets | null): AuditFi
     // A session the facets do not list by this name is given by its key: the records match by it as well.
     sessions: entry ? (entry.named ? [entry.name] : []) : sel.session ? [sel.session] : [],
     session_keys: entry?.keys ?? [],
-    // The address, and the registry's host ids that go with it (records of the registry's own, such as notes, have only the id).
-    servers: server ? [server.server, ...server.host_ids] : sel.server ? [sel.server] : [],
+    // The address, and the registry's host ids that go with it (records of the registry's own, such as notes, have only the id),
+    // also those of the records that were merged with this host.
+    servers: server ? [server.server, ...sameHost(audit.merges, server.host_ids)] : sel.server ? [sel.server] : [],
     kinds: sel.kinds,
     outcomes: sel.outcome ? [sel.outcome] : [],
     text: sel.text.trim() || null,
@@ -150,11 +154,44 @@ export function buildFilter(sel: Selection, facets: AuditFacets | null): AuditFi
   }
 }
 
-export async function loadFacets(): Promise<void> {
+/** The kind of the records that tell of a merge. */
+const MERGED = 'kb_host_merged'
+let mergesRead = ''
+let login = 0
+
+/** Reads the merges from the log when it has others than before. True when they changed. */
+async function loadMerges(): Promise<boolean> {
+  const count = audit.facets?.kinds.find((k) => k.kind === MERGED)?.count ?? 0
+  const now = `${chosen.value?.id ?? ''}:${count}`
+  if (!count || now === mergesRead) return false
+  const mine = login
+  const records: AuditRecord[] = []
+  // Of every workspace: a host may have come from another one.
+  const filter: AuditFilter = { ...buildFilter(emptySelection(), null), kinds: [MERGED], workspace: undefined }
+  let cursor: number | null = null
+  for (let i = 0; i <= CONTINUE_LIMIT; i++) {
+    const page = await api.auditPage(filter, cursor, 500, null)
+    records.push(...page.records)
+    cursor = page.next_before
+    if (cursor === null) break
+  }
+  if (mine !== login) return false
+  mergesRead = now
+  const merges = mergesOf(records)
+  if (JSON.stringify(merges) === JSON.stringify(audit.merges)) return false
+  audit.merges = merges
+  void loadPlaces()
+  return true
+}
+
+/** Reads what the filters offer. True when the log tells of a merge of two hosts that was not known here. */
+export async function loadFacets(): Promise<boolean> {
   try {
     audit.facets = await api.auditFacets(chosen.value?.id)
+    return await loadMerges()
   } catch (e) {
     audit.problem = String((e as { code?: string }).code ?? e)
+    return false
   }
 }
 
@@ -228,7 +265,8 @@ export async function poll(): Promise<void> {
     audit.headSeq = Math.max(audit.headSeq, page.head_seq)
     if (page.records.length) audit.waiting = [...page.records, ...audit.waiting]
     if (audit.following && audit.waiting.length) flushWaiting()
-    if (moved) void loadFacets()
+    // A merge brings the records about the other one of the two into a filter by server.
+    if (moved && (await loadFacets()) && audit.sel.server) void reload()
   } catch (e) {
     audit.problem = asApiError(e).code
   }
@@ -267,6 +305,9 @@ export function resetAudit(): void {
   audit.headSeq = 0
   audit.facets = null
   audit.places = {}
+  audit.merges = {}
+  mergesRead = ''
+  login++
   audit.systems = {}
   audit.problem = null
   audit.verify.result = null
@@ -313,6 +354,8 @@ export const sessionOf = (r: AuditRecord): string => str(r.data?.session) || r.s
 export interface About {
   kind: 'host' | 'cluster' | 'cloud_account' | 'target' | 'id'
   name: string
+  /** The host that the record's own one was merged into since, by its name now. */
+  into?: string
 }
 
 const CLUSTER_KINDS = new Set(['kb_cluster_linked', 'kb_cluster_placed', 'kb_scope_extended'])
@@ -323,12 +366,19 @@ const TARGET_KINDS = new Set(['target_placed', 'target_scope_set', 'target_unpla
 const REGISTRY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function aboutOf(r: AuditRecord): About | null {
+  const about = writtenAbout(r)
+  const kept = r.host ? keptOf(audit.merges, r.host) : null
+  return about && kept && kept !== r.host ? { ...about, into: audit.places[kept]?.name ?? shortId(kept) } : about
+}
+
+/** By the name the record holds, or that its own host has: never by the name of a host it was merged into later. */
+function writtenAbout(r: AuditRecord): About | null {
   const d = r.data ?? {}
   // The records of a collection from a cluster hold the kubectl context's name in `context`; only an object names a server.
   const context = d.context && typeof d.context === 'object' ? (d.context as { server?: unknown }) : null
   if (str(context?.server)) return { kind: 'host', name: str(context?.server) }
   // The name the registry has now, else the one written in the record.
-  const place = r.host ? audit.places[r.host] : undefined
+  const place = r.host && !audit.merges[r.host] ? audit.places[r.host] : undefined
   if (place) return { kind: place.kind, name: place.name }
   if (ACCOUNT_KINDS.has(r.kind) && str(d.account)) return { kind: 'cloud_account', name: str(d.account) }
   if (CLUSTER_KINDS.has(r.kind) && str(d.name || d.cluster)) return { kind: 'cluster', name: str(d.name || d.cluster) }

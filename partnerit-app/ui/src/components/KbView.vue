@@ -22,7 +22,7 @@
 //
 // This component also hosts what the registry asks of the user, because it lives as long as the workspace: the
 // notification of a new host (it never opens the question by itself: an agent is connecting at that moment) and the
-// question itself, HostSystemDialog.vue, opened from the notification or from here.
+// question itself, HostSystemDialog.vue, opened from the notification or from here; App.vue shows it.
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AddedByAgent, AddedByPerson, HostDeleted, HostRow, SystemDeleted, SystemHead, SystemRow, Target } from '../kb-api'
@@ -45,7 +45,6 @@ import { asApiError } from '../api'
 import AccessList from './AccessList.vue'
 import HostDelete from './HostDelete.vue'
 import HostForm from './HostForm.vue'
-import HostSystemDialog from './HostSystemDialog.vue'
 import KbDescription from './KbDescription.vue'
 import KbList from './KbList.vue'
 import KbManage from './KbManage.vue'
@@ -672,7 +671,6 @@ watch(() => kb.unassigned, pruneWaiting)
       </div>
     </div>
   </section>
-  <HostSystemDialog v-if="registry.dialog" :key="registry.dialog.key" />
   <template v-for="d in kbDialogs.open ? [kbDialogs.open] : []" :key="kbDialogs.key">
     <SystemForm v-if="d.kind === 'system-form'" :system="d.system" @cancel="closeKbDialog()" @saved="systemSaved" @show="(id: string) => follow({ kind: 'system', id })" />
     <HostForm v-else-if="d.kind === 'host-form'" :host="d.host" :system-id="d.systemId" @cancel="closeKbDialog()" @saved="hostSaved" @show="(id: string) => follow({ kind: 'host', id })" />

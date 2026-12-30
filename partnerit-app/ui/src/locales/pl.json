@@ -1605,6 +1605,7 @@
       "cluster": "klaster",
       "cloud_account": "konto",
       "target": "klaster lub konto",
+      "merged": "później scalony z {host}",
       "id": "host",
       "session": "sesja"
     },

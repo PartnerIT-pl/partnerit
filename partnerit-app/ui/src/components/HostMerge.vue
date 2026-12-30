@@ -22,7 +22,7 @@ import type { HostRow } from '../kb-api'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { findHosts, hostAddress, hostName } from '../registry'
 import { useRoving } from '../roving'
-import { showRefusal } from '../scroll-ends'
+import { showRefusal, vMore } from '../scroll-ends'
 import { systemWords } from '../system-place'
 import { rowById, workspacePath } from '../workspace-scope'
 import ApproveButton from './ui/ApproveButton.vue'
@@ -206,7 +206,7 @@ const leave = () => !busy.value && emit('cancel')
         </search>
         <p id="host-merge-count" class="muted picker-count" role="status">{{ rows.length || !query.trim() ? t('connect.picker.count', { n: rows.length }) : t('connect.picker.noMatch') }}</p>
         <EmptyState v-if="!others.length" icon="server" testid="host-merge-none">{{ t('hostMerge.none') }}</EmptyState>
-        <ul v-else-if="rows.length" id="host-merge-list" ref="list" class="picker-list" :aria-label="t('connect.picker.list')" @keydown="onListKey">
+        <ul v-else-if="rows.length" id="host-merge-list" ref="list" v-more class="picker-list" :aria-label="t('connect.picker.list')" @keydown="onListKey">
           <li v-for="{ host: h, why } in rows" :key="h.host_id">
             <button type="button" class="picker-host" data-merge-host data-testid="host-merge-host" :data-id="h.host_id" :data-why="why ?? undefined" @click="choose(h)">
               <Icon name="server" />

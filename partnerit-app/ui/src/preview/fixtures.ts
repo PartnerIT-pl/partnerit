@@ -573,6 +573,21 @@ export const auditFacets: AuditFacets = {
   kinds: [...KINDS.map((kind) => ({ kind, count: 16 })), ...[...new Set([...Object.values(SESSION_RECORDS), ...Object.values(PLACE_RECORDS)].map((r) => r.kind))].map((kind) => ({ kind, count: 1 }))],
 }
 
+/** Two records about a host known by 192.0.2.17, one about web01 (kb-fixtures.ts), then the merge of the two (auditmerged). */
+export function mergedRecords(merged: boolean): AuditRecord[] {
+  const [kept, absorbed] = ['0c2d4e6f-0000-4000-8000-00000000b001', '9d4e5f60-0000-4000-8000-00000000b00c']
+  const one = (seq: number, kind: string, host: string, data: Record<string, unknown>): AuditRecord => ({
+    v: 1, seq, prev: `fakehash${seq - 1}`, ts: iso((170 - seq) * 1000), device: 'device-fake-01', user: ACCOUNT, conversation: 'conv-demo-0001', system: null, host, session: null, kind, data, hash: `fakehash${seq}`,
+  })
+  const rows = [
+    one(161, 'ssh_command_sent', absorbed, { session: 'ai-web', command: 'uptime', context: { server: '192.0.2.17' } }),
+    one(162, 'kb_person_note_added', absorbed, { title: 'Restart order' }),
+    one(163, 'ssh_command_sent', kept, { session: 'ai-web01', command: 'df -h', context: { server: 'web01.example.test' } }),
+    one(164, 'kb_host_merged', kept, { kept, absorbed, facts: 3, agent_facts: 0, notes: 1, evidence: 'person' }),
+  ]
+  return rows.slice(0, merged ? 4 : 3).reverse()
+}
+
 // ---- incidents
 
 /** The redacted lines around a marker: it stands at the end of line `at` (from 0) of `lines`, the first being line `first`. */

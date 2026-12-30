@@ -48,7 +48,7 @@ export function takeMerge(view: MergedView): boolean {
   return true
 }
 
-/** The merges by agents while the page was away (link.ts), oldest first. */
+/** The merges while the page was away (link.ts), whoever made them, oldest first: all are followed, an agent's are announced. */
 export async function reloadMerges(): Promise<void> {
   try {
     for (const view of await mergeApi.observed()) takeMerge(view)

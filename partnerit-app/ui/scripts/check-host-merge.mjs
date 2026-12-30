@@ -1,7 +1,7 @@
 // The rules of merging two host records (src/host-merge-rules.ts, job-0umt): which way round the preview starts and what
 // turning it does, which doubts are serious and need the person's word, and that an absorbed record's identifier leads to the
 // kept host and is told of once. Needs a Node that runs TypeScript files (22.18 or later).
-import { candidates, directionNote, doubtsOf, isNews, likeness, mergeBook, mustConfirm, swapped, twoNames, usualWay, workspaceStays } from '../src/host-merge-rules.ts'
+import { candidates, directionNote, doubtsOf, isNews, keptOf, likeness, mergeBook, mergesOf, sameHost, mustConfirm, swapped, twoNames, usualWay, workspaceStays } from '../src/host-merge-rules.ts'
 
 let failed = 0
 const same = (got, want, what) => {
@@ -54,6 +54,14 @@ same([book.take(view('a', 'c')), book.follow('a')], [false, 'c'], 'a circle is n
 same([isNews({ by: 'agent' }), isNews({ by: 'person' }), isNews({ by: 'partnerit' })], [true, false, false], "only an agent's merge is announced")
 book.reset()
 same(book.follow('a'), 'a', 'nothing is left after the login ended')
+
+// ---- what the audit log tells of merges
+const log = [{ kept: 'c', absorbed: 'b' }, { kept: 'b', absorbed: 'a' }, { kept: 7, absorbed: 'x' }].map((data) => ({ data }))
+const into = mergesOf([...log, { data: null }])
+same(into, { a: 'b', b: 'c' }, 'the merges of the log, read newest first; a record without the two is passed over')
+same([keptOf(into, 'a'), keptOf(into, 'c'), keptOf(into, 'z')], ['c', 'c', 'z'], 'each leads to the last one')
+same([sameHost(into, ['a']).sort(), sameHost(into, ['c']).sort(), sameHost(into, ['z']), sameHost(into, [])], [['a', 'b', 'c'], ['a', 'b', 'c'], ['z'], []], 'a filter by one of them finds the records of all, and nothing of another host')
+same(mergesOf([{ data: { kept: 'a', absorbed: 'b' } }, { data: { kept: 'b', absorbed: 'a' } }]), { a: 'b' }, 'a circle in the log is not taken in')
 
 if (failed) process.exit(1)
 console.log('host merge: ok')

@@ -875,8 +875,12 @@ function activity(terminal: string, state: AgentActivity['state'], minutes = 0):
   agents = agents.map((a) => (a.terminal === terminal ? { ...a, activity: { state, since: Date.now() - minutes * 60_000 } } : a))
   return emit('agents', agents)
 }
+// auditmerged=1: records about a host whose record was merged into web01 since, and the record of the merge; =later: the merge
+// comes with window.__auditMerge().
+let mergedRecords = q.get('auditmerged') ? F.mergedRecords(q.get('auditmerged') === '1') : []
+;(window as unknown as { __auditMerge: unknown }).__auditMerge = () => (mergedRecords = F.mergedRecords(true))
 function auditPage(filter: AuditFilter, before: number | null, limit: number, after: number | null) {
-  const rows = (empty ? [] : F.auditRecords).filter(
+  const rows = (empty ? [] : [...mergedRecords, ...F.auditRecords]).filter(
     (r) =>
       (before === null || r.seq < before) &&
       (after === null || r.seq > after) &&
@@ -891,7 +895,7 @@ function auditPage(filter: AuditFilter, before: number | null, limit: number, af
       (!filter.text || JSON.stringify(r).includes(filter.text)),
   )
   const page = rows.slice(0, limit)
-  return { records: page, next_before: rows.length > limit ? page[page.length - 1].seq : null, head_seq: empty ? 0 : 160, partial: false }
+  return { records: page, next_before: rows.length > limit ? page[page.length - 1].seq : null, head_seq: empty ? 0 : 160 + mergedRecords.length, partial: false }
 }
 
 function writeLater(id: string): void {
@@ -1657,7 +1661,13 @@ mockIPC(
       case 'audit_page':
         return auditPage(args.filter as AuditFilter, args.before as number | null, Number(args.limit), args.after as number | null)
       case 'audit_facets':
-        return F.auditFacets
+        if (!mergedRecords.length) return F.auditFacets
+        return {
+          ...F.auditFacets,
+          head_seq: 160 + mergedRecords.length,
+          servers: [...F.auditFacets.servers, ...mergedRecords.flatMap((r) => (r.data.context ? [{ server: (r.data.context as { server: string }).server, host_ids: [r.host!], last: r.ts, records: 1 }] : []))],
+          kinds: [...F.auditFacets.kinds, ...[...new Set(mergedRecords.map((r) => r.kind))].filter((k) => !F.auditFacets.kinds.some((x) => x.kind === k)).map((kind) => ({ kind, count: 1 }))],
+        }
       case 'audit_verify':
         if (q.get('auditcheck') === 'broken') return { ok: false, count: 0, last_seq: 0, last_hash: '', record: 87, kind: 'broken_hash', error: null }
         if (q.get('auditcheck') === 'unread') return { ok: false, count: 0, last_seq: 0, last_hash: '', record: null, kind: null, error: 'Permission denied (os error 13)' }

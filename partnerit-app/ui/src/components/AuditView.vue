@@ -128,9 +128,9 @@ const PLACE_WHOLE = 24
 
 /** What stands in the server's column. A record that names no server says which session it belongs to, when it does, and
  *  otherwise nothing: the column never guesses. `word` tells what the name is when it is not a server's. */
-function place(r: AuditRecord): { name: string; word: string } | null {
+function place(r: AuditRecord): { name: string; word: string; into?: string } | null {
   const a: About | null = aboutOf(r)
-  if (a) return { name: a.name, word: a.kind === 'host' ? '' : t(`audit.about.${a.kind}`) }
+  if (a) return { name: a.name, word: a.kind === 'host' ? '' : t(`audit.about.${a.kind}`), into: a.into && t('audit.about.merged', { host: a.into }) }
   const session = sessionOf(r)
   return session ? { name: session, word: t('audit.about.session') } : null
 }
@@ -697,7 +697,7 @@ onBeforeUnmount(() => {
               <td :data-label="t('audit.col.time')" class="cell-fixed" data-testid="audit-time" :title="r.ts">{{ when(r.ts) }}</td>
               <td :data-label="t('audit.col.who')" data-testid="audit-who"><template v-for="p in [whoParts(r)]" :key="r.seq"><PlainText :text="p.before" /><span v-if="p.id" class="who-id">{{ p.id }}</span>{{ p.after }}</template></td>
               <td :data-label="t('audit.col.server')" class="audit-place" data-testid="audit-server" :data-empty="!place(r)">
-                <template v-for="p in [place(r)]" :key="r.seq"><template v-if="p"><span v-if="p.word" class="muted">{{ `${p.word} ` }}</span><span :class="{ 'place-whole': p.name.length <= PLACE_WHOLE }"><PlainText :text="p.name" /></span></template></template>
+                <template v-for="p in [place(r)]" :key="r.seq"><template v-if="p"><span v-if="p.word" class="muted">{{ `${p.word} ` }}</span><span :class="{ 'place-whole': p.name.length <= PLACE_WHOLE }"><PlainText :text="p.name" /></span><span v-if="p.into" class="muted" data-testid="audit-server-merged">, <PlainText :text="p.into" /></span></template></template>
               </td>
               <td :data-label="t('audit.col.kind')">
                 <span class="kind-cell">

@@ -23,6 +23,7 @@ import CoreQuestionDialog from './components/CoreQuestionDialog.vue'
 import CoreSetup from './components/CoreSetup.vue'
 import LoginScreen from './components/LoginScreen.vue'
 import ModeChoice from './components/ModeChoice.vue'
+import HostSystemDialog from './components/HostSystemDialog.vue'
 import PasswordDialog from './components/PasswordDialog.vue'
 import RdpPromptDialog from './components/RdpPromptDialog.vue'
 import ConsolePromptDialog from './components/ConsolePromptDialog.vue'
@@ -43,7 +44,7 @@ import { initDesktopTheme } from './desktop-theme'
 import { initKb, resetKb } from './kb'
 import { initIssues, resetIssues } from './issues'
 import { initWorkspaces, resetWorkspaces } from './workspace-scope'
-import { initRegistry, resetRegistry } from './registry'
+import { initRegistry, registry, resetRegistry } from './registry'
 import { initHostMerges } from './host-merge-follow'
 import { initTools } from './tools'
 import { initLink } from './link'
@@ -237,6 +238,9 @@ watch(
   <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
   <ConsolePromptDialog v-if="app.state?.screen === 'workspace'" />
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />
+  <!-- Which system a new host is in. A notification opens it over any tab, so it does not stand in the Systems view: a dialog
+       inside a view that is not on screen is not seen, and still makes the rest of the window inert. -->
+  <HostSystemDialog v-if="app.state?.screen === 'workspace' && registry.dialog" :key="registry.dialog.key" />
   <!-- The menu of selected text and of a terminal. -->
   <ContentMenu />
   <!-- The keyboard after a question that closed by itself. -->

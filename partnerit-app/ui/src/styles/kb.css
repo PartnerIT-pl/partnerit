@@ -1800,6 +1800,8 @@ details.kb-collector-groups > .kb-collectors {
   margin: 0;
   padding: var(--space-1);
   overflow: auto;
+  /* A row the arrow keys reach stands above the sign that the list goes on (`v-more`). */
+  scroll-padding-block-end: 2.5rem;
   list-style: none;
   border-block: var(--border-width) solid var(--border);
 }

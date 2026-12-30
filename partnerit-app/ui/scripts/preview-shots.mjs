@@ -643,6 +643,7 @@ const VIEWS = [
   ['audit-range', 'view=audit&auditset=range'],
   ['audit-cluster', 'view=audit&auditset=cluster'],
   ['audit-placed', 'view=audit&auditset=placed'],
+  ['audit-merged', 'view=audit&auditmerged=1'],
   ['audit-broken', 'view=audit&auditcheck=broken'],
   ['audit-check', 'view=audit'],
   ['audit-failed', 'view=audit&filters=open&outcome=failed'],
@@ -6082,6 +6083,24 @@ const inTerm = '#panel-1 .xterm-screen'
     await key('Escape')
     await sleep(100)
     ok(!(await shown('host-merge')) && (await active()) !== 'BODY', 'Escape closes the dialog and the keyboard is on the page', await active())
+    // The list says that it goes on, and a row that the arrow keys reach is above that sign.
+    for (const [what, url, row] of [['the merge', 'view=kb&kbsel=web01&kbmerge=choose', 'data-merge-host'], ['the picker', 'picker=1', 'data-picker-host']]) {
+      await open(`${url}${extra}`)
+      await waitFor(`document.querySelector('.picker-list')`)
+      await sleep(200)
+      const more = () => evaluate(`document.querySelector('.picker-list').dataset.more ?? ''`)
+      ok((await more()) === 'edge', `${what}: a list longer than its box says so`, await more())
+      await key('ArrowDown')
+      let covered = 0
+      const rows = await evaluate(`document.querySelectorAll('.picker-list button').length`)
+      for (let i = 1; i < rows; i++) {
+        await key('ArrowDown')
+        await sleep(60)
+        covered += await evaluate(`(() => { const l = document.querySelector('.picker-list'); const a = document.activeElement; const sign = l.dataset.more ? parseFloat(getComputedStyle(l, '::after').height) : 0; return l.contains(a) && a.getBoundingClientRect().bottom > l.getBoundingClientRect().bottom - sign + 6 ? 1 : 0 })()`)
+      }
+      ok(covered === 0, `${what}: no reached row is under the sign`, `${covered} of ${rows}`)
+      ok((await more()) === '', `${what}: at its end the sign is gone`, await more())
+    }
     // The usual way round is taken once, and the merge sends what is shown.
     await open(`view=kb&kbsel=dup01&kbmerge=usual${extra}`)
     ok((await asked('host_merge_info')) === '8a92<0c2d 0c2d<8a92', 'a record nobody connected to is not the one that stays', await asked('host_merge_info'))
@@ -6121,6 +6140,13 @@ const inTerm = '#panel-1 .xterm-screen'
     await evaluate(`window.__kbGap()`)
     await sleep(500)
     ok((await page_()) === WEB02 && (await evaluate(`${at('connect-dialog')}?.dataset.host`)) === WEB02, 'after a gap the page and the open dialog go on with the kept host', `${await page_()}, ${await evaluate(`${at('connect-dialog')}?.dataset.host`)}`)
+    // The same for a merge by a person in another window: followed, and not announced.
+    await open(`view=kb&kbsel=web04&agentmerge=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=toast-agent-merged] button[aria-label], [data-testid=toast-agent-merged] [data-testid=toast-close]')?.click()`)
+    await merged(WEB02, WEB04, 'person', true)
+    await evaluate(`window.__kbGap()`)
+    await sleep(500)
+    ok((await page_()) === WEB02 && !(await shown('toast-agent-merged')) && !(await shown('kb-merged-by-agent')) && (await shown('kb-status')), "a person's merge read after a gap is followed with one line and not announced", await page_())
     // Someone else's merge without an agent: no notification, one line on the page.
     await open(`view=kb&kbsel=dup01&kbmerge=choose${extra}`)
     await key('Escape')
@@ -8177,6 +8203,30 @@ const inTerm = '#panel-1 .xterm-screen'
     const slowest = await evaluate(`(async () => { const i = document.querySelector('[data-testid=target-link-what]'); let worst = 0; for (const v of ['', 'c', 'ch', 'che', 'chec', '00', '000', '']) { const t0 = performance.now(); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => requestAnimationFrame(() => setTimeout(r))); worst = Math.max(worst, performance.now() - t0) } return Math.round(worst) })()`)
     console.log(`the slowest letter among 2000: ${slowest} ms`)
     ok(slowest < 100, 'a letter among 2000 is answered within 100 ms', `${slowest} ms`)
+  })
+
+  await group(mode, 'the audit after a merge of two hosts', async (ok) => {
+    const cell = (seq) => evaluate(`document.querySelector('[data-testid=audit-row][data-seq="${seq}"] [data-testid=audit-server]')?.textContent.replace(/\\s+/g, ' ').trim() ?? ''`)
+    const seqs = () => evaluate(`[...document.querySelectorAll('[data-testid=audit-row]')].map((r) => r.dataset.seq).filter((s) => s > 160).join(' ')`)
+    const choose = (server) => evaluate(`(() => { const s = document.querySelector('[data-testid=audit-filter-server]'); s.value = '${server}'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await open(`view=audit&auditmerged=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=audit-server-merged]')`)
+    ok((await cell(161)) === '192.0.2.17, since merged into web01.example.test', 'a record about the absorbed host keeps its address and says where the host went', await cell(161))
+    ok((await cell(162)).endsWith(', since merged into web01.example.test') && !(await cell(162)).startsWith('web01'), 'so does one that has only the identifier', await cell(162))
+    ok((await cell(163)) === 'web01.example.test' , 'a record about the kept host says nothing of it', await cell(163))
+    for (const server of ['web01.example.test', '192.0.2.17']) {
+      await choose(server)
+      await sleep(400)
+      ok((await seqs()) === '164 163 162 161', `the filter by ${server} finds the records of both`, await seqs())
+    }
+    // The merge comes while the filter is set.
+    await open(`view=audit&auditmerged=later${extra}`)
+    await choose('web01.example.test')
+    await sleep(400)
+    ok((await seqs()) === '163' && (await cell(163)) === 'web01.example.test', 'before the merge the filter finds one host', await seqs())
+    await evaluate(`window.__auditMerge()`)
+    await waitFor(`document.querySelector('[data-testid=audit-row][data-seq="161"]')`, 5000).catch(() => {})
+    ok((await seqs()) === '164 163 162 161', 'the live update follows a merge into the filter in effect', await seqs())
   })
 
   await group(mode, 'the audit of placements', async (ok) => {

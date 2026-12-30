@@ -166,10 +166,10 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     const kept: HostRow = { ...k, given_name: k.given_name ?? a.given_name, addresses: [...new Set([...k.addresses, ...a.addresses])], system_ids: [...new Set([...k.system_ids, ...a.system_ids])] }
     hosts = hosts.filter((h) => h.host_id !== absorbId).map((h) => (h.host_id === keepId ? kept : h))
     const view = { kept, absorbed: absorbedOf(a), by, agent: by === 'agent' ? 'claude:conv-demo-0001' : null, how }
-    if (by === 'agent') mergedByAgents.push(view)
+    merged.push(view)
     return { kept, absorbed: view.absorbed, view }
   }
-  const mergedByAgents: unknown[] = []
+  const merged: unknown[] = []
   const tellMerge = (m: ReturnType<typeof join>) => {
     void emit('registry_hosts_merged', m.view)
     changed()
@@ -319,7 +319,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         return { value: { state: 'changed', host, document_error: null } }
       }
       case 'registry_hosts_merged':
-        return { value: mergedByAgents }
+        return { value: merged }
       case 'host_merge_info':
       case 'host_merge': {
         const [k, a] = [findHost(String(args.keep)) ?? fail('registry_unknown_host')!, findHost(String(args.absorb)) ?? fail('registry_unknown_host')!]

@@ -16,6 +16,7 @@ import { kb, reloadKb, systemRow } from '../kb'
 import type { HostRow } from '../kb-api'
 import { findHosts, hostName } from '../registry'
 import { useRoving } from '../roving'
+import { vMore } from '../scroll-ends'
 import { questionCovers } from '../question-turn'
 import EmptyState from './ui/EmptyState.vue'
 import FormField from './ui/FormField.vue'
@@ -131,7 +132,7 @@ const close = () => (connectUi.picker = false)
       <p id="picker-count" class="muted picker-count" role="status" data-testid="picker-count">{{ count }}</p>
       <LoadingState v-if="!kb.loaded" :label="t('common.loading')" :text="t('common.loading')" />
       <EmptyState v-else-if="!hosts.length && !typed" icon="server" testid="picker-none">{{ t('connect.picker.none') }}</EmptyState>
-      <ul v-else-if="matches.length || typed" id="picker-list" ref="list" class="picker-list" :aria-label="t('connect.picker.list')" @keydown="onListKey">
+      <ul v-else-if="matches.length || typed" id="picker-list" ref="list" v-more class="picker-list" :aria-label="t('connect.picker.list')" @keydown="onListKey">
         <li v-for="h in matches" :key="h.host_id">
           <button type="button" class="picker-host" data-picker-host data-testid="picker-host" :data-id="h.host_id" @click="take(h)">
             <Icon name="server" />

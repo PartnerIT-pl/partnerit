@@ -1156,7 +1156,7 @@
 .hold[data-more='row'] > .hold-decision > .actions::before,
 .web-strip[data-more='row'] > .web-dialog-form::before,
 :is(.link-band, .tools-failed)[data-more='row'] > .link-band-actions::before,
-:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel, .desktop-panel)[data-more='edge']::after {
+:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .picker-list, .side-panel, .desktop-panel)[data-more='edge']::after {
   --more-room: var(--more-size, var(--space-4));
 
   content: '\25BE';
@@ -1222,7 +1222,7 @@
   content: none;
 }
 
-:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel, .desktop-panel)[data-more='edge']::after {
+:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .picker-list, .side-panel, .desktop-panel)[data-more='edge']::after {
   position: sticky;
   inset-block-end: 0;
   z-index: 1;
@@ -1244,6 +1244,13 @@
 /* The held command that is docked there says it itself. */
 .side-panel[data-more='edge']:has([data-more='row'])::after {
   content: none;
+}
+
+/* The list has a line of its own at its end. */
+.picker-list[data-more='edge']::after {
+  border: 0;
+  inset-block-end: calc(-1 * var(--space-1));
+  margin-inline: calc(-1 * var(--space-1));
 }
 
 .link-steps[data-more='edge']::after {

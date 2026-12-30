@@ -115,25 +115,46 @@ export function candidates(host: HostRow, others: HostRow[]): { host: HostRow; w
 
 // ---- after a merge
 
+/** Which record went into which: the absorbed identifier to the kept one. */
+export type Merges = Record<string, string>
+
+/** The record that has this one's knowledge now, through any number of merges; the identifier itself when it was not absorbed. */
+export function keptOf(into: Merges, id: string): string {
+  let at = id
+  for (let n = Object.keys(into).length; n > 0 && into[at]; n--) at = into[at]!
+  return at
+}
+
+/** The merges in records of the audit log, newest first as the log is read. */
+export function mergesOf(records: { data?: Record<string, unknown> | null }[]): Merges {
+  const into: Merges = {}
+  for (const { data } of [...records].reverse()) {
+    const [kept, absorbed] = [data?.kept, data?.absorbed]
+    if (typeof kept === 'string' && typeof absorbed === 'string' && !into[absorbed] && keptOf(into, kept) !== absorbed) into[absorbed] = kept
+  }
+  return into
+}
+
+/** These identifiers and every other one of the same host, before and after its merges. */
+export function sameHost(into: Merges, ids: string[]): string[] {
+  const now = new Set(ids.map((id) => keptOf(into, id)))
+  return [...new Set([...ids, ...now, ...Object.keys(into).filter((id) => now.has(keptOf(into, id)))])]
+}
+
 /** What the page knows of the merges of this login. */
 export function mergeBook() {
-  const into = new Map<string, string>()
-  /** The record that has this one's knowledge now, through any number of merges; the identifier itself when it was not absorbed. */
-  const follow = (id: string): string => {
-    let at = id
-    for (let n = 0; n <= into.size && into.has(at); n++) at = into.get(at)!
-    return at
-  }
+  let into: Merges = {}
+  const follow = (id: string): string => keptOf(into, id)
   return {
     follow,
-    absorbed: (id: string): boolean => into.has(id),
+    absorbed: (id: string): boolean => Boolean(into[id]),
     /** Takes in a merge the page was told of, by the event or by the reading after a gap. False for one it has already. */
     take(view: MergedView): boolean {
-      if (into.has(view.absorbed.host_id) || follow(view.kept.host_id) === view.absorbed.host_id) return false
-      into.set(view.absorbed.host_id, view.kept.host_id)
+      if (into[view.absorbed.host_id] || follow(view.kept.host_id) === view.absorbed.host_id) return false
+      into[view.absorbed.host_id] = view.kept.host_id
       return true
     },
-    reset: () => into.clear(),
+    reset: () => void (into = {}),
   }
 }
 
