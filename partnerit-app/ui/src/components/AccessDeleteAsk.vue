@@ -22,8 +22,8 @@ onMounted(() => {
   safe.value?.focus({ preventScroll: true })
   void showWhole(() => root.value)
 })
-// The reason comes in above the buttons and must not push them out of view.
-watch(() => props.problem, (now) => now && void showWhole(() => root.value))
+// The reason comes in right above the buttons: both are in view, also where the whole question is taller than the window.
+watch(() => props.problem, (now) => now && void showWhole(() => root.value?.querySelector<HTMLElement>('.actions') ?? null))
 </script>
 
 <template>
