@@ -9,6 +9,7 @@ import { splitHostAddress } from '../host-questions'
 import type { HostRow } from '../kb-api'
 import { kbErrorText } from '../kb-text'
 import { hostName } from '../registry'
+import { addressWaits } from '../waiting-addresses'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -52,7 +53,7 @@ async function split(): Promise<void> {
           <legend>{{ t('addressSplit.which') }}</legend>
           <label v-for="(a, i) in host.addresses" :key="a" class="choice" data-testid="address-split-address">
             <input ref="first" v-model="address" type="radio" name="address-split" :value="a" :autofocus="i === 0" @change="missing = false" />
-            <span class="choice-text mono">{{ a }}</span>
+            <span class="choice-text"><span class="mono">{{ a }}</span><span v-if="addressWaits(host, a)" class="muted choice-detail">{{ t('waitingAddress.detail') }}</span></span>
           </label>
         </fieldset>
         <p v-if="missing" id="address-split-missing" class="field-error" role="alert"><Icon name="alert" />{{ t('addressSplit.choose') }}</p>

@@ -43,6 +43,7 @@ import { followTargets, kindText, linkable, setProduction, targetIcon, targetRow
 import type { LinkAnswer, TargetDeleted, TargetRow } from '../targets-api'
 import { asApiError } from '../api'
 import AccessList from './AccessList.vue'
+import WaitingAddresses from './WaitingAddresses.vue'
 import HostDelete from './HostDelete.vue'
 import HostForm from './HostForm.vue'
 import KbDescription from './KbDescription.vue'
@@ -652,6 +653,7 @@ watch(() => kb.unassigned, pruneWaiting)
         <template v-if="selHost">
           <HostQuestion v-for="q in hostQuestionsAbout(selHost.host_id)" :key="hostQuestionKey(q)" :q="q" place="page" :leads="hostQuestionKey(q) === leading" @below="(is) => (is ? questionsBelow.add(hostQuestionKey(q)) : questionsBelow.delete(hostQuestionKey(q)))" />
         </template>
+        <WaitingAddresses v-if="selHost" :key="`a${selHost.host_id}`" :host="selHost" :addresses="selHost.waiting_addresses ?? []" @done="detailHeading?.focus()" />
         <AccessList v-if="selHost" :key="selHost.host_id" :host="selHost" />
         <template v-if="selTarget">
           <TargetWays :key="`w${selTarget.record_id}`" :target="selTarget" />

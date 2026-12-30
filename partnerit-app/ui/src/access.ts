@@ -562,10 +562,11 @@ export function allHosts(): HostRow[] {
   return [...seen.values()].sort((a, b) => hostName(a).localeCompare(hostName(b)))
 }
 
-/** The recorded host that has this address (or this name), whatever the port. */
+/** The recorded host that has this address (or this name), whatever the port. One that waits for the person is not known to be the
+ *  host's (waiting-addresses.ts), as in the core. */
 export function hostAt(address: string): HostRow | undefined {
   const a = address.toLowerCase()
-  return allHosts().find((h) => hostName(h).toLowerCase() === a || [h.address, ...h.addresses].some((x) => hostPart(x)?.toLowerCase() === a))
+  return allHosts().find((h) => hostName(h).toLowerCase() === a || [h.address, ...h.addresses.filter((x) => !h.waiting_addresses?.includes(x))].some((x) => hostPart(x)?.toLowerCase() === a))
 }
 export function openEntryDialog(hostId: string, protocol: Protocol | null, edit: AccessEntry | null = null, back = false): void {
   connectUi.entry = { hostId: merges.follow(hostId), protocol, edit, back, key: ++dialogKey }

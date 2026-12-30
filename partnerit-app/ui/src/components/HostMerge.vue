@@ -13,6 +13,7 @@
 // and the line that says what is running changes with it.
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { addressWords } from '../waiting-addresses'
 import { asApiError } from '../api'
 import { mergeApi, mergeCount, merges, type HostMerged } from '../host-merge'
 import { candidates, directionNote, doubtsOf, mustConfirm, seriousDoubts, swapped, twoNames, usualWay, workspaceStays, type HostMergeInfo, type MergePair } from '../host-merge-rules'
@@ -286,7 +287,7 @@ const leave = () => !busy.value && emit('cancel')
             <li><Icon name="book" /><span>{{ t('hostMerge.knowledge', { facts: info.moves.facts, notes: info.moves.notes, ways: info.moves.ways_in }) }}</span></li>
             <li data-testid="host-merge-issues" :data-count="info.moves.issues ?? 'unknown'"><Icon name="list" /><span>{{ info.moves.issues === null ? t('hostMerge.issuesUnknown') : info.moves.issues ? t('hostMerge.issues', { n: info.moves.issues }) : t('hostMerge.issuesNone') }}</span></li>
             <li v-if="info.moves.systems.length"><Icon name="layers" /><span>{{ t('hostMerge.systems', { systems: info.moves.systems.map((s) => systemWords(t, s)).join(', ') }) }}</span></li>
-            <li v-if="info.moves.addresses.length"><Icon name="globe" /><span>{{ t('hostMerge.addresses', { addresses: info.moves.addresses.join(', ') }) }}</span></li>
+            <li v-if="info.moves.addresses.length"><Icon name="globe" /><span>{{ t('hostMerge.addresses', { addresses: info.moves.addresses.map((a) => addressWords(t, info!.absorb, a)).join(', ') }) }}</span></li>
             <li v-if="info.moves.keys"><Icon name="key" /><span>{{ t('hostMerge.keys', { n: info.moves.keys }) }}</span></li>
             <li v-if="givenName"><Icon name="server" /><span><PlainText :text="t('hostMerge.name', { name: givenName })" /></span></li>
           </ul>

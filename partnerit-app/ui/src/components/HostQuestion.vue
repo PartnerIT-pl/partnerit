@@ -7,7 +7,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreTag } from '../cores'
 import { answerHostQuestion, hostQuestionKey, hostQuestions, type HostAnswer, type HostCandidate, type HostQuestion } from '../host-questions'
+import { hostRow } from '../kb'
 import { kbErrorText } from '../kb-text'
+import { addressWaits, addressWords } from '../waiting-addresses'
 import { announce } from '../notify'
 import { watchCard } from '../scroll-ends'
 import ApproveButton from './ui/ApproveButton.vue'
@@ -57,7 +59,7 @@ const keys = computed(() => {
 /** Which sentences say it: `key_changed`, `certificate_changed`, `key_first`, `certificate_first`, or the kind of the question. */
 const wording = computed(() => (keys.value ? `${keys.value.what}_${keys.value.first ? 'first' : 'changed'}` : props.q.kind))
 const sameName = computed(() => Boolean(keys.value && known.value?.machine_name && known.value.machine_name === props.q.reported.machine_name))
-const sameAddress = computed(() => Boolean(keys.value && known.value?.addresses.includes(props.q.reported.address)))
+const sameAddress = computed(() => Boolean(keys.value && known.value?.addresses.includes(props.q.reported.address) && !addressWaits(hostRow(known.value.host_id), props.q.reported.address)))
 /** What the answer is about: when a reading brings other facts, the buttons wait again. */
 const facts = computed(() => JSON.stringify([props.q.kind, props.q.reported, props.q.candidates]))
 const box = ref<HTMLElement | null>(null)
@@ -153,7 +155,7 @@ async function answer(how: HostAnswer): Promise<void> {
           </tr>
           <tr>
             <th scope="row">{{ t('hostQuestion.known') }}</th>
-            <td><span v-for="a in known.addresses" :key="a" class="host-question-address"><PlainText :text="a" /></span><template v-if="!known.addresses.length">–</template></td>
+            <td><span v-for="a in known.addresses" :key="a" class="host-question-address"><PlainText :text="addressWords(t, known.host_id, a)" /></span><template v-if="!known.addresses.length">–</template></td>
           </tr>
         </tbody>
         <tbody v-for="k in keys?.rows ?? []" :key="k.id">
@@ -178,7 +180,7 @@ async function answer(how: HostAnswer): Promise<void> {
             <input v-model="chosen" type="radio" :name="`${id}-which`" :value="c.host_id" @change="missing = false" />
             <span class="choice-text">
               <span><PlainText :text="namesOf(c)" /></span>
-              <span class="muted choice-detail"><PlainText :text="`${list(c.addresses)} · ${list(c.systems) || t('hostQuestion.noSystem')}`" /></span>
+              <span class="muted choice-detail"><PlainText :text="`${list(c.addresses.map((a) => addressWords(t, c.host_id, a)))} · ${list(c.systems) || t('hostQuestion.noSystem')}`" /></span>
             </span>
           </label>
           <p v-if="missing" :id="`${id}-missing`" class="field-error" role="alert"><Icon name="alert" />{{ t('hostQuestion.choose') }}</p>

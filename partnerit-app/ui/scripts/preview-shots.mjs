@@ -1012,6 +1012,8 @@ const VIEWS = [
   ['kb-hostdel-wrong', 'view=kb&kbsel=web01&kbhostdel=wrong'],
   ['kb-hostdel-sessions', 'view=kb&kbsel=web01&kbhostdel=open&hostsession=1'],
   // Merging two records of one host (HostMerge.vue), and an agent's merge.
+  ['kb-waiting', 'view=kb&kbsel=web01&kbwaiting=way'],
+  ['kb-waiting-only', 'view=kb&kbsel=web01&kbwaiting=way&kbwaitdo=only'],
   ['kb-merge-choose', 'view=kb&kbsel=web01&kbmerge=choose'],
   ['kb-merge-plain', 'view=kb&kbsel=web01&kbmerge=plain'],
   ['kb-merge-doubts', 'view=kb&kbsel=web01&ws=tree&kbmerge=doubts'],
@@ -9213,6 +9215,42 @@ const inTerm = '#panel-1 .xterm-screen'
       })()`)
       ok(Object.values(seen).every(Boolean), `${query}${lang}: the session, the start of what the answer gives and the answers are in view, then the reason, the time at the end`, JSON.stringify(seen))
     }
+  })
+  await group(mode, 'the addresses that wait for the person', async (ok) => {
+    const rows = () => evaluate(`[...document.querySelectorAll('[data-testid=waiting-address]')].map((r) => r.dataset.address).join()`)
+    const press = async (testid, n = 0) => {
+      await waitFor(`!document.querySelectorAll('[data-testid=${testid}]')[${n}].matches('[data-settling], [aria-disabled=true]')`)
+      await evaluate(`document.querySelectorAll('[data-testid=${testid}]')[${n}].focus()`)
+      await key('Enter')
+      await sleep(400)
+    }
+    const calls = () => evaluate(`window.__preview.calls.filter((c) => c.cmd.startsWith('host_address_')).map((c) => c.cmd + ' ' + c.args.address).join()`)
+    await open(`view=kb&kbsel=web01&kbwaiting=way${extra}`)
+    await waitFor(`document.querySelector('[data-testid=access-entry]')`)
+    ok((await rows()) === 'web01.example.test:2222,192.0.2.77:22', 'each address that waits is on the page of its host', await rows())
+    ok(await evaluate(`document.querySelectorAll('[data-testid=waiting-address-way]').length === 1 && Boolean(document.querySelector('[data-address^="web01"] [data-testid=waiting-address-way]'))`), 'the one with a way in that waits says that the way in is confirmed on its own')
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid=waiting-addresses]').compareDocumentPosition(document.querySelector('[data-testid=access]')) & 4)`), 'above the ways in')
+    const ways = () => evaluate(`document.querySelectorAll('[data-testid=access-mark-confirm]').length`)
+    const before = await ways()
+    await press('waiting-address-accept')
+    ok((await calls()) === 'host_address_accept web01.example.test:2222' && (await rows()) === '192.0.2.77:22', 'Accept decides about that one address', await calls())
+    ok(before > 0 && (await ways()) === before, 'and the way in there still waits', String(await ways()))
+    ok(await evaluate(`document.activeElement.closest('[data-address="192.0.2.77:22"]') !== null && document.querySelector('[data-testid=kb-status]').textContent.includes('web01.example.test:2222')`), 'the page says so and the keyboard is on the next address', await active())
+    await press('waiting-address-remove')
+    ok((await calls()).endsWith('host_address_remove 192.0.2.77:22') && !(await shown('waiting-addresses')), 'Remove takes the last one away, and the part with it', await calls())
+    ok(await evaluate(`document.activeElement.id === 'kb-detail-title'`), 'the keyboard is on the heading of the host', await active())
+    await open(`view=kb&kbsel=web01&kbwaiting=1&kbwaitdo=only${extra}`)
+    await waitFor(`document.querySelector('[data-testid=waiting-address]')`)
+    await press('waiting-address-remove', 1)
+    ok(/only address/.test(await evaluate(`document.querySelector('[data-testid=waiting-address-problem]')?.textContent ?? ''`)) && (await active()) === 'waiting-address-remove', 'a refusal is said there, and the keyboard stays', await active())
+    await evaluate(`document.querySelector('[data-testid=kb-item-menu]').click()`)
+    await sleep(150)
+    await evaluate(`document.querySelector('[data-testid=kb-address-split]').click()`)
+    await sleep(200)
+    ok(await evaluate(`[...document.querySelectorAll('[data-testid=address-split-address]')].filter((x) => /To be confirmed/.test(x.textContent)).length === 2`), 'the list of addresses to split off marks them too')
+    await open(`view=kb&kbsel=web01${extra}`)
+    await waitFor(`document.querySelector('[data-testid=access-entry]')`)
+    ok(!(await shown('waiting-addresses')), 'a host without such an address says nothing of it (also from an older core)')
   })
   await group(mode, 'a hand-over question of a session without a shell', async (ok) => {
     const told = () => evaluate(`document.querySelector('[data-testid=handover-unseen]')?.textContent.trim() ?? ''`)

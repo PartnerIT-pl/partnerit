@@ -66,6 +66,12 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
   let hosts: HostRow[] = mode === 'empty' ? [] : structuredClone(K.hosts)
   // kbaddresses=2: web01 is reached at two addresses, one of which may be another machine.
   if (q.get('kbaddresses')) hosts = hosts.map((h) => (h.host_id === K.WEB01 ? { ...h, addresses: [...h.addresses, '192.0.2.21:22'] } : h))
+  // kbwaiting=1: an agent's merge brought web01 two addresses that wait for the person (way: at one of them a way in waits too);
+  // kbwaitdo=gone|only: the core refuses the decision.
+  if (q.get('kbwaiting')) {
+    const waiting = [q.get('kbwaiting') === 'way' ? 'web01.example.test:2222' : 'old-web01.example.test:22', '192.0.2.77:22']
+    hosts = hosts.map((h) => (h.host_id === K.WEB01 ? { ...h, addresses: [...h.addresses, ...waiting], waiting_addresses: waiting } : h))
+  }
   const switches = new Map<string, { disabled: string[]; off: boolean }>([
     [`system:${K.SHOP}`, { disabled: ['linux.updates'], off: false }],
     [`system:${K.BILLING}`, { disabled: ['linux.updates', 'linux.accounts'], off: false }],
@@ -320,6 +326,18 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
       }
       case 'registry_hosts_merged':
         return { value: merged }
+      case 'host_address_accept':
+      case 'host_address_remove': {
+        const at = String(args.address)
+        const h = findHost(String(args.hostId))!
+        const kept = (h.waiting_addresses ?? []).filter((a) => a !== at)
+        const decided = { ...h, waiting_addresses: kept, addresses: cmd === 'host_address_remove' ? h.addresses.filter((a) => a !== at) : h.addresses }
+        const why = q.get('kbwaitdo')
+        if (why === 'only') fail('host_address_only')
+        hosts = hosts.map((x) => (x.host_id === h.host_id ? decided : x))
+        if (why === 'gone') fail('host_address_not_waiting')
+        return { value: { host_id: h.host_id, short_id: h.short_id, address: at, waiting: kept } }
+      }
       case 'host_merge_info':
       case 'host_merge': {
         const [k, a] = [findHost(String(args.keep)) ?? fail('registry_unknown_host')!, findHost(String(args.absorb)) ?? fail('registry_unknown_host')!]

@@ -1484,6 +1484,8 @@
       "host_question_answered": "Answered whether a machine is a known host",
       "hosts_moved": "Hosts moved to another system",
       "host_address_split": "Address made a separate host",
+      "host_address_accepted": "Address of a host accepted",
+      "host_address_removed": "Address of a host removed",
       "app_update_started": "PartnerIT update started",
       "app_update_failed": "PartnerIT update failed",
       "kube_forward_opened": "Kubernetes port forward opened",
@@ -2317,6 +2319,8 @@
       "registry_system_deleted_on_server": "This system was deleted on the server, so it cannot be attached. Choose another system or add a new one.",
       "deletedOnServerAt": "This system was deleted on the server on {date}, so it cannot be attached. Choose another system or add a new one.",
       "system_not_deleted_on_server": "The server has this system again, so its copy is synchronised as before. Nothing was changed.",
+      "host_address_not_waiting": "This address no longer waits for a decision. The list has been read again.",
+      "host_address_only": "This is the only address of the host, so it cannot be removed.",
       "registry_unknown_host": "This host is no longer in the registry.",
       "registry_invalid": "The server's description of this system did not pass a check, for example because it holds a secret. Nothing was changed.",
       "registry_prefix_taken": "Another system here already has the prefix {prefix}. Within one workspace every prefix is used once.",
@@ -5889,6 +5893,17 @@
       "another": "It becomes a new host of its own."
     },
     "done": "Answered. The session now shows the right host."
+  },
+  "waitingAddress": {
+    "title": "Addresses to confirm",
+    "why": "An agent merged another record into this host, and these addresses came with it. PartnerIT does not use them yet: it does not recognise the host by them and does not suggest them for connecting. Accept an address if this host is there.",
+    "way": "A way in at this address waits too. You confirm it separately, in the list below.",
+    "marked": "{address} (to be confirmed)",
+    "detail": "To be confirmed: an agent’s merge brought it",
+    "accept": "Accept",
+    "remove": "Remove",
+    "accepted": "Accepted: {address} is now an address of {host}.",
+    "removed": "Removed: {address} is no longer an address of {host}. The ways in were not changed."
   },
   "addressSplit": {
     "open": "An address is another machine…",

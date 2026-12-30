@@ -71,6 +71,9 @@ export interface HostRow {
   /** The address seen last. */
   address: string | null
   addresses: string[]
+  /** The ones of `addresses` that an agent's merge brought and the person has not decided about (waiting-addresses.ts); never
+   *  `address`. Absent from an older core: none. */
+  waiting_addresses?: string[]
   first_seen: string | null
   last_seen: string | null
   /** Every system of the host, in the order they were added; empty for none. */

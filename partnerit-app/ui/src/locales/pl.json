@@ -1484,6 +1484,8 @@
       "host_question_answered": "Odpowiedziano, czy maszyna to znany host",
       "hosts_moved": "Przeniesiono hosty do innego systemu",
       "host_address_split": "Adres wydzielono jako osobnego hosta",
+      "host_address_accepted": "Zaakceptowano adres hosta",
+      "host_address_removed": "Usunięto adres hosta",
       "app_update_started": "Rozpoczęto aktualizację PartnerIT",
       "app_update_failed": "Aktualizacja PartnerIT nie powiodła się",
       "kube_forward_opened": "Otwarto przekierowanie portu Kubernetes",
@@ -2317,6 +2319,8 @@
       "registry_system_deleted_on_server": "Ten system usunięto na serwerze, więc nie można go podłączyć. Wybierz inny system albo dodaj nowy.",
       "deletedOnServerAt": "Ten system usunięto na serwerze {date}, więc nie można go podłączyć. Wybierz inny system albo dodaj nowy.",
       "system_not_deleted_on_server": "Serwer znowu ma ten system, więc jego kopia jest synchronizowana jak wcześniej. Nic nie zostało zmienione.",
+      "host_address_not_waiting": "Ten adres nie czeka już na decyzję. Lista została odczytana ponownie.",
+      "host_address_only": "To jedyny adres hosta, więc nie można go usunąć.",
       "registry_unknown_host": "Tego hosta nie ma już w rejestrze.",
       "registry_invalid": "Opis systemu z serwera nie przeszedł kontroli, na przykład dlatego, że zawiera sekret. Nic nie zostało zmienione.",
       "registry_prefix_taken": "Inny system ma tu już prefiks {prefix}. W jednym obszarze roboczym każdy prefiks występuje tylko raz.",
@@ -5889,6 +5893,17 @@
       "another": "Powstanie dla niej osobny, nowy host."
     },
     "done": "Odpowiedź zapisana. Sesja pokazuje teraz właściwego hosta."
+  },
+  "waitingAddress": {
+    "title": "Adresy do potwierdzenia",
+    "why": "Agent scalił z tym hostem inny wpis i te adresy pochodzą z tego wpisu. PartnerIT jeszcze ich nie używa: nie rozpoznaje po nich hosta i nie proponuje ich do połączenia. Zaakceptuj adres, jeśli ten host jest pod nim dostępny.",
+    "way": "Na potwierdzenie czeka też droga dostępu pod tym adresem. Potwierdzisz ją osobno, na liście poniżej.",
+    "marked": "{address} (do potwierdzenia)",
+    "detail": "Do potwierdzenia: pochodzi ze scalenia przez agenta",
+    "accept": "Zaakceptuj",
+    "remove": "Usuń",
+    "accepted": "Zaakceptowano: {address} jest teraz adresem hosta {host}.",
+    "removed": "Usunięto: {address} nie jest już adresem hosta {host}. Drogi dostępu się nie zmieniły."
   },
   "addressSplit": {
     "open": "Jeden z adresów to inna maszyna…",
