@@ -27,8 +27,9 @@ async function dump(): Promise<Record<string, string[]>> {
   }
   return out
 }
-const names = ['incident', 'audit_record', 'beads_database', 'beads_issue', 'kb_system', 'kb_system_user', 'record_owner', 'kb_host', 'kb_fact', 'kb_fact_gone', 'kb_agent_fact', 'kb_note', 'kb_document_version',
+const names = ['incident', 'audit_record', 'beads_database', 'beads_issue', 'kb_system', 'kb_system_user', 'record_owner', 'kb_host', 'kb_fact', 'kb_fact_gone', 'kb_agent_fact', 'kb_access_deleted', 'kb_note', 'kb_document_version',
   'registry_system', 'registry_system_deleted', 'registry_host', 'registry_host_deleted', 'registry_fingerprint', 'registry_address', 'registry_placement', 'registry_reach', 'registry_authority', 'registry_scope', 'registry_production', 'registry_workspace', 'registry_workspace_deleted', 'registry_launch_workspace']
+if (names.length !== MODEL_TABLES.length) throw new Error('the list of names does not match MODEL_TABLES')
 const differences = (a: Record<string, string[]>, b: Record<string, string[]>) =>
   Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])).map((k) => names[Number(k)])
 

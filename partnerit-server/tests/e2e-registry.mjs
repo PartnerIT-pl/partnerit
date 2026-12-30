@@ -91,6 +91,7 @@ const kbA = [
   { seq: 4, at: '2026-12-05T11:04:00Z', system_id: S, kind: 'fact_gone', fact_id: F('a3'), host_id: HA, gone_at: '2026-12-05T11:04:00Z' },
   { seq: 5, at: '2026-12-05T11:05:00Z', system_id: S, kind: 'note_added', document_id: `system:${S}`, note_id: F('n1'), note: { id: F('n1'), document_id: `system:${S}`, kind: 'observation', text: 'Invoices are printed at night', basis: 'crontab', author: 'user-a', created_at: '2026-12-05T11:05:00Z', refs: [] } },
   { seq: 6, at: '2026-12-05T11:06:00Z', system_id: S, kind: 'note_added', document_id: `host:${HA}`, note_id: F('n2'), note: { id: F('n2'), document_id: `host:${HA}`, kind: 'conclusion', text: 'Front web server', basis: 'facts', author: 'user-a', created_at: '2026-12-05T11:06:00Z', refs: [] } },
+  { seq: 7, at: '2026-12-05T11:07:00Z', system_id: S, kind: 'access_entry_deleted', document_id: `host:${HA}`, host_id: HA, protocol: 'web', entry: 'old-panel', deleted_at: '2026-12-05T11:07:00Z' },
 ]
 
 // ---- A uploads ----
@@ -98,7 +99,7 @@ const upRegA = await send(devA, 'registry', regA)
 check(upRegA.res.status === 200 && upRegA.res.data.results.filter((r) => r.status === 'stored').length === regA.length - 1 && upRegA.res.data.results.at(-1).status === 'rejected',
   'station A uploads its registry; the item with a secret-shaped name is refused, the others are stored', upRegA.res.text)
 const upKbA = await send(devA, 'kb', kbA)
-check(stored(upKbA), 'station A uploads facts and notes of the host', upKbA.res.text)
+check(stored(upKbA), 'station A uploads facts and notes of the host, and a way in that the person deleted', upKbA.res.text)
 const state = await http('GET', '/api/sync/state', { headers: { authorization: `Bearer ${devA.token}` } })
 check(state.data?.streams?.registry?.acked === regA.length, 'the state answer lists the registry stream with what was acknowledged', state.text)
 

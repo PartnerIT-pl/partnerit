@@ -23,8 +23,15 @@ export interface HeldMenu {
   says: string
 }
 
-/** One line for a notification, the audit's list and a screen reader. `command`: what is sent, already short. */
-export function menuLine(t: T, m: HeldMenu, command: string): string {
+/** What is sent. On a device's console the held text also has this choice's sentence behind the keys, which the entry's words repeat. */
+export function sentOf(m: HeldMenu, command: string): string {
+  const at = m.says ? command.indexOf(` (${m.says.slice(0, 24)}`) : -1
+  return at > 0 ? command.slice(0, at) : command
+}
+
+/** One line for a notification, the audit's list and a screen reader. `held`: the held text, already short. */
+export function menuLine(t: T, m: HeldMenu, held: string): string {
+  const command = sentOf(m, held)
   const cut = (s: string) => plain(s.length > 160 ? `${s.slice(0, 160)}…` : s)
   if (m.words === null) return t('approvals.menu.lineUnread', { command })
   const words = cut(m.words)

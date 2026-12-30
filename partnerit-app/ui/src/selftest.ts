@@ -899,6 +899,26 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `${held} used once`
     })
 
+    await step('an answer to a menu is held, and the card shows the words of its entry beside the key', async () => {
+      // The risky word comes from two pieces, so that typing the menu is not held itself.
+      const menu = await call('tmux_ssh_send_raw', { text: "clear; printf '1) Show the state\\n5) %s system\\n\\nEnter an option: ' Reb\"\"oot; read x" })
+      if (menu.is_error) throw new Error(`the menu was not started: ${menu.text.slice(0, 300)}`)
+      await waitForAsync('the menu on the screen', async () => (/5\) Reboot system/.test((await call('tmux_ssh_capture')).text) ? true : null), 10000)
+      const r = await call('tmux_ssh_send_raw', { text: '5' })
+      if (r.is_error || json(r).error !== 'held_for_approval') throw new Error(`the answer returned: ${r.text.slice(0, 300)}`)
+      const hold = await oneHold(true)
+      const text = (id: string) => hold.querySelector(`[data-testid=${id}]`)?.textContent?.trim() ?? ''
+      if (text('hold-menu-words') !== 'Reboot system') throw new Error(`the entry reads "${text('hold-menu-words')}"`)
+      if (!text('hold-command').startsWith('5') || text('hold-command').includes('Reboot')) throw new Error(`what is sent reads "${text('hold-command')}"`)
+      hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
+      await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('bar-approvals-count'))
+      const left = await call('tmux_ssh_keys', { keys: ['C-c'] })
+      if (left.is_error) throw new Error(`the menu was not left: ${left.text.slice(0, 300)}`)
+      const { v } = await run('echo "chosen:[$x]"')
+      if (!String(v.output).includes('chosen:[]')) throw new Error(`the refused answer was typed: ${JSON.stringify(v)}`)
+      return 'Reboot system; refused, nothing typed'
+    })
+
     await step('logout ends the SSH layer and the tools are refused', async () => {
       byId('approvals-close')?.click()
       byId('logout-button')!.click()

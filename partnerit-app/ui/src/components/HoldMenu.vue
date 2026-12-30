@@ -3,7 +3,7 @@
 // from the screen in the box of a command, then what is sent. Words that are not known are said to be so in the same place.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { HeldMenu } from '../held-menu'
+import { sentOf, type HeldMenu } from '../held-menu'
 import { plain } from '../excerpt-lines'
 import { vMore } from '../scroll-ends'
 import Icon from './ui/Icon.vue'
@@ -32,6 +32,6 @@ const unread = computed(() => {
     <pre v-if="menu.words !== null" v-more class="command hold-menu-words" :id="`${idBase}-words`" data-testid="hold-menu-words" tabindex="0"><PlainText :text="menu.words" lines /></pre>
     <p v-else class="hold-menu-unread" :id="`${idBase}-words`" data-testid="hold-menu-unread"><Icon name="alert" /><span>{{ unread }}</span></p>
     <p v-if="menu.how === 'several'" data-testid="hold-menu-several">{{ t('approvals.menu.several') }}</p>
-    <p class="hold-menu-sent"><span class="muted">{{ t('approvals.menu.sent') }}</span>{{ ' ' }}<code data-testid="hold-command"><PlainText :text="command" lines /></code></p>
+    <p class="hold-menu-sent"><span class="muted">{{ t('approvals.menu.sent') }}</span>{{ ' ' }}<code data-testid="hold-command"><PlainText :text="sentOf(menu, command)" lines /></code></p>
   </div>
 </template>
