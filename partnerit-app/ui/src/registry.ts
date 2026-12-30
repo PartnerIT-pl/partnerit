@@ -14,7 +14,9 @@
 // offers only the local choices.
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
-import { kb, reloadKb, selectTarget } from './kb'
+import { merges } from './host-merge'
+import type { MergedView } from './host-merge-rules'
+import { kb, reloadKb, selectTarget, systemRow } from './kb'
 import { kbApi, OBSERVED_EVENT, SYSTEM_ADDED_EVENT, type AttachReport, type DuplicateRow, type HostAdded, type HostChange, type HostDeleted, type HostRow, type HostUpdated, type Lookup, type LookupView, type NewHost, type Placement, type SystemAdded, type SystemChange, type SystemDeleted, type SystemHead, SystemUpdated, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
 import { app, isStandalone } from './state'
@@ -50,6 +52,10 @@ export const registry = reactive({
   waiting: [] as LookupView[],
   /** What agents added and the user has not looked at yet (the Systems view was not open since), oldest first. */
   added: [] as { target: Target; name: string; agent: string; /** A cluster or an account, which an agent linked. */ other?: 'cluster' | 'cloud_account' }[],
+  /** What agents merged in this login, oldest first (host-merge-follow.ts); `seen`: the Systems view was open since. */
+  merged: [] as { view: MergedView; seen: boolean }[],
+  /** The merge after which the page of the absorbed host shows the kept one: the view says so. */
+  followed: null as MergedView | null,
   /** Every host observed in this login, decided or not (the "New" mark in the lists). */
   recent: [] as string[],
   dialog: null as HostDialog | null,
@@ -68,12 +74,23 @@ export const hostName = (h: HostIdent) => h.given_name ?? h.machine_name ?? h.ad
 /** The address, when it says more than the name: a host called by its address on the port of SSH repeats it. */
 export const hostAddress = (h: HostIdent): string => (h.address && ![hostName(h), `${hostName(h)}:22`].includes(h.address) ? h.address : '')
 
-/** The count on the Systems tool: hosts that wait for a decision, and what agents added since the view was last open. */
-export const systemsCount = () => registry.waiting.length + registry.added.filter((a) => !registry.waiting.some((w) => w.host_id === a.target.id)).length
+/** The hosts in which every typed word is found: in a name, an address or the name of a system. */
+export function findHosts(hosts: HostRow[], query: string): HostRow[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) return hosts
+  return hosts.filter((h) => {
+    const hay = [hostName(h), h.address ?? '', ...h.addresses, ...h.system_ids.map((id) => systemRow(id)?.name ?? '')].join(' ').toLowerCase()
+    return words.every((w) => hay.includes(w))
+  })
+}
 
-/** The Systems view is open: what agents added is in front of the user. */
+/** The count on the Systems tool: hosts that wait for a decision, and what agents added or merged since the view was last open. */
+export const systemsCount = () => registry.waiting.length + registry.merged.filter((m) => !m.seen).length + registry.added.filter((a) => !registry.waiting.some((w) => w.host_id === a.target.id)).length
+
+/** The Systems view is open: what agents added and merged is in front of the user. */
 export function seenAdded(): void {
   registry.added = []
+  for (const m of registry.merged) m.seen = true
 }
 
 function drop(hostId: string): void {
@@ -255,14 +272,20 @@ export async function updateHost(change: HostChange): Promise<HostUpdated> {
   return answer
 }
 
-/** Deletes a host for good. Nothing of the page keeps asking about it. */
-export async function deleteHost(hostId: string, confirmName: string): Promise<HostDeleted> {
-  const done = await kbApi.hostDelete(hostId, confirmName)
-  delete kb.drafts[`host:${hostId}`]
+/** The record is gone (deleted, or merged into another one): nothing of the page asks about it or tells of it again. */
+export function forgetHost(hostId: string): void {
+  heard.add(hostId)
   drop(hostId)
   registry.added = registry.added.filter((a) => a.target.id !== hostId)
   registry.recent = registry.recent.filter((id) => id !== hostId)
   if (registry.dialog?.host.host_id === hostId) registry.dialog = null
+}
+
+/** Deletes a host for good. Nothing of the page keeps asking about it. */
+export async function deleteHost(hostId: string, confirmName: string): Promise<HostDeleted> {
+  const done = await kbApi.hostDelete(hostId, confirmName)
+  delete kb.drafts[`host:${hostId}`]
+  forgetHost(hostId)
   await reloadKb()
   return done
 }
@@ -277,8 +300,11 @@ export function showInKb(target?: Target): void {
 /** The login ended. */
 export function resetRegistry(): void {
   heard.clear()
+  merges.reset()
   registry.waiting = []
   registry.added = []
+  registry.merged = []
+  registry.followed = null
   registry.recent = []
   registry.dialog = null
   registry.placed = null

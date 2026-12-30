@@ -1010,6 +1010,25 @@ const VIEWS = [
   ['kb-hostdel-open', 'view=kb&kbsel=web01&kbhostdel=open'],
   ['kb-hostdel-wrong', 'view=kb&kbsel=web01&kbhostdel=wrong'],
   ['kb-hostdel-sessions', 'view=kb&kbsel=web01&kbhostdel=open&hostsession=1'],
+  // Merging two records of one host (HostMerge.vue), and an agent's merge.
+  ['kb-merge-choose', 'view=kb&kbsel=web01&kbmerge=choose'],
+  ['kb-merge-plain', 'view=kb&kbsel=web01&kbmerge=plain'],
+  ['kb-merge-doubts', 'view=kb&kbsel=web01&ws=tree&kbmerge=doubts'],
+  ['kb-merge-untold', 'view=kb&kbsel=web01&ws=tree&kbmerge=doubts&kbmergedo=untold'],
+  ['kb-merge-proven', 'view=kb&kbsel=web01&kbmerge=proven'],
+  ['kb-merge-long', 'view=kb&kbsel=web01&ws=tree&kbmerge=long'],
+  ['kb-merge-usual', 'view=kb&kbsel=dup01&kbmerge=usual'],
+  ['kb-merge-turned', 'view=kb&kbsel=web01&kbmerge=plain&kbmergedo=turn'],
+  ['kb-merge-changed', 'view=kb&kbsel=web01&kbmerge=plain&kbmergedo=changed'],
+  ['kb-merge-failed', 'view=kb&kbsel=web01&kbmerge=plain&kbmergedo=fail'],
+  ['kb-merge-slow', 'view=kb&kbsel=web01&kbmerge=plain&kbmergedo=slow'],
+  ['kb-merge-done', 'view=kb&kbsel=web01&kbmerge=plain&kbmergedo=ok'],
+  ['kb-merge-pending', 'view=kb&kbsel=web01&kbmerge=plain&kbmergedo=pending'],
+  ['kb-merge-problems', 'view=kb&kbsel=web01&kbmerge=plain&kbmergedo=problems'],
+  ['kb-agent-merged', 'tab=1&agentmerge=1'],
+  ['kb-agent-merged-long', 'tab=1&agentmerge=long'],
+  ['kb-agent-merged-many', 'tab=1&agentmerge=many'],
+  ['kb-agent-merged-page', 'view=kb&kbsel=dup01&agentmerge=1'],
   ['kb-hostdel-done', 'view=kb&kbsel=web01&kbhostdel=done'],
   ['kb-agent-added', 'view=kb&kbadded=1&kbsel=intra01'],
   // A host in two systems (job-1tm.5): its placements, its notes by system, its switches in effect, adding it to one
@@ -1742,7 +1761,7 @@ const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500, 'agent-title-sessions': 2600 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
-const DIALOG = /(^|&)(dialog|upddialog|notes|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
+const DIALOG = /(^|&)(dialog|upddialog|notes|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|kbmerge|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -6032,6 +6051,87 @@ const inTerm = '#panel-1 .xterm-screen'
     }
     ok((await lines()) === 0, 'no line is left after the last question', `${await lines()} lines`)
     await setup({})
+  })
+  await group(mode, 'merging two host records', async (ok) => {
+    const at = (id) => `document.querySelector('[data-testid="${id}"]')`
+    const [WEB01, DUP01, WEB02, WEB04] = ['0c2d4e6f-0000-4000-8000-00000000b001', '8a92cde4-0000-4000-8000-00000000b009', '5e7f9ab1-0000-4000-8000-00000000b006', '7091bcd3-0000-4000-8000-00000000b008']
+    const asked = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args.keep.slice(0, 4) + '<' + c.args.absorb.slice(0, 4)).join(' ')`)
+    const ready = () => waitFor(`${at('host-merge')}?.dataset.ready`)
+    const page_ = () => evaluate(`${at('kb-detail')}?.dataset.id`)
+    const merged = (keep, absorb, by, silent) => evaluate(`window.__kbMerge('${keep}', '${absorb}', '${by}', ${Boolean(silent)})`)
+    // The way through with the keyboard alone.
+    await open(`view=kb&kbsel=web01&kbmerge=choose${extra}`)
+    ok((await active()) === 'host-merge-query', 'the search field has the keyboard', await active())
+    ok(await evaluate(`${at('host-merge-host')}.dataset.id === '${DUP01}' && ${at('host-merge-host')}.dataset.why === 'name' && ![...document.querySelectorAll('[data-testid=host-merge-host]')].some((r) => r.dataset.id === '${WEB01}')`), 'the likely record comes first and the host itself is not offered')
+    await key('ArrowDown')
+    ok((await active()) === 'host-merge-host', 'the down arrow goes into the list', await active())
+    await key('ArrowUp')
+    ok((await active()) === 'host-merge-query', 'the up arrow on the first row goes back', await active())
+    await key('Enter')
+    await ready()
+    ok((await active()) === 'host-merge-cancel', 'after the choice the keyboard is on Cancel', await active())
+    ok((await count('host_merge')) === 0, 'nothing is merged by choosing')
+    await evaluate(`${at('host-merge-swap')}.focus()`)
+    await key('Enter')
+    await ready()
+    ok((await active()) === 'host-merge-swap' && (await evaluate(`${at('host-merge-keep')}.dataset.id`)) === DUP01, 'turning keeps the keyboard on its button', await active())
+    ok((await evaluate(`${at('host-merge-direction')}.dataset.note`)) === 'unusual', 'a direction against the suggestion says so')
+    await evaluate(`${at('host-merge-again')}.focus()`)
+    await key('Enter')
+    ok((await active()) === 'host-merge-query', '"Choose another host" goes back to the search', await active())
+    await key('Escape')
+    await sleep(100)
+    ok(!(await shown('host-merge')) && (await active()) !== 'BODY', 'Escape closes the dialog and the keyboard is on the page', await active())
+    // The usual way round is taken once, and the merge sends what is shown.
+    await open(`view=kb&kbsel=dup01&kbmerge=usual${extra}`)
+    ok((await asked('host_merge_info')) === '8a92<0c2d 0c2d<8a92', 'a record nobody connected to is not the one that stays', await asked('host_merge_info'))
+    await pressDeciding('host-merge-ok')
+    await waitFor(at('kb-status'))
+    ok((await asked('host_merge')) === '0c2d<8a92' && (await page_()) === WEB01, 'the merge is the one shown, and the page is the kept host', `${await asked('host_merge')}, ${await page_()}`)
+    ok(!(await shown('toast-agent-merged')) && !(await shown('kb-merged-by-agent')) && (await evaluate(`${at('kb-status')}.textContent.includes('41')`)), "the person's own merge is said once, on the page")
+    // A serious doubt needs the tick.
+    await open(`view=kb&kbsel=web01&ws=tree&kbmerge=doubts&kbmergedo=untold${extra}`)
+    ok((await active()) === 'host-merge-same' && (await count('host_merge')) === 0 && (await shown('host-merge-missing')), 'without the tick nothing is merged and the tick has the keyboard', await active())
+    ok(await evaluate(`${at('host-merge-issues')}.dataset.count === 'unknown' && !${at('host-merge-issues')}.textContent.includes('0')`), 'issues that could not be read are not zero')
+    await key('Space')
+    await pressDeciding('host-merge-ok')
+    await waitFor(at('kb-status'))
+    ok((await count('host_merge')) === 1, 'with the tick the records are merged')
+    // The records changed since the preview.
+    await open(`view=kb&kbsel=web01&kbmerge=plain&kbmergedo=changed${extra}`)
+    ok((await shown('host-merge-changed')) && (await evaluate(`${at('host-merge-moves')}.textContent.includes('192.0.2.99')`)), 'a changed record shows the new preview and says that nothing was merged')
+    ok((await active()) === 'host-merge-cancel' && (await count('host_merge')) === 1, 'the keyboard is on Cancel and the merge is not sent again', await active())
+    await pressDeciding('host-merge-ok')
+    await waitFor(at('kb-status'))
+    ok((await count('host_merge')) === 2 && !(await shown('host-merge')), 'the new preview can be merged')
+    // An agent merges while the page shows the absorbed record; the reading after a gap brings the same merge again.
+    await open(`view=kb&kbsel=dup01&agentmerge=1${extra}`)
+    ok((await page_()) === WEB01 && (await shown('kb-merged-by-agent')) && (await evaluate(`${at('kb-merged-by-agent')}.textContent.includes('192.0.2.10')`)), "the page goes on with the kept host and has the agent's reason", await page_())
+    await evaluate(`document.querySelector('[data-testid=toast-agent-merged] button[aria-label], [data-testid=toast-agent-merged] [data-testid=toast-close]')?.click()`)
+    await sleep(100)
+    const again = await shown('toast-agent-merged')
+    await evaluate(`window.__kbGap()`)
+    await sleep(400)
+    ok(!again && (await count('registry_hosts_merged')) > 0 && !(await shown('toast-agent-merged')) && (await evaluate(`document.querySelectorAll('[data-testid=kb-merged-by-agent]').length`)) === 1, 'the reading after a gap does not announce it again', `${again}, ${await count('registry_hosts_merged')}`)
+    // One that happened during the gap is told of, and an open dialog goes on with the kept host.
+    await open(`view=kb&kbsel=web04&agentmerge=1${extra}`)
+    await evaluate(`${at('kb-connect')}.click()`)
+    await waitFor(at('connect-dialog'))
+    await merged(WEB02, WEB04, 'agent', true)
+    await evaluate(`window.__kbGap()`)
+    await sleep(500)
+    ok((await page_()) === WEB02 && (await evaluate(`${at('connect-dialog')}?.dataset.host`)) === WEB02, 'after a gap the page and the open dialog go on with the kept host', `${await page_()}, ${await evaluate(`${at('connect-dialog')}?.dataset.host`)}`)
+    // Someone else's merge without an agent: no notification, one line on the page.
+    await open(`view=kb&kbsel=dup01&kbmerge=choose${extra}`)
+    await key('Escape')
+    await merged(WEB01, DUP01, 'partnerit')
+    await sleep(400)
+    ok((await page_()) === WEB01 && !(await shown('toast-agent-merged')) && (await shown('kb-status')), 'a merge by PartnerIT itself changes the page with one line and no notification', await page_())
+    // Its count on the tool while the Systems view is closed, and the way to the kept host.
+    await open(`tab=1&agentmerge=1${extra}`)
+    await evaluate(`${at('toast-agent-merged-show')}.click()`)
+    await waitFor(at('kb-merged-by-agent'))
+    ok((await page_()) === WEB01, '"Show" opens the kept host', await page_())
   })
   await group(mode, 'names and places in the sessions panel', async (ok) => {
     await open('tab=1&display=tab&windows=none&panel=sessions')

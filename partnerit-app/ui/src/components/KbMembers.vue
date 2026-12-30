@@ -7,6 +7,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { openConnect } from '../access'
+import { mergeCount, merges } from '../host-merge'
 import { selectTarget } from '../kb'
 import type { HostRow, SystemRow } from '../kb-api'
 import { openKbDialog } from '../kb-dialogs'
@@ -29,6 +30,8 @@ watch(
   () => props.system.id,
   () => (picked.value = []),
 )
+// A chosen host that was merged into another one goes on as that one.
+watch(mergeCount, () => (picked.value = [...new Set(picked.value.map(merges.follow))]))
 const chosen = computed(() => props.hosts.filter((h) => picked.value.includes(h.host_id)))
 const every = computed({
   get: () => chosen.value.length === props.hosts.length,

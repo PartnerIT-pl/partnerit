@@ -6,6 +6,7 @@
 // event, which carries no text: the page asks again for what it shows.
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
+import { merges } from './host-merge'
 import { app } from './state'
 import { hostInScope, systemInScope, WORKSPACES_EVENT } from './workspace-scope'
 
@@ -108,12 +109,14 @@ export function systemRow(id: string | null): SystemRow | undefined {
   return id ? kb.systems.find((s) => s.id === id) : undefined
 }
 
+/** A record that was merged into another one is found as the kept host. */
 export function hostRow(id: string): HostRow | undefined {
   for (const s of kb.systems) {
     const h = s.hosts.find((x) => x.host_id === id)
     if (h) return h
   }
-  return kb.unassigned.find((x) => x.host_id === id)
+  const alone = kb.unassigned.find((x) => x.host_id === id)
+  return alone || !merges.absorbed(id) ? alone : hostRow(merges.follow(id))
 }
 
 /** What the knowledge base holds about a system; undefined while it has no description. */
@@ -288,7 +291,9 @@ export async function loadDetail(): Promise<void> {
 }
 
 /** Shows a system or a host; `tab` chooses what of it, `via` the system row of the list a host was chosen in. */
-export function selectTarget(target: Target, tab?: KbTab, via: string | null = null): void {
+export function selectTarget(to: Target, tab?: KbTab, via: string | null = null): void {
+  // A link made before a merge leads to the kept host.
+  const target = to.kind === 'host' ? { ...to, id: merges.follow(to.id) } : to
   const changed = !sameTarget(kb.selected, target)
   kb.selected = { ...target }
   kb.via = target.kind === 'host' ? via : null

@@ -72,6 +72,12 @@ async function read(core: string): Promise<void> {
   if (again) void read(core)
 }
 
+/** Reads the questions of the core in use again: the hosts they name have changed. */
+export async function readHostQuestions(): Promise<void> {
+  const core = shownCore()
+  if (core) await read(core)
+}
+
 /** What the list of sessions said last, per core. */
 const before = new Map<string, string>()
 
@@ -83,8 +89,7 @@ export async function initHostQuestions(): Promise<void> {
     before.set(core, seen)
     void read(core)
   })
-  const core = shownCore()
-  if (core) await read(core)
+  await readHostQuestions()
 }
 
 export const hostQuestionOf = (kind: string, name: string, core: string | null | undefined): HostQuestion | undefined =>

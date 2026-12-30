@@ -8,6 +8,7 @@ import { asApiError, type ApiError } from '../api'
 import { issueErrorText, priorityMark, priorityWord, typeWord } from '../issue-text'
 import { issues, NO_FILTER, selectIssue, targetKey, targetOf, tookChange, type IssueDraft } from '../issues'
 import { ISSUE_TYPES, issuesApi, TITLE_MAX, type IssueChange, type IssueDetail } from '../issues-api'
+import { mergeCount, merges } from '../host-merge'
 import { everyHost, kb } from '../kb'
 import { notify } from '../notify'
 import { showIssue } from '../panels'
@@ -53,6 +54,8 @@ const hosts = computed(() => {
   const of = target?.kind === 'system' ? (kb.systems.find((s) => s.id === target.id)?.hosts ?? []) : target?.kind === 'group' ? kb.systems.filter((s) => target.id !== null && s.areas.includes(target.id)).flatMap((s) => s.hosts) : everyHost()
   return [...new Map(of.map((h) => [h.host_id, { id: h.host_id, label: hostName(h) }])).values()].sort((a, b) => a.label.localeCompare(b.label))
 })
+// The host chosen here was merged into another one: that one is chosen now.
+watch(mergeCount, () => (f.host = merges.follow(f.host)))
 const types = computed(() => [...new Set<string>([...ISSUE_TYPES, f.type])])
 watch(
   () => f.target,
@@ -102,7 +105,7 @@ function changes(of: IssueDetail): IssueChange {
   if (f.description !== (of.description ?? '')) out.description = f.description
   if (f.type !== of.issue_type) out.issueType = f.type
   if (f.priority !== of.priority) out.priority = f.priority
-  if (f.host !== (of.host?.host_id ?? '')) out.host = f.host
+  if (f.host !== merges.follow(of.host?.host_id ?? '')) out.host = f.host
   return out
 }
 

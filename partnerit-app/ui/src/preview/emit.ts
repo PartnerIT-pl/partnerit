@@ -24,6 +24,7 @@ const CORE_EVENTS = new Set([
   'workspaces-changed',
   'registry_host_observed',
   'registry_system_added',
+  'registry_hosts_merged',
   'core-question',
   'core-question-withdrawn',
   'tools-status',

@@ -14,7 +14,7 @@ import { useI18n } from 'vue-i18n'
 import { addressText, allHosts, connectUi, hostAt, openConnect, openConnectAddress, openConnectSerial, typedAddress } from '../access'
 import { kb, reloadKb, systemRow } from '../kb'
 import type { HostRow } from '../kb-api'
-import { hostName } from '../registry'
+import { findHosts, hostName } from '../registry'
 import { useRoving } from '../roving'
 import { questionCovers } from '../question-turn'
 import EmptyState from './ui/EmptyState.vue'
@@ -34,14 +34,7 @@ onMounted(() => {
 
 const hosts = computed<HostRow[]>(() => allHosts())
 const systemsOf = (h: HostRow) => h.system_ids.map((id) => systemRow(id)?.name).filter((n): n is string => Boolean(n))
-const matches = computed(() => {
-  const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  if (!words.length) return hosts.value
-  return hosts.value.filter((h) => {
-    const hay = [hostName(h), h.address ?? '', ...h.addresses, ...systemsOf(h)].join(' ').toLowerCase()
-    return words.every((w) => hay.includes(w))
-  })
-})
+const matches = computed(() => findHosts(hosts.value, query.value))
 
 /** What was typed, as an address to connect to. A bare word that finds hosts is a search, not an address. */
 const typed = computed(() => {

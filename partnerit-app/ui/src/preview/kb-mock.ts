@@ -38,6 +38,12 @@
 //   kbtwin=1              a second system Shop with the prefix shop, with ws=tree in Client Aurora / Test
 //   kbmove=one|many|new|taken   with kbsel=web01 or shop: "Move to a system…" of the host, of two chosen hosts, to a new
 //                         system in another workspace, to a new one whose prefix is used there; moveerr=unfinished|failed
+//   kbmerge=choose|plain|doubts|proven|long|usual   with a host shown (kbsel=web01; usual: kbsel=dup01): "Merge with another
+//                         host" pressed; then its second record chosen, with every reason for doubt (and an issue database that
+//                         cannot be read), with doubts and proof, with long names; nobody connected to the record it was opened from
+//   kbmergedo=ok|untold|turn|changed|slow|pending|problems|fail   the merge itself (untold: Merge pressed without the tick; turn: "Keep the other one"; changed:
+//                         refused once, because the records changed; slow: its issues take long; pending: they are not done)
+//   agentmerge=1|many|long   an agent merged records while the page was open
 //   hostsession=1         an open session to every host: its deletion is refused
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
 //                         imported description held secrets, and some fields differ)
@@ -69,6 +75,9 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     systems = [...systems, K.addedSystem]
     hosts = [...hosts, K.addedHost]
   }
+  const merging = q.get('kbmerge')
+  if (merging || q.get('agentmerge')) hosts = [...hosts, K.duplicate, ...(merging === 'long' ? [K.longNamed] : [])]
+  let mergeRefused = false
   const gone = q.get('kbgone')
   if (gone) systems = systems.map((s) => (s.id === K.SHOP ? { ...s, deleted_on_server: { deleted_at: '2026-12-24T14:20:00.000Z', kept: gone === 'kept' } } : s))
   if (q.get('kbtwin')) {
@@ -125,6 +134,46 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
   const changed = () => void emit('kb_changed', { revision: Date.now(), kb_seq: 4, documents: [], notes: [], facts: true, settings: true })
   const confirmName = (h: HostRow) => h.given_name ?? h.machine_name ?? h.address ?? h.short_id
   const openSessions = () => (q.get('hostsession') === '1' ? [{ kind: 'ssh', name: 'ai-demo' }] : [])
+
+  /** What a merge of the two would do, as the core says it. */
+  function mergeInfo(keep: HostRow, absorb: HostRow) {
+    const doubts = merging === 'doubts' || merging === 'proven' || merging === 'long'
+    const key = (h: HostRow, algorithm: string) => [`SHA256:FAKE${algorithm}${h.short_id}notARealKey0000000000000000`]
+    const name = (h: HostRow) => h.machine_name ?? 'web01-old.example.test'
+    const places = (h: HostRow) => [...new Set(h.system_ids.flatMap((id) => systems.filter((s) => s.id === id)).flatMap((s) => workspaceOf(s) ?? []))]
+    const named = doubts && merging !== 'proven' ? { ...keep, given_name: keep.given_name ?? 'Shop front' } : keep
+    return {
+      keep: named, absorb,
+      moves: { facts: 41, notes: 3, ways_in: 2, issues: merging === 'doubts' ? null : 2, systems: systems.filter((s) => absorb.system_ids.includes(s.id) && !keep.system_ids.includes(s.id)), addresses: absorb.addresses.filter((a) => !keep.addresses.includes(a)), keys: doubts ? 3 : 0 },
+      differences: doubts
+        ? [
+            { code: 'machine_names', keep: name(keep), absorb: name(absorb) },
+            ...['ED25519', 'RSA'].map((algorithm) => ({ code: 'keys', kind: 'ssh-host-key', algorithm, keep: key(keep, algorithm), absorb: key(absorb, algorithm) })),
+            { code: 'keys', kind: 'rdp-certificate', algorithm: 'x509', keep: key(keep, 'x509'), absorb: key(absorb, 'x509') },
+            ...(merging === 'proven' ? [] : [{ code: 'given_names', keep: named.given_name, absorb: absorb.given_name ?? 'Reports' }, { code: 'workspaces', keep: places(keep), absorb: [...places(absorb), TEST] }]),
+          ]
+        : [],
+      proven: merging === 'proven',
+      suggest_swap: keep.connected === false && absorb.connected !== false,
+      sessions: doubts ? [{ kind: 'ssh', name: 'user-web01', record: 'keep' }, { kind: 'ssh', name: 'ai-web01-old', record: 'absorb' }] : [],
+      state: `${keep.host_id}|${absorb.host_id}|${hosts.length}|${mergeRefused}`,
+    }
+  }
+  const absorbedOf = (h: HostRow) => ({ host_id: h.host_id, short_id: h.short_id, label: h.given_name ?? h.machine_name ?? h.address ?? h.short_id })
+  /** The two records become one, as the core does it: the event first, then `kb_changed`. */
+  function join(keepId: string, absorbId: string, by: 'person' | 'agent' | 'partnerit', how: string | null = null) {
+    const [k, a] = [findHost(keepId)!, findHost(absorbId)!]
+    const kept: HostRow = { ...k, given_name: k.given_name ?? a.given_name, addresses: [...new Set([...k.addresses, ...a.addresses])], system_ids: [...new Set([...k.system_ids, ...a.system_ids])] }
+    hosts = hosts.filter((h) => h.host_id !== absorbId).map((h) => (h.host_id === keepId ? kept : h))
+    const view = { kept, absorbed: absorbedOf(a), by, agent: by === 'agent' ? 'claude:conv-demo-0001' : null, how }
+    if (by === 'agent') mergedByAgents.push(view)
+    return { kept, absorbed: view.absorbed, view }
+  }
+  const mergedByAgents: unknown[] = []
+  const tellMerge = (m: ReturnType<typeof join>) => {
+    void emit('registry_hosts_merged', m.view)
+    changed()
+  }
 
   /** Answers a command of these two areas; `undefined` for any other command. */
   function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
@@ -269,6 +318,31 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         changed()
         return { value: { state: 'changed', host, document_error: null } }
       }
+      case 'registry_hosts_merged':
+        return { value: mergedByAgents }
+      case 'host_merge_info':
+      case 'host_merge': {
+        const [k, a] = [findHost(String(args.keep)) ?? fail('registry_unknown_host')!, findHost(String(args.absorb)) ?? fail('registry_unknown_host')!]
+        if (k.kind && k.kind !== 'host') fail('registry_not_a_host')
+        if (k.host_id === a.host_id) fail('host_merge_same')
+        if (cmd === 'host_merge_info') return { value: mergeInfo(k, a) }
+        const how = q.get('kbmergedo')
+        if (how === 'changed' && !mergeRefused) {
+          mergeRefused = true
+          hosts = hosts.map((h) => (h.host_id === a.host_id ? { ...h, addresses: [...h.addresses, '192.0.2.99:22'] } : h))
+          fail('host_merge_changed')
+        }
+        if (how === 'fail') fail('registry_error', { detail: 'Permission denied (os error 13)' })
+        if (args.state !== mergeInfo(k, a).state) fail('host_merge_changed')
+        const m = join(k.host_id, a.host_id, 'person')
+        tellMerge(m)
+        const value = {
+          state: 'merged', host: m.kept, absorbed: m.absorbed, moved: { facts: 38, agent_facts: 3, notes: 3 },
+          issues: how === 'pending' ? null : { moved: 2, failed: 0, unread: 0, done: true },
+          problems: how === 'problems' ? ['the documents of the system could not be written: Permission denied (os error 13)'] : [],
+        }
+        return { value: new Promise((res) => setTimeout(() => res(value), how === 'slow' ? 60000 : 250)) }
+      }
       case 'registry_host_delete_info': {
         const h = findHost(String(args.hostId)) ?? fail('registry_unknown_host')!
         return { value: { host: h, confirm_name: confirmName(h), systems: systems.filter((s) => h.system_ids.includes(s.id)), notes: 3, facts: 41, ways_in: 4, issues: 1, sessions: openSessions() } }
@@ -395,6 +469,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     web02: { kind: 'host', id: K.WEB02 },
     web04: { kind: 'host', id: K.WEB04 },
     intra01: { kind: 'host', id: K.INTRA01 },
+    dup01: { kind: 'host', id: K.DUP01 },
   }
 
   async function scenario(): Promise<void> {
@@ -498,6 +573,29 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
           await until(() => el('host-move-unfinished') || el('host-move-problem'))
         }
       }
+      if (merging) {
+        pressInMenu('kb-host-merge')
+        await until(() => el('host-merge-host'))
+        const other = merging === 'long' ? K.LONG01 : merging === 'usual' ? K.WEB01 : K.DUP01
+        if (merging !== 'choose') {
+          document.querySelector<HTMLElement>(`[data-testid=host-merge-host][data-id="${other}"]`)?.click()
+          await until(() => el('host-merge')?.dataset.ready)
+        }
+        const how = q.get('kbmergedo')
+        if (how === 'turn') {
+          el('host-merge-swap')?.click()
+          await until(() => el('host-merge')?.dataset.ready)
+        } else if (how) {
+          if (how !== 'untold') el('host-merge-same')?.click()
+          // Once per part of the dialog that is not in view yet, then once for the merge.
+          for (let n = 0; n < 40 && !el('host-merge-changed') && !el('host-merge-problem') && !el('host-merge-missing') && !document.querySelector('.host-merge [role=status] .loading, .core-register-busy') && el('host-merge'); n++) {
+            el('host-merge-ok')?.click()
+            await new Promise((r) => setTimeout(r, 120))
+          }
+          await until(() => el('kb-status') || el('host-merge-changed') || el('host-merge-problem') || el('host-merge-missing') || how === 'slow')
+          await new Promise((r) => setTimeout(r, 200))
+        }
+      }
       const hostDel = q.get('kbhostdel')
       if (hostDel) {
         pressInMenu('kb-host-delete')
@@ -555,6 +653,14 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         scrollPage('kb-collection')
       }
     }
+    const byAgent = q.get('agentmerge')
+    if (byAgent) {
+      const how = byAgent === 'long' ? `Both answer to the same name and the same service tag, which the inventory of the data centre lists once. ${'The load balancer sends the traffic of the shop to this address. '.repeat(5)}` : 'The load balancer lists 192.0.2.10 as web01, and it is the address web01 reports itself.'
+      const first = join(K.WEB01, K.DUP01, 'agent', how)
+      if (byAgent === 'many') tellMerge(join(K.WEB02, K.WEB04, 'agent', 'One machine that was renamed.'))
+      tellMerge(first)
+      await until(() => el('toast-agent-merged'))
+    }
     if (!hostState) return
     // A connect recorded mail01; in the standalone mode the window never asks a server.
     const payload = standalone ? { ...K.observed('offline'), lookup: { state: 'not_known_now', reason: 'registry_unavailable' } } : K.observed(hostState)
@@ -603,6 +709,14 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
   ;(window as unknown as { __kbPreview: unknown }).__kbPreview = {
     observe: (state: string) => void emit('registry_host_observed', standalone ? { ...K.observed('offline'), lookup: { state: 'not_known_now', reason: 'registry_unavailable' } } : K.observed(state)),
   }
+
+  // For the checks of a merge that somebody else makes: `silent` keeps the event back, as while the link is down.
+  ;(window as unknown as { __kbMerge: unknown }).__kbMerge = (keep: string, absorb: string, by: 'person' | 'agent' | 'partnerit', silent = false) => {
+    const m = join(keep, absorb, by, by === 'agent' ? 'The same machine.' : null)
+    if (!silent) tellMerge(m)
+  }
+
+  ;(window as unknown as { __kbGap: unknown }).__kbGap = () => void emit('core-events-missed', { seq: null })
 
   return { handle, scenario }
 }

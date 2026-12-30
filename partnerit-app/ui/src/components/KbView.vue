@@ -31,7 +31,7 @@ import { app } from '../state'
 import { closeKb, followScope, hostRow, isHost, kb, reloadKb, selectTarget, systemRow, targetInScope } from '../kb'
 import { closeKbDialog, kbDialogs, openKbDialog } from '../kb-dialogs'
 import { cloneGroups, listParts } from '../clones'
-import { kbErrorText, shortId, when } from '../kb-text'
+import { authorText, kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
 import { closeView, ui } from '../panels'
@@ -65,10 +65,15 @@ import TargetWays from './TargetWays.vue'
 import TargetWebPages from './TargetWebPages.vue'
 import WorkspaceMove from './WorkspaceMove.vue'
 import EmptyState from './ui/EmptyState.vue'
+import PlainText from './ui/PlainText.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import HostAddressSplit from './HostAddressSplit.vue'
+import HostMerge from './HostMerge.vue'
 import HostMove from './HostMove.vue'
+import type { HostMerged } from '../host-merge'
+import { twoNames, type MergedView } from '../host-merge-rules'
+import { plain } from '../excerpt-lines'
 import type { HostMoved } from '../host-move'
 import { systemWords, workspaceOfSystem } from '../system-place'
 import HostQuestion from './HostQuestion.vue'
@@ -109,6 +114,11 @@ const addedText = computed(() => {
   if (row?.added_by_person) return t('registry.added.byPerson', { user: row.added_by_person.user, time: when(row.added_by_person.at) })
   return ''
 })
+
+/** What agents merged into the shown host in this login, the latest first. */
+const mergedHere = computed(() => (selHost.value ? registry.merged.map((m) => m.view).filter((m) => m.kept.host_id === selHost.value!.host_id).reverse().slice(0, 3) : []))
+const mergedNames = (m: MergedView) => twoNames({ name: hostName(m.kept), short: m.kept.short_id }, { name: m.absorbed.label, short: m.absorbed.short_id })
+const mergedBy = (m: MergedView) => (m.agent ? authorText(t, te, m.agent) : '')
 
 // ---- opening, closing, the keyboard
 
@@ -232,6 +242,7 @@ const actions = computed<RowAction[]>(() => {
     { label: t('kb.host.edit'), icon: 'sliders', testid: 'kb-host-edit', dialog: true, run: () => openKbDialog({ kind: 'host-form', host, systemId: null }) },
     { label: t(host.system_ids.length ? 'kb.detail.add' : 'kb.detail.choose'), icon: 'layers', testid: 'kb-host-place', dialog: true, run: () => openHostDialog(host) },
     ...(host.system_ids.length ? [{ label: t('hostMove.open'), icon: 'arrowRight' as const, testid: 'kb-host-move', dialog: true, run: () => openKbDialog({ kind: 'host-move', hosts: [host], from: kb.via && host.system_ids.includes(kb.via) ? kb.via : host.system_ids[0]! }) }] : moveAction({ host })),
+    { label: t('hostMerge.open'), icon: 'merge', testid: 'kb-host-merge', dialog: true, run: () => openKbDialog({ kind: 'host-merge', host }) },
     ...(host.addresses.length > 1 ? [{ label: t('addressSplit.open'), icon: 'copy' as const, testid: 'kb-address-split', dialog: true, run: () => openKbDialog({ kind: 'address-split', host }) }] : []),
     { label: t('kb.hostDelete.open'), icon: 'trash', testid: 'kb-host-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'host-delete', host }) },
   ]
@@ -339,6 +350,21 @@ async function addressSplit(hostId: string, address: string): Promise<void> {
   kb.status = { tone: 'info', text: t('addressSplit.done', { address }) }
 }
 
+/** The two records are one: the page of the kept host says what came to it. */
+async function hostMerged(done: HostMerged, absorbed: string): Promise<void> {
+  closeKbDialog()
+  await reloadKb()
+  follow({ kind: 'host', id: done.host.host_id })
+  registry.followed = null
+  const { moved, issues } = done
+  const parts = [t('hostMerge.done', { absorb: absorbed, facts: moved.facts + moved.agent_facts, notes: moved.notes })]
+  if (issues?.moved) parts.push(t('hostMerge.doneIssues', { n: issues.moved }))
+  if (!issues?.done) parts.push(t('hostMerge.donePending'))
+  kb.status = { tone: 'info', text: parts.join(' ') }
+  // What did not work stays until the person closes it: the core says it in English, as in its log.
+  if (done.problems.length) notify({ key: `host-merged-${done.absorbed.host_id}`, tone: 'warning', icon: 'alert', title: t('hostMerge.problems', { absorb: absorbed }), items: done.problems.map((code) => ({ code })), testid: 'toast-host-merge-problems' })
+}
+
 async function hostDeleted(r: HostDeleted, name: string): Promise<void> {
   closeKbDialog()
   // The deletion stands also when something of the host could not be removed after it: then the notification stays.
@@ -400,6 +426,44 @@ watch(
     })
   },
   { immediate: true },
+)
+
+/** An agent's reason in a notification: its start; the page that "Show" opens has all of it. */
+const REASON = 160
+const reason = (how: string) => {
+  const chars = [...plain(how)]
+  return chars.length > REASON ? `${chars.slice(0, REASON).join('').trimEnd()}…` : chars.join('')
+}
+/** An agent merged records: also said while this view is open, because one of its rows went away by itself. */
+watch(
+  () => registry.merged.length,
+  (all, before) => {
+    if (all <= (before ?? 0)) return all ? undefined : withdraw('agent-merged')
+    const last = registry.merged[all - 1]!.view
+    const n = Math.max(all - (before ?? 0), registry.merged.filter((m) => !m.seen).length)
+    notify({
+      key: 'agent-merged',
+      tone: 'info',
+      icon: 'merge',
+      title: plain(n === 1 ? t('hostMerge.toastOne', mergedNames(last)) : t('hostMerge.toastMany', { n, ...mergedNames(last) })),
+      text: last.how ? t('hostMerge.toastWhy', { how: reason(last.how) }) : undefined,
+      from: mergedBy(last) || undefined,
+      timeout: 15000,
+      testid: 'toast-agent-merged',
+      // Nothing to open when the kept host is what the person is looking at.
+      action: kb.open && selHost.value?.host_id === last.kept.host_id ? undefined : { label: t('registry.placed.show'), run: () => showInKb({ kind: 'host', id: last.kept.host_id }), testid: 'toast-agent-merged-show' },
+    })
+  },
+  { immediate: true },
+)
+
+/** The shown host became another one without the person's doing here. An agent's merge is written on the page anyway. */
+watch(
+  () => registry.followed,
+  (m) => {
+    if (!m || m.by === 'agent' || kbDialogs.open?.kind === 'host-merge') return
+    kb.status = { tone: 'info', text: t('hostMerge.followed', { absorb: plain(mergedNames(m).absorb) }) }
+  },
 )
 
 watch(
@@ -515,6 +579,7 @@ watch(() => kb.unassigned, pruneWaiting)
             </template>
           </div>
           <p v-if="addedText" class="muted kb-added" data-testid="kb-added" :data-connected="selHost ? selHost.connected !== false : undefined">{{ addedText }}</p>
+          <p v-for="m in mergedHere" :key="m.absorbed.host_id" class="muted kb-added" data-testid="kb-merged-by-agent" :data-id="m.absorbed.host_id"><PlainText :text="t('hostMerge.byAgent', { agent: mergedBy(m), absorb: mergedNames(m).absorb, how: m.how ?? '' })" /></p>
           <div class="actions">
             <button
               v-if="selHost"
@@ -614,6 +679,7 @@ watch(() => kb.unassigned, pruneWaiting)
     <SystemDeleteConfirm v-else-if="d.kind === 'system-delete'" :system="d.system" @cancel="closeKbDialog()" @deleted="systemDeleted" />
     <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
     <HostAddressSplit v-else-if="d.kind === 'address-split'" :host="d.host" @cancel="closeKbDialog()" @split="addressSplit" />
+    <HostMerge v-else-if="d.kind === 'host-merge'" :host="d.host" @cancel="closeKbDialog()" @merged="hostMerged" />
     <HostMove v-else-if="d.kind === 'host-move'" :hosts="d.hosts" :from="d.from" @cancel="closeKbDialog()" @moved="hostsMoved" @unfinished="reloadKb()" />
     <TargetLink v-else-if="d.kind === 'target-link'" :system="d.system" :context="d.context" @cancel="closeKbDialog()" @linked="targetLinked" @placed="(row, system) => targetPlaced(row, system, true)" />
     <TargetPlace v-else-if="d.kind === 'target-place'" :target="d.target" :placement="d.placement" @cancel="closeKbDialog()" @saved="targetPlaced" />

@@ -55,6 +55,13 @@ export const INTRA01 = '7b8c9d0e-0000-4000-8000-0000000000a2'
 export const addedSystem: Omit<SystemRow, 'hosts'> = { id: INTRANET, name: 'Intranet', prefix: 'intra', areas: [], created_at: ago(1), created_by: 'claude:conv-demo-0001', added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'The staff portal, named in the proxy configuration of web01.' } }
 export const addedHost: HostRow = { ...host(INTRA01, 'intra01', [INTRANET], 1, 'intra01.example.test:22'), connected: false, awaits_identity: true, added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'Upstream of portal.example.test in the proxy configuration of web01.' } }
 
+/** A second record of web01, written down by an agent under its address; nobody has connected to it (kbmerge, agentmerge). */
+export const DUP01 = '8a92cde4-0000-4000-8000-00000000b009'
+export const duplicate: HostRow = { ...host(DUP01, null, [BILLING], 2, '192.0.2.10:22'), given_name: 'web01', connected: false, awaits_identity: true, added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(2), why: 'Backend of the shop in the load balancer configuration.' } }
+/** Names and addresses as long as they come (kbmerge=long). */
+export const LONG01 = '9ba3def5-0000-4000-8000-00000000b00a'
+export const longNamed: HostRow = { ...host(LONG01, 'warehouse-reporting-database-replica-03.eu-central-1.internal.example.test', [SHOP, BILLING], 3), addresses: ['warehouse-reporting-database-replica-03.eu-central-1.internal.example.test:22', '[2001:db8:85a3:0000:0000:8a2e:0370:7334]:22', '192.0.2.133:2222'] }
+
 /** The systems without their hosts (the mock lists each host under each of its systems). */
 export const systems: Omit<SystemRow, 'hosts'>[] = [
   { id: BILLING, name: 'Billing', prefix: 'bill', areas: ['finance'], created_at: ago(900), created_by: 'alice' },

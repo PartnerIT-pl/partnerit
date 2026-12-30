@@ -16,6 +16,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch, type ComputedRef } from 'vue'
 import { coresApi, listenCore, listenShown, shownCore, type CoreLinkState, type CoreX11Notice, type LinkQuality, type Reconnect, type RefusedStep } from './api'
 import { reloadCoreQuestions } from './cores'
+import { reloadMerges } from './host-merge-follow'
 import { kb, reloadKb } from './kb'
 import { reloadObserved } from './registry'
 import { reloadQueues, reloadServices } from './services'
@@ -91,8 +92,11 @@ export async function initLink(): Promise<void> {
       return
     }
     void reloadServices()
-    void reloadObserved()
-    if (kb.open) void reloadKb()
+    // The merges first: the page of an absorbed host goes on with the kept one, before the lists come without it.
+    void reloadMerges().then(() => {
+      void reloadObserved()
+      if (kb.open) void reloadKb()
+    })
   })
   watch(
     () => app.state?.core,

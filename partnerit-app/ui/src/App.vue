@@ -44,6 +44,7 @@ import { initKb, resetKb } from './kb'
 import { initIssues, resetIssues } from './issues'
 import { initWorkspaces, resetWorkspaces } from './workspace-scope'
 import { initRegistry, resetRegistry } from './registry'
+import { initHostMerges } from './host-merge-follow'
 import { initTools } from './tools'
 import { initLink } from './link'
 import { resetAccess } from './access'
@@ -104,6 +105,8 @@ onMounted(async () => {
     await initLink()
     watchControl(t)
     await initTools()
+    // Before the knowledge base: its change event follows the merge that it is about.
+    await initHostMerges()
     await initRegistry()
     await initKb()
     await initWorkspaces()

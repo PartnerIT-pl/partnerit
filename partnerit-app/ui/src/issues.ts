@@ -173,6 +173,14 @@ function soon(ms: number): void {
   timer = window.setTimeout(() => void reloadIssues(), ms)
 }
 
+/** The host record `from` was merged into `to` (host-merge-follow.ts). The core reads the old label as the kept host's. */
+export function followIssues(from: string, to: string): void {
+  if (issues.filter.host === from) issues.filter.host = to
+  if (issues.draft?.host === from) issues.draft.host = to
+  if (issues.open) soon(0)
+  issuesChanged.value++
+}
+
 // ---- what is listed
 
 const words = computed(() => issues.filter.text.trim().toLowerCase().split(/\s+/).filter(Boolean))
