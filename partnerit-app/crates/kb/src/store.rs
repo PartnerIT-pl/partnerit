@@ -172,6 +172,20 @@ pub(crate) fn remove_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Removes a directory with everything in it; a missing one is fine. Returns whether it was there. The parent is flushed, so
+/// that a power failure does not bring it back once the caller went on.
+pub(crate) fn remove_dir(dir: &Path) -> Result<bool> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.exists() => return Ok(false),
+        Err(e) => return Err(io(dir)(e)),
+    }
+    if let Some(p) = dir.parent() {
+        sync_dir(p);
+    }
+    Ok(true)
+}
+
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(d) = File::open(dir) {

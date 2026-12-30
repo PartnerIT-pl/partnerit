@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use crate::access::{binding_id, check_fact, default_id, group, is_binding_protocol, serial_id, split_host_port, valid_id, AccessEntry, AccessKey, GoneFact, Writer};
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Result};
-use crate::kb::{host_dir, line, new_uuid, rfc3339, ConnectionInput, ConnectionOutcome, Inner, Kb};
+use crate::kb::{host_dir, line, new_uuid, ConnectionInput, ConnectionOutcome, Inner, Kb, ReadAt};
 use crate::model::{check_uuid, is_channel_name, Confidence, Fact, Gone, Record, Value, CONNECTION_COLLECTOR_PREFIX, MAX_CURRENT_FACTS_PER_HOST, MAX_LIST_ITEMS};
 use crate::store::{self, FACTS};
 
@@ -80,7 +80,7 @@ impl Kb {
         if is_binding_protocol(protocol) {
             return Err(invalid("connection protocol", protocol, "a context or profile is recorded by its check, not by a connection"));
         }
-        let at = at.map(rfc3339).unwrap_or_else(|| self.now());
+        let at = self.read_at(at);
         let mut refused = Vec::new();
         let mut checked: Vec<(&'static str, Value)> = Vec::new();
         let mut try_field = |field: &'static str, value: Value| {
@@ -163,7 +163,7 @@ impl Kb {
         // "On" is what an entry without the field means, so it is written only where "off" is recorded.
         let ready = AccessKey::key(protocol, &id, "ready_lines");
         wanted.retain(|(k, v)| *k != ready || *v != Value::Bool(true) || hs.current.contains_key(&ready));
-        wanted.push((AccessKey::key(protocol, &id, "last_used"), Value::Text(at[..10].to_string())));
+        wanted.push((AccessKey::key(protocol, &id, "last_used"), Value::Text(at.time[..10].to_string())));
         let reached_key = AccessKey::key(protocol, &id, "reached_from");
         let mut cores: Vec<String> = match hs.current.get(&reached_key).map(|f| &f.value) {
             Some(Value::List(l)) => l.clone(),
@@ -202,7 +202,7 @@ impl Kb {
             return Err(invalid("binding protocol", protocol, "must be k8s or cloud"));
         }
         let id = binding_id(&input.core, &input.config, &input.name);
-        let at = at.map(rfc3339).unwrap_or_else(|| self.now());
+        let at = self.read_at(at);
         let name_field = if protocol == "k8s" { "context" } else { "profile" };
         // Without these the entry would not say what to use: an error, not a missing field.
         let mut wanted = Vec::new();
@@ -277,7 +277,7 @@ impl Kb {
     /// Appends the facts whose value is new, with the collector `connection.<protocol>`, and returns how many. `route` is how
     /// sure the way the session went through is.
     #[allow(clippy::too_many_arguments)]
-    fn append_connection_facts(&self, inner: &mut Inner, host: &str, protocol: &str, command: &str, at: &str, route: Confidence, wanted: Vec<(String, Value)>) -> Result<usize> {
+    fn append_connection_facts(&self, inner: &mut Inner, host: &str, protocol: &str, command: &str, at: &ReadAt, route: Confidence, wanted: Vec<(String, Value)>) -> Result<usize> {
         let hs = inner.hosts.get(host).cloned().unwrap_or_default();
         let collector = format!("{CONNECTION_COLLECTOR_PREFIX}{protocol}");
         let mut new_facts = Vec::new();
@@ -300,6 +300,7 @@ impl Kb {
                     None
                 }
             };
+            let collected_at = hs.statement_time(&key, at);
             new_facts.push(Fact {
                 id: new_uuid(),
                 host_id: host.to_string(),
@@ -307,7 +308,7 @@ impl Kb {
                 value,
                 collector: collector.clone(),
                 command: command.to_string(),
-                collected_at: at.to_string(),
+                collected_at,
                 confidence,
                 supersedes,
                 origin: None,

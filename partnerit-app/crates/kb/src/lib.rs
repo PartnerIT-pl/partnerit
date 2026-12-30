@@ -34,6 +34,7 @@ mod access;
 mod access_store;
 mod changes;
 pub mod collect;
+mod deletion;
 mod error;
 mod history;
 mod import;

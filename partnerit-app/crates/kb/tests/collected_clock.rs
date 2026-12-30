@@ -1,0 +1,130 @@
+//! A clock that ran ahead and was corrected (job-fssk): a collected value read afterwards is the later statement of its key for
+//! the server, another core and a merge, while the runs keep the time at which they ran. All values are fake.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::*;
+use partnerit_kb::{ChangeEvent, ConnectionInput, Fact, ImportSet, ImportedFact, Kb, Value};
+
+const KEY: &str = "pkg.count";
+const AHEAD: &str = "2026-12-30T10:10:00Z";
+const CORRECTED: &str = "2026-12-30T10:00:00Z";
+
+fn packages(kb: &Kb, host: &str, count: u32) {
+    let out = fixture("linux-handwritten", "linux.packages").replace("count\t612", &format!("count\t{count}"));
+    kb.record_run(host, &run("linux.packages", &out), None).unwrap();
+}
+
+/// What the server gives of the changes of `kb`: of each key the fact with the latest time, unless that one is gone.
+fn server(kb: &Kb, host: &str) -> BTreeMap<String, Fact> {
+    let (mut latest, mut gone): (BTreeMap<String, Fact>, Vec<String>) = Default::default();
+    for c in kb.changes_since(0).unwrap() {
+        match c.event {
+            ChangeEvent::FactAdded { fact, .. } | ChangeEvent::FactSuperseded { fact, .. } if fact.host_id == host => {
+                if latest.get(&fact.key).is_none_or(|l| fact.collected_at >= l.collected_at) {
+                    latest.insert(fact.key.clone(), fact);
+                }
+            }
+            ChangeEvent::FactGone { fact_id, .. } => gone.push(fact_id),
+            _ => {}
+        }
+    }
+    latest.retain(|_, f| !gone.contains(&f.id));
+    latest
+}
+
+fn import(kb: &Kb, facts: BTreeMap<String, Fact>) {
+    let facts = facts
+        .into_values()
+        .map(|f| ImportedFact { id: f.id, key: f.key, value: f.value, collector: f.collector, command: f.command, collected_at: f.collected_at, confidence: f.confidence, device: None, remote_host: None, own: false })
+        .collect();
+    kb.import(HOST_A, SYSTEM, &ImportSet { from: "server".into(), facts, ..ImportSet::default() }).unwrap();
+}
+
+fn count(kb: &Kb, host: &str) -> Option<Value> {
+    kb.facts(host).into_iter().find(|f| f.key == KEY).map(|f| f.value)
+}
+
+#[test]
+fn a_value_read_after_the_clock_was_corrected_is_the_later_one_everywhere() {
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let clock = TestClock::at(AHEAD);
+    let (one, two) = (open(d1.path(), &clock), open(d2.path(), &clock));
+    packages(&one, HOST_A, 700);
+    assert!(count(&one, HOST_A).is_some(), "the key of the fixture: {:?}", one.facts(HOST_A).iter().map(|f| f.key.clone()).collect::<Vec<_>>());
+    import(&two, server(&one, HOST_A));
+    let first = count(&two, HOST_A);
+    clock.set(CORRECTED);
+    packages(&one, HOST_A, 701);
+    let new = count(&one, HOST_A);
+    assert_ne!(new, first);
+    assert_eq!(server(&one, HOST_A).get(KEY).map(|f| f.value.clone()), new, "the server");
+    import(&two, server(&one, HOST_A));
+    assert_eq!(count(&two, HOST_A), new, "the other core");
+    // The run says when it ran: the age of what is known is taken from it.
+    assert_eq!(one.runs(HOST_A)[0].collected_at, "2026-12-30T10:00:00.000Z");
+    // A record with a reading from between the two times does not win a merge.
+    clock.set("2026-12-30T10:05:00Z");
+    packages(&one, HOST_B, 650);
+    one.merge_host(HOST_A, HOST_B).unwrap();
+    assert_eq!(count(&one, HOST_A), new, "the merge");
+    // With a clock that is right the time is the time.
+    clock.set("2026-12-30T11:00:00Z");
+    packages(&one, HOST_A, 702);
+    assert_eq!(one.facts(HOST_A).into_iter().find(|f| f.key == KEY).unwrap().collected_at, "2026-12-30T11:00:00.000Z");
+}
+
+#[test]
+fn a_key_that_was_gone_and_comes_back_after_the_correction_is_there_on_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(AHEAD);
+    let kb = open(dir.path(), &clock);
+    let listening = fixture("linux-handwritten", "linux.listening");
+    let without: String = listening.lines().filter(|l| !l.contains(":0050 ")).map(|l| format!("{l}\n")).collect();
+    kb.record_run(HOST_A, &run("linux.listening", &listening), None).unwrap();
+    clock.set(CORRECTED);
+    kb.record_run(HOST_A, &run("linux.listening", &without), None).unwrap();
+    let port = |f: &&Fact| f.key.starts_with("net.listen[tcp/80]");
+    assert_eq!(server(&kb, HOST_A).values().filter(port).count(), 0);
+    // The time at which it was missed is the time of that run, also when the reading before is dated later.
+    let gone: Vec<String> = kb.changes_since(0).unwrap().into_iter().filter_map(|c| match c.event { ChangeEvent::FactGone { gone_at, .. } => Some(gone_at), _ => None }).collect();
+    assert!(!gone.is_empty() && gone.iter().all(|t| t == "2026-12-30T10:00:00.000Z"), "{gone:?}");
+    drop(kb);
+    let kb = open(dir.path(), &clock);
+    clock.set("2026-12-30T10:01:00Z");
+    kb.record_run(HOST_A, &run("linux.listening", &listening), None).unwrap();
+    assert_eq!(server(&kb, HOST_A).values().filter(port).count(), kb.facts(HOST_A).iter().filter(port).count());
+    assert!(kb.facts(HOST_A).iter().any(|f| port(&f)));
+}
+
+#[test]
+fn a_connection_after_the_correction_is_the_later_statement_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(AHEAD);
+    let kb = open(dir.path(), &clock);
+    let login = |account: &str| {
+        let input: ConnectionInput = serde_json::from_value(serde_json::json!({
+            "protocol": "ssh", "address": "web.example.test", "port": 22, "account": account, "core": "core-example", "command": "a login"
+        }))
+        .unwrap();
+        kb.record_connection(HOST_A, &input, None).unwrap()
+    };
+    let id = login("alice").id;
+    clock.set(CORRECTED);
+    login("bob");
+    let key = format!("access.ssh[{id}].account");
+    assert_eq!(server(&kb, HOST_A).get(&key).map(|f| f.value.clone()), Some(Value::text("bob")));
+}
+
+#[test]
+fn a_time_the_caller_gives_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(AHEAD);
+    let kb = open(dir.path(), &clock);
+    packages(&kb, HOST_A, 700);
+    let out = fixture("linux-handwritten", "linux.packages").replace("count\t612", "count\t690");
+    kb.record_run(HOST_A, &run("linux.packages", &out), Some(time::OffsetDateTime::from_unix_timestamp(1796119200).unwrap())).unwrap();
+    assert_eq!(kb.facts(HOST_A).into_iter().find(|f| f.key == KEY).unwrap().collected_at, "2026-12-01T10:00:00.000Z");
+}

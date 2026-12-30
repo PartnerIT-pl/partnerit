@@ -13,6 +13,7 @@ use time::{OffsetDateTime, UtcOffset};
 use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::access::{self, Writer};
 use crate::collect::{collector, definition, parse, ParseResult, SecretHit, Unparsed};
+use crate::deletion::Deletions;
 use crate::error::{invalid, Error, Result};
 use crate::scope::Sight;
 use crate::model::{
@@ -251,6 +252,25 @@ pub(crate) struct HostState {
     pub compact_floor: usize,
 }
 
+impl HostState {
+    /// The time a value of `key` read at `at` is dated with: just after the last fact of the key, also a gone one, when that one is
+    /// not older. The clock then ran ahead and was corrected, or the fact came from a core whose clock is ahead. The server,
+    /// the other cores and a merge take the latest fact of a key, so with the time of the clock the older value would win there.
+    /// The price is a fact dated up to that error too late; how old the knowledge is comes from the runs, which keep the time.
+    pub(crate) fn statement_time(&self, key: &str, at: &ReadAt) -> String {
+        match self.current.get(key).or_else(|| self.gone.get(key).map(|(f, _)| f)) {
+            Some(last) if !at.given => crate::retract::later(&at.time, &last.collected_at),
+            _ => at.time.clone(),
+        }
+    }
+}
+
+/// When something was read: now, or at a time the caller gives, which may lie in the past and is kept.
+pub(crate) struct ReadAt {
+    pub time: String,
+    pub given: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Inner {
     /// The hosts with facts or runs.
@@ -272,6 +292,8 @@ pub(crate) struct Inner {
     /// A run's facts were written but its changes were not (the write failed); set until the knowledge base is opened
     /// again, whose recovery writes them. The history is not compacted meanwhile.
     pub changes_pending: bool,
+    /// What is being deleted and could not be removed completely yet (see `deletion.rs`).
+    pub deletions: Deletions,
 }
 
 impl Inner {
@@ -332,6 +354,7 @@ pub(crate) fn short_text(what: &'static str, s: &str, max: usize) -> Result<Stri
 /// kb.lock                                            the process lock
 /// layout.json                                        the layout version, {"version": 2}
 /// changes.jsonl                                      the change list
+/// deletions.json                                     the deletions that are not finished (see `deletion.rs`), usually absent
 /// hosts/<host-uuid>/facts.jsonl, ARCHITECTURE.md     the host's facts and runs, and the host's document, always here
 /// hosts/<host-uuid>/notes.jsonl                      unplaced notes: written while the host had no system
 /// hosts/<host-uuid>/agent-facts.jsonl                the facts agents recorded about the host
@@ -448,7 +471,7 @@ impl Kb {
     pub fn open_with_clock(root: &Path, clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>) -> Result<Kb> {
         let lock = store::lock(root)?;
         crate::layout::migrate(root)?;
-        let mut inner = Inner::default();
+        let mut inner = Inner { deletions: Deletions::resume(root)?, ..Inner::default() };
         let put = |inner: &mut Inner, document_id: String, system: Option<&str>, notes: Vec<Note>| {
             if !notes.is_empty() {
                 inner.notes.insert((document_id, system.map(str::to_string)), notes);
@@ -456,7 +479,9 @@ impl Kb {
         };
         let mut histories: Vec<(String, Vec<Record>)> = Vec::new();
         let mut recorded: Vec<AgentFact> = Vec::new();
-        for (h, dir) in store::subdirs(&root.join("hosts"), is_uuid)? {
+        // What a deletion could not remove yet is not read.
+        let deleted = inner.deletions.clone();
+        for (h, dir) in store::subdirs(&root.join("hosts"), |n| is_uuid(n) && !deleted.has_host(n))? {
             let mut hs = HostState::default();
             let records = store::read_lines::<Record>(&dir.join(FACTS))?;
             hs.records = records.len();
@@ -486,10 +511,10 @@ impl Kb {
             put(&mut inner, format!("host:{h}"), None, notes);
             read_agent_facts(&mut inner, &mut recorded, &dir, &h, None)?;
         }
-        for (s, sdir) in store::subdirs(&root.join("systems"), is_uuid)? {
+        for (s, sdir) in store::subdirs(&root.join("systems"), |n| is_uuid(n) && !deleted.has_system(n))? {
             let notes = read_notes(&mut inner, &sdir.join(NOTES), Some(&s))?;
             put(&mut inner, format!("system:{s}"), Some(&s), notes);
-            for (h, hdir) in store::subdirs(&sdir.join("hosts"), is_uuid)? {
+            for (h, hdir) in store::subdirs(&sdir.join("hosts"), |n| is_uuid(n) && !deleted.has_host(n))? {
                 let notes = read_notes(&mut inner, &hdir.join(NOTES), Some(&s))?;
             put(&mut inner, format!("host:{h}"), Some(&s), notes);
                 read_agent_facts(&mut inner, &mut recorded, &hdir, &h, Some(&s))?;
@@ -531,11 +556,19 @@ impl Kb {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !inner.deletions.is_empty() {
+            self.finish_deletions(&mut inner);
+        }
+        inner
     }
 
     pub(crate) fn now(&self) -> String {
         rfc3339((self.clock)())
+    }
+
+    pub(crate) fn read_at(&self, given: Option<OffsetDateTime>) -> ReadAt {
+        ReadAt { given: given.is_some(), time: given.map(rfc3339).unwrap_or_else(|| self.now()) }
     }
 
     /// Appends changes with the next sequence numbers; the counter moves only when the write succeeded.
@@ -603,10 +636,15 @@ impl Kb {
     /// gone only when `covered` says that this run looked at its place and saw all of it. A collection of a cluster reads
     /// the namespaces of one system, or finds one of several unreadable; the others keep their facts.
     /// `parsed.complete` then says whether the run saw everything, which decides only how fresh the facts count as.
+    ///
+    /// A value read now is dated after the last one of its key, also when that one is from a clock that ran ahead
+    /// (`HostState::statement_time`); the run and what is gone carry the time of the clock. A `collected_at` the caller gives
+    /// is kept: it may be a reading of the past.
     pub fn record_covering(&self, host: &str, parsed: &ParseResult, exit_code: Option<i32>, collected_at: Option<OffsetDateTime>, covered: &dyn Fn(&str) -> bool) -> Result<RunOutcome> {
         let host = check_uuid("host identifier", host)?;
         let (collector_id, collector_command) = definition(&parsed.collector).ok_or_else(|| Error::UnknownCollector(parsed.collector.chars().take(80).collect()))?;
-        let at = collected_at.map(rfc3339).unwrap_or_else(|| self.now());
+        let read = self.read_at(collected_at);
+        let at = read.time.clone();
         let now = self.now();
 
         // Clean, redact and bound every value before anything is compared or written.
@@ -678,7 +716,7 @@ impl Kb {
                 value: value.clone(),
                 collector: collector_id.to_string(),
                 command: collector_command.to_string(),
-                collected_at: at.clone(),
+                collected_at: hs.statement_time(key, &read),
                 confidence: *confidence,
                 supersedes,
                 origin: None,
@@ -1094,49 +1132,6 @@ impl Kb {
         ids.into_iter().collect()
     }
 
-    /// Removes everything the knowledge base holds of a system that was deleted from the registry: its directory
-    /// (`systems/<s>/`: the generated `ARCHITECTURE.md`, the system's notes, and for each placement the notes and the
-    /// agents' facts of the placement), and in the change list the content of its changes. Returns whether anything was
-    /// there. Stays: the facts of the hosts (they belong to the hosts, which stay in the registry), the host's own
-    /// notes and documents, and the changes of fact kinds.
-    ///
-    /// The change list is append-only with numbers without gaps, so a change that carried the system's content (a note,
-    /// an agent's fact of a placement, the hash of a document, a placement) is rewritten in place as
-    /// [`ChangeEvent::SystemPurged`], with its `seq`, `at` and `system_id`, and the file is replaced atomically. What
-    /// the server already took in is removed by the server's own handling of the deletion. The call can be repeated: a
-    /// crash after the directory was removed and before the list was rewritten is finished by the next call. The directory
-    /// goes first for the reason given at [`Kb::delete_host`].
-    pub fn delete_system(&self, system: &str) -> Result<bool> {
-        let system = check_uuid("system identifier", system)?;
-        let mut inner = self.lock();
-        let dir = self.root.join("systems").join(&system);
-        let existed = dir.exists();
-        if existed {
-            std::fs::remove_dir_all(&dir).map_err(store::io(&dir))?;
-        }
-        let path = self.root.join(CHANGES);
-        let mut changes = store::read_lines::<Change>(&path)?;
-        let mut rewrite = false;
-        for c in changes.iter_mut().filter(|c| c.system_id == system) {
-            if matches!(c.event, ChangeEvent::NoteAdded { .. } | ChangeEvent::NoteEdited { .. } | ChangeEvent::NoteDeleted { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::DocumentRegenerated { .. } | ChangeEvent::HostPlaced { .. }) {
-                c.event = ChangeEvent::SystemPurged { document_id: format!("system:{system}") };
-                rewrite = true;
-            }
-        }
-        if rewrite {
-            let mut text = changes.iter().map(line).collect::<Vec<_>>().join("\n");
-            text.push('\n');
-            store::write_atomic(&path, text.as_bytes(), Stage::Complete)?;
-        }
-        let before = (inner.notes.len(), inner.agent_facts.len());
-        let document = format!("system:{system}");
-        inner.notes.retain(|(d, s), _| s.as_deref() != Some(system.as_str()) && d != &document);
-        inner.deleted_notes.retain(|_, n| n.system_id.as_deref() != Some(system.as_str()) && n.document_id != document);
-        inner.agent_facts.retain(|(_, s), _| s.as_deref() != Some(system.as_str()));
-        inner.retracted_facts.retain(|(_, s), _| s.as_deref() != Some(system.as_str()));
-        Ok(existed || rewrite || before != (inner.notes.len(), inner.agent_facts.len()))
-    }
-
     /// What the knowledge base holds about a host now, in every place: also the notes and agents' facts of systems it has
     /// left, which no document shows.
     pub fn host_holdings(&self, host: &str) -> HostHoldings {
@@ -1148,48 +1143,14 @@ impl Kb {
         }
     }
 
-    /// Removes what is known about a deleted host: its facts and their history, its ways in, its document, its notes and
-    /// the agents' facts about it, also those of its placements, and their content in the change list (each change keeps
-    /// its number, see [`ChangeEvent::HostPurged`]). The systems' own notes stay, also when they name the host. Returns
-    /// what was held. Irreversible; the documents of its systems are the caller's to write again.
-    ///
-    /// The files go before the change list is rewritten: the next open writes the changes of facts and notes that have none, so
-    /// a crash in between must not leave them without their changes.
-    pub fn delete_host(&self, host: &str) -> Result<HostHoldings> {
-        let host = check_uuid("host identifier", host)?;
-        let held = self.host_holdings(&host);
-        let mut inner = self.lock();
-        let mut dirs = vec![host_dir(&self.root, &host)];
-        dirs.extend(store::subdirs(&self.root.join("systems"), is_uuid)?.into_iter().map(|(s, _)| placement_dir(&self.root, &host, &s)));
-        for dir in dirs.iter().filter(|d| d.exists()) {
-            std::fs::remove_dir_all(dir).map_err(store::io(dir))?;
-        }
-        let document = format!("host:{host}");
-        inner.hosts.remove(&host);
-        inner.agent_facts.retain(|(h, _), _| *h != host);
-        inner.retracted_facts.retain(|(h, _), _| *h != host);
-        inner.notes.retain(|(d, _), _| *d != document);
-        inner.deleted_notes.retain(|_, n| n.document_id != document);
-
-        let path = self.root.join(CHANGES);
-        let mut changes = store::read_lines::<Change>(&path)?;
-        let mut rewrite = false;
-        for c in changes.iter_mut().filter(|c| c.event.host() == Some(host.as_str()) && !matches!(c.event, ChangeEvent::HostPurged { .. })) {
-            c.event = ChangeEvent::HostPurged { document_id: document.clone() };
-            rewrite = true;
-        }
-        if rewrite {
-            let mut text = changes.iter().map(line).collect::<Vec<_>>().join("\n");
-            text.push('\n');
-            store::write_atomic(&path, text.as_bytes(), Stage::Complete)?;
-        }
-        Ok(held)
-    }
-
-    /// Changes with a sequence number above `seq` (0 gives all), oldest first.
+    /// Changes with a sequence number above `seq` (0 gives all), oldest first. Those of a system or host whose deletion is
+    /// not finished come without their content, as they will be in the file.
     pub fn changes_since(&self, seq: u64) -> Result<Vec<Change>> {
-        let _guard = self.lock();
-        Ok(store::read_lines::<Change>(&self.root.join(CHANGES))?.into_iter().filter(|c| c.seq > seq).collect())
+        let inner = self.lock();
+        let mut changes = store::read_lines::<Change>(&self.root.join(CHANGES))?;
+        changes.retain(|c| c.seq > seq);
+        inner.deletions.purge(&mut changes);
+        Ok(changes)
     }
 
     /// The number of the last change, 0 when there is none.
