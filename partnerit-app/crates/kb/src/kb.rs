@@ -191,7 +191,7 @@ struct NewAgentFact {
     truncated: bool,
 }
 
-fn secret_check(part: &str) -> Result<()> {
+pub(crate) fn secret_check(part: &str) -> Result<()> {
     match partnerit_secrets::scan(part).first() {
         Some(hit) => Err(Error::SecretInFact { rule: hit.rule().id().to_string() }),
         None => Ok(()),
@@ -263,6 +263,9 @@ pub(crate) struct Inner {
     pub deleted_notes: BTreeMap<String, Note>,
     /// Agents' current facts by (host, system of the placement or `None` for the host's own) and key.
     pub agent_facts: BTreeMap<(String, Option<String>), BTreeMap<String, AgentFact>>,
+    /// The slots whose last statement took the fact back (see `retract`): kept out of `agent_facts`, so that no reader shows
+    /// them, and remembered, so that an older value does not come back. A slot is in one of the two maps.
+    pub retracted_facts: BTreeMap<(String, Option<String>), BTreeMap<String, AgentFact>>,
     pub last_seq: u64,
     /// A run's facts were written but its changes were not (the write failed); set until the knowledge base is opened
     /// again, whose recovery writes them. The history is not compacted meanwhile.
@@ -295,14 +298,13 @@ impl Inner {
     }
 }
 
-/// The current agents' facts of one file: the newest per key.
-fn current_agent_facts(lines: Vec<AgentFact>, system: Option<&str>) -> BTreeMap<String, AgentFact> {
-    let mut m = BTreeMap::new();
-    for mut f in lines {
+/// Takes the agents' facts of one file into `inner`: the last line of a key counts.
+fn read_agent_facts(inner: &mut Inner, dir: &Path, host: &str, system: Option<&str>) -> Result<()> {
+    for mut f in store::read_lines::<AgentFact>(&dir.join(AGENT_FACTS))? {
         f.system_id = system.map(str::to_string);
-        m.insert(f.slot(), f);
+        inner.put_agent_fact((host.to_string(), system.map(str::to_string)), f);
     }
-    m
+    Ok(())
 }
 
 /// A short single-line text an agent gave (a name, a session): trimmed, without control characters, at most `max`
@@ -473,10 +475,7 @@ impl Kb {
             }
             let notes = read_notes(&dir.join(NOTES), None, &mut inner.deleted_notes)?;
             put(&mut inner, format!("host:{h}"), None, notes);
-            let agent = current_agent_facts(store::read_lines::<AgentFact>(&dir.join(AGENT_FACTS))?, None);
-            if !agent.is_empty() {
-                inner.agent_facts.insert((h.clone(), None), agent);
-            }
+            read_agent_facts(&mut inner, &dir, &h, None)?;
         }
         for (s, sdir) in store::subdirs(&root.join("systems"), is_uuid)? {
             let notes = read_notes(&sdir.join(NOTES), Some(&s), &mut inner.deleted_notes)?;
@@ -484,10 +483,7 @@ impl Kb {
             for (h, hdir) in store::subdirs(&sdir.join("hosts"), is_uuid)? {
                 let notes = read_notes(&hdir.join(NOTES), Some(&s), &mut inner.deleted_notes)?;
             put(&mut inner, format!("host:{h}"), Some(&s), notes);
-                let agent = current_agent_facts(store::read_lines::<AgentFact>(&hdir.join(AGENT_FACTS))?, Some(&s));
-                if !agent.is_empty() {
-                    inner.agent_facts.insert((h.clone(), Some(s.clone())), agent);
-                }
+                read_agent_facts(&mut inner, &hdir, &h, Some(&s))?;
             }
         }
         for (a, adir) in store::subdirs(&root.join("areas"), |n| check_area(n).is_ok())? {
@@ -810,6 +806,8 @@ impl Kb {
             revision: 0,
             edited_at: None,
             deleted_at: None,
+            deleted_by: None,
+            deleted_why: None,
             system_id: system.clone(),
         };
         store::append_lines(&dir.join(NOTES), &[line(&note)])?;
@@ -930,6 +928,9 @@ impl Kb {
             }
         }
         let now = self.now();
+        // After a retraction the new fact brings the key back, so it must be the later statement of the two everywhere.
+        let retraction = inner.retracted_facts.get(&place).and_then(|m| m.get(&slot)).cloned();
+        let recorded_at = retraction.as_ref().map_or_else(|| now.clone(), |r| crate::retract::later(&now, &r.recorded_at));
         let fact = AgentFact {
             id: new_uuid(),
             host_id: host.clone(),
@@ -940,17 +941,18 @@ impl Kb {
             protocol,
             session,
             author,
-            recorded_at: now.clone(),
-            supersedes: current.map(|c| c.id),
+            recorded_at,
+            supersedes: current.or(retraction).map(|c| c.id),
             system_id: system.clone(),
             origin: None,
+            retracted: false,
         };
         let dir = match &system {
             Some(s) => placement_dir(&self.root, &host, s),
             None => host_dir(&self.root, &host),
         };
         store::append_lines(&dir.join(AGENT_FACTS), &[line(&fact)])?;
-        inner.agent_facts.entry(place).or_default().insert(slot, fact.clone());
+        inner.put_agent_fact(place, fact.clone());
         let system_id = system.unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string());
         self.push_changes(&mut inner, &now, vec![(system_id, ChangeEvent::AgentFactAdded { fact_id: fact.id.clone(), host_id: host, fact: fact.clone() })])?;
         Ok(AgentFactOutcome { fact, unchanged: false, truncated, collected })
@@ -1165,6 +1167,7 @@ impl Kb {
         inner.notes.retain(|(d, s), _| s.as_deref() != Some(system.as_str()) && d != &document);
         inner.deleted_notes.retain(|_, n| n.system_id.as_deref() != Some(system.as_str()) && n.document_id != document);
         inner.agent_facts.retain(|(_, s), _| s.as_deref() != Some(system.as_str()));
+        inner.retracted_facts.retain(|(_, s), _| s.as_deref() != Some(system.as_str()));
         Ok(existed || rewrite || before != (inner.notes.len(), inner.agent_facts.len()))
     }
 
@@ -1198,6 +1201,7 @@ impl Kb {
         let document = format!("host:{host}");
         inner.hosts.remove(&host);
         inner.agent_facts.retain(|(h, _), _| *h != host);
+        inner.retracted_facts.retain(|(h, _), _| *h != host);
         inner.notes.retain(|(d, _), _| *d != document);
         inner.deleted_notes.retain(|_, n| n.document_id != document);
 

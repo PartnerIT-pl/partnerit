@@ -14,7 +14,7 @@ import type { Db } from '../db'
 import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, recordOwner, registryHost, registryPlacement, registrySystem } from '../../db/schema'
 import { ACCESS_PREFIX, groupAccess, isAccessKey, isCleared, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
 import { isRecord } from '../models/util'
-import { statedBy } from '../stated-by'
+import { stands, statedBy } from '../stated-by'
 import { systemIn, workspaceParam } from '../workspaces'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, placesOf, registryOf } from '../registry'
 import { isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope } from '../clusters'
@@ -30,7 +30,7 @@ const hostsMine = (scope: Scope): SQL | undefined =>
     ? undefined
     : or(
       inArray(kbHost.hostId, scope.db.select({ id: kbFact.hostId }).from(kbFact).where(eq(kbFact.userId, scope.userId))),
-      inArray(kbHost.hostId, scope.db.select({ id: kbAgentFact.hostId }).from(kbAgentFact).where(eq(kbAgentFact.userId, scope.userId))),
+      inArray(kbHost.hostId, scope.db.select({ id: kbAgentFact.hostId }).from(kbAgentFact).where(and(eq(kbAgentFact.userId, scope.userId), eq(kbAgentFact.retracted, false)))),
     )
 
 /** The hosts of a system (the nil system: those without any system) that the caller may see. */
@@ -38,6 +38,9 @@ const hostsWhere = (scope: Scope, systemId: string): SQL | undefined => and(host
 
 /** The user who reported the host or the system first comes before everybody else, whatever time the others wrote. */
 const ownersFirst = (userId: PgColumn, hostId: PgColumn, systemId: string | null): SQL => sql`(${statedBy(userId, hostId, systemId === UNASSIGNED_SYSTEM_ID ? null : systemId)}) desc`
+
+/** The agents' facts nobody took back, as `systemId` shows them to the caller. */
+const standsFor = (scope: Scope, systemId: string): SQL => stands(systemId === UNASSIGNED_SYSTEM_ID ? null : systemId, scope.all ? null : scope.userId)
 
 /**
  * The current version of every (host, key) of the hosts in `where` (a condition on `kb_fact.host_id`), gone or not: the latest
@@ -57,13 +60,13 @@ function currentFacts(scope: Scope, systemId: string | null, where: SQL | undefi
  * The agents' current fact of every (host, key) of the hosts in `where` (a condition on `kb_agent_fact.host_id`) as shown in
  * `systemId`: a fact of that placement, or a fact of the host in every system (the nil system id); of the two the later wins,
  * except that the person's own fact of a key wins over an agent's (the access entries of a host show every source). The first
- * reporter of the host or of the system comes before the other users, as in `currentFacts`.
+ * reporter of the host or of the system comes before the other users, as in `currentFacts`. What was taken back is left out.
  */
 function currentAgentFacts(scope: Scope, systemId: string, where: SQL | undefined) {
   return scope.db
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
-    .where(and(inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId), where))
+    .where(and(inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId), standsFor(scope, systemId), where))
     // The person's own fact of a key comes before an agent's (their precedence, as in the application), then the later one.
     .orderBy(kbAgentFact.hostId, kbAgentFact.key, ownersFirst(kbAgentFact.userId, kbAgentFact.hostId, systemId), desc(kbAgentFact.person), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
@@ -561,7 +564,7 @@ export async function listAccess(scope: Scope, systemId: string, query: Query) {
   const agents = await scope.db
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
-    .where(and(inArray(kbAgentFact.hostId, ids), accessKey(kbAgentFact.key), inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId)))
+    .where(and(inArray(kbAgentFact.hostId, ids), accessKey(kbAgentFact.key), inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId), standsFor(scope, systemId)))
     .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, ownersFirst(kbAgentFact.userId, kbAgentFact.hostId, systemId), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
   const scopes = await scopesIn(scope.db, systemId)
   const perHost = new Map<string, AccessFactInput[]>()

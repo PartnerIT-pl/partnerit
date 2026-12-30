@@ -193,6 +193,6 @@ The date is the collector's last run; a run that was cut or failed is not comple
 Observations and conclusions recorded by people and agents, kept apart from the facts above.
 
 - 2026-12-08 · observation · `claude:conv-example` — The shop's checkout answers on port 443 behind nginx.  
-  Seen: opened the checkout page from the office network. Facts: `net.listen[tcp/443].process`.
+  Seen: opened the checkout page from the office network. Facts: `net.listen[tcp/443].process`. Note `<note>`.
 - 2026-12-08 · conclusion · `claude:conv-example` — PostgreSQL serves only this host.  
-  Rests on: it listens on 127.0.0.1 only. Facts: `net.listen[tcp/5432].addresses`.
+  Rests on: it listens on 127.0.0.1 only. Facts: `net.listen[tcp/5432].addresses`. Note `<note>`.

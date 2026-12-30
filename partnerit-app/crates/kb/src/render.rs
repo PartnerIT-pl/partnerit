@@ -391,6 +391,8 @@ fn note_line(n: &Note, out: &mut String) {
     if !n.refs.is_empty() {
         let _ = write!(out, " Facts: {}.", n.refs.iter().map(|r| code(r)).collect::<Vec<_>>().join(", "));
     }
+    // An agent names a note by its id when it takes it back (`kb_retract`).
+    let _ = write!(out, " Note {}.", code(&n.id));
     out.push('\n');
 }
 

@@ -35,7 +35,7 @@ import type { Db } from './db'
 import { kbAgentFact, kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, registrySystem } from '../db/schema'
 import { FINGERPRINT_RECORD_KIND, RECORD_LEVEL, isWholeRecord, scopeOf, type RecordKind, type ScopeValue } from './models/registry'
 import { groupAccess, isBindingProtocol, isConnectionCollector, type AccessEntry, type AccessFactInput } from './models/access'
-import { statedBy } from './stated-by'
+import { stands, statedBy } from './stated-by'
 import { isRecord } from './models/util'
 import { hostRecordsVisible, namesakesOf, namesOf, NotFound, own, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, oneOf, pageOf, text, type Query } from './manager/params'
@@ -299,7 +299,7 @@ export async function routesOutsideScope(db: Db, scopes: Map<string, ScopeValue>
       .where(and(inArray(kbFact.hostId, ids), sql`${kbFact.key} ~ ${ROUTE_KEY_SQL}`, statedBy(kbFact.userId, kbFact.hostId, systemId)))
       .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId)),
     db.selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], { hostId: kbAgentFact.hostId, key: kbAgentFact.key, value: kbAgentFact.value }).from(kbAgentFact)
-      .where(and(inArray(kbAgentFact.hostId, ids), sql`${kbAgentFact.key} ~ ${ROUTE_KEY_SQL}`, eq(kbAgentFact.systemId, NIL), statedBy(kbAgentFact.userId, kbAgentFact.hostId, systemId)))
+      .where(and(inArray(kbAgentFact.hostId, ids), sql`${kbAgentFact.key} ~ ${ROUTE_KEY_SQL}`, eq(kbAgentFact.systemId, NIL), statedBy(kbAgentFact.userId, kbAgentFact.hostId, systemId), stands(systemId, null)))
       .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)),
   ])
   const routes = [...collected.filter((f) => f.goneAt === null), ...recorded]
@@ -466,7 +466,7 @@ async function aboutOf(scope: Scope, hostIds: string[]): Promise<(hostId: string
       scope.db.selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact)).from(kbFact)
         .where(and(inArray(kbFact.hostId, hostIds), inArray(kbFact.key, keys), own(scope, kbFact.userId))).orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId)),
       scope.db.selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key], getTableColumns(kbAgentFact)).from(kbAgentFact)
-        .where(and(inArray(kbAgentFact.hostId, hostIds), inArray(kbAgentFact.key, keys), eq(kbAgentFact.systemId, NIL), own(scope, kbAgentFact.userId)))
+        .where(and(inArray(kbAgentFact.hostId, hostIds), inArray(kbAgentFact.key, keys), eq(kbAgentFact.systemId, NIL), own(scope, kbAgentFact.userId), stands(null, scope.all ? null : scope.userId)))
         .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.person), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)),
     ])
     : [[], []]
@@ -504,7 +504,7 @@ async function accessOf(scope: Scope, hostId: string, readable: ScopeValue[], hi
     scope.db.selectDistinctOn([kbFact.key, kbFact.userId], getTableColumns(kbFact)).from(kbFact)
       .where(and(eq(kbFact.hostId, hostId), family(kbFact.key))).orderBy(kbFact.key, kbFact.userId, desc(kbFact.collectedAt), desc(kbFact.itemId)),
     scope.db.selectDistinctOn([kbAgentFact.key, kbAgentFact.person, kbAgentFact.userId], getTableColumns(kbAgentFact)).from(kbAgentFact)
-      .where(and(eq(kbAgentFact.hostId, hostId), family(kbAgentFact.key))).orderBy(kbAgentFact.key, kbAgentFact.person, kbAgentFact.userId, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)),
+      .where(and(eq(kbAgentFact.hostId, hostId), family(kbAgentFact.key), stands(null, scope.all ? null : scope.userId))).orderBy(kbAgentFact.key, kbAgentFact.person, kbAgentFact.userId, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)),
   ])
   // No namespace has an empty name: that scope leaves the rights in the cluster as a whole.
   const part: ScopeValue | undefined = scope.all || readable.some(isWholeRecord) || (readable.length === 0 && hiddenPlacements === 0)

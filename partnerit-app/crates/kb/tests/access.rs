@@ -407,6 +407,7 @@ fn entries_travel_through_the_existing_import_with_the_persons_fact_kept_apart()
         device: Some("device-example".into()),
         remote_host: None,
         own: false,
+        retracted: false,
     };
     let set = ImportSet {
         from: "server".into(),
@@ -462,6 +463,7 @@ fn from_elsewhere(n: u32, key: &str, value: Value, author: &str, at: &str) -> Im
         device: Some("device-example".into()),
         remote_host: None,
         own: false,
+        retracted: false,
     }
 }
 

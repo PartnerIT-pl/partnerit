@@ -182,6 +182,7 @@ export const AUDIT_KINDS = [
   'target_production_set',
   'target_deleted',
   'kb_fact_added',
+  'kb_retracted',
   'kb_person_note_added',
   'kb_person_note_edited',
   'kb_person_note_deleted',

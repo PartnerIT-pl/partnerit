@@ -225,6 +225,13 @@
       "when": 1798363422101,
       "tag": "0031_host_merges",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798623920934,
+      "tag": "0032_agent_fact_retracted",
+      "breakpoints": true
     }
   ]
 }

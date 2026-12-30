@@ -12,7 +12,8 @@
 //!   `kb_collect` and `kb_system` do for an AWS account, with its digest and its line in the start instructions.
 //! - **Tools** ([`tools`]): `kb_collect`, `kb_system`, `kb_search`, `kb_note`, and `kb_fact`, with which an agent records
 //!   at once what it learned about a host's architecture during any work, kept beside the collected facts with its
-//!   source and audited as `kb_fact_added`; `kb_add_system` and `kb_add_host` ([`add`]), with which an agent adds a system
+//!   source and audited as `kb_fact_added`; `kb_retract` ([`retract`]), which takes back what an agent recorded by mistake
+//!   and is audited as `kb_retracted`; `kb_add_system` and `kb_add_host` ([`add`]), with which an agent adds a system
 //!   and hosts it found to the registry, without a connection.
 //! - **Clusters for the agents** ([`targets`], [`clusters`]): the index in the start instructions, the digest of a cluster in
 //!   `kb_system`, the correction of a `kubectl` command without a context, the cluster's name for a held command, and the
@@ -61,6 +62,7 @@ pub mod bastion_forward;
 mod layer;
 mod many;
 mod reader;
+mod retract;
 pub mod local;
 pub mod person;
 pub mod settings;

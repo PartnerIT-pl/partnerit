@@ -214,6 +214,7 @@ fn agent_fact(id: &str, key: &str, value: &str, at: &str, placement: bool) -> Im
         device: Some("device-a".into()),
         remote_host: Some(REMOTE_HOST.into()),
         own: false,
+        retracted: false,
     }
 }
 

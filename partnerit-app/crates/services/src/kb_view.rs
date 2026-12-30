@@ -1147,6 +1147,8 @@ mod tests {
             revision: 0,
             edited_at: None,
             deleted_at: None,
+            deleted_by: None,
+            deleted_why: None,
             system_id: None,
         }, BY);
         assert!(!n.text.contains(&token) && n.text.contains("[REDACTED:") && n.redacted == 1 && n.kind == "conclusion");

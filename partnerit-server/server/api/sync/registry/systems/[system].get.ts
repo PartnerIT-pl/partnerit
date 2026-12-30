@@ -18,9 +18,10 @@ import { BadRequest, describe, NotFound, SystemDeleted } from '../../../../lib/r
 //   notes of another system; oldest first, paged by notes_page (from 1) and notes_limit (1 to 500, default 500); the facts page and the notes page are
 //   independent), notes_page, notes_limit, notes_total,
 //   agent_facts:[{fact_id, host_id, system_id (null for a fact of the host in every system, else the system it was recorded in), key, value, subject, basis,
-//   channel, session, author, recorded_at, device:{id,name}, own}] (what agents learned about these hosts over any channel: the current one of each host and key,
+//   channel, session, author, recorded_at, device:{id,name}, own, retracted}] (what agents learned about these hosts over any channel: the current one of each host and key,
 //   as it holds in this system; the person's own fact (author `user:<label>`, for example a way into a host: key `access.<protocol>[<id>].<field>`) is a row
-//   of its own beside an agent's fact of the same key, so one key can come twice (the person's after the agent's); by host, key, person; by host and key, paged by agent_facts_page (from 1) and agent_facts_limit (1 to 500, default 500) independently of the
+//   of its own beside an agent's fact of the same key, so one key can come twice (the person's after the agent's); a fact an agent took back has retracted true and a null value and basis, one row for each place it was taken back in, so that
+//   the device takes its copy away; by host, key, person; by host and key, paged by agent_facts_page (from 1) and agent_facts_limit (1 to 500, default 500) independently of the
 //   facts and the notes), agent_facts_page, agent_facts_limit, agent_facts_total}. A client that ignores notes_page gets the first 500 notes and sees the rest in notes_total. No document text: the application regenerates the document.
 // 410 {error:"system_deleted", message, v:1, system_id, deleted_at} for a system deleted on the server, to a manager, an administrator, its first
 // reporter and whoever downloaded it; to anybody else it is a 404.

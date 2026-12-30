@@ -238,9 +238,14 @@ pub struct Note {
     /// When the person changed it last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<String>,
-    /// Set when the person deleted the note: the line then has no text, basis or references, and nothing shows it.
+    /// Set when the person deleted the note, or an agent took an agent's note back: the line then has no text, basis or references, and nothing shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<String>,
+    /// For an agent's note that was taken back ([`crate::Kb::retract_note`]): the conversation that did it and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_why: Option<String>,
     /// The system the note belongs to: the system of a system's note, the system of the placement for a host's note,
     /// `None` for an unplaced host note (written while the host had no system) and for an area's note. Not stored in
     /// the note's line: it is filled from the directory the line is read from (and the change list carries it as the
@@ -365,6 +370,10 @@ pub struct AgentFact {
     /// `None` for a fact an agent of this core recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// An agent took the fact of this key and place back: the line has no value, its author and basis are who did it and why,
+    /// and nothing shows it (see `retract`). The facts this library returns never have it set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retracted: bool,
 }
 
 /// What a document, a note or a digest is about.

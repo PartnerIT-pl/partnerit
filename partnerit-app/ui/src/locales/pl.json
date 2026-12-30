@@ -1410,6 +1410,7 @@
       "target_production_set": "Osoba ustawiła lub zdjęła oznaczenie produkcji klastra lub konta",
       "target_deleted": "Osoba usunęła klaster lub konto",
       "kb_fact_added": "Agent dodał fakt",
+      "kb_retracted": "Agent wycofał zapis agenta",
       "kb_person_note_added": "Osoba dodała notatkę",
       "kb_person_note_edited": "Osoba zmieniła notatkę",
       "kb_person_note_deleted": "Osoba usunęła notatkę",

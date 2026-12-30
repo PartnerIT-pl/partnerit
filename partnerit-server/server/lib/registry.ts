@@ -495,15 +495,23 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   // The agents' current fact of each (host, key) as it holds in this system: a fact of this placement or of the host in every
   // system (the nil system id); of the two the later wins (the order of the manager's fact list). As with the collected facts, only
   // what the first reporter of the host or of the system stated is given: another user's statement about it is theirs to read.
-  const currentAgent = db
-    .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
+  // The last statement of a place may be that the fact was taken back: it hides the older ones of that place only, and is given too,
+  // one for each place, because a core that holds the fact learns of the retraction only from here.
+  const lastAgent = db
+    .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, kbAgentFact.systemId], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
     // A fact an agent recorded for this placement is not filtered; one of the record in every system is.
     .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), statedBy(kbAgentFact.userId, kbAgentFact.hostId, systemId), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined, routes ? not(routes.agentFacts) : undefined))
-    .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, kbAgentFact.systemId, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    .as('last_agent_fact')
+  const retractedIn = sql<string>`case when ${lastAgent.retracted} then ${lastAgent.systemId} else '' end`
+  const currentAgent = db
+    .selectDistinctOn([lastAgent.hostId, lastAgent.key, lastAgent.person, lastAgent.retracted, retractedIn])
+    .from(lastAgent)
+    .orderBy(lastAgent.hostId, lastAgent.key, lastAgent.person, lastAgent.retracted, retractedIn, desc(lastAgent.recordedAt), desc(lastAgent.itemId))
     .as('current_agent_fact')
   const [agentFacts, [agentTotal]] = await Promise.all([
-    db.select().from(currentAgent).orderBy(asc(currentAgent.hostId), asc(currentAgent.key), asc(currentAgent.person)).limit(agentLimit).offset((agentPage - 1) * agentLimit),
+    db.select().from(currentAgent).orderBy(asc(currentAgent.hostId), asc(currentAgent.key), asc(currentAgent.person), asc(currentAgent.retracted), asc(currentAgent.systemId)).limit(agentLimit).offset((agentPage - 1) * agentLimit),
     db.select({ n: count() }).from(currentAgent),
   ])
   // The notes of this system's document and the notes the hosts have in this system; never notes of another system.
@@ -558,7 +566,9 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     },
     agent_facts: agentFacts.map((f) => ({
       fact_id: f.factId, host_id: f.hostId, system_id: f.systemId === UNASSIGNED ? null : f.systemId, key: f.key, value: valueInScope(f.key, isRecord(f.value) ? (f.value.v ?? null) : null, scopes.get(f.hostId)),
-      subject: f.subject, basis: f.basis, channel: f.channel, session: f.session, author: f.author, recorded_at: iso(f.recordedAt), device: names.device(f.deviceId), own: f.userId === who.userId,
+      subject: f.subject, channel: f.channel, session: f.session, author: f.author, recorded_at: iso(f.recordedAt), device: names.device(f.deviceId), own: f.userId === who.userId,
+      // Why a fact was taken back may quote what the reader does not see of the host, so it is not given.
+      retracted: f.retracted, basis: f.retracted ? null : f.basis,
     })),
     agent_facts_page: agentPage,
     agent_facts_limit: agentLimit,

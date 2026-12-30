@@ -6,11 +6,17 @@ mod common;
 use common::*;
 use partnerit_kb::{Catalog, NoteInput, NoteKind, Platform, Target, NOTES_MARKER};
 
+/// The ids of notes are random: each is written as `<note>` in the golden files.
+fn without_note_ids(text: &str) -> String {
+    text.split(" Note `").enumerate().map(|(i, part)| if i == 0 { part.to_string() } else { format!(" Note `<note>{}", &part[36..]) }).collect()
+}
+
 fn golden(name: &str, actual: &str) {
+    let actual = without_note_ids(actual);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
     if std::env::var("PARTNERIT_KB_BLESS").is_ok() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, actual).unwrap();
+        std::fs::write(&path, &actual).unwrap();
     }
     let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no golden file {}; run with PARTNERIT_KB_BLESS=1", path.display()));
     assert!(expected == actual, "the document differs from {}:\n{actual}", path.display());

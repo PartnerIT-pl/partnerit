@@ -5,9 +5,13 @@
 //! absorbed record knew moves onto the kept one. Nothing is lost and nothing is invented:
 //! - collectors' facts: per key the newer `collected_at` is current; the other value is dropped (the absorbed record's
 //!   superseded history is not carried over). A collector's last run is kept per collector, the later one;
-//! - agents' facts: per place (the host's own, or a placement) and key the newer `recorded_at`;
+//! - agents' facts: per place (the host's own, or a placement) and key the newer `recorded_at`, where a retraction is a
+//!   statement like the others: the newer one takes the other record's older value away, and an older value does not come
+//!   back over it. It is carried over also when the kept host has no such fact, for the imports that follow;
 //! - notes: every note of the host's document in every placement and its unplaced notes, in the same place of the kept
-//!   host. A note the kept host already has (same kind, text, basis, author and time) is not copied again.
+//!   host. A note the kept host already has (same kind, text, basis, author and time) is not copied again,
+//!   nor one that was deleted there. The deletions of the absorbed record are carried over with their identifiers, so that
+//!   an import does not bring those notes back.
 //!
 //! Every copy has a new identifier (the server keeps the absorbed record's rows under the old identifiers, hidden
 //! because the registry takes its placements away) and is recorded as the ordinary change of its kind, so the
@@ -15,7 +19,7 @@
 //! and a call can be repeated: after a crash it finds what is already there and does the rest. The documents of the
 //! kept host and its systems are the caller's to write ([`Kb::write_document`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::Result;
@@ -94,10 +98,10 @@ impl Kb {
         }
 
         // Agents' facts, per place.
-        let places: Vec<Option<String>> = inner.agent_facts.keys().filter(|(h, _)| *h == absorb).map(|(_, s)| s.clone()).collect();
+        let places: BTreeSet<Option<String>> = inner.agent_facts.keys().chain(inner.retracted_facts.keys()).filter(|(h, _)| *h == absorb).map(|(_, s)| s.clone()).collect();
         for place in &places {
-            let from: BTreeMap<String, AgentFact> = inner.agent_facts.get(&(absorb.clone(), place.clone())).cloned().unwrap_or_default();
-            let into: BTreeMap<String, AgentFact> = inner.agent_facts.get(&(keep.clone(), place.clone())).cloned().unwrap_or_default();
+            let from: BTreeMap<String, AgentFact> = inner.last_agent_facts(&(absorb.clone(), place.clone()));
+            let into: BTreeMap<String, AgentFact> = inner.last_agent_facts(&(keep.clone(), place.clone()));
             let mut fresh = Vec::new();
             for f in from.values() {
                 let supersedes = match into.get(&f.slot()) {
@@ -115,11 +119,10 @@ impl Kb {
                 None => host_dir(self.root(), &keep),
             };
             store::append_lines(&dir.join(AGENT_FACTS), &fresh.iter().map(line).collect::<Vec<_>>())?;
-            let map = inner.agent_facts.entry((keep.clone(), place.clone())).or_default();
             let system_id = place.clone().unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string());
             for f in fresh {
-                map.insert(f.slot(), f.clone());
-                out.agent_facts += 1;
+                inner.put_agent_fact((keep.clone(), place.clone()), f.clone());
+                out.agent_facts += usize::from(!f.retracted);
                 events.push((system_id.clone(), ChangeEvent::AgentFactAdded { fact_id: f.id.clone(), host_id: keep.clone(), fact: f }));
             }
         }
@@ -131,7 +134,10 @@ impl Kb {
             let from = inner.notes.get(&(old_doc.clone(), place.clone())).cloned().unwrap_or_default();
             let have = inner.notes.get(&(new_doc.clone(), place.clone())).cloned().unwrap_or_default();
             let same = |a: &Note, b: &Note| a.kind == b.kind && a.text == b.text && a.basis == b.basis && a.author == b.author && a.created_at == b.created_at;
-            let fresh: Vec<Note> = from.iter().filter(|n| !have.iter().any(|h| same(h, n))).map(|n| Note { id: new_uuid(), document_id: new_doc.clone(), ..n.clone() }).collect();
+            // A deleted note has no text left to compare.
+            let deleted: Vec<&Note> = inner.deleted_notes.values().filter(|n| n.document_id == new_doc && n.system_id == *place).collect();
+            let was_deleted = |n: &Note| deleted.iter().any(|d| d.kind == n.kind && d.author == n.author && d.created_at == n.created_at);
+            let fresh: Vec<Note> = from.iter().filter(|n| !have.iter().any(|h| same(h, n)) && !was_deleted(n)).map(|n| Note { id: new_uuid(), document_id: new_doc.clone(), ..n.clone() }).collect();
             if fresh.is_empty() {
                 continue;
             }
@@ -148,6 +154,16 @@ impl Kb {
             }
         }
 
+        let deletions: Vec<Note> = inner.deleted_notes.values().filter(|n| n.document_id == old_doc).map(|n| Note { document_id: new_doc.clone(), ..n.clone() }).collect();
+        for n in &deletions {
+            let dir = match &n.system_id {
+                Some(s) => placement_dir(self.root(), &keep, s),
+                None => host_dir(self.root(), &keep),
+            };
+            store::append_lines(&dir.join(NOTES), &[line(n)])?;
+            inner.deleted_notes.insert(n.id.clone(), n.clone());
+        }
+
         // The copies are on disk, their changes are not yet: a failure here leaves what the next open repairs.
         if !events.is_empty() {
             inner.changes_pending = true;
@@ -161,7 +177,7 @@ impl Kb {
             store::remove_file(&own.join(name))?;
         }
         let _ = std::fs::remove_dir(&own);
-        for place in places.iter().flatten().chain(note_keys.iter().filter_map(|(_, p)| p.as_ref())) {
+        for place in places.iter().flatten().chain(note_keys.iter().filter_map(|(_, p)| p.as_ref())).chain(deletions.iter().filter_map(|n| n.system_id.as_ref())) {
             let dir = placement_dir(self.root(), &absorb, place);
             for name in [AGENT_FACTS, NOTES] {
                 store::remove_file(&dir.join(name))?;
@@ -170,6 +186,7 @@ impl Kb {
         }
         inner.hosts.remove(&absorb);
         inner.agent_facts.retain(|(h, _), _| *h != absorb);
+        inner.retracted_facts.retain(|(h, _), _| *h != absorb);
         inner.notes.retain(|(d, _), _| *d != old_doc);
         Ok(out)
     }

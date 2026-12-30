@@ -229,6 +229,8 @@ export const kbFact = pgTable(
  * the fact holds in, or the nil UUID for a fact of the host in every system. Of one user's rows of a slot the row of
  * the latest (`recorded_at`, `item_id`) wins, so it does not depend on the order in which devices' batches arrive. Kept
  * apart from `kb_fact`: a collector's fact of the same key wins for display and a difference is a conflict (read side).
+ * A row with `retracted` is a statement like the others, that an agent of the user took the fact back: it has no value, takes the
+ * place of the user's older row and is never shown (`stands` in server/lib/stated-by.ts), but the download carries it to the other cores.
  */
 export const kbAgentFact = pgTable(
   'kb_agent_fact',
@@ -252,6 +254,8 @@ export const kbAgentFact = pgTable(
     author: text('author').notNull(),
     /** The person's own fact (author `user:<label>`): it has its own slot, so an agent's fact of the same key does not replace it. */
     person: boolean('person').notNull().default(false),
+    /** An agent took the fact back (`kb_retract`): `value` is `{"v": null}`, `basis` and `author` are why and who. */
+    retracted: boolean('retracted').notNull().default(false),
     recordedAt: timestamp('recorded_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.hostId, t.systemId, t.key, t.person, t.userId] }), index('kb_agent_fact_system_idx').on(t.systemId), index('kb_agent_fact_user_idx').on(t.userId)],

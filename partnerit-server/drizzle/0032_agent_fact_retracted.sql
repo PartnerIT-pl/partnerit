@@ -1,0 +1,1 @@
+ALTER TABLE "kb_agent_fact" ADD COLUMN "retracted" boolean DEFAULT false NOT NULL;

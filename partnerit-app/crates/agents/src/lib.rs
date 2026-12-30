@@ -1865,7 +1865,7 @@ mod tests {
             "`reachable_from`", "`hosts_reachable_from`", "`this_core`", "do not try to connect from this", "which of the listed cores to use",
             // Knowledge from all work (job-4lj.73): facts from every channel, web panels included, the RDP collection, the person decides
             // an ambiguous host.
-            "kb_fact", "web administration panel", "Telnet or serial console", "also when your task was about", "serves the panel", "record it at once", "`conflict`", "with the RDP session", "host_ambiguous", "Never put a secret in a note or a fact",
+            "kb_fact", "`kb_retract`", "web administration panel", "Telnet or serial console", "also when your task was about", "serves the panel", "record it at once", "`conflict`", "with the RDP session", "host_ambiguous", "Never put a secret in a note or a fact",
             // Systems and hosts an agent adds by itself (job-68v7): when it does, and when it asks.
             "`kb_add_system`", "`kb_add_host`", "Ask the user instead when you cannot tell", "`similar_system`", "still asks", "You cannot rename or delete",
             // An issue about one host (the owner's addition to job-68v7).

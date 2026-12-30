@@ -24,6 +24,9 @@ pub enum Error {
     /// Only the person who wrote a note changes or deletes it.
     #[error("the note {0} was not written by this person")]
     NotYourNote(String),
+    /// What a person, not an agent, recorded: no agent takes it back.
+    #[error("{0} was not recorded by an agent, so no agent takes it back")]
+    NotAnAgents(String),
     /// The caller saw an older version of the note than the one stored now.
     #[error("the note {note} was changed in the meantime (revision {revision}); nothing was stored")]
     NoteChanged { note: String, revision: u32 },

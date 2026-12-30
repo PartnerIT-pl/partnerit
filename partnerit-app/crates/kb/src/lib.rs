@@ -14,7 +14,8 @@
 //! - Agents' facts ([`Kb::add_agent_fact`], `kb_fact`): what an agent learned about a host while it worked over any
 //!   protocol, kept beside the collectors' facts with its source (`agent`), date, conversation, basis and the session
 //!   and protocol it came from, in `agent-facts.jsonl` of the host or of a placement. A collector's fact of the same
-//!   key wins for display, and the document and the digest show the difference as a conflict.
+//!   key wins for display, and the document and the digest show the difference as a conflict. An agent takes back what
+//!   agents recorded by mistake with [`Kb::retract_agent_facts`] and [`Kb::retract_note`] (`kb_retract`).
 //! - [`Kb::render`] / [`Kb::write_document`]: the document, in the shape of the owner's knowledge base (header with
 //!   name, role, "State as of" and sources; sections with exact values and a source reference per value; "to be
 //!   confirmed"; sources with the exact commands), then the notes below [`NOTES_MARKER`].
@@ -42,6 +43,7 @@ mod merge;
 mod model;
 pub mod notes;
 mod render;
+mod retract;
 pub mod scope;
 mod search;
 mod store;
@@ -69,5 +71,6 @@ pub use model::{
     MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, NOTE_ITEM_BYTES, MAX_TEXT_BYTES, json_bytes, TRUNCATED_MARK,
 };
 pub use render::NOTES_MARKER;
+pub use retract::{RetractedFact, MAX_RETRACT_WHY};
 pub use search::{HitKind, Scope, SearchHit, SystemRef, DEFAULT_SEARCH_LIMIT, EXCERPT_CHARS, MAX_SEARCH_LIMIT};
 pub use tools::{kb_note, kb_search, kb_system, KbNoteArgs, KbNoteResult, KbSearchArgs, KbSearchResult, KbSystemArgs, KbSystemResult};

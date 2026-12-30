@@ -389,7 +389,8 @@ pub fn refresh_workspaces(client: &RegistryClient, tokens: &dyn TokenSource, reg
 pub struct RefreshReport {
     /// Local hosts placed in the system that were brought up to date.
     pub hosts: usize,
-    /// Facts, notes and agents' facts that were new to this core, or a newer version of a note, all hosts together.
+    /// Facts, notes and agents' facts that were new to this core, a newer version of a note, or a retraction, all hosts
+    /// together.
     pub added: usize,
     /// The local copy was marked as deleted on the server and is not any more: the server has the system again.
     pub back: bool,
@@ -421,7 +422,7 @@ pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registr
     for host in &hosts {
         let Some(attached) = refresh_described(registry, kb, &host.id, &system_id, by, &description)? else { continue };
         report.hosts += 1;
-        report.added += attached.import.facts_added + attached.import.notes_added + attached.import.notes_updated + attached.import.agent_facts_added;
+        report.added += attached.import.facts_added + attached.import.notes_added + attached.import.notes_updated + attached.import.agent_facts_added + attached.import.agent_facts_retracted;
     }
     Ok(report)
 }
@@ -525,6 +526,8 @@ fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d
         .filter(|f| matched.contains(&f.host_id.to_ascii_lowercase()))
         .filter(|f| f.system_id.as_deref().is_none_or(|s| s.to_ascii_lowercase() == system.id))
         .filter_map(|f| match serde_json::from_value::<Value>(f.value.clone()) {
+            // A retraction has no value.
+            _ if f.retracted => Some((f, Value::text(""))),
             Ok(value) => Some((f, value)),
             Err(_) => {
                 unreadable_values += 1;
@@ -545,6 +548,7 @@ fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d
             device: f.device.as_ref().map(|d| d.id.clone()),
             remote_host: Some(f.host_id.clone()),
             own: f.own,
+            retracted: f.retracted,
         })
         .collect();
     let system_doc = format!("system:{system_id}");

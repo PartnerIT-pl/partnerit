@@ -4,17 +4,19 @@
 // ignored, a fact of the host holds in every system it is in, an agent's value that differs from a collector's is a conflict
 // and the collector's value is the one shown, a key a collector reported gone shows the agent's fact, and an operator reads
 // only their own uploads, and of the download of a system (`describe`, GET /api/sync/registry/systems/<id>), which carries the agents' facts
-// of its hosts, paged on their own, and counts them in the host's last-seen time. Every run happens in a transaction that is rolled back, so nothing stays in the database. Run by
+// of its hosts, paged on their own, and counts them in the host's last-seen time. What an agent took back (`kb_retract`) is folded
+// in any order, shown nowhere, and given to the other cores. Every run happens in a transaction that is rolled back, so nothing stays in the database. Run by
 // tests/e2e.sh as `npx tsx tests/agent-facts-unit.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
 import { eq, inArray } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { applyItems } from '../server/lib/models/apply'
-import { listFacts, sameValue } from '../server/lib/manager/knowledge'
+import { listAccess, listFacts, sameValue } from '../server/lib/manager/knowledge'
 import type { Scope } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
+import { rebuildModels } from '../server/lib/models/rebuild'
 import { describe } from '../server/lib/registry'
 import type { Db } from '../server/lib/db'
-import { kbAgentFact, registryDownload, registryHost, registrySystem, syncItem } from '../server/db/schema'
+import { kbAgentFact, kbNote, registryDownload, registryHost, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -233,6 +235,78 @@ check(shared.afterOwn.length === 3 && rowOf(shared.afterOwn, 'user-of-dev-af-b',
 const sharedDl = (shared.read.agent_facts as any[]).filter((f) => f.key === 'svc[nginx].role')
 check(sharedDl.length === 2 && sharedDl.find((f) => f.author === 'user:user-of-dev-af-a')?.value === 'owned by A' && sharedDl.find((f) => f.author === 'claude:conv-1')?.value === 'agent of A',
   'a reader gets one row per slot of the first reporter of the host: a later statement of another user (the agent slot or the person\'s own) takes the place of none', JSON.stringify(sharedDl.map((f) => [f.author, f.value])))
+
+// What an agent took back (`kb_retract`): the later of a value and a retraction holds whatever the order, the pages show neither, the
+// download gives the retraction to the other cores, a later value brings the key back, and another user's retraction ends only their own row.
+const URL_KEY = 'access.web[https-443].url'
+const back = (n: number, key: string, at: string, system = SA, device = 'dev-af-a', extra: Record<string, unknown> = {}) =>
+  agentFact(n, key, '', at, { retracted: true, basis: 'the page is another host\'s', session: null, author: 'codex:conv-2', ...extra }, system, device)
+const bob = (d: Draft): Draft => ({ ...d, device: 'dev-af-b' })
+const taken: Draft[] = [
+  agentFact(0, URL_KEY, 'https://wrong.example.test', '2026-12-12T10:00:00Z', {}, NIL),
+  back(1, URL_KEY, '2026-12-12T11:00:00Z', NIL),
+  // Taken back and recorded again.
+  agentFact(2, 'svc[a].role', 'wrong', '2026-12-12T10:00:00Z'),
+  back(3, 'svc[a].role', '2026-12-12T11:00:00Z'),
+  agentFact(4, 'svc[a].role', 'right', '2026-12-12T12:00:00Z'),
+  // Taken back in the placement only: the fact of the host stays.
+  agentFact(5, 'svc[b].role', 'of the host', '2026-12-12T10:00:00Z', {}, NIL),
+  agentFact(6, 'svc[b].role', 'of the placement', '2026-12-12T10:30:00Z'),
+  back(7, 'svc[b].role', '2026-12-12T11:00:00Z'),
+  // Bob, who reported the host second: his retraction ends his row and not the first reporter's; the first reporter's ends what others see of his.
+  bob(back(8, 'svc[b].role', '2026-12-12T13:00:00Z', NIL)),
+  bob(agentFact(9, 'svc[c].role', 'of Bob', '2026-12-12T10:00:00Z')),
+  back(10, 'svc[c].role', '2026-12-12T11:00:00Z'),
+  // Only a person's name on it: not an agent's to take back.
+  back(11, 'svc[b].role', '2026-12-12T14:00:00Z', NIL, 'dev-af-a', { author: 'user:user-of-dev-af-a' }),
+]
+const retractions = (cut: (items: ModelItem[]) => ModelItem[][], rebuilt = false) =>
+  inRollback(async (tx) => {
+    for (const batch of cut(await store(tx, taken))) await applyItems(tx, batch)
+    if (rebuilt) await rebuildModels(tx as unknown as Db)
+    const old = new Date('2026-12-01T00:00:00Z')
+    await tx.insert(registrySystem).values({ systemId: SA, name: 'Billing', nameRank: 1, nameAt: old, nameItem: 1, prefix: 'bil', createdRank: 1, createdAt: old, createdItem: 1, firstSeenAt: old, lastSeenAt: old }).onConflictDoNothing()
+    const rows = await tx.select().from(kbAgentFact).where(eq(kbAgentFact.hostId, HA)).orderBy(kbAgentFact.systemId, kbAgentFact.key, kbAgentFact.userId)
+    const reader = { userId: 'user-of-reader', deviceId: 'dev-af-reader' }
+    const read = await describe(tx as unknown as Db, reader, SA, {})
+    const paged: any[] = []
+    for (let page = 1; page <= 6; page++) paged.push(...(await describe(tx as unknown as Db, reader, SA, { agent_facts_limit: '1', agent_facts_page: String(page) })).agent_facts)
+    return {
+      rows: JSON.stringify(rows.map(({ itemId: _item, ...r }: any) => r)), read, paged,
+      listed: await listFacts(manager(tx), SA, {}), access: await listAccess(manager(tx), SA, {}), bobs: await listFacts({ db: tx, userId: 'user-of-dev-af-b', all: false }, SA, {}),
+    }
+  })
+// The first item decides who reported the host first, so Alice's first one always comes first.
+const taken1 = await retractions((i) => [i])
+for (const [name, cut, rebuilt] of [
+  ['reversed', (i: ModelItem[]) => [[i[0]!], [...i.slice(1)].reverse()], false],
+  ['one by one, reversed', (i: ModelItem[]) => [i[0]!, ...i.slice(1).reverse()].map((x) => [x]), false],
+  ['rebuilt', (i: ModelItem[]) => [i], true],
+] as const) {
+  const other = await retractions(cut, rebuilt)
+  check(other.rows === taken1.rows && JSON.stringify(other.read.agent_facts) === JSON.stringify(taken1.read.agent_facts), `retractions give the same rows and the same download (${name})`, `${taken1.rows}\n${other.rows}`)
+}
+const listedNow = (taken1.listed.items as any[]).map((i) => `${i.key}=${i.value}`).sort().join()
+check(listedNow === 'svc[a].role=right,svc[b].role=of the host' && taken1.listed.total === 2, 'the list and its count leave out what was taken back, and show a key recorded again and the host\'s own fact', listedNow)
+check(taken1.access.hosts.length === 0, 'an access entry whose only field was taken back is not listed', JSON.stringify(taken1.access.hosts))
+const bobs = (taken1.bobs.items as any[]).map((i) => i.key).join()
+check(bobs === 'svc[c].role', 'a user\'s own list keeps their fact that another user took back, and not the one they took back themselves', bobs)
+const given = (taken1.read.agent_facts as any[]).map((f) => [f.key, f.system_id === null ? 'host' : 'placement', f.retracted, f.value, f.basis === null].join(' '))
+check(JSON.stringify(given) === JSON.stringify([
+  `${URL_KEY} host true  true`, 'svc[a].role placement false right false', 'svc[b].role host false of the host false', 'svc[b].role placement true  true', 'svc[c].role placement true  true',
+]) && taken1.read.agent_facts_total === 5, 'the download gives the current facts and the retractions of each place, without a value or a reason', JSON.stringify(given))
+check(JSON.stringify(taken1.paged) === JSON.stringify(taken1.read.agent_facts), 'the pages of the download hold the same rows in the same order')
+
+// An agent's note taken back: the deletion of its writer's user folds as a person's does; another user's changes nothing.
+const notesAfter = await inRollback(async (tx) => {
+  const note = (id: string, extra: Record<string, unknown> = {}) => ({ id, document_id: `host:${HA}`, kind: 'observation', text: 'Wrong.', basis: 'a guess', author: 'claude:conv-1', created_at: '2026-12-12T10:00:00Z', refs: [], ...extra })
+  const item = (device: string, kind: string, id: string, extra: Record<string, unknown> = {}): Draft => ({ device, kind, payload: { at: '2026-12-12T11:00:00Z', system_id: SA, document_id: `host:${HA}`, host_id: HA, note_id: id, note: note(id, extra) } })
+  const gone = { text: '', basis: '', deleted_at: '2026-12-12T11:00:00Z', deleted_by: 'codex:conv-2', deleted_why: 'a guess' }
+  await applyItems(tx, await store(tx, [item('dev-af-a', 'note_added', 'af-n1'), item('dev-af-a', 'note_added', 'af-n2'), item('dev-af-a', 'note_deleted', 'af-n1', gone), item('dev-af-b', 'note_deleted', 'af-n2', gone)]))
+  return tx.select().from(kbNote).where(inArray(kbNote.noteId, ['af-n1', 'af-n2'])).orderBy(kbNote.noteId)
+})
+check(notesAfter.length === 2 && notesAfter[0].text === null && notesAfter[0].deletedAt !== null && notesAfter[1].text === 'Wrong.' && notesAfter[1].deletedAt === null,
+  'an agent\'s note is deleted by the user whose agent wrote it and not by another user', JSON.stringify(notesAfter))
 
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

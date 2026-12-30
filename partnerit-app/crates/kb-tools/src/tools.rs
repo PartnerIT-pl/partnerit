@@ -1,5 +1,5 @@
 //! The agent tools `kb_collect`, `kb_system`, `kb_search`, `kb_note` and `kb_fact`, and the registration of
-//! `kb_add_system` and `kb_add_host` ([`crate::add`]), `kb_targets`, `kb_add_cluster` and `kb_set_scope` ([`crate::clusters`]).
+//! `kb_retract` ([`crate::retract`]), `kb_add_system` and `kb_add_host` ([`crate::add`]), `kb_targets`, `kb_add_cluster` and `kb_set_scope` ([`crate::clusters`]).
 //!
 //! A `session` argument names a session of any protocol (SSH, or RDP, VNC and web through the attached sources); its
 //! host is found as [`crate::sources`] describes, and `protocol` tells sessions of two protocols with one name apart.
@@ -23,7 +23,7 @@ use crate::reader::{granted, granted_refusal, granted_text};
 use crate::layer::{clean, host_label, HostOf, KnowledgeLayer, SessionRef};
 
 /// Names of every tool this module registers.
-pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact", "kb_add_system", "kb_add_host", "kb_targets", "kb_add_cluster", "kb_set_scope", "kb_add_cloud_account"];
+pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact", "kb_retract", "kb_add_system", "kb_add_host", "kb_targets", "kb_add_cluster", "kb_set_scope", "kb_add_cloud_account"];
 
 /// The most hosts of a system whose cores `kb_system` lists, and of the hits whose cores `kb_search` lists.
 const SYSTEM_HOSTS_SHOWN: usize = 50;
@@ -132,13 +132,13 @@ fn summarise(args: &Map<String, Value>, lengths: &[&str]) -> String {
 }
 
 /// What a tool's target resolved to.
-struct Resolved {
+pub(crate) struct Resolved {
     target: Target,
-    host: Option<Host>,
+    pub(crate) host: Option<Host>,
     /// The system a `system` argument named (no host then).
     system: Option<System>,
     /// The systems of the host, in placement order (empty for a system target or a host with none).
-    systems: Vec<System>,
+    pub(crate) systems: Vec<System>,
     /// The session the host was found from, when a session was meant.
     session: Option<SessionRef>,
 }
@@ -192,7 +192,7 @@ impl KnowledgeLayer {
     }
 
     /// Exactly one of `system`, `host`, `session`; with none, the session this conversation holds (or the only one).
-    fn resolve_target(&self, who: &partnerit_identity::ConversationId, view: &View, a: &Map<String, Value>) -> Result<Resolved, ToolError> {
+    pub(crate) fn resolve_target(&self, who: &partnerit_identity::ConversationId, view: &View, a: &Map<String, Value>) -> Result<Resolved, ToolError> {
         let given: Vec<&str> = ["system", "host", "session"].into_iter().filter(|k| str_arg(a, k).is_some()).collect();
         if given.len() > 1 {
             return Err(fail("usage", "`system`, `host` and `session` each name what the call is about, and more than one was given, so the target is unclear. Nothing was done. Give one of them"));
@@ -525,7 +525,7 @@ impl KnowledgeLayer {
         if let Some(sys) = &system {
             let _ = self.kb.write_document(&Target::System(sys.clone()), &catalog);
         }
-        Ok(output(&json!({"note_id": res.note_id, "document_id": res.document_id, "author": author, "message": "The note is stored; kb_system and kb_search show it to every conversation."})))
+        Ok(output(&json!({"note_id": res.note_id, "document_id": res.document_id, "author": author, "message": "The note is stored; kb_system and kb_search show it to every conversation. When it turns out wrong, kb_retract takes it back by its id."})))
     }
 
     /// `kb_fact`: see the tool's description.
@@ -801,7 +801,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     reg(
         "kb_note",
         ToolReach::Registry,
-        "Record in the knowledge base an observation or a conclusion about a system or host that is not a single fact (a single fact - a service, port, role, dependency, version - goes to kb_fact). A note belongs to a system: name the `system`, or give a `host` or `session` in only one system (its system is used). A host in several systems needs `system` as well, and is refused with `system_required` without it; a system the host is not in is refused with `not_in_system`. A host in no system gets an unplaced note, which moves into its first system. kind \"observation\": what you saw, with `basis` saying how you saw it (the command and what it printed); kind \"conclusion\": an inference, with `basis` saying what it rests on. Notes are kept apart from the facts, signed with your conversation, and shown to every later conversation. Never put a password, token, key or other secret, or a person's name, in a note: a note with a secret is refused.",
+        "Record in the knowledge base an observation or a conclusion about a system or host that is not a single fact (a single fact - a service, port, role, dependency, version - goes to kb_fact). A note belongs to a system: name the `system`, or give a `host` or `session` in only one system (its system is used). A host in several systems needs `system` as well, and is refused with `system_required` without it; a system the host is not in is refused with `not_in_system`. A host in no system gets an unplaced note, which moves into its first system. kind \"observation\": what you saw, with `basis` saying how you saw it (the command and what it printed); kind \"conclusion\": an inference, with `basis` saying what it rests on. Notes are kept apart from the facts, signed with your conversation, and shown to every later conversation. A note cannot be changed: take a wrong one back with kb_retract, then write the right one. Never put a password, token, key or other secret, or a person's name, in a note: a note with a secret is refused.",
         obj(
             json!({
                 "system": {"type": "string", "description": "The system's prefix or id the note is about. Alone: a note of the system. With `host` or `session`: a note of the host within this system (required when the host is in several systems)"},
@@ -821,7 +821,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     reg(
         "kb_fact",
         ToolReach::Registry,
-        "Record at once one fact about a host's architecture that you noticed while working over any channel (an SSH terminal, an RDP or VNC desktop, a web administration panel, a console, a local shell), also when your task was about something else: a service, an address or interface, a port, an enabled feature, a role, a dependency, a version, the operating system, ... with the basis you learned it from and the session it came from. The fact belongs to the host and shows in all its systems; with `system` it belongs to the host within that system (for example its role there). It is kept beside the collectors' facts with your conversation and the date: a collected fact of the same key wins for display, and a different value is shown as a conflict. Name the host by `host`, or give the `session` you learned it in (its host is meant; with `host` as well, the session only says where the fact came from, for example a monitoring panel that shows another host). Use the collectors' key (as kb_system shows it) when you state the value of a collected item; otherwise `subject` and `name` make the key (`service[nginx]`). Never put a password, token, key or other secret into a fact: write where it is kept instead; a fact with a secret is refused. What is not one fact (an explanation, a conclusion) goes to kb_note. A way into a host is a fact too, recorded under the key `access.<protocol>[<id>].<field>`: `protocol` is ssh, rdp, vnc or web, `id` a short name (the port, such as 2222, or a panel name such as cockpit), and the fields are address, port (any port), display (VNC), url and product (a web administration panel), label, account, domain and via. For example key `access.ssh[2222].port` with value `2222`, or `access.web[cockpit].url` with value `https://host:9090/`. An account is a name only, never a password or key; a URL is stored without user information, query or fragment; a key or value of the family that does not fit is refused. Record only what the host's configuration, its documentation or a connection that worked tells you, never a port found by scanning. The user confirms an entry you recorded before it is used.",
+        "Record at once one fact about a host's architecture that you noticed while working over any channel (an SSH terminal, an RDP or VNC desktop, a web administration panel, a console, a local shell), also when your task was about something else: a service, an address or interface, a port, an enabled feature, a role, a dependency, a version, the operating system, ... with the basis you learned it from and the session it came from. The fact belongs to the host and shows in all its systems; with `system` it belongs to the host within that system (for example its role there). It is kept beside the collectors' facts with your conversation and the date: a collected fact of the same key wins for display, and a different value is shown as a conflict. Name the host by `host`, or give the `session` you learned it in (its host is meant; with `host` as well, the session only says where the fact came from, for example a monitoring panel that shows another host). Use the collectors' key (as kb_system shows it) when you state the value of a collected item; otherwise `subject` and `name` make the key (`service[nginx]`). Never put a password, token, key or other secret into a fact: write where it is kept instead; a fact with a secret is refused. What is not one fact (an explanation, a conclusion) goes to kb_note. A way into a host is a fact too, recorded under the key `access.<protocol>[<id>].<field>`: `protocol` is ssh, rdp, vnc or web, `id` a short name (the port, such as 2222, or a panel name such as cockpit), and the fields are address, port (any port), display (VNC), url and product (a web administration panel), label, account, domain and via. For example key `access.ssh[2222].port` with value `2222`, or `access.web[cockpit].url` with value `https://host:9090/`. An account is a name only, never a password or key; a URL is stored without user information, query or fragment; a key or value of the family that does not fit is refused. Record only what the host's configuration, its documentation or a connection that worked tells you, never a port found by scanning. The user confirms an entry you recorded before it is used. A wrong value is corrected by recording the right one under the same key; a wrong key or a wrong way in is taken back with kb_retract.",
         obj(
             json!({
                 "subject": {"type": "string", "enum": Subject::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(), "description": "What the fact is about"},
@@ -838,6 +838,14 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
         ),
         &["value", "basis"],
         |l, c, a| Box::pin(async move { l.tool_fact(c, a).await }),
+    )?;
+    reg(
+        crate::retract::RETRACT_TOOL,
+        ToolReach::Registry,
+        crate::retract::DESCRIPTION,
+        obj(crate::retract::schema(SESSION, PROTOCOL), &["why"]),
+        &["why"],
+        |l, c, a| Box::pin(async move { l.tool_retract(c, a).await }),
     )?;
     reg(
         "kb_add_system",

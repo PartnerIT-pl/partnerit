@@ -438,6 +438,19 @@ fn refresh_brings_new_reach_and_agent_facts_marks_the_download_and_changes_nothi
     assert_eq!(instances, ["core-aaaa", "core-cccc"], "the connection made after the attach is known now");
     assert!(kb.agent_facts(&host.id, &[SYS.to_string()]).iter().any(|f| f.key == "svc[exim].role"));
 
+    // An agent there took it back: the server gives the retraction without a value, and the fact goes away here too.
+    {
+        let mut d = current.lock().unwrap();
+        let mut gone = agent_fact("a0000000-0000-4000-8000-00000000000a", REMOTE_HOST, None, "svc[exim].role", "");
+        for (k, v) in [("value", Value::Null), ("basis", Value::Null), ("retracted", json!(true)), ("recorded_at", json!("2026-12-12T09:30:00.000Z"))] {
+            gone[k] = v;
+        }
+        *d["agent_facts"].as_array_mut().unwrap().last_mut().unwrap() = gone;
+    }
+    let retracted = refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap();
+    assert_eq!((retracted.hosts, retracted.added), (1, 1), "{retracted:?}");
+    assert!(!kb.agent_facts(&host.id, &[SYS.to_string()]).iter().any(|f| f.key == "svc[exim].role"));
+
     let registry_seq = r.last_change();
     let kb_seq = kb.last_change();
     let again = refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap();

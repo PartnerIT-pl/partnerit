@@ -16,6 +16,8 @@
 //!   word, and the entry it makes waits for the person (see [`crate::access`]);
 //! - an agent's fact of another core is kept beside the local ones, in the agents' file of the host (or of the
 //!   placement), and replaces the local current fact of its key and place only when it was recorded later;
+//! - an agent's retraction made on another core (see `retract`) takes the fact away here when it is the later statement of the
+//!   two, and is kept also when there was nothing to take away, so that the older value does not come back in a later import;
 //! - what a person wrote on another core (author `user:`) has a slot of its own and never replaces what the person of this
 //!   core wrote;
 //! - nothing is added to the change list: the facts and notes are on the server already (an echo would upload them a
@@ -82,6 +84,9 @@ pub struct ImportedAgentFact {
     /// The server said the account that uploaded it is this person's own ([`Origin::own`]).
     #[serde(default)]
     pub own: bool,
+    /// The fact was taken back there ([`AgentFact::retracted`]); the value is not looked at.
+    #[serde(default)]
+    pub retracted: bool,
 }
 
 /// Which document an imported note belongs to.
@@ -145,6 +150,8 @@ pub struct ImportReport {
     pub notes_updated: usize,
     pub notes_rejected: Vec<Rejected>,
     pub agent_facts_added: usize,
+    /// Retractions taken over, also those of facts this core did not have.
+    pub agent_facts_retracted: usize,
     /// The host has, or had, the agent's fact with that id.
     pub agent_facts_known: usize,
     /// The local agent's fact of the key and place was recorded at the same time or later; it stays.
@@ -159,7 +166,7 @@ pub struct ImportReport {
 impl ImportReport {
     /// True when the import wrote nothing.
     pub fn is_empty(&self) -> bool {
-        self.facts_added == 0 && self.notes_added == 0 && self.notes_updated == 0 && self.agent_facts_added == 0
+        self.facts_added == 0 && self.notes_added == 0 && self.notes_updated == 0 && self.agent_facts_added == 0 && self.agent_facts_retracted == 0
     }
 }
 
@@ -372,7 +379,8 @@ impl Kb {
                 reject(&mut report.agent_facts_rejected, &id, "the channel is not a channel name");
                 continue;
             }
-            let basis = f.basis.trim();
+            // The server does not repeat why a fact was taken back.
+            let basis = Some(f.basis.trim()).filter(|b| !f.retracted || !b.is_empty()).unwrap_or("taken back on another core");
             if basis.is_empty() || json_bytes(basis) > NOTE_ITEM_BYTES {
                 reject(&mut report.agent_facts_rejected, &id, "the basis is empty or takes more than 200000 bytes");
                 continue;
@@ -391,7 +399,11 @@ impl Kb {
                 reject(&mut report.agent_facts_rejected, &id, "the recording time is not a valid UTC time");
                 continue;
             };
-            let mut value = f.value.clone();
+            if f.retracted && author.starts_with(PERSON_AUTHOR_PREFIX) {
+                reject(&mut report.agent_facts_rejected, &id, "a person's fact is not taken back by a retraction");
+                continue;
+            }
+            let mut value = if f.retracted { Value::Text(String::new()) } else { f.value.clone() };
             if value.bound() {
                 report.truncated_values += 1;
             }
@@ -404,7 +416,8 @@ impl Kb {
                 continue;
             }
             // A way into a host has its own key family: a fact of another core that breaks its shape or value types is not taken.
-            match access::check_fact(&key, &value, if author.starts_with(PERSON_AUTHOR_PREFIX) { Writer::Person } else { Writer::Agent }) {
+            let fits = if f.retracted { access::parse_access_key(&key).map(|_| None) } else { access::check_fact(&key, &value, if author.starts_with(PERSON_AUTHOR_PREFIX) { Writer::Person } else { Writer::Agent }) };
+            match fits {
                 Ok(Some(v)) => value = v,
                 Ok(None) => {}
                 Err(_) => {
@@ -425,17 +438,17 @@ impl Kb {
                 continue;
             }
             let slot = fact_slot(&key, author, true);
-            let current = inner.agent_facts.get(&place).and_then(|m| m.get(&slot));
-            match current {
-                Some(cur) if cur.recorded_at >= recorded_at => {
-                    report.agent_facts_older += 1;
-                    continue;
-                }
-                None if inner.agent_facts.get(&place).is_some_and(|m| m.len() >= MAX_CURRENT_FACTS_PER_HOST) => {
-                    reject(&mut report.agent_facts_rejected, &id, "the host has the most agents' facts it may keep");
-                    continue;
-                }
-                _ => {}
+            // The last statement counts, a retraction too: an older value does not bring back what was taken back here.
+            let last = inner.last_agent_fact(&place, &slot);
+            if last.is_some_and(|l| l.recorded_at >= recorded_at) {
+                report.agent_facts_older += 1;
+                continue;
+            }
+            let full = if f.retracted { &inner.retracted_facts } else { &inner.agent_facts }.get(&place).is_some_and(|m| m.len() >= MAX_CURRENT_FACTS_PER_HOST && !m.contains_key(&slot));
+            // A retraction that takes a fact away here is never refused for want of room.
+            if full && !(f.retracted && last.is_some()) {
+                reject(&mut report.agent_facts_rejected, &id, "the host has the most agents' facts it may keep");
+                continue;
             }
             let fact = AgentFact {
                 id,
@@ -448,12 +461,13 @@ impl Kb {
                 session: session.map(str::to_string),
                 author: author.to_string(),
                 recorded_at,
-                supersedes: current.map(|c| c.id.clone()),
+                supersedes: last.map(|c| c.id.clone()),
+                retracted: f.retracted,
                 system_id: place.1.clone(),
                 origin: Some(origin(&f.device, f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok()), f.own)),
             };
             ids.insert(fact.id.clone());
-            inner.agent_facts.entry(place.clone()).or_default().insert(slot, fact.clone());
+            inner.put_agent_fact(place.clone(), fact.clone());
             by_place.entry(place.1).or_default().push(fact);
         }
         for (place, facts) in by_place {
@@ -463,7 +477,9 @@ impl Kb {
             };
             let lines: Vec<String> = facts.iter().map(line).collect();
             store::append_lines(&adir.join(AGENT_FACTS), &lines)?;
-            report.agent_facts_added += facts.len();
+            let retracted = facts.iter().filter(|f| f.retracted).count();
+            report.agent_facts_retracted += retracted;
+            report.agent_facts_added += facts.len() - retracted;
         }
 
         // ---- notes
@@ -541,6 +557,8 @@ impl Kb {
                 revision: n.revision,
                 edited_at,
                 deleted_at: None,
+                deleted_by: None,
+                deleted_why: None,
                 system_id: Some(system.clone()),
             });
         }

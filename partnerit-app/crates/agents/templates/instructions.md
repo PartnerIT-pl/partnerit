@@ -312,7 +312,9 @@ only when your tool list has them. A `session` argument names a session of any c
    `access.ssh[2222].port` = `2222` and `access.web[cockpit].url` = `https://host:9090/`. An `account` is a name, never a
    password or a key, and a URL is kept without user information, query or fragment. The user confirms an entry you
    recorded before it is used. Connect by the access entries the knowledge base lists, and never scan ports to find a
-   way in.
+   way in. Correct what an agent recorded wrongly, in any conversation, as soon as you see it: a wrong value with
+   `kb_fact` under the same key; a wrong key, way in or note with `kb_retract` (`key`, `entry` such as
+   `access.web[https-443]`, or `note` with its id, and `why`), then record the right one.
 5. `kb_note` records what is not one fact: a reason, an explanation, a quirk, a conclusion, with `kind`, `text` and
    `basis` (how you know it). A note belongs to one system, so a note about a host in several systems needs `system`
    (the prefix) as well as `host` or `session`: without it the tool answers `system_required` and lists the systems; a

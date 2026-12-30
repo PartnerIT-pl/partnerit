@@ -1410,6 +1410,7 @@
       "target_production_set": "Production mark of a cluster or an account set or removed by a person",
       "target_deleted": "Cluster or account deleted by a person",
       "kb_fact_added": "Agent added a fact",
+      "kb_retracted": "Agent took back what an agent recorded",
       "kb_person_note_added": "Person wrote a note",
       "kb_person_note_edited": "Person changed a note",
       "kb_person_note_deleted": "Person deleted a note",

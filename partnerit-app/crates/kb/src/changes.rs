@@ -42,10 +42,11 @@ pub enum ChangeEvent {
     NoteAdded { document_id: String, note_id: String, note: Note },
     /// The person changed the text of a note of theirs; `note` is the whole new version, with its `revision`.
     NoteEdited { document_id: String, note_id: String, note: Note },
-    /// The person deleted a note of theirs; `note` has its `deleted_at` and no text.
+    /// The person deleted a note of theirs, or an agent took an agent's note back ([`crate::Kb::retract_note`]); `note` has its `deleted_at` and no text.
     NoteDeleted { document_id: String, note_id: String, note: Note },
     /// An agent recorded a fact ([`crate::Kb::add_agent_fact`]). The change carries the placement's system for a fact of
-    /// a placement, the nil UUID for a fact of the host.
+    /// a placement, the nil UUID for a fact of the host. With [`AgentFact::retracted`] an agent took the fact back
+    /// ([`crate::Kb::retract_agent_facts`]).
     AgentFactAdded { fact_id: String, host_id: String, fact: AgentFact },
     /// The document's text changed; see the module for why the text is not included.
     DocumentRegenerated { document_id: String, sha256: String, bytes: usize },

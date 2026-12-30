@@ -840,6 +840,7 @@
     "kb_scope_extended": "Part of a cluster or an account added to a system",
     "kb_account_linked": "Cloud account linked",
     "kb_fact_added": "Agent added a fact",
+    "kb_retracted": "Agent took back what an agent recorded",
     "kb_person_note_added": "Person wrote a note",
     "kb_person_note_edited": "Person changed a note",
     "kb_person_note_deleted": "Person deleted a note",

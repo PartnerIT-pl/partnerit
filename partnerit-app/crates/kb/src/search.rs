@@ -57,6 +57,9 @@ pub struct SearchHit {
     pub host_name: Option<String>,
     /// The fact key (facts and agents' facts).
     pub key: Option<String>,
+    /// The id of a note, by which `kb_retract` names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// The value, the note text or the name, cut to [`EXCERPT_CHARS`].
     pub excerpt: String,
     /// `YYYY-MM-DD`: when the value was read or the note written (empty for a name).
@@ -127,6 +130,7 @@ pub(crate) fn search(inner: &Inner, catalog: Sight<'_>, query: &str, scope: &Sco
                 host_id: Some(f.host_id.clone()),
                 host_name: Some(hname),
                 key: Some(f.key.clone()),
+                note_id: None,
                 excerpt: excerpt(&shown),
                 date: date(&f.collected_at).to_string(),
                 source: f.collector.clone(),
@@ -164,6 +168,7 @@ pub(crate) fn search(inner: &Inner, catalog: Sight<'_>, query: &str, scope: &Sco
                 host_id: Some(f.host_id.clone()),
                 host_name: Some(hname),
                 key: Some(f.key.clone()),
+                note_id: None,
                 excerpt: excerpt(&shown),
                 date: date(&f.recorded_at).to_string(),
                 source: format!("agent {} via {}", f.author, fact_route(f)),
@@ -205,6 +210,7 @@ pub(crate) fn search(inner: &Inner, catalog: Sight<'_>, query: &str, scope: &Sco
                 host_id: host,
                 host_name: hname,
                 key: None,
+                note_id: Some(n.id.clone()),
                 excerpt: excerpt(&n.text),
                 date: date(&n.created_at).to_string(),
                 source: format!("{kind} by {}", n.author),
@@ -251,6 +257,7 @@ pub(crate) fn search(inner: &Inner, catalog: Sight<'_>, query: &str, scope: &Sco
             host_name: host.as_ref().map(|_| name.to_string()),
             host_id: host,
             key: None,
+            note_id: None,
             excerpt: excerpt(name),
             date: String::new(),
             source: "catalogue".into(),
@@ -515,7 +522,7 @@ pub(crate) fn digest(inner: &Inner, catalog: Sight<'_>, target: &Target, max_byt
             };
             let text: String = n.text.chars().take(160).collect();
             let more = if n.text.chars().count() > 160 { "…" } else { "" };
-            lines.push(format!("  - {} {kind} by {}: {}{more}", date(&n.created_at), n.author, text.replace('\n', " ")));
+            lines.push(format!("  - {} {kind} by {}: {}{more} (note {})", date(&n.created_at), n.author, text.replace('\n', " "), n.id));
         }
     }
     bound(lines.join("\n"), max_bytes)

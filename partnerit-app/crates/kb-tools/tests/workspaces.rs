@@ -280,6 +280,11 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
         ("kb_system", json!({"system": "alpham"}), true),
         ("kb_fact", json!({"host": t.shared.id, "subject": "hardware", "value": "R7", "basis": HOW, "protocol": "other"}), true),
         ("kb_fact", json!({"host": t.web.id, "subject": "hardware", "value": "R8", "basis": HOW, "protocol": "other"}), true),
+        ("kb_retract", json!({"host": t.shared.id, "key": "nothing", "why": HOW}), false),
+        ("kb_retract", json!({"host": t.shared.id, "entry": "access.web[https-443]", "why": HOW}), false),
+        ("kb_retract", json!({"host": t.shared.id, "note": "nothing", "why": HOW}), false),
+        ("kb_retract", json!({"system": "alpha", "note": "nothing", "why": HOW}), false),
+        ("kb_retract", json!({"host": t.web.id, "key": "nothing", "why": HOW}), false),
         ("kb_targets", json!({}), true),
         ("kb_targets", json!({"verify": "alpha-ctx"}), true),
         ("kb_targets", json!({"verify": "alpha-prof"}), true),
@@ -318,6 +323,10 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
     // The name of something outside is answered exactly as a name that nothing has.
     let absent = "qqqqqqq";
     let absent_id = "00000000-0000-4000-8000-00000000dead";
+    let shared = Target::host(&t.shared.id).unwrap();
+    let note_outside = t.w.kb.notes_in(&shared, Some(&t.bravo.id)).remove(0).id;
+    let unplaced = NoteInput { kind: NoteKind::Observation, text: "The bravomk rack is full.".into(), basis: HOW.into(), author: "claude:conv-example".into(), refs: Vec::new() };
+    let note_unplaced = t.w.kb.add_note(&shared, None, &unplaced).unwrap().id;
     let named: Vec<(&str, Value, &str, String)> = vec![
         ("kb_system", json!({"system": "X"}), absent, "bravomk".into()),
         ("kb_system", json!({"system": "X"}), absent_id, t.bravo.id.clone()),
@@ -330,6 +339,12 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
         ("kb_note", json!({"host": t.shared.id, "system": "X", "kind": "observation", "text": "t", "basis": HOW}), absent, "bravomk".into()),
         ("kb_fact", json!({"host": "X", "subject": "role", "value": "v", "basis": HOW, "protocol": "other"}), absent_id, t.db.id.clone()),
         ("kb_fact", json!({"host": t.shared.id, "system": "X", "subject": "role", "value": "v", "basis": HOW, "protocol": "other"}), absent, "bravomk".into()),
+        ("kb_retract", json!({"host": "X", "key": "role", "why": HOW}), absent_id, t.db.id.clone()),
+        ("kb_retract", json!({"host": t.shared.id, "system": "X", "key": "role", "why": HOW}), absent, "bravomk".into()),
+        ("kb_retract", json!({"system": "X", "note": absent_id, "why": HOW}), absent, "bravomk".into()),
+        // A note of the other side of a shared host, and an unplaced one, are answered as one that does not exist.
+        ("kb_retract", json!({"host": t.shared.id, "note": "X", "why": HOW}), absent_id, note_outside),
+        ("kb_retract", json!({"host": t.shared.id, "note": "X", "why": HOW}), absent_id, note_unplaced),
         ("kb_set_scope", json!({"system": "X", "cluster": "alpha-ctx", "namespaces": ["x"], "how": HOW}), absent, "bravomk".into()),
         ("kb_set_scope", json!({"system": "alpha", "cluster": "X", "namespaces": ["x"], "how": HOW}), absent, "bravomk-ctx".into()),
         ("kb_set_scope", json!({"system": "alpha", "account": "X", "regions": ["eu-central-1"], "how": HOW}), absent, "bravomk-account".into()),
@@ -361,7 +376,7 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
 
     let offered: Vec<String> = t.w.host.registry().specs().into_iter().filter(|s| s.reach == Reach::Registry).map(|s| s.name).collect();
     let missing: Vec<&String> = offered.iter().filter(|n| !called.contains(&n.as_str())).collect();
-    assert!(missing.is_empty() && offered.len() == 9, "Registry tools without a call in this test: {missing:?} (offered {offered:?})");
+    assert!(missing.is_empty() && offered.len() == 10, "Registry tools without a call in this test: {missing:?} (offered {offered:?})");
 }
 
 /// The same questions from an agent without a workspace are answered with everything, and nobody is asked.
@@ -421,6 +436,44 @@ async fn a_shared_record_shows_only_this_side_of_it() {
     t.clean("a fact of the other side", &text);
 }
 
+/// An agent takes back what it can see, and nothing of the other side of a shared record: not a fact of the same key recorded for
+/// the other system, not a key of the other system's part of a cluster. An agent without a workspace takes back either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retraction_reaches_only_this_side_of_a_shared_record() {
+    let t = Two::new(None).await;
+    let placed = |system: &System| t.w.kb.agent_facts(&t.shared.id, std::slice::from_ref(&system.id)).into_iter().find(|f| f.system_id.as_ref() == Some(&system.id));
+    let key = placed(&t.bravo).unwrap().key;
+    assert_eq!(placed(&t.alpha).unwrap().key, key);
+    let mut args = json!({"host": t.shared.id, "key": key, "why": HOW});
+    // Without the system: only this side's place is named, though the other side holds the key too.
+    let text = t.refused(&inside(), "kb_retract", args.clone(), "other_place").await;
+    assert!(text.contains("for system alpha"), "{text}");
+    t.clean("a retraction in the wrong place", &text);
+    args["system"] = json!("alpha");
+    let v = t.ok(&inside(), "kb_retract", args.clone()).await.to_string();
+    t.clean("a retraction", &v);
+    assert!(placed(&t.alpha).is_none() && placed(&t.bravo).is_some());
+    let text = t.refused(&inside(), "kb_retract", args.clone(), "nothing_to_retract").await;
+    t.clean("nothing left to retract", &text);
+    args["system"] = json!("bravomk");
+    t.ok(&free(), "kb_retract", args).await;
+    assert!(placed(&t.bravo).is_none());
+
+    // A key of the other side of a cluster: refused before anything about it is looked up.
+    let cluster = t.w.context("alpha-ctx").unwrap().record;
+    let fact = json!({"host": cluster, "subject": "other", "key": "ns[mail].purpose", "value": "v", "basis": HOW, "protocol": "other"});
+    t.ok(&free(), "kb_fact", fact).await;
+    let args = json!({"host": cluster, "key": "ns[mail].purpose", "why": HOW});
+    let text = t.refused(&inside(), "kb_retract", args.clone(), "not_in_scope").await;
+    t.clean("a fact of the other side", &text);
+    let absent = json!({"host": cluster, "key": "ns[mail].nothing", "why": HOW});
+    assert_eq!(t.refused(&inside(), "kb_retract", absent, "not_in_scope").await.replace("nothing", "purpose"), text, "the same whether it exists or not");
+    assert!(t.w.kb.agent_facts(&cluster, &[]).iter().any(|f| f.key == "ns[mail].purpose"));
+    t.ok(&free(), "kb_retract", args).await;
+    // The documents of the person keep the other side.
+    assert!(std::fs::read_to_string(t.w.kb.document_path(&Target::host(&t.shared.id).unwrap()).unwrap()).unwrap().contains("bravomk traffic"));
+}
+
 /// What the person allowed: technical facts yes, notes, issues and systems no, with one sentence; and no writing about it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_permitted_host_shows_its_facts_and_nothing_else() {
@@ -436,7 +489,14 @@ async fn a_permitted_host_shows_its_facts_and_nothing_else() {
     }
     let id = t.db.id.as_str();
     t.ok(&inside(), "kb_fact", json!({"host": id, "subject": "hardware", "value": "R9", "basis": HOW, "protocol": "other"})).await;
+    // A technical fact it recorded is its to take back; the notes stay hidden.
+    let hardware = t.w.kb.agent_facts(id, &[]).into_iter().find(|f| f.value.display() == "R9").unwrap().key;
+    let v = t.ok(&inside(), "kb_retract", json!({"host": id, "key": hardware, "why": HOW})).await.to_string();
+    assert!(v.contains("R9") && !v.contains("Bravomk bank"), "{v}");
+    let db_note = t.w.kb.notes_in(&Target::host(id).unwrap(), Some(&t.bravo.id)).remove(0).id;
     for (tool, args) in [
+        ("kb_retract", json!({"host": id, "note": db_note, "why": HOW})),
+        ("kb_retract", json!({"host": id, "system": "alpha", "key": "role", "why": HOW})),
         ("kb_note", json!({"host": id, "kind": "observation", "text": "t", "basis": HOW})),
         ("kb_fact", json!({"host": id, "system": "alpha", "subject": "role", "value": "v", "basis": HOW, "protocol": "other"})),
         ("kb_add_host", json!({"host": id, "system": "alpha", "how": HOW})),

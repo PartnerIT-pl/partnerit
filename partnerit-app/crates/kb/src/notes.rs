@@ -1,8 +1,8 @@
 //! The person's own notes: written, changed and deleted in the window (owner's decision of 2026-12-15, point 13).
 //!
 //! They are notes like the agents', in the same files, documents and change list, with the author `user:<label>`
-//! ([`PERSON_AUTHOR_PREFIX`]). Only the author of a note changes or deletes it, so an agent's note and another
-//! person's stay as they are: nothing here writes a version of them.
+//! ([`PERSON_AUTHOR_PREFIX`]). Only the author of a note changes or deletes it, so another person's stays as it is. An
+//! agent's note is never changed; an agent takes it back with the same deletion version ([`Kb::retract_note`]).
 //!
 //! # Versions
 //!
@@ -165,11 +165,15 @@ impl Kb {
         let mut inner = self.lock();
         let old = own_note(&inner, id, &author, revision)?;
         let now = self.now();
-        let gone = deleted(&old, now.clone());
-        self.store_version(&mut inner, gone.clone())?;
-        let ev = ChangeEvent::NoteDeleted { document_id: old.document_id.clone(), note_id: old.id.clone(), note: gone };
-        self.push_changes(&mut inner, &now, vec![(place(&old), ev)])?;
+        self.delete_version(&mut inner, &old, deleted(&old, now.clone()), &now)?;
         Ok(old)
+    }
+
+    /// Stores the deletion version `gone` of `old` and its change.
+    pub(crate) fn delete_version(&self, inner: &mut Inner, old: &Note, gone: Note, now: &str) -> Result<()> {
+        self.store_version(inner, gone.clone())?;
+        let ev = ChangeEvent::NoteDeleted { document_id: old.document_id.clone(), note_id: old.id.clone(), note: gone };
+        self.push_changes(inner, now, vec![(place(old), ev)])
     }
 
     /// Appends a version of a note that is held, in the file it is in, and makes it the current one.

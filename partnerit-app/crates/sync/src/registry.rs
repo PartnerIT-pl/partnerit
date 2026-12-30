@@ -24,7 +24,7 @@
 //!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs","revision","edited_at","deleted_at"}],
 //!      "notes_page","notes_limit","notes_total",
 //!      "agent_facts":[{"fact_id","host_id","system_id" (null: the host in every system),"key","value","subject","basis",
-//!                      "channel","session","author","recorded_at","device":{"id","name"},"own"}],
+//!                      "channel","session","author","recorded_at","device":{"id","name"},"own","retracted" (then "value" and "basis" are null)}],
 //!      "agent_facts_page","agent_facts_limit","agent_facts_total"}
 //! 404 {"error":"not_found"}     the server knows no such system
 //!
@@ -268,6 +268,9 @@ pub struct RemoteAgentFact {
     /// The account that uploaded it is the one this device is signed in with. A server that predates the flag sends none.
     #[serde(default)]
     pub own: bool,
+    /// An agent took the fact of this key and place back at `recorded_at`; there is no value and no basis.
+    #[serde(default)]
+    pub retracted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

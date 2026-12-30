@@ -840,6 +840,7 @@
     "kb_scope_extended": "Dodano część klastra lub konta do systemu",
     "kb_account_linked": "Powiązano konto chmury",
     "kb_fact_added": "Agent dodał fakt",
+    "kb_retracted": "Agent wycofał zapis agenta",
     "kb_person_note_added": "Osoba dodała notatkę",
     "kb_person_note_edited": "Osoba zmieniła notatkę",
     "kb_person_note_deleted": "Osoba usunęła notatkę",
