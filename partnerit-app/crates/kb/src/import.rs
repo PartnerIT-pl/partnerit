@@ -20,6 +20,9 @@
 //!   two, and is kept also when there was nothing to take away, so that the older value does not come back in a later import;
 //! - what a person wrote on another core (author `user:`) has a slot of its own and never replaces what the person of this
 //!   core wrote;
+//! - a note that another core copied when it merged two records of this machine is known by its identifier as the note held here
+//!   ([`crate::notes`]): the copy takes the held one's place, unless the held one is a later version, was deleted here, or was
+//!   written here. When both come in one download, only the copy is taken;
 //! - nothing is added to the change list: the facts and notes are on the server already (an echo would upload them a
 //!   second time under this station), and a later local reading of the same key supersedes the imported fact in the
 //!   usual way. Moving a host's unplaced notes into the system is the caller's separate step ([`Kb::assign_host`]).
@@ -485,6 +488,24 @@ impl Kb {
         // ---- notes
         let mut by_doc: BTreeMap<String, Vec<Note>> = BTreeMap::new();
         let mut updates: Vec<Note> = Vec::new();
+        // The notes of the host's document by the identifiers a merge gives them: what is held here and is live counts before
+        // what was deleted. The author must be the same, as for a later version.
+        let host_document = Target::Host(host.clone()).document_id();
+        let held_ids: BTreeMap<String, Note> = {
+            let deleted = inner.deleted_notes.values().filter(|n| n.document_id == host_document);
+            deleted.chain(inner.notes.iter().filter(|((d, _), _)| *d == host_document).flat_map(|(_, v)| v)).map(|n| (n.id.clone(), n.clone())).collect()
+        };
+        let arriving: BTreeMap<String, &str> = set.notes.iter().filter(|n| n.document == NoteDocument::Host).map(|n| (n.id.to_ascii_lowercase(), n.author.trim())).collect();
+        let mut copies: BTreeMap<String, &Note> = BTreeMap::new();
+        if arriving.keys().any(|id| !held_ids.contains_key(id)) {
+            for live in [false, true] {
+                for n in held_ids.values().filter(|n| n.deleted_at.is_none() == live) {
+                    copies.extend(crate::notes::copies_of(&n.id).map(|c| (c, n)));
+                }
+            }
+        }
+        // Held notes whose place a copy takes.
+        let mut replaced: Vec<Note> = Vec::new();
         for n in &set.notes {
             let Ok(id) = check_uuid("note identifier", &n.id) else {
                 reject(&mut report.notes_rejected, &n.id, "the note identifier is not a UUID");
@@ -503,17 +524,31 @@ impl Kb {
                 continue;
             }
             let author = n.author.trim();
+            // The copy of a held note, or a note whose copy is held or arrives too (see the module).
+            let mut original: Option<&Note> = None;
+            if n.document == NoteDocument::Host && held.is_none() {
+                if crate::notes::copies_of(&id).any(|c| held_ids.get(&c).is_some_and(|h| h.author == author) || arriving.get(&c).is_some_and(|a| *a == author)) {
+                    report.notes_known += 1;
+                    continue;
+                }
+                original = copies.get(&id).copied().filter(|h| h.author == author);
+                if original.is_some_and(|h| h.deleted_at.is_some() || h.origin.is_none()) {
+                    report.notes_known += 1;
+                    continue;
+                }
+            }
             let (edited_at, deleted_at) = (n.edited_at.as_deref().and_then(normalize_time), n.deleted_at.as_deref().and_then(normalize_time));
             if let Some(at) = deleted_at {
-                match held {
-                    Some(h) if h.author == author => updates.push(crate::notes::deleted(&h, at)),
+                match held.as_ref().or(original) {
+                    Some(h) if h.author == author => updates.push(crate::notes::deleted(h, at)),
                     _ => report.notes_known += 1,
                 }
                 continue;
             }
             // A held note is replaced only by a newer version of the same author; its place stays.
             let newer = held.as_ref().is_some_and(|h| h.author == author && crate::notes::version(n.revision, edited_at.as_deref(), n.text.trim(), n.basis.trim()) > crate::notes::version_of(h));
-            if held.is_some() && !newer {
+            let outdated = original.is_some_and(|h| crate::notes::version(n.revision, edited_at.as_deref(), n.text.trim(), n.basis.trim()) < crate::notes::version_of(h));
+            if (held.is_some() && !newer) || outdated {
                 report.notes_known += 1;
                 continue;
             }
@@ -544,6 +579,7 @@ impl Kb {
                 updates.push(Note { kind: n.kind, text: text.to_string(), basis: basis.to_string(), refs, revision: n.revision, edited_at, ..h });
                 continue;
             }
+            replaced.extend(original.cloned());
             by_doc.entry(document_id.clone()).or_default().push(Note {
                 id,
                 document_id,
@@ -562,17 +598,29 @@ impl Kb {
                 system_id: Some(system.clone()),
             });
         }
+        // What came is on the server already (see `history`), a change of an own note too; the first version of a note says it by its origin.
+        inner.imported_versions.extend(updates.iter().chain(by_doc.values().flatten().filter(|n| n.revision > 0)).map(crate::notes::version_key));
         for n in updates {
             self.store_version(&mut inner, n)?;
             report.notes_updated += 1;
         }
         for (document_id, notes) in by_doc {
             let ndir = if document_id.starts_with("system:") { self.root().join("systems").join(&system) } else { placement_dir(self.root(), &host, &system) };
-            let lines: Vec<String> = notes.iter().map(line).collect();
+            // The held note is deleted here in the same write that brings its copy, so that a crash leaves neither both nor none.
+            let gives_way = |n: &Note| Note { deleted_why: Some("its copy in a merged host record took its place".into()), ..crate::notes::deleted(n, now.clone()) };
+            let (same_file, other_file): (Vec<Note>, Vec<Note>) = replaced.iter().filter(|n| n.document_id == document_id).map(gives_way).partition(|n| n.system_id.as_deref() == Some(system.as_str()));
+            inner.imported_versions.extend(same_file.iter().chain(&other_file).map(crate::notes::version_key));
+            let lines: Vec<String> = notes.iter().chain(&same_file).map(|n| inner.note_line(n)).collect();
             store::append_lines(&ndir.join(NOTES), &lines)?;
             report.notes_added += notes.len();
             // In file order, as a reopen reads them, so the document renders the same before and after a restart.
             inner.notes.entry((document_id, Some(system.clone()))).or_default().extend(notes);
+            for n in same_file {
+                inner.hold_version(n);
+            }
+            for n in other_file {
+                self.store_version(&mut inner, n)?;
+            }
         }
         Ok(report)
     }

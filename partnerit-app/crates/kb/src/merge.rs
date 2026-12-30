@@ -13,9 +13,14 @@
 //!   nor one that was deleted there. The deletions of the absorbed record are carried over with their identifiers, so that
 //!   an import does not bring those notes back.
 //!
-//! Every copy has a new identifier (the server keeps the absorbed record's rows under the old identifiers, hidden
+//! What this core wrote gets a new identifier (the server keeps the absorbed record's rows under the old identifiers, hidden
 //! because the registry takes its placements away) and is recorded as the ordinary change of its kind, so the
-//! synchronisation needs no new item. The absorbed record's files are removed once its content is on the kept host,
+//! synchronisation needs no new item. The new identifier of a note follows from the old one, so that the other cores that hold
+//! it see that it is the same note (see `notes`); of the facts of one key every core keeps the newest anyway.
+//!
+//! What was imported (it has an `origin`) keeps its identifier and is not recorded: it is another core's word, which the server
+//! has from that core. Under a new identifier it would come back from the server a second time, and would be uploaded as
+//! if this core's account had stated it. The absorbed record's files are removed once its content is on the kept host,
 //! and a call can be repeated: after a crash it finds what is already there and does the rest. The documents of the
 //! kept host and its systems are the caller's to write ([`Kb::write_document`]).
 
@@ -64,7 +69,7 @@ impl Kb {
                         None
                     }
                 };
-                new_facts.push(Fact { id: new_uuid(), host_id: keep.clone(), supersedes, ..f.clone() });
+                new_facts.push(Fact { id: if f.origin.is_some() { f.id.clone() } else { new_uuid() }, host_id: keep.clone(), supersedes, ..f.clone() });
             }
             lines.extend(new_facts.iter().cloned().map(Record::Fact).map(|r| line(&r)));
             let mut new_runs = Vec::new();
@@ -88,7 +93,7 @@ impl Kb {
                 }
             }
             out.facts = new_facts.len();
-            for f in new_facts {
+            for f in new_facts.into_iter().filter(|f| f.origin.is_none()) {
                 let ev = match f.supersedes.clone() {
                     Some(old) => ChangeEvent::FactSuperseded { fact_id: f.id.clone(), host_id: keep.clone(), supersedes: old, fact: f },
                     None => ChangeEvent::FactAdded { fact_id: f.id.clone(), host_id: keep.clone(), fact: f },
@@ -109,7 +114,7 @@ impl Kb {
                     Some(cur) => Some(cur.id.clone()),
                     None => None,
                 };
-                fresh.push(AgentFact { id: new_uuid(), host_id: keep.clone(), supersedes, ..f.clone() });
+                fresh.push(AgentFact { id: if f.origin.is_some() { f.id.clone() } else { new_uuid() }, host_id: keep.clone(), supersedes, ..f.clone() });
             }
             if fresh.is_empty() {
                 continue;
@@ -123,12 +128,25 @@ impl Kb {
             for f in fresh {
                 inner.put_agent_fact((keep.clone(), place.clone()), f.clone());
                 out.agent_facts += usize::from(!f.retracted);
-                events.push((system_id.clone(), ChangeEvent::AgentFactAdded { fact_id: f.id.clone(), host_id: keep.clone(), fact: f }));
+                if f.origin.is_none() {
+                    events.push((system_id.clone(), ChangeEvent::AgentFactAdded { fact_id: f.id.clone(), host_id: keep.clone(), fact: f }));
+                }
             }
         }
 
         // Notes, in the same place of the kept host.
         let (old_doc, new_doc) = (format!("host:{absorb}"), format!("host:{keep}"));
+        let ids = |here: bool| -> BTreeSet<String> { inner.notes.values().flatten().chain(inner.deleted_notes.values()).filter(|n| (n.document_id == new_doc) == here).map(|n| n.id.clone()).collect() };
+        let (here, elsewhere) = (ids(true), ids(false));
+        // The identifier on the kept host; `None`: the note is there already, or was deleted there. One that another record has
+        // is left by a merge that stopped halfway and was then made with another record: the next one is as good.
+        let new_id = |n: &Note| {
+            if n.origin.is_some() {
+                return Some(n.id.clone()).filter(|id| !here.contains(id));
+            }
+            let id = crate::notes::copies_of(&n.id).find(|id| !elsewhere.contains(id)).unwrap_or_else(new_uuid);
+            Some(id).filter(|id| !here.contains(id))
+        };
         let note_keys: Vec<(String, Option<String>)> = inner.notes.keys().filter(|(d, _)| *d == old_doc).cloned().collect();
         for (_, place) in &note_keys {
             let from = inner.notes.get(&(old_doc.clone(), place.clone())).cloned().unwrap_or_default();
@@ -137,7 +155,11 @@ impl Kb {
             // A deleted note has no text left to compare.
             let deleted: Vec<&Note> = inner.deleted_notes.values().filter(|n| n.document_id == new_doc && n.system_id == *place).collect();
             let was_deleted = |n: &Note| deleted.iter().any(|d| d.kind == n.kind && d.author == n.author && d.created_at == n.created_at);
-            let fresh: Vec<Note> = from.iter().filter(|n| !have.iter().any(|h| same(h, n)) && !was_deleted(n)).map(|n| Note { id: new_uuid(), document_id: new_doc.clone(), ..n.clone() }).collect();
+            let fresh: Vec<Note> = from
+                .iter()
+                .filter(|n| !have.iter().any(|h| same(h, n)) && !was_deleted(n))
+                .filter_map(|n| Some(Note { id: new_id(n)?, document_id: new_doc.clone(), ..n.clone() }))
+                .collect();
             if fresh.is_empty() {
                 continue;
             }
@@ -145,12 +167,14 @@ impl Kb {
                 Some(s) => placement_dir(self.root(), &keep, s),
                 None => host_dir(self.root(), &keep),
             };
-            store::append_lines(&dir.join(NOTES), &fresh.iter().map(line).collect::<Vec<_>>())?;
+            store::append_lines(&dir.join(NOTES), &fresh.iter().map(|n| inner.note_line(n)).collect::<Vec<_>>())?;
             let system_id = place.clone().unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string());
             for n in fresh {
                 inner.notes.entry((new_doc.clone(), place.clone())).or_default().push(n.clone());
                 out.notes += 1;
-                events.push((system_id.clone(), ChangeEvent::NoteAdded { document_id: new_doc.clone(), note_id: n.id.clone(), note: n }));
+                if n.origin.is_none() {
+                    events.push((system_id.clone(), ChangeEvent::NoteAdded { document_id: new_doc.clone(), note_id: n.id.clone(), note: n }));
+                }
             }
         }
 
@@ -160,7 +184,7 @@ impl Kb {
                 Some(s) => placement_dir(self.root(), &keep, s),
                 None => host_dir(self.root(), &keep),
             };
-            store::append_lines(&dir.join(NOTES), &[line(n)])?;
+            store::append_lines(&dir.join(NOTES), &[inner.note_line(n)])?;
             inner.deleted_notes.insert(n.id.clone(), n.clone());
         }
 

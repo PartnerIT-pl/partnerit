@@ -1,10 +1,18 @@
 //! The history of a host's `facts.jsonl`: the repair of facts whose changes were never written, and compaction.
 //!
-//! Repair. A run appends its facts and then its changes (two files, two writes). A crash between them leaves facts
+//! Repair of a run's facts. A run appends its facts and then its changes (two files, two writes). A crash between them leaves facts
 //! that no change carries, so they would never reach the server. When the root is opened, every fact collected here
 //! (no `origin`) whose id no `fact_added` or `fact_superseded` change names, and every gone record whose fact no
 //! `fact_gone` change names, gets its change appended now. Their `at` is the time of the repair. An imported fact has
 //! no change by design: it came from the server.
+//!
+//! Repair of agents' facts and notes. They are written the same way, the line first and then its change, and are repaired the
+//! same way: every line of an agent's (or the person's) fact recorded here that no `agent_fact_added` names, and the current
+//! version of every note, when it was made here, that no change carries. Of a note only the current version is sent: the server takes the
+//! whole version from any of the three kinds of change, and an earlier one would not count any more. What was imported has no
+//! change: a fact or the first version of a note with an `origin`, a later version whose line says so. A note of another core
+//! that was changed or taken back here has one. Versions that builds before the mark imported are sent once more by the first
+//! open; the server has them already and changes nothing.
 //!
 //! Compaction. `facts.jsonl` only grows: every changed value is another line. The synchronisation reads
 //! `changes.jsonl`, which carries each fact whole, never `facts.jsonl`, so the older versions of a key are not needed
@@ -22,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::Result;
 use crate::kb::{host_dir, line, Inner, Kb};
-use crate::model::Record;
+use crate::model::{AgentFact, Note, Record};
 use crate::store::{self, Stage, FACTS};
 
 /// A host's `facts.jsonl` is compacted automatically only above this many lines.
@@ -73,6 +81,53 @@ pub(crate) fn unsynced_events(histories: &[(String, Vec<Record>)], changes: &[Ch
         }
     }
     out
+}
+
+/// The changes of the agents' and the person's facts recorded here (`own`, in the order they were written) that no change in
+/// `changes` carries.
+pub(crate) fn unsynced_agent_facts(own: Vec<AgentFact>, changes: &[Change]) -> Vec<(String, ChangeEvent)> {
+    let sent: BTreeSet<&str> = changes
+        .iter()
+        .filter_map(|c| match &c.event {
+            ChangeEvent::AgentFactAdded { fact_id, .. } => Some(fact_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    own.into_iter()
+        .filter(|f| !sent.contains(f.id.as_str()))
+        .map(|f| (f.system_id.clone().unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string()), ChangeEvent::AgentFactAdded { fact_id: f.id.clone(), host_id: f.host_id.clone(), fact: f }))
+        .collect()
+}
+
+/// The changes of the notes whose current version was made here and is carried by no change in `changes`, oldest note first.
+pub(crate) fn unsynced_notes(inner: &Inner, changes: &[Change]) -> Vec<(String, ChangeEvent)> {
+    let sent: BTreeSet<(&str, u32, bool)> = changes
+        .iter()
+        .filter_map(|c| match &c.event {
+            ChangeEvent::NoteAdded { note, .. } | ChangeEvent::NoteEdited { note, .. } | ChangeEvent::NoteDeleted { note, .. } => Some((note.id.as_str(), note.revision, note.deleted_at.is_some())),
+            _ => None,
+        })
+        .collect();
+    let mut missing: Vec<&Note> = inner
+        .notes
+        .values()
+        .flatten()
+        .chain(inner.deleted_notes.values())
+        .filter(|n| (n.origin.is_none() || n.revision > 0 || n.deleted_at.is_some()) && !inner.imported_versions.contains(&crate::notes::version_key(n)) && !sent.contains(&(n.id.as_str(), n.revision, n.deleted_at.is_some())))
+        .collect();
+    missing.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    missing
+        .into_iter()
+        .map(|n| {
+            let (document_id, note_id, note) = (n.document_id.clone(), n.id.clone(), n.clone());
+            let event = match (&n.deleted_at, n.revision) {
+                (Some(_), _) => ChangeEvent::NoteDeleted { document_id, note_id, note },
+                (None, 0) => ChangeEvent::NoteAdded { document_id, note_id, note },
+                (None, _) => ChangeEvent::NoteEdited { document_id, note_id, note },
+            };
+            (crate::notes::place(n), event)
+        })
+        .collect()
 }
 
 /// The records a compacted file keeps (see the module), in their old order.

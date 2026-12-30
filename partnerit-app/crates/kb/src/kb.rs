@@ -266,6 +266,8 @@ pub(crate) struct Inner {
     /// The slots whose last statement took the fact back (see `retract`): kept out of `agent_facts`, so that no reader shows
     /// them, and remembered, so that an older value does not come back. A slot is in one of the two maps.
     pub retracted_facts: BTreeMap<(String, Option<String>), BTreeMap<String, AgentFact>>,
+    /// The later versions of notes that were not made here ([`crate::notes::NoteLine::imported_version`]).
+    pub imported_versions: BTreeSet<crate::notes::VersionKey>,
     pub last_seq: u64,
     /// A run's facts were written but its changes were not (the write failed); set until the knowledge base is opened
     /// again, whose recovery writes them. The history is not compacted meanwhile.
@@ -298,10 +300,14 @@ impl Inner {
     }
 }
 
-/// Takes the agents' facts of one file into `inner`: the last line of a key counts.
-fn read_agent_facts(inner: &mut Inner, dir: &Path, host: &str, system: Option<&str>) -> Result<()> {
+/// Takes the agents' facts of one file into `inner`: the last line of a key counts. Those recorded here go into `own` too, every
+/// line, in order.
+fn read_agent_facts(inner: &mut Inner, own: &mut Vec<AgentFact>, dir: &Path, host: &str, system: Option<&str>) -> Result<()> {
     for mut f in store::read_lines::<AgentFact>(&dir.join(AGENT_FACTS))? {
         f.system_id = system.map(str::to_string);
+        if f.origin.is_none() {
+            own.push(f.clone());
+        }
         inner.put_agent_fact((host.to_string(), system.map(str::to_string)), f);
     }
     Ok(())
@@ -393,14 +399,16 @@ pub(crate) fn notes_dir(root: &Path, target: &Target, system: Option<&str>) -> P
 }
 
 /// The notes of a file with the system they belong to filled in: the current version of each, the deleted ones put
-/// into `deleted`.
-fn read_notes(path: &Path, system: Option<&str>, deleted: &mut BTreeMap<String, Note>) -> Result<Vec<Note>> {
-    let mut notes = crate::notes::current(store::read_lines::<Note>(path)?);
+/// among the deleted ones of `inner`.
+fn read_notes(inner: &mut Inner, path: &Path, system: Option<&str>) -> Result<Vec<Note>> {
+    let lines = store::read_lines::<crate::notes::NoteLine>(path)?;
+    inner.imported_versions.extend(lines.iter().filter(|l| l.imported_version).map(|l| crate::notes::version_key(&l.note)));
+    let mut notes = crate::notes::current(lines.into_iter().map(|l| l.note).collect());
     for n in &mut notes {
         n.system_id = system.map(str::to_string);
     }
     let (live, gone): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(|n| n.deleted_at.is_none());
-    deleted.extend(gone.into_iter().map(|n| (n.id.clone(), n)));
+    inner.deleted_notes.extend(gone.into_iter().map(|n| (n.id.clone(), n)));
     Ok(live)
 }
 
@@ -447,6 +455,7 @@ impl Kb {
             }
         };
         let mut histories: Vec<(String, Vec<Record>)> = Vec::new();
+        let mut recorded: Vec<AgentFact> = Vec::new();
         for (h, dir) in store::subdirs(&root.join("hosts"), is_uuid)? {
             let mut hs = HostState::default();
             let records = store::read_lines::<Record>(&dir.join(FACTS))?;
@@ -473,21 +482,21 @@ impl Kb {
             if !hs.current.is_empty() || !hs.runs.is_empty() || !hs.gone.is_empty() {
                 inner.hosts.insert(h.clone(), hs);
             }
-            let notes = read_notes(&dir.join(NOTES), None, &mut inner.deleted_notes)?;
+            let notes = read_notes(&mut inner, &dir.join(NOTES), None)?;
             put(&mut inner, format!("host:{h}"), None, notes);
-            read_agent_facts(&mut inner, &dir, &h, None)?;
+            read_agent_facts(&mut inner, &mut recorded, &dir, &h, None)?;
         }
         for (s, sdir) in store::subdirs(&root.join("systems"), is_uuid)? {
-            let notes = read_notes(&sdir.join(NOTES), Some(&s), &mut inner.deleted_notes)?;
+            let notes = read_notes(&mut inner, &sdir.join(NOTES), Some(&s))?;
             put(&mut inner, format!("system:{s}"), Some(&s), notes);
             for (h, hdir) in store::subdirs(&sdir.join("hosts"), is_uuid)? {
-                let notes = read_notes(&hdir.join(NOTES), Some(&s), &mut inner.deleted_notes)?;
+                let notes = read_notes(&mut inner, &hdir.join(NOTES), Some(&s))?;
             put(&mut inner, format!("host:{h}"), Some(&s), notes);
-                read_agent_facts(&mut inner, &hdir, &h, Some(&s))?;
+                read_agent_facts(&mut inner, &mut recorded, &hdir, &h, Some(&s))?;
             }
         }
         for (a, adir) in store::subdirs(&root.join("areas"), |n| check_area(n).is_ok())? {
-            let notes = read_notes(&adir.join(NOTES), None, &mut inner.deleted_notes)?;
+            let notes = read_notes(&mut inner, &adir.join(NOTES), None)?;
             put(&mut inner, format!("area:{a}"), None, notes);
         }
         // A move of unplaced notes into a system that stopped after the notes were appended to the placement and
@@ -508,8 +517,10 @@ impl Kb {
         inner.notes.retain(|_, v| !v.is_empty());
         let changes = store::read_lines::<Change>(&root.join(CHANGES))?;
         inner.last_seq = changes.last().map_or(0, |c| c.seq);
-        let missing = crate::history::unsynced_events(&histories, &changes);
+        let mut missing = crate::history::unsynced_events(&histories, &changes);
         drop(histories);
+        missing.extend(crate::history::unsynced_agent_facts(recorded, &changes));
+        missing.extend(crate::history::unsynced_notes(&inner, &changes));
         let kb = Kb { root: root.to_path_buf(), inner: Mutex::new(inner), clock, _lock: lock };
         kb.finish_open(missing)?;
         Ok(kb)
@@ -544,44 +555,19 @@ impl Kb {
     /// (host, `system`), and the move is recorded as `host_placed` (from no system). Returns whether any note moved.
     ///
     /// The caller calls it when the host gets its first system; the notes do not move again. With no unplaced notes
-    /// it does nothing (it only removes a leftover file of an interrupted move). A move is: the notes the placement does
-    /// not have yet are appended to its file in one write, then the unplaced file is removed; a crash in between leaves
-    /// both copies, which the next open counts once and the next call finishes.
+    /// it does nothing, except to finish an interrupted move, so a call can be repeated.
     pub fn assign_host(&self, host: &str, system: &str) -> Result<bool> {
         let host = check_uuid("host identifier", host)?;
         let system = check_uuid("system identifier", system)?;
         let mut inner = self.lock();
-        let document_id = format!("host:{host}");
-        let src = host_dir(&self.root, &host).join(NOTES);
-        let unplaced = inner.notes.get(&(document_id.clone(), None)).cloned().unwrap_or_default();
-        if unplaced.is_empty() {
-            if src.exists() {
-                store::remove_file(&src)?;
-            }
-            return Ok(false);
-        }
-        let key = (document_id.clone(), Some(system.clone()));
-        let have: BTreeSet<String> = inner.notes.get(&key).map(|v| v.iter().map(|n| n.id.clone()).collect()).unwrap_or_default();
-        let moved: Vec<Note> = unplaced.into_iter().filter(|n| !have.contains(&n.id)).map(|n| Note { system_id: Some(system.clone()), ..n }).collect();
-        let lines: Vec<String> = moved.iter().map(line).collect();
-        store::append_lines(&placement_dir(&self.root, &host, &system).join(NOTES), &lines)?;
-        store::remove_file(&src)?;
-        inner.notes.remove(&(document_id.clone(), None));
-        inner.notes.entry(key).or_default().extend(moved);
-        let now = self.now();
-        let ev = ChangeEvent::HostPlaced { document_id, host_id: host.clone(), from_system_id: UNASSIGNED_SYSTEM_ID.to_string() };
-        self.push_changes(&mut inner, &now, vec![(system, ev)])?;
-        Ok(true)
+        Ok(self.move_notes(&mut inner, &host, None, &system)? > 0)
     }
 
     /// The host moves from system `from` to system `to` in the registry: its notes of the placement (host, `from`) move to
     /// the placement (host, `to`), with the same identifiers, and the move is recorded as `host_placed` (from `from`).
     /// Returns how many notes moved. The facts stay with the host (they are the host's own) and so do the agents'
-    /// facts of the placement; the host's placement in any other system is not touched.
-    ///
-    /// A move is: the notes the placement does not have yet are appended to its file in one write, then the source file is
-    /// removed; a crash in between leaves both copies, which the next open counts once and the next call finishes. With no
-    /// notes it does nothing (it only removes a leftover file of an interrupted move), so a call can be repeated.
+    /// facts of the placement; the host's placement in any other system is not touched. With no notes it does nothing, except
+    /// to finish an interrupted move, so a call can be repeated.
     pub fn move_host_notes(&self, host: &str, from: &str, to: &str) -> Result<usize> {
         let host = check_uuid("host identifier", host)?;
         let from = check_uuid("system identifier", from)?;
@@ -590,29 +576,7 @@ impl Kb {
             return Ok(0);
         }
         let mut inner = self.lock();
-        let document_id = format!("host:{host}");
-        let src = placement_dir(&self.root, &host, &from).join(NOTES);
-        let key_from = (document_id.clone(), Some(from.clone()));
-        let key_to = (document_id.clone(), Some(to.clone()));
-        let notes = inner.notes.get(&key_from).cloned().unwrap_or_default();
-        if notes.is_empty() {
-            if src.exists() {
-                store::remove_file(&src)?;
-            }
-            return Ok(0);
-        }
-        let have: BTreeSet<String> = inner.notes.get(&key_to).map(|v| v.iter().map(|n| n.id.clone()).collect()).unwrap_or_default();
-        let moved: Vec<Note> = notes.into_iter().filter(|n| !have.contains(&n.id)).map(|n| Note { system_id: Some(to.clone()), ..n }).collect();
-        let lines: Vec<String> = moved.iter().map(line).collect();
-        let count = moved.len();
-        store::append_lines(&placement_dir(&self.root, &host, &to).join(NOTES), &lines)?;
-        store::remove_file(&src)?;
-        inner.notes.remove(&key_from);
-        inner.notes.entry(key_to).or_default().extend(moved);
-        let now = self.now();
-        let ev = ChangeEvent::HostPlaced { document_id, host_id: host, from_system_id: from };
-        self.push_changes(&mut inner, &now, vec![(to, ev)])?;
-        Ok(count)
+        self.move_notes(&mut inner, &host, Some(&from), &to)
     }
 
     /// Parses the output of one run and records it for `host` (see [`Kb::record`]).
@@ -928,9 +892,10 @@ impl Kb {
             }
         }
         let now = self.now();
-        // After a retraction the new fact brings the key back, so it must be the later statement of the two everywhere.
-        let retraction = inner.retracted_facts.get(&place).and_then(|m| m.get(&slot)).cloned();
-        let recorded_at = retraction.as_ref().map_or_else(|| now.clone(), |r| crate::retract::later(&now, &r.recorded_at));
+        // The new fact is the later statement everywhere, also after a retraction, and after one that a clock which ran ahead
+        // dated: the server, the other cores and a merge order the statements of a slot by their time.
+        let last = current.or_else(|| inner.retracted_facts.get(&place).and_then(|m| m.get(&slot)).cloned());
+        let recorded_at = last.as_ref().map_or_else(|| now.clone(), |l| crate::retract::later(&now, &l.recorded_at));
         let fact = AgentFact {
             id: new_uuid(),
             host_id: host.clone(),
@@ -942,7 +907,7 @@ impl Kb {
             session,
             author,
             recorded_at,
-            supersedes: current.or(retraction).map(|c| c.id),
+            supersedes: last.map(|c| c.id),
             system_id: system.clone(),
             origin: None,
             retracted: false,
@@ -1139,10 +1104,16 @@ impl Kb {
     /// an agent's fact of a placement, the hash of a document, a placement) is rewritten in place as
     /// [`ChangeEvent::SystemPurged`], with its `seq`, `at` and `system_id`, and the file is replaced atomically. What
     /// the server already took in is removed by the server's own handling of the deletion. The call can be repeated: a
-    /// crash after the list was rewritten and before the directory was removed is finished by the next call.
+    /// crash after the directory was removed and before the list was rewritten is finished by the next call. The directory
+    /// goes first for the reason given at [`Kb::delete_host`].
     pub fn delete_system(&self, system: &str) -> Result<bool> {
         let system = check_uuid("system identifier", system)?;
         let mut inner = self.lock();
+        let dir = self.root.join("systems").join(&system);
+        let existed = dir.exists();
+        if existed {
+            std::fs::remove_dir_all(&dir).map_err(store::io(&dir))?;
+        }
         let path = self.root.join(CHANGES);
         let mut changes = store::read_lines::<Change>(&path)?;
         let mut rewrite = false;
@@ -1156,11 +1127,6 @@ impl Kb {
             let mut text = changes.iter().map(line).collect::<Vec<_>>().join("\n");
             text.push('\n');
             store::write_atomic(&path, text.as_bytes(), Stage::Complete)?;
-        }
-        let dir = self.root.join("systems").join(&system);
-        let existed = dir.exists();
-        if existed {
-            std::fs::remove_dir_all(&dir).map_err(store::io(&dir))?;
         }
         let before = (inner.notes.len(), inner.agent_facts.len());
         let document = format!("system:{system}");
@@ -1187,8 +1153,8 @@ impl Kb {
     /// its number, see [`ChangeEvent::HostPurged`]). The systems' own notes stay, also when they name the host. Returns
     /// what was held. Irreversible; the documents of its systems are the caller's to write again.
     ///
-    /// The files go before the change list is rewritten: the next open writes the changes of facts that have none, so a
-    /// crash in between must not leave the facts without their changes.
+    /// The files go before the change list is rewritten: the next open writes the changes of facts and notes that have none, so
+    /// a crash in between must not leave them without their changes.
     pub fn delete_host(&self, host: &str) -> Result<HostHoldings> {
         let host = check_uuid("host identifier", host)?;
         let held = self.host_holdings(&host);

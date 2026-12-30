@@ -22,12 +22,21 @@
 //!    by bytes.
 //!
 //! The server folds by the same rule (`applyKb` in `partnerit-server/server/lib/models/apply.ts`).
+//!
+//! # A merge of two host records
+//!
+//! The server keeps a note in the document of its first item, so a note this core wrote gets a new identifier when its record is
+//! merged into another ([`Kb::merge_host`]). That identifier follows from the old one ([`copies_of`]). A core that holds the
+//! note under the old one so knows the copy as the same note, without a word more from the server: the copy takes its place
+//! there, with its later changes and its deletion, and a note deleted there does not come back as its copy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
 
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Error, Result};
-use crate::kb::{clean_key, line, notes_dir, short_text, Inner, Kb, NoteInput};
+use crate::kb::{clean_key, line, notes_dir, sha256_hex, short_text, Inner, Kb, NoteInput};
 use crate::model::{check_uuid, json_bytes, Note, NoteKind, Target, NOTE_ITEM_BYTES, PERSON_AUTHOR_PREFIX};
 use crate::store::{self, NOTES};
 
@@ -100,6 +109,37 @@ pub(crate) fn version<'a>(revision: u32, edited_at: Option<&'a str>, text: &'a s
 
 pub(crate) fn version_of(n: &Note) -> (u32, &str, &str, &str) {
     version(n.revision, n.edited_at.as_deref(), &n.text, &n.basis)
+}
+
+/// How many merges in a row a core that saw none of them can follow a note through.
+const COPIES: usize = 8;
+
+/// The identifiers the note `id` gets when its record is merged into another, that one into a third, and so on.
+pub(crate) fn copies_of(id: &str) -> impl Iterator<Item = String> {
+    let next = |id: &String| {
+        let h = sha256_hex(format!("partnerit note copied by a merge\n{id}").as_bytes());
+        // A UUID of version 8 (RFC 9562: the content is the application's own).
+        Some(format!("{}-{}-8{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]))
+    };
+    std::iter::successors(Some(id.to_string()), next).skip(1).take(COPIES)
+}
+
+/// What tells one version of a note from another: the id, the revision and whether it is the deletion.
+pub(crate) type VersionKey = (String, u32, bool);
+
+pub(crate) fn version_key(n: &Note) -> VersionKey {
+    (n.id.clone(), n.revision, n.deleted_at.is_some())
+}
+
+/// A line of `notes.jsonl`.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct NoteLine {
+    #[serde(flatten)]
+    pub note: Note,
+    /// This later version (a change, a deletion) was not made here but came with an import, or only says that the note goes on
+    /// under another identifier: the repair of an open (see `history`) does not send it. An earlier build ignores the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported_version: bool,
 }
 
 /// The line that deletes `n`.
@@ -176,6 +216,42 @@ impl Kb {
         self.push_changes(inner, now, vec![(place(old), ev)])
     }
 
+    /// Moves the notes of `host` from the system `from` (`None`: the unplaced ones) into `to`, with the same identifiers, and
+    /// records it as `host_placed`. Returns how many live notes moved. The deletions go along: without them a deleted note
+    /// would come back from the server after the next open.
+    ///
+    /// The order is: the notes the placement does not have yet are appended to its file in one write, the change is written,
+    /// the source file is removed. A crash in between leaves both copies and the next call does the rest; the change may then
+    /// be there twice, which says the same. With nothing to move it does nothing.
+    pub(crate) fn move_notes(&self, inner: &mut Inner, host: &str, from: Option<&str>, to: &str) -> Result<usize> {
+        let target = Target::Host(host.to_string());
+        let document_id = target.document_id();
+        let src = notes_dir(self.root(), &target, from).join(NOTES);
+        let key_from = (document_id.clone(), from.map(str::to_string));
+        let key_to = (document_id.clone(), Some(to.to_string()));
+        let live = inner.notes.get(&key_from).cloned().unwrap_or_default();
+        let gone: Vec<Note> = inner.deleted_notes.values().filter(|n| n.document_id == document_id && n.system_id.as_deref() == from).cloned().collect();
+        if live.is_empty() && gone.is_empty() && !src.exists() {
+            return Ok(0);
+        }
+        let have: HashSet<String> = inner.notes.get(&key_to).into_iter().flatten().map(|n| n.id.clone()).collect();
+        let placed = |n: Note| Note { system_id: Some(to.to_string()), ..n };
+        let moved: Vec<Note> = live.into_iter().filter(|n| !have.contains(&n.id)).map(placed).collect();
+        let gone: Vec<Note> = gone.into_iter().map(placed).collect();
+        let lines: Vec<String> = moved.iter().chain(&gone).map(|n| inner.note_line(n)).collect();
+        store::append_lines(&notes_dir(self.root(), &target, Some(to)).join(NOTES), &lines)?;
+        let ev = ChangeEvent::HostPlaced { document_id, host_id: host.to_string(), from_system_id: from.unwrap_or(UNASSIGNED_SYSTEM_ID).to_string() };
+        self.push_changes(inner, &self.now(), vec![(to.to_string(), ev)])?;
+        store::remove_file(&src)?;
+        inner.notes.remove(&key_from);
+        let count = moved.len();
+        if count > 0 {
+            inner.notes.entry(key_to).or_default().extend(moved);
+        }
+        inner.deleted_notes.extend(gone.into_iter().map(|n| (n.id.clone(), n)));
+        Ok(count)
+    }
+
     /// Appends a version of a note that is held, in the file it is in, and makes it the current one.
     pub(crate) fn store_version(&self, inner: &mut Inner, note: Note) -> Result<()> {
         let target = match note.document_id.split_once(':') {
@@ -184,19 +260,31 @@ impl Kb {
             Some(("area", a)) => Target::Area(a.to_string()),
             _ => return Err(invalid("note document", &note.document_id, "is not a document")),
         };
-        store::append_lines(&notes_dir(self.root(), &target, note.system_id.as_deref()).join(NOTES), &[line(&note)])?;
+        store::append_lines(&notes_dir(self.root(), &target, note.system_id.as_deref()).join(NOTES), &[inner.note_line(&note)])?;
+        inner.hold_version(note);
+        Ok(())
+    }
+}
+
+impl Inner {
+    /// The line that stores `n`, with the mark of an imported version.
+    pub(crate) fn note_line(&self, n: &Note) -> String {
+        line(&NoteLine { note: n.clone(), imported_version: self.imported_versions.contains(&version_key(n)) })
+    }
+
+    /// Makes a stored version of a held note the current one.
+    pub(crate) fn hold_version(&mut self, note: Note) {
         let key = (note.document_id.clone(), note.system_id.clone());
-        let list = inner.notes.entry(key.clone()).or_default();
+        let list = self.notes.entry(key.clone()).or_default();
         if note.deleted_at.is_some() {
             list.retain(|n| n.id != note.id);
             if list.is_empty() {
-                inner.notes.remove(&key);
+                self.notes.remove(&key);
             }
-            inner.deleted_notes.insert(note.id.clone(), note);
+            self.deleted_notes.insert(note.id.clone(), note);
         } else if let Some(n) = list.iter_mut().find(|n| n.id == note.id) {
             *n = note;
         }
-        Ok(())
     }
 }
 
@@ -206,7 +294,7 @@ fn person_input(input: &PersonNoteInput) -> Result<NoteInput> {
 }
 
 /// The system a change of the note carries.
-fn place(n: &Note) -> String {
+pub(crate) fn place(n: &Note) -> String {
     n.system_id.clone().unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string())
 }
 
