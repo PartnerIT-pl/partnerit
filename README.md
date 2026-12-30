@@ -183,14 +183,14 @@ More: [installation and updates](https://github.com/PartnerIT-pl/partnerit/wiki/
 The guards protect against the mistakes of a cooperating agent, against a command typed into the wrong prompt and
 against passwords passing through the model. **They are not a security boundary against a hostile agent**: the agent runs
 under your account and has a shell of its own. The rules recognise a command by its text, so a script file or an alias can hide
-one from them, and a secret inside a picture is not found. On a device's console only commands known to be dangerous are held, and
+one from them, and a secret inside a picture is not found. On a device's console only commands and menu entries known to be dangerous are held, and
 their effect is not measured.
 
 [All limits, for each agent and each kind of session](https://github.com/PartnerIT-pl/partnerit/wiki/Protection-limits)
 
 ## Status
 
-PartnerIT is in pre-release (v0.3.4): details still change between versions. There has been no independent security audit; the
+PartnerIT is in pre-release (v0.3.5): details still change between versions. There has been no independent security audit; the
 security audit named in the release notes is the project's own, done with AI agents.
 Most of the code is written with Claude Code; the author, a system administrator, decides what is built and tests it.
 
