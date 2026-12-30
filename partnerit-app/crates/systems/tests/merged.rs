@@ -1,6 +1,6 @@
 //! What the registry remembers of a merge, and when an agent's word is enough for one (job-92xi).
 
-use partnerit_systems::{AgentRegistry, Claim, CoreRef, Error, Evidence, Fingerprint, FingerprintKind, Host, HostAddition, Lookup, Observation, PersonHostAddition, Registry, Standing};
+use partnerit_systems::{AgentRegistry, ChangeKind, Claim, CoreRef, Error, Evidence, Fingerprint, FingerprintKind, Host, HostAddition, Lookup, Observation, PersonHostAddition, Registry, Standing};
 use std::sync::Arc;
 
 const AGENT: &str = "claude:conv-test";
@@ -128,6 +128,33 @@ fn an_address_that_an_agents_merge_brought_identifies_nothing_until_it_is_vouche
     r.merge_claimed_hosts(&known.id, &more.id).unwrap();
     r.observe(&Evidence::new("db2.example.test", 22, Some("db"), vec![key("Db")])).unwrap();
     assert!(r.host(&known.id).unwrap().known_at("db2.example.test:22"));
+}
+
+/// The person decides about one waiting address at a time, and about no other.
+#[test]
+fn the_person_accepts_or_removes_an_address_that_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(dir.path()).unwrap();
+    let known = connected(&r, "db.example.test", Some("db"), "Db");
+    for name in ["db2.example.test", "evil.example.test"] {
+        r.merge_claimed_hosts(&known.id, &agents_own(&r, name).id).unwrap();
+    }
+    let before = r.changes_since(0).len();
+    let h = r.accept_address(&known.id, "db2.example.test:22").unwrap();
+    assert!(h.known_at("db2.example.test:22") && !h.known_at("evil.example.test:22"));
+    let h = r.remove_claimed_address(&known.id, "evil.example.test:22").unwrap();
+    assert_eq!(h.addresses.len(), 2);
+    let told: Vec<_> = r.changes_since(0).split_off(before).into_iter().map(|c| c.kind).collect();
+    assert_eq!(told, [ChangeKind::HostAddressRemoved { host: known.id.clone(), address: "evil.example.test:22".into() }], "the server knows the accepted one already");
+    // What counts is not removed here, and what is gone is not accepted.
+    for address in ["db.example.test:22", "db2.example.test:22", "evil.example.test:22", ""] {
+        assert!(matches!(r.accept_address(&known.id, address), Err(Error::AddressNotWaiting(_))), "{address}");
+        assert!(matches!(r.remove_claimed_address(&known.id, address), Err(Error::AddressNotWaiting(_))), "{address}");
+    }
+    assert!(matches!(r.accept_address("00000000-0000-4000-8000-000000000000", "db.example.test:22"), Err(Error::UnknownHost(_))));
+    drop(r);
+    let h = Registry::open(dir.path()).unwrap().host(&known.id).unwrap();
+    assert!(h.known_at("db2.example.test:22") && !h.has_address("evil.example.test:22"));
 }
 
 /// A host the person knows by its address only does not take the key of the machine at an address an agent merged into it, and a

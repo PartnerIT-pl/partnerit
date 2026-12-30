@@ -365,6 +365,9 @@ pub struct HostRow {
     /// The address seen last.
     pub address: Option<String>,
     pub addresses: Vec<String>,
+    /// The ones of `addresses` that only an agent's merge brought: they do nothing until the person decides
+    /// ([`crate::host_addresses`]). `address` is none of them.
+    pub waiting_addresses: Vec<String>,
     pub first_seen: Option<String>,
     pub last_seen: Option<String>,
     /// The systems the host is in, in the order they were added.
@@ -502,6 +505,10 @@ pub fn head_of(s: &System, places: &Places) -> SystemHead {
     }
 }
 
+pub(crate) fn waiting_addresses(h: &Host) -> Vec<String> {
+    h.addresses.iter().filter(|a| a.claimed).map(|a| a.address.clone()).collect()
+}
+
 /// `places` says the workspaces; `Places::default()` where the row's workspaces are not used.
 pub fn host_row(h: &Host, clones: &Clones, places: &Places) -> HostRow {
     let newest = h.newest_address();
@@ -512,6 +519,7 @@ pub fn host_row(h: &Host, clones: &Clones, places: &Places) -> HostRow {
         machine_name: h.machine_name.as_deref().map(shown),
         address: newest.map(|a| a.address.clone()),
         addresses: h.addresses.iter().map(|a| a.address.clone()).collect(),
+        waiting_addresses: waiting_addresses(h),
         first_seen: h.addresses.iter().map(|a| a.first_seen.clone()).min(),
         last_seen: newest.map(|a| a.last_seen.clone()),
         system_ids: h.systems.clone(),

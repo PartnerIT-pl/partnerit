@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, console, display, handover, host_merge, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_powershell, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
+use crate::{access, access_probe, agents, audit_view, console, display, handover, host_addresses, host_merge, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_powershell, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -181,6 +181,8 @@ pub const COMMANDS: &[&str] = &[
     "host_questions",
     "host_question_answer",
     "host_address_split",
+    "host_address_accept",
+    "host_address_remove",
     "host_move_preview",
     "host_move",
     "host_merge_info",
@@ -993,6 +995,9 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(host_questions::host_address_split(s, a.host_id, a.address).await)
             }
+            "host_address_accept" | "host_address_remove" if link.is_none() => Err(ApiError::new("window_only")),
+            "host_address_accept" => done(host_addresses::host_address_accept(s, args(raw)?).await),
+            "host_address_remove" => done(host_addresses::host_address_remove(s, args(raw)?).await),
             "host_move_preview" | "host_move" if link.is_none() => Err(ApiError::new("window_only")),
             "host_move_preview" => done(host_move::host_move_preview(s, args(raw)?).await),
             "host_move" => done(host_move::host_move(s, args(raw)?).await),
@@ -1392,9 +1397,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 200);
+        assert_eq!(COMMANDS.len(), 202);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 200);
+        assert_eq!(unique.len(), 202);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
@@ -1414,7 +1419,7 @@ mod tests {
     fn what_only_the_person_may_do_is_for_the_window_only() {
         let c = commands();
         crate::rt::block_on(async {
-            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "host_merge_info", "host_merge", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password", "secret_prompts_pending", "secret_prompt_answer", "incident_dismiss", "kb_access_delete"] {
+            for name in ["host_questions", "host_question_answer", "host_address_split", "host_address_accept", "host_address_remove", "host_move_preview", "host_move", "host_merge_info", "host_merge", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password", "secret_prompts_pending", "secret_prompt_answer", "incident_dismiss", "kb_access_delete"] {
                 assert_eq!(c.call_from(None, name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
                 assert_ne!(c.call_from(Some(1), name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
             }

@@ -25,6 +25,11 @@ pub enum Error {
     /// The address or the machine name of a host that is known by its key: they come from its connections.
     #[error("the host {host} is known by its key or certificate, so its {what} comes from its connections and is not edited")]
     Identified { host: String, what: &'static str },
+    /// The person decides only about an address that waits for them ([`crate::AddressRecord::claimed`]).
+    #[error("the host {0} has no such address that waits for the person")]
+    AddressNotWaiting(String),
+    #[error("the host {0} has no other address")]
+    OnlyAddress(String),
     #[error("unknown system {0}")]
     UnknownSystem(String),
     #[error("the system {0} was deleted and is not taken back")]

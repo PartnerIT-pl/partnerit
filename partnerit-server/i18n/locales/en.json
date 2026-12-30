@@ -802,6 +802,7 @@
     "tools_start_failed": "The tools did not start",
     "access_checked": "Way in checked",
     "access_entry_confirmed": "Way in confirmed",
+    "access_entry_deleted": "Way in deleted",
     "access_entry_retired": "Way in retired",
     "access_entry_set": "Way in saved",
     "access_probed": "Ways in tested",

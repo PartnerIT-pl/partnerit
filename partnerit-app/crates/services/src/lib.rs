@@ -25,6 +25,8 @@ pub mod error;
 mod evidence_tests;
 #[cfg(test)]
 mod access_delete_tests;
+#[cfg(test)]
+mod host_addresses_tests;
 pub mod files;
 pub mod gate;
 pub mod handover;
@@ -50,6 +52,7 @@ pub mod rdp_powershell;
 pub mod rdp_prompts;
 pub mod rdp_view;
 pub mod registry;
+pub mod host_addresses;
 pub mod host_merge;
 pub mod host_move;
 pub mod host_questions;

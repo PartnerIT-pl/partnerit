@@ -1048,6 +1048,34 @@ impl Registry {
         })
     }
 
+    /// The person says that `host` is at `address`, one that waits for them ([`AddressRecord::claimed`]): this one alone, written as
+    /// in the record. [`Registry::vouch_address`] is what follows from a way in, whatever its port.
+    pub fn accept_address(&self, host: &str, address: &str) -> Result<Host> {
+        self.mutate(|st, _| {
+            let i = host_index(st, host)?;
+            let waiting = st.hosts[i].addresses.iter_mut().find(|a| a.claimed && a.address == address);
+            waiting.ok_or_else(|| Error::AddressNotWaiting(host.to_string()))?.claimed = false;
+            Ok(st.hosts[i].clone())
+        })
+    }
+
+    /// The person says that `host` is not at `address`, one that waits for them. An address that counts is not taken away here:
+    /// it came from the machine's connections or from the person. The last address of a host stays.
+    pub fn remove_claimed_address(&self, host: &str, address: &str) -> Result<Host> {
+        self.mutate(|st, now| {
+            let i = host_index(st, host)?;
+            if !st.hosts[i].addresses.iter().any(|a| a.claimed && a.address == address) {
+                return Err(Error::AddressNotWaiting(host.to_string()));
+            }
+            if st.hosts[i].addresses.len() < 2 {
+                return Err(Error::OnlyAddress(host.to_string()));
+            }
+            st.hosts[i].addresses.retain(|a| a.address != address);
+            push_change(st, now, ChangeKind::HostAddressRemoved { host: host.to_string(), address: address.to_string() });
+            Ok(st.hosts[i].clone())
+        })
+    }
+
     /// Whether [`Registry::merge_hosts`] would accept the two records. The caller asks before it merges the knowledge
     /// base, whose merge comes first and does not know the kinds.
     pub fn check_merge(&self, keep: &str, absorb: &str) -> Result<()> {

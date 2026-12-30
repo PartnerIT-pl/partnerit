@@ -802,6 +802,7 @@
     "tools_start_failed": "Narzędzia nie uruchomiły się",
     "access_checked": "Sprawdzono sposób dostępu",
     "access_entry_confirmed": "Potwierdzono sposób dostępu",
+    "access_entry_deleted": "Usunięto sposób dostępu",
     "access_entry_retired": "Wycofano sposób dostępu",
     "access_entry_set": "Zapisano sposób dostępu",
     "access_probed": "Przetestowano sposoby dostępu",

@@ -134,6 +134,7 @@ export const AUDIT_KINDS = [
   // access
   'access_checked',
   'access_entry_confirmed',
+  'access_entry_deleted',
   'access_entry_retired',
   'access_entry_set',
   'access_probed',
