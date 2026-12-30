@@ -2921,12 +2921,14 @@ Then report the exact output of step 2.`
       if (form.dataset.host !== hostId) throw new Error(`the question is about ${form.dataset.host}`)
       const dialog = form.closest('dialog')!
       const lookup = await waitFor('the server to answer', () => (form.dataset.lookup === 'looking' ? null : form.dataset.lookup), 20000)
-      await waitFor('the choices', () => form.querySelector('[name=host-choice]'), 10000)
+      // With nothing to choose from (no system yet, no candidate) the question has only the fields of a new system.
+      await waitFor('the choices', () => form.querySelector('.host-choices'), 10000)
       const wrong = notSeen(dialog)
       if (wrong) throw new Error(`the question is open and is not seen: ${wrong}`)
       const choices = () => [...form.querySelectorAll<HTMLElement>('[name=host-choice]')]
       // A server's candidates can come above the choice that has the keyboard already.
       await waitFor('the keyboard on the first choice', () => {
+        if (!choices().length) return document.activeElement === byId('host-system-name')
         const at = choices().indexOf(document.activeElement as HTMLElement)
         return at === 0 || (at > 0 && lookup === 'known')
       }, 3000)
