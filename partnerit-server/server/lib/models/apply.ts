@@ -8,6 +8,7 @@
 //    a host in a system (registry_placement: one row per pair, so a host may be in several systems);
 //  - agents' facts (kb_agent_fact) likewise: per (host, system, key, person, user) the latest (time, item id) wins (the person's
 //    own facts have their own slot);
+//  - a way into a host that its user deleted keeps no older statement of that user (server/lib/models/access-deletions.ts);
 //  - the registry tables likewise (server/lib/models/registry.ts).
 import { and, asc, eq, getTableColumns, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
@@ -18,6 +19,7 @@ import { foldAudit } from './audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
 import { foldIncident, type IncidentRow } from './incidents'
 import { authorOf, checkAccessFact, isAccessKey, isConnectionCollector } from './access'
+import { applyAccessDeletions } from './access-deletions'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
 import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, HOSTS_MERGED, instanceOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, factValue, int, int4, isRecord, payloadOf, whenBy, type ModelItem } from './util'
@@ -44,6 +46,7 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
   // Before the two streams: what a deletion in the registry purges is purged after the owners are stored.
   await applyOwners(conn, items)
   await applyKb(conn, of('kb'))
+  await applyAccessDeletions(conn, of('kb'))
   await applyRegistry(conn, of('registry'))
   // A system with a tombstone keeps no rows: also not when the items about it arrive after the deletion (a core that
   // still has the system) or are replayed by the rebuild in any page order.
@@ -328,6 +331,11 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
       const known = hosts.get(hostId)
       hosts.set(hostId, { first: known && known.first < seen ? known.first : seen, last: known && known.last > seen ? known.last : seen })
       if (fromFact && systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: EPOCH, item: item.id, userId: item.userId })
+    }
+    // The fact of a way in that was deleted: only that it came, and about which host, is left of it.
+    if (p.purged === true) {
+      touchHost(clip(p.host_id), true)
+      continue
     }
     const fact = isRecord(p.fact) ? p.fact : null
     switch (item.kind) {

@@ -429,6 +429,7 @@ fn entries_travel_through_the_existing_import_with_the_persons_fact_kept_apart()
             agent_fact("00000000-0000-4000-8000-000000000003", "access.ssh[2222].port", Value::Int(2222), "user:bob.example", "2026-12-14T10:00:00Z"),
             agent_fact("00000000-0000-4000-8000-000000000004", "access.ssh[2222].colour", Value::text("red"), "claude:conv-example", "2026-12-14T10:00:00Z"),
         ],
+        ..ImportSet::default()
     };
     let report = kb.import(HOST_A, SYSTEM, &set).unwrap();
     assert_eq!((report.facts_added, report.agent_facts_added), (1, 2), "{report:?}");
@@ -502,6 +503,7 @@ fn what_another_core_sent_never_replaces_what_the_person_wrote_or_this_core_read
             from_elsewhere(2, "access.web[https-443].retired", Value::Bool(true), "user:alice.example", "2026-12-15T10:30:00Z"),
             from_elsewhere(3, "access.ssh[22].retired", Value::Bool(true), "user:alice.example", "2026-12-15T10:30:00Z"),
         ],
+        ..ImportSet::default()
     };
     let r = kb.import(HOST_A, SYSTEM, &set).unwrap();
     assert_eq!((r.facts_added, r.facts_older, r.agent_facts_added), (2, 1, 3), "{r:?}");
@@ -532,7 +534,7 @@ fn what_the_persons_own_other_core_read_or_they_wrote_there_needs_no_confirmatio
     let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
     let at = "2026-12-14T09:00:00Z";
     let mine = |f: ImportedAgentFact| ImportedAgentFact { own: true, ..f };
-    let set = |facts, agent_facts| ImportSet { from: "server".into(), facts, notes: vec![], agent_facts };
+    let set = |facts, agent_facts| ImportSet { from: "server".into(), facts, notes: vec![], agent_facts, ..ImportSet::default() };
     let web = |kb: &Kb| entries(kb).into_iter().find(|e| e.protocol == "web").unwrap();
     // The person's word from there, with the route the connection goes through.
     let written = set(vec![], vec![mine(from_elsewhere(1, URL, Value::text(OWN_URL), "user:alice.example", at)), mine(from_elsewhere(2, "access.web[https-443].via", Value::text("admin@jump.example.test:22"), "user:alice.example", at))]);
@@ -565,7 +567,7 @@ fn an_entry_of_another_core_waits_until_the_person_or_a_connection_of_this_core_
     let clock = TestClock::at("2026-12-15T10:00:00Z");
     let kb = open(dir.path(), &clock);
     let web = "access.web[https-443]";
-    let set = |facts, agent_facts| ImportSet { from: "server".into(), facts, notes: vec![], agent_facts };
+    let set = |facts, agent_facts| ImportSet { from: "server".into(), facts, notes: vec![], agent_facts, ..ImportSet::default() };
     kb.import(HOST_A, SYSTEM, &set(vec![read_elsewhere(1, URL, Value::text(OWN_URL), "2026-12-14T09:00:00Z"), read_elsewhere(2, &format!("{web}.reached_from"), Value::List(vec!["bob@other (core-bbbb)".into()]), "2026-12-14T09:00:00Z")], vec![])).unwrap();
     let e = &entries(&kb)[0];
     assert!(e.needs_confirmation, "{e:?}");
@@ -714,6 +716,7 @@ fn an_emptied_field_is_carried_to_another_core() {
         facts: vec![read_elsewhere(1, URL, Value::text(OWN_URL), "2026-12-27T08:00:00Z"), read_elsewhere(2, via, Value::text("ops@jump.example.test:22"), "2026-12-27T08:00:00Z")],
         notes: vec![],
         agent_facts: vec![ImportedAgentFact { own: true, ..from_elsewhere(1, via, Value::text(""), "user:alice.example", "2026-12-27T09:00:00Z") }, from_elsewhere(2, account, Value::text(""), "claude:conv-example", "2026-12-27T09:00:00Z")],
+        ..ImportSet::default()
     };
     let r = kb.import(HOST_A, SYSTEM, &set).unwrap();
     assert_eq!((r.agent_facts_added, r.agent_facts_rejected.len(), r.facts_added), (1, 1, 2), "an agent empties nothing: {r:?}");

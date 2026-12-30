@@ -276,6 +276,23 @@ export const kbFactGone = pgTable(
   (t) => [primaryKey({ columns: [t.factId, t.userId] })],
 )
 
+/**
+ * The ways into hosts that a user deleted completely (`access_entry_deleted`, server/lib/models/access-deletions.ts): what the
+ * user's devices state about the entry with a time up to `deleted_at` does not count and is not kept.
+ */
+export const kbAccessDeleted = pgTable(
+  'kb_access_deleted',
+  {
+    userId: text('user_id').notNull(),
+    hostId: text('host_id').notNull(),
+    protocol: text('protocol').notNull(),
+    /** The id in `access.<protocol>[<id>]`. */
+    entry: text('entry').notNull(),
+    deletedAt: timestamp('deleted_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.hostId, t.protocol, t.entry] }), index('kb_access_deleted_host_idx').on(t.hostId)],
+)
+
 export const kbNote = pgTable(
   'kb_note',
   {

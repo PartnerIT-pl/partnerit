@@ -215,7 +215,7 @@ fn what_came_from_another_core_does_not_come_back_doubled_after_a_merge_here() {
         remote_host: Some(REMOTE.into()),
         own: false,
     };
-    let set = || ImportSet { from: "server".into(), facts: vec![collected.clone()], notes: server_notes(&two, &[REMOTE]), agent_facts: server_facts(&two) };
+    let set = || ImportSet { from: "server".into(), facts: vec![collected.clone()], notes: server_notes(&two, &[REMOTE]), agent_facts: server_facts(&two), ..ImportSet::default() };
     one.import(HOST_B, SYSTEM, &set()).unwrap();
     // Its own note, whose old identifier the server still has.
     agent_note(&one, HOST_B, Some(SYSTEM), "Seen here.");

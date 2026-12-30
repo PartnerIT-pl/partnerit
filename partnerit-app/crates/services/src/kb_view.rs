@@ -818,7 +818,7 @@ pub fn summarise(changes: &[Change]) -> Changed {
         match &c.event {
             ChangeEvent::DocumentRegenerated { document_id, .. } => out.documents.push(document_id.clone()),
             ChangeEvent::NoteAdded { document_id, .. } | ChangeEvent::NoteEdited { document_id, .. } | ChangeEvent::NoteDeleted { document_id, .. } => out.notes.push(document_id.clone()),
-            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } | ChangeEvent::SystemPurged { .. } | ChangeEvent::HostPurged { .. } => {
+            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } | ChangeEvent::SystemPurged { .. } | ChangeEvent::HostPurged { .. } | ChangeEvent::AccessEntryDeleted { .. } | ChangeEvent::AccessEntryPurged { .. } => {
                 out.facts = true
             }
         }

@@ -15,6 +15,9 @@
 //!   nor one that was deleted there. The deletions of the absorbed record are carried over with their identifiers, so that
 //!   an import does not bring those notes back.
 //!
+//! A way in that the person deleted on the kept host does not come back with what the absorbed record knew of it before that,
+//! and one they deleted on the absorbed record stays deleted, unless the kept host has it (see [`crate::access_deletion`]).
+//!
 //! [`Kb::merge_claimed_host`] is the same for two records that only an agent said are one. The ways in of the absorbed record may
 //! then be of a machine of the agent's choice, and the person's password goes where a confirmed way in leads. So they arrive as
 //! facts to confirm, except where the kept host has the same way in confirmed; they never take the place of what was read for
@@ -35,6 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::access::{default_id, is_binding_protocol, parse_access_key, same_way, AccessEntry, AccessKey};
+use crate::access_deletion::{DeletedEntry, DELETED_ACCESS};
 use crate::access_store::entries_in;
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::Result;
@@ -121,6 +125,14 @@ impl Kb {
         let now = self.now();
         let mut events: Vec<(String, ChangeEvent)> = Vec::new();
 
+        // The deleted ways in of the absorbed record. An agent's word that the two are one deletes nothing on the kept host.
+        if !claimed {
+            let marks: Vec<DeletedEntry> = store::read_lines(&host_dir(self.root(), &absorb).join(DELETED_ACCESS))?;
+            let new = |m: &DeletedEntry| !inner.holds_entry(&keep, &m.prefix()) && inner.deleted_at(&keep, &m.prefix()).is_none_or(|at| at < m.deleted_at.as_str());
+            let marks = marks.into_iter().filter(new).map(|m| DeletedEntry { host_id: keep.clone(), from_server: false, ..m }).collect();
+            self.delete_entries(&mut inner, marks)?;
+        }
+
         // Collectors' facts and runs.
         if let Some(from) = inner.hosts.get(&absorb).cloned() {
             let into = inner.hosts.get(&keep).cloned().unwrap_or_default();
@@ -137,6 +149,9 @@ impl Kb {
                     None => (f.key.clone(), f.confidence),
                 };
                 let key = &key;
+                if inner.closed(&keep, key, &f.collected_at, f.origin.as_ref().is_none_or(|o| o.own)) {
+                    continue;
+                }
                 let supersedes = match into.current.get(key) {
                     // Another reading that waits does not take the place of what was read.
                     Some(cur) if cur.confidence == Confidence::Read && confidence == Confidence::ToConfirm => continue,
@@ -215,6 +230,9 @@ impl Kb {
             let into: BTreeMap<String, AgentFact> = inner.last_agent_facts(&(keep.clone(), place.clone()));
             let mut fresh = Vec::new();
             for f in from.values() {
+                if inner.closed(&keep, &f.key, &f.recorded_at, f.origin.as_ref().is_none_or(|o| o.own)) {
+                    continue;
+                }
                 let supersedes = match into.get(&f.slot()) {
                     Some(cur) if cur.recorded_at >= f.recorded_at => continue,
                     Some(cur) => Some(cur.id.clone()),
@@ -303,7 +321,7 @@ impl Kb {
 
         // The absorbed record's content is on the kept host: its files go.
         let own = host_dir(self.root(), &absorb);
-        for name in [FACTS, AGENT_FACTS, NOTES, DOCUMENT] {
+        for name in [FACTS, AGENT_FACTS, NOTES, DOCUMENT, DELETED_ACCESS] {
             store::remove_file(&own.join(name))?;
         }
         let _ = std::fs::remove_dir(&own);
@@ -315,6 +333,7 @@ impl Kb {
             let _ = std::fs::remove_dir(&dir);
         }
         inner.hosts.remove(&absorb);
+        inner.deleted_access.remove(&absorb);
         inner.agent_facts.retain(|(h, _), _| *h != absorb);
         inner.retracted_facts.retain(|(h, _), _| *h != absorb);
         inner.notes.retain(|(d, _), _| *d != old_doc);

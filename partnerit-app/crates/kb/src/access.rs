@@ -1029,6 +1029,9 @@ fn fold_unnamed(all: &mut Vec<AccessEntry>) {
     all.append(&mut named);
 }
 
+/// The fields that do not say where an entry leads, as whom, or what it is.
+const BOOKKEEPING_FIELDS: [&str; 9] = ["last_used", "reached_from", "retired", "state", "verified_at", "rights", "login", "identity", "client_version"];
+
 /// Groups the facts of a host into entries. `collected` are its current collected facts, `gone` the collected facts a
 /// later complete run no longer found, `agent` the agents' and the person's current facts (every place). Retired
 /// entries are dropped unless `include_retired`.
@@ -1064,6 +1067,12 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
     }
     let mut out = Vec::new();
     for ((protocol, id), mut cands) in by_entry {
+        // What a use or a check adds to an entry that is there says nothing of the way in by itself. It is left when a core of
+        // the person used the entry after it was deleted elsewhere and before it heard of that; its next connection
+        // writes the whole entry again.
+        if cands.iter().all(|c| BOOKKEEPING_FIELDS.contains(&c.field.as_str())) {
+            continue;
+        }
         // Best first; of equal rank what arose on this core (what the person wrote here stays over what they wrote on
         // another core of theirs, whatever the dates say), then the newest.
         cands.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.imported.cmp(&b.imported)).then_with(|| b.date.cmp(&a.date)));

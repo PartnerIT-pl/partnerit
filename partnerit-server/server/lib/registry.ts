@@ -24,6 +24,7 @@ import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, 
 import { alias } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
 import { kbAgentFact, kbFact, kbNote, kbSystem, registryAddress, registryAuthority, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
+import { accessDeletionsOf } from './models/access-deletions'
 import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, deletedSystemsKnownTo, type RecordKind } from './models/registry'
 import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, routesOutsideScope, scopesIn, valueInScope, type Placed } from './clusters'
 import { isRecord } from './models/util'
@@ -44,6 +45,9 @@ export const DESCRIBE_MAX_NOTES = 500
 /** The largest page of agents' facts in the download of a system. */
 export const DESCRIBE_MAX_AGENT_FACTS = 500
 const SYSTEM_ID = /^[0-9a-f-]{1,64}$/i
+
+/** The deleted ways in one download names; each device keeps those it was told of. */
+export const DESCRIBE_MAX_ACCESS_DELETIONS = 5000
 
 export interface Shared {
   host_id: string
@@ -573,6 +577,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     agent_facts_page: agentPage,
     agent_facts_limit: agentLimit,
     agent_facts_total: agentTotal?.n ?? 0,
+    // The ways into these hosts that the caller deleted on any device: only their own, a deletion says nothing to other people's cores.
+    access_deletions: page === 1 ? await accessDeletionsOf(db, who.userId, ids, DESCRIBE_MAX_ACCESS_DELETIONS) : [],
     notes: notes.map((n) => ({
       note_id: n.noteId, document_id: n.documentId, kind: n.kind, text: n.text, basis: n.basis, author: n.author, created_at: iso(n.createdAt),
       refs: Array.isArray(n.refs) ? n.refs : [], revision: n.revision, edited_at: iso(n.editedAt), deleted_at: iso(n.deletedAt),

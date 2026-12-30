@@ -23,6 +23,8 @@ pub mod display;
 pub mod error;
 #[cfg(all(test, unix))]
 mod evidence_tests;
+#[cfg(test)]
+mod access_delete_tests;
 pub mod files;
 pub mod gate;
 pub mod handover;

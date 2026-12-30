@@ -23,7 +23,10 @@
 //! - a note that another core copied when it merged two records of this machine is known by its identifier as the note held here
 //!   ([`crate::notes`]): the copy takes the held one's place, unless the held one is a later version, was deleted here, or was
 //!   written here. When both come in one download, only the copy is taken;
-//! - nothing is added to the change list: the facts and notes are on the server already (an echo would upload them a
+//! - a way in that the person deleted on another core of theirs is deleted here first, and what is not later than its deletion
+//!   is not taken from anywhere (see [`crate::access_deletion`]);
+//! - nothing is added to the change list (but the deletion of a way in that the server knows under another identifier of the
+//!   host): the facts and notes are on the server already (an echo would upload them a
 //!   second time under this station), and a later local reading of the same key supersedes the imported fact in the
 //!   usual way. Moving a host's unplaced notes into the system is the caller's separate step ([`Kb::assign_host`]).
 
@@ -32,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use partnerit_secrets::RedactionContext;
 use serde::{Deserialize, Serialize};
 
+use crate::access_deletion::DeletedEntry;
 use crate::collect::{definition, SecretHit};
 use crate::error::Result;
 use crate::kb::{clean_key, host_dir, line, placement_dir, Kb};
@@ -123,6 +127,16 @@ pub struct ImportedNote {
     pub device: Option<String>,
 }
 
+/// A way into the host that the person deleted on another core of theirs ([`crate::ChangeEvent::AccessEntryDeleted`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedAccessDeletion {
+    pub protocol: String,
+    pub entry: String,
+    pub deleted_at: String,
+    /// The identifier of the host it was sent for.
+    pub remote_host: String,
+}
+
 /// What to import, and from where (`from` is the [`Origin::from`] of every item, such as `server`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportSet {
@@ -130,6 +144,9 @@ pub struct ImportSet {
     pub facts: Vec<ImportedFact>,
     pub notes: Vec<ImportedNote>,
     pub agent_facts: Vec<ImportedAgentFact>,
+    /// Taken over before the rest. Only this person's: what another one deletes stays here.
+    #[serde(default)]
+    pub access_deletions: Vec<ImportedAccessDeletion>,
 }
 
 /// An item that was not imported, and why (English, never the item's text).
@@ -160,6 +177,8 @@ pub struct ImportReport {
     /// The local agent's fact of the key and place was recorded at the same time or later; it stays.
     pub agent_facts_older: usize,
     pub agent_facts_rejected: Vec<Rejected>,
+    /// Ways in that were deleted here because the person deleted them on another core.
+    pub access_entries_deleted: usize,
     /// Secrets found in keys, values or commands: stored as their markers, reported by rule and key.
     pub secrets: Vec<SecretHit>,
     /// Values cut to the size limits.
@@ -169,7 +188,7 @@ pub struct ImportReport {
 impl ImportReport {
     /// True when the import wrote nothing.
     pub fn is_empty(&self) -> bool {
-        self.facts_added == 0 && self.notes_added == 0 && self.notes_updated == 0 && self.agent_facts_added == 0 && self.agent_facts_retracted == 0
+        self.facts_added == 0 && self.notes_added == 0 && self.notes_updated == 0 && self.agent_facts_added == 0 && self.agent_facts_retracted == 0 && self.access_entries_deleted == 0
     }
 }
 
@@ -224,7 +243,7 @@ impl Kb {
         let host = check_uuid("host identifier", host)?;
         let system = check_uuid("system identifier", system)?;
         let from = label(&set.from).ok_or_else(|| crate::error::invalid("origin", "", "must be 1 to 200 characters of public text"))?;
-        if set.facts.len() > MAX_IMPORT_ITEMS || set.notes.len() > MAX_IMPORT_ITEMS || set.agent_facts.len() > MAX_IMPORT_ITEMS {
+        if set.facts.len() > MAX_IMPORT_ITEMS || set.notes.len() > MAX_IMPORT_ITEMS || set.agent_facts.len() > MAX_IMPORT_ITEMS || set.access_deletions.len() > MAX_IMPORT_ITEMS {
             return Err(crate::error::invalid("import", "", "too many facts, agents' facts or notes in one import"));
         }
         let mut report = ImportReport::default();
@@ -237,6 +256,26 @@ impl Kb {
             imported_at: now.clone(),
             own,
         };
+
+        // ---- deleted ways in, before the facts that would bring them back
+        let mut deletions: Vec<DeletedEntry> = Vec::new();
+        for d in &set.access_deletions {
+            let Some(deleted_at) = normalize_time(&d.deleted_at) else { continue };
+            // The server knows this host's facts by the identifier the deletion names: under another one it needs telling.
+            let from_server = d.remote_host.eq_ignore_ascii_case(&host);
+            let e = DeletedEntry { host_id: host.clone(), protocol: d.protocol.clone(), entry: d.entry.clone(), deleted_at, from_server };
+            if !e.is_valid() || inner.deleted_at(&host, &e.prefix()).is_some_and(|at| at >= e.deleted_at.as_str()) {
+                continue;
+            }
+            // One mark for an entry, the latest, also when it was deleted under several identifiers of the host.
+            match deletions.iter_mut().find(|x| x.prefix() == e.prefix()) {
+                Some(x) if (&x.deleted_at, x.from_server) >= (&e.deleted_at, e.from_server) => {}
+                Some(x) => *x = e,
+                None => deletions.push(e),
+            }
+        }
+        report.access_entries_deleted = deletions.iter().filter(|e| inner.holds_entry(&host, &e.prefix())).count();
+        self.delete_entries(&mut inner, deletions)?;
 
         // ---- facts
         let dir = host_dir(self.root(), &host);
@@ -319,6 +358,10 @@ impl Kb {
                 report.secrets.extend(r.hits.iter().map(|h| SecretHit::of(h, Some(key.clone()))));
             }
             let remote_host = f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok());
+            if inner.closed(&host, &key, &collected_at, f.own) {
+                report.facts_older += 1;
+                continue;
+            }
             let supersedes = match current.get(&key) {
                 Some(cur) if !access::replaces(&key, cur, &collected_at, true) => {
                     report.facts_older += 1;
@@ -438,6 +481,10 @@ impl Kb {
             };
             if ids.contains(&id) {
                 report.agent_facts_known += 1;
+                continue;
+            }
+            if inner.closed(&host, &key, &recorded_at, f.own) {
+                report.agent_facts_older += 1;
                 continue;
             }
             let slot = fact_slot(&key, author, true);

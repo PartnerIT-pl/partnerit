@@ -31,7 +31,7 @@
 
 use std::time::Duration;
 
-use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
+use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedAccessDeletion, ImportedAgentFact, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
 use partnerit_sync::{DescriptionPages, LookupCluster, LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, AGENT_FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
 use partnerit_systems::{Adoption, DeletedWorkspace, FingerprintKind, Host, Reach, RecordKind, Registry, System, SystemWorkspace, Workspace, WorkspaceDownload};
 use serde::Serialize;
@@ -389,7 +389,7 @@ pub fn refresh_workspaces(client: &RegistryClient, tokens: &dyn TokenSource, reg
 pub struct RefreshReport {
     /// Local hosts placed in the system that were brought up to date.
     pub hosts: usize,
-    /// Facts, notes and agents' facts that were new to this core, a newer version of a note, or a retraction, all hosts
+    /// Facts, notes and agents' facts that were new to this core, a newer version of a note, a retraction or a deleted way in, all hosts
     /// together.
     pub added: usize,
     /// The local copy was marked as deleted on the server and is not any more: the server has the system again.
@@ -422,7 +422,7 @@ pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registr
     for host in &hosts {
         let Some(attached) = refresh_described(registry, kb, &host.id, &system_id, by, &description)? else { continue };
         report.hosts += 1;
-        report.added += attached.import.facts_added + attached.import.notes_added + attached.import.notes_updated + attached.import.agent_facts_added + attached.import.agent_facts_retracted;
+        report.added += attached.import.facts_added + attached.import.notes_added + attached.import.notes_updated + attached.import.agent_facts_added + attached.import.agent_facts_retracted + attached.import.access_entries_deleted;
     }
     Ok(report)
 }
@@ -582,7 +582,14 @@ fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d
             })
         })
         .collect();
-    let import = kb.import(&host.id, &system.id, &ImportSet { from: "server".into(), facts, notes, agent_facts })?;
+    // Only this account's own come; what another person deletes stays here.
+    let access_deletions = d
+        .access_deletions
+        .iter()
+        .filter(|x| matched.contains(&x.host_id.to_ascii_lowercase()))
+        .map(|x| ImportedAccessDeletion { protocol: x.protocol.clone(), entry: x.entry.clone(), deleted_at: x.deleted_at.clone(), remote_host: x.host_id.clone() })
+        .collect();
+    let import = kb.import(&host.id, &system.id, &ImportSet { from: "server".into(), facts, notes, agent_facts, access_deletions })?;
     let catalog = catalog_of(registry);
     let system_document = kb.write_document(&Target::system(&system.id)?, &catalog)?;
     let host_document = kb.write_document(&Target::host(&host.id)?, &catalog)?;

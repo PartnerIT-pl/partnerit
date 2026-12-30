@@ -602,3 +602,37 @@ fn a_clone_on_the_server_with_the_same_key_and_another_name_is_not_this_machine(
     assert_eq!(reached.iter().map(|x| x.instance.as_str()).collect::<Vec<_>>(), ["core-aaaa"], "the clone's core is not this machine's");
     assert_eq!(rep.import.facts_added, 2, "only the facts of the matched record: {rep:?}");
 }
+
+/// The person deleted a way in on another core: this one does it with the next refresh, and says so to the server only under
+/// the identifier it knows the machine by itself.
+#[test]
+fn a_way_in_deleted_on_another_core_goes_here_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    let current = Arc::new(Mutex::new(description("Billing")));
+    let served = current.clone();
+    let (base, _) = stand_in(Box::new(move |_, _| (200, served.lock().unwrap().clone())));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    current.lock().unwrap()["agent_facts"].as_array_mut().unwrap().push(agent_fact("a0000000-0000-4000-8000-000000000009", REMOTE_HOST, None, "access.web[panel].url", "https://panel.example.test"));
+    attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    let entries = || kb.access_entries(&host.id, &[SYS.to_string()], true).len();
+    assert_eq!(entries(), 1);
+    // A server that does not know deletions yet sends none, and nothing changes.
+    assert_eq!(refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap().added, 0);
+
+    // One of a host that is not this machine is not this one's.
+    let deleted = |host: &str| json!({"host_id": host, "protocol": "web", "entry": "panel", "deleted_at": "2026-12-13T09:00:00.000Z"});
+    current.lock().unwrap()["access_deletions"] = json!([deleted(OTHER_HOST)]);
+    assert_eq!(refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap().added, 0);
+    let before = kb.last_change();
+    current.lock().unwrap()["access_deletions"] = json!([deleted(OTHER_HOST), deleted(REMOTE_HOST)]);
+    assert_eq!(refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap().added, 1);
+    assert_eq!(entries(), 0);
+    let told: Vec<_> = kb.changes_since(before).unwrap().iter().filter(|c| c.kind() == "access_entry_deleted").map(|c| c.event.host().unwrap().to_string()).collect();
+    assert_eq!(told, std::slice::from_ref(&host.id));
+    // The server still has the fact in this answer; it does not come back, and a repeat is quiet.
+    let last = kb.last_change();
+    assert_eq!((refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap().added, entries(), kb.last_change()), (0, 0, last));
+}

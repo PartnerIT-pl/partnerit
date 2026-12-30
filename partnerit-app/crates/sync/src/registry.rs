@@ -26,6 +26,8 @@
 //!      "agent_facts":[{"fact_id","host_id","system_id" (null: the host in every system),"key","value","subject","basis",
 //!                      "channel","session","author","recorded_at","device":{"id","name"},"own","retracted" (then "value" and "basis" are null)}],
 //!      "agent_facts_page","agent_facts_limit","agent_facts_total"}
+//! The first page also has "access_deletions":[{"host_id","protocol","entry","deleted_at"}]: the ways in that the caller's own
+//! account deleted (an older server sends none).
 //! 404 {"error":"not_found"}     the server knows no such system
 //!
 //! GET /api/sync/registry/workspaces
@@ -240,6 +242,15 @@ pub struct FactPage {
     pub total: u64,
 }
 
+/// A way into a host that this account deleted (`partnerit-kb`'s `access_entry_deleted`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RemoteAccessDeletion {
+    pub host_id: String,
+    pub protocol: String,
+    pub entry: String,
+    pub deleted_at: String,
+}
+
 /// A fact an agent of some core recorded, as the server gives it. `value` stays a JSON value: the caller checks its shape.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RemoteAgentFact {
@@ -317,6 +328,9 @@ pub struct SystemDescription {
     pub agent_facts: Vec<RemoteAgentFact>,
     #[serde(default)]
     pub agent_facts_total: u64,
+    /// The ways into the hosts that this account deleted on any of its cores.
+    #[serde(default)]
+    pub access_deletions: Vec<RemoteAccessDeletion>,
 }
 
 /// The page of each of the three lists of a description (each from 1).

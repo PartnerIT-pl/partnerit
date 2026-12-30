@@ -62,6 +62,13 @@ pub enum ChangeEvent {
     /// `host:<uuid>`. An older build cannot read the kind, but it refuses the registry's file anyway once a host was
     /// deleted (format version 5 of `partnerit-systems`).
     HostPurged { document_id: String },
+    /// The person deleted a way into the host completely ([`crate::Kb::delete_access_entry`]), `entry` being the id of
+    /// `access.<protocol>[<id>]`: statements about it that are not later than `deleted_at` do not count any more, wherever they
+    /// are held. `document_id` is `host:<uuid>`, for the index of the server; one that does not know the kind stores it and does
+    /// what it says when it is updated.
+    AccessEntryDeleted { document_id: String, host_id: String, protocol: String, entry: String, deleted_at: String },
+    /// Replaces a change that carried a fact of a deleted way in, as [`ChangeEvent::HostPurged`] does for a host.
+    AccessEntryPurged { document_id: String },
 }
 
 impl ChangeEvent {
@@ -72,11 +79,12 @@ impl ChangeEvent {
             | ChangeEvent::FactSuperseded { host_id, .. }
             | ChangeEvent::FactGone { host_id, .. }
             | ChangeEvent::AgentFactAdded { host_id, .. }
-            | ChangeEvent::HostPlaced { host_id, .. } => Some(host_id),
+            | ChangeEvent::HostPlaced { host_id, .. }
+            | ChangeEvent::AccessEntryDeleted { host_id, .. } => Some(host_id),
             ChangeEvent::NoteAdded { document_id, .. }
             | ChangeEvent::NoteEdited { document_id, .. }
             | ChangeEvent::NoteDeleted { document_id, .. }
-            | ChangeEvent::DocumentRegenerated { document_id, .. } | ChangeEvent::SystemPurged { document_id } | ChangeEvent::HostPurged { document_id } => {
+            | ChangeEvent::DocumentRegenerated { document_id, .. } | ChangeEvent::SystemPurged { document_id } | ChangeEvent::HostPurged { document_id } | ChangeEvent::AccessEntryPurged { document_id } => {
                 document_id.strip_prefix("host:")
             }
         }
@@ -97,6 +105,8 @@ impl Change {
             ChangeEvent::HostPlaced { .. } => "host_placed",
             ChangeEvent::SystemPurged { .. } => "system_purged",
             ChangeEvent::HostPurged { .. } => "host_purged",
+            ChangeEvent::AccessEntryDeleted { .. } => "access_entry_deleted",
+            ChangeEvent::AccessEntryPurged { .. } => "access_entry_purged",
         }
     }
 }

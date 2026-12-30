@@ -1,6 +1,8 @@
 //! The store side of the access entries: reading a host's entries and recording what a successful login tells
 //! (see [`crate::access`]).
 
+use std::collections::BTreeSet;
+
 use partnerit_secrets::scan;
 use time::OffsetDateTime;
 
@@ -296,6 +298,8 @@ impl Kb {
         let mut new_facts = Vec::new();
         let mut new_keys = 0;
         for (key, value) in wanted {
+            // A connection of the past does not bring back a way in that was deleted since.
+            let Some(collected_at) = inner.statement_time(host, &hs, &key, at) else { continue };
             let is_route = ROUTE_FIELDS.iter().any(|f| key.ends_with(&format!(".{f}")));
             // The address of the page an agent went to does not replace the known one of the entry by itself.
             let other_url = key.ends_with(".url") && hs.current.get(&key).is_some_and(|cur| cur.confidence == Confidence::Read && cur.value != value);
@@ -313,7 +317,6 @@ impl Kb {
                     None
                 }
             };
-            let collected_at = hs.statement_time(&key, at);
             new_facts.push(Fact {
                 id: new_uuid(),
                 host_id: host.to_string(),
@@ -396,6 +399,21 @@ pub(crate) fn entries_in(inner: &Inner, host: &str, systems: &[String], include_
     };
     let agent = inner.agent_facts_of(&host, &systems);
     group(&collected, &gone, &agent, include_retired)
+}
+
+/// Every entry of a host, the retired ones too, as it would be without those whose keys begin with one of `without`.
+pub(crate) fn entries_without(inner: &Inner, host: &str, systems: &[String], without: &BTreeSet<String>) -> Vec<AccessEntry> {
+    let stays = |key: &str| !without.iter().any(|p| key.starts_with(p));
+    let systems: Vec<String> = systems.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let (collected, gone): (Vec<&Fact>, Vec<GoneFact>) = match inner.hosts.get(host) {
+        Some(hs) => (
+            hs.current.values().filter(|f| stays(&f.key)).collect(),
+            hs.gone.values().filter(|(f, _)| stays(&f.key)).map(|(fact, at)| GoneFact { fact: fact.clone(), gone_at: at.clone() }).collect(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let agent: Vec<_> = inner.agent_facts_of(host, &systems).into_iter().filter(|f| stays(&f.key)).collect();
+    group(&collected, &gone, &agent, true)
 }
 
 /// What a fact's command field keeps: one line of at most 500 characters, without secrets.

@@ -42,7 +42,7 @@
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import {
-  beadsDatabase, beadsIssue, deletionAccepted, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
+  beadsDatabase, beadsIssue, deletionAccepted, kbAccessDeleted, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
   registryLaunchWorkspace, registryPlacement, registryProduction, registryReach, registryScope,
   registrySystem, registryDownload, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
 } from '../../db/schema'
@@ -1224,6 +1224,7 @@ async function purgeHostsOf(conn: Conn, hostIds: string[], userIds: string[]): P
   await conn.delete(kbFactGone).where(inArray(kbFactGone.factId, facts))
   await conn.delete(kbFact).where(and(inArray(kbFact.hostId, hostIds), inArray(kbFact.userId, userIds)))
   await conn.delete(kbAgentFact).where(and(inArray(kbAgentFact.hostId, hostIds), inArray(kbAgentFact.userId, userIds)))
+  await conn.delete(kbAccessDeleted).where(and(inArray(kbAccessDeleted.hostId, hostIds), inArray(kbAccessDeleted.userId, userIds)))
   await conn.delete(kbNote).where(and(inArray(kbNote.documentId, documents), inArray(kbNote.userId, userIds)))
   await conn.delete(kbDocumentVersion).where(and(inArray(kbDocumentVersion.documentId, documents), inArray(kbDocumentVersion.userId, userIds)))
 }
@@ -1248,6 +1249,7 @@ async function purgeHostsOfAll(conn: Conn, hostIds: string[], items: number[] | 
   )
   await conn.delete(kbFact).where(inArray(kbFact.hostId, hostIds))
   await conn.delete(kbAgentFact).where(inArray(kbAgentFact.hostId, hostIds))
+  await conn.delete(kbAccessDeleted).where(inArray(kbAccessDeleted.hostId, hostIds))
   await conn.delete(kbNote).where(inArray(kbNote.documentId, documents))
   await conn.delete(kbDocumentVersion).where(inArray(kbDocumentVersion.documentId, documents))
   await conn.delete(kbHost).where(inArray(kbHost.hostId, hostIds))

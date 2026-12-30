@@ -325,6 +325,11 @@ const checked = groupAccess([
   { key: 'access.k8s[p].server', value: 'https://api.example.test', kind: 'connection', at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: 'to_confirm', factId: 'b2', author: null, goneAt: null },
 ])
 check(checked[0]?.needs_confirmation === false, 'what only the core\'s check writes is not something a person confirms', JSON.stringify(checked))
+const usedOnly = [
+  { key: 'access.web[p].last_used', value: '2026-12-01', kind: 'connection' as const, at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: 'read', factId: 'u1', author: null, goneAt: null },
+  { key: 'access.web[p].reached_from', value: ['ann@jump (core-aaaa)'], kind: 'connection' as const, at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: 'read', factId: 'u2', author: null, goneAt: null },
+]
+check(groupAccess(usedOnly, true).length === 0 && groupAccess([...usedOnly, { ...usedOnly[0]!, key: 'access.web[p].url', value: 'http://a.example' }]).length === 1, 'that something was used is no way in by itself')
 
 // Items uploaded before the server knew the fields are kept; the rebuild of the upgrade (a new models version) folds them.
 const HB = 'ac010000-0000-4000-8000-0000000000b1'
@@ -338,6 +343,7 @@ const earlier = [
   collected(37, 'access.web[c].azure_bastion', 'rg/bastion/rg/vm:3000', '2026-12-12T09:00:00Z', 'connection.web'),
   collected(38, 'access.web[c].kubernetes', 'ns/pod/grafana:3000', '2026-12-12T09:00:00Z', 'connection.web'),
   collected(39, 'access.k8s[p].state', 'needs_person', '2026-12-12T09:00:00Z', 'connection.k8s'),
+  collected(40, 'access.k8s[p].context', 'prod', '2026-12-12T09:00:00Z', 'connection.k8s'),
 ].map(onHost)
 const upgraded = await inRollback(async (tx) => {
   await store(tx, earlier)

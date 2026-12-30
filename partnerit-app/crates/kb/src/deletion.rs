@@ -17,6 +17,10 @@
 //! not seen here, because the knowledge base does not know the registry: the caller compares the two when it starts
 //! ([`Kb::delete_left_behind`]).
 //!
+//! One way into a host is deleted by the same steps ([`Kb::delete_access_entry`], see [`crate::access_deletion`]): instead of a
+//! directory its lines go from the files, and in step 3 the change that tells the server is added in the same rename, so that
+//! it is there exactly when the content is not.
+//!
 //! An older build does not know the file and ignores it, as before there was one; the next open of this build does the rest.
 
 use std::collections::BTreeSet;
@@ -24,7 +28,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::changes::{Change, ChangeEvent};
+use crate::access_deletion::{remove_from_files, DeletedEntry};
+use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{Error, Result};
 use crate::kb::{host_dir, is_uuid, line, placement_dir, HostHoldings, Inner, Kb};
 use crate::model::check_uuid;
@@ -40,6 +45,17 @@ pub(crate) struct Deletions {
     systems: Vec<String>,
     #[serde(default)]
     hosts: Vec<String>,
+    /// Ways into hosts that stay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) entries: Vec<DeletedEntry>,
+}
+
+/// What [`Deletions::finish`] did.
+pub(crate) struct Finished {
+    /// A file held something of what was deleted.
+    held: bool,
+    /// The number of the last change, when changes were added.
+    last_seq: Option<u64>,
 }
 
 impl Deletions {
@@ -55,6 +71,9 @@ impl Deletions {
         if let Some(bad) = all.systems.iter().chain(&all.hosts).find(|id| !is_uuid(id)) {
             return Err(Error::Corrupt { path, line: 1, reason: format!("{:?} is not an identifier", bad.chars().take(80).collect::<String>()) });
         }
+        if all.entries.iter().any(|e| !e.is_valid()) {
+            return Err(Error::Corrupt { path, line: 1, reason: "a deleted way in is not named as one".into() });
+        }
         match all.finish(root) {
             Ok(_) | Err(Error::Io { .. }) => Ok(all),
             Err(e) => Err(e),
@@ -62,7 +81,7 @@ impl Deletions {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.systems.is_empty() && self.hosts.is_empty()
+        self.systems.is_empty() && self.hosts.is_empty() && self.entries.is_empty()
     }
 
     pub(crate) fn has_system(&self, system: &str) -> bool {
@@ -77,8 +96,8 @@ impl Deletions {
         store::write_atomic(&root.join(DELETIONS), line(self).as_bytes(), Stage::Complete)
     }
 
-    /// Steps 2 to 4 for everything in the list, which is empty afterwards. Returns whether any file held something.
-    fn finish(&mut self, root: &Path) -> Result<bool> {
+    /// Steps 2 to 4 for everything in the list, which is empty afterwards.
+    fn finish(&mut self, root: &Path) -> Result<Finished> {
         let mut dirs: Vec<PathBuf> = self.systems.iter().map(|s| root.join("systems").join(s)).collect();
         if !self.hosts.is_empty() {
             let systems = store::subdirs(&root.join("systems"), is_uuid)?;
@@ -91,17 +110,30 @@ impl Deletions {
         for dir in &dirs {
             held |= store::remove_dir(dir)?;
         }
+        // A host that is deleted as a whole takes its entries along.
+        let entries: Vec<&DeletedEntry> = self.entries.iter().filter(|e| !self.has_host(&e.host_id)).collect();
+        held |= remove_from_files(root, &entries)?;
         let path = root.join(CHANGES);
         let mut changes = store::read_lines::<Change>(&path)?;
-        if self.purge(&mut changes) {
-            held = true;
+        let purged = self.purge(&mut changes);
+        held |= purged;
+        let mut last_seq = None;
+        for event in entries.iter().filter(|e| !e.from_server).map(|e| e.change()) {
+            if !changes.iter().any(|c| c.event == event) {
+                let seq = changes.last().map_or(0, |c| c.seq) + 1;
+                let ChangeEvent::AccessEntryDeleted { deleted_at, .. } = &event else { continue };
+                changes.push(Change { seq, at: deleted_at.clone(), system_id: UNASSIGNED_SYSTEM_ID.to_string(), event });
+                last_seq = Some(seq);
+            }
+        }
+        if purged || last_seq.is_some() {
             let mut text = changes.iter().map(line).collect::<Vec<_>>().join("\n");
             text.push('\n');
             store::write_atomic(&path, text.as_bytes(), Stage::Complete)?;
         }
         store::remove_file(&root.join(DELETIONS))?;
         *self = Deletions::default();
-        Ok(held)
+        Ok(Finished { held, last_seq })
     }
 
     /// Takes the content out of the changes of what is deleted; each keeps its number, time and system. Returns whether any had some.
@@ -134,6 +166,7 @@ impl Deletions {
             {
                 Some(ChangeEvent::SystemPurged { document_id: format!("system:{}", c.system_id) })
             }
+            Some(h) if self.entries.iter().any(|e| e.takes_change(c)) => Some(ChangeEvent::AccessEntryPurged { document_id: format!("host:{h}") }),
             _ => None,
         }
     }
@@ -153,6 +186,7 @@ fn forget_system(inner: &mut Inner, system: &str) -> bool {
 fn forget_host(inner: &mut Inner, host: &str) {
     let document = format!("host:{host}");
     inner.hosts.remove(host);
+    inner.deleted_access.remove(host);
     inner.agent_facts.retain(|(h, _), _| h != host);
     inner.retracted_facts.retain(|(h, _), _| h != host);
     inner.notes.retain(|(d, _), _| *d != document);
@@ -178,7 +212,7 @@ impl Kb {
         let mut inner = self.lock();
         self.begin(&mut inner, |d| &mut d.systems, &system)?;
         let known = forget_system(&mut inner, &system);
-        Ok(inner.deletions.finish(self.root())? || known)
+        Ok(self.finish_now(&mut inner)? || known)
     }
 
     /// Removes what is known about a deleted host: its facts and their history, its ways in, its document, its notes and
@@ -193,7 +227,7 @@ impl Kb {
         let mut inner = self.lock();
         self.begin(&mut inner, |d| &mut d.hosts, &host)?;
         forget_host(&mut inner, &host);
-        inner.deletions.finish(self.root())?;
+        self.finish_now(&mut inner)?;
         Ok(held)
     }
 
@@ -202,7 +236,7 @@ impl Kb {
     /// deletion the registry has on record. Returns of how many something was still there; without any, nothing is written.
     pub fn delete_left_behind(&self, systems: &[String], hosts: &[String]) -> Result<usize> {
         let checked = |what, ids: &[String]| ids.iter().map(|id| check_uuid(what, id)).collect::<Result<Vec<String>>>();
-        let all = Deletions { systems: checked("system identifier", systems)?, hosts: checked("host identifier", hosts)? };
+        let all = Deletions { systems: checked("system identifier", systems)?, hosts: checked("host identifier", hosts)?, entries: Vec::new() };
         if all.is_empty() {
             return Ok(0);
         }
@@ -232,7 +266,7 @@ impl Kb {
             forget_host(&mut inner, h);
         }
         inner.deletions = next;
-        inner.deletions.finish(self.root())?;
+        self.finish_now(&mut inner)?;
         Ok(left.len())
     }
 
@@ -249,6 +283,24 @@ impl Kb {
 
     /// Tries the deletions that stopped again. A failure is no failure of what the caller does: they stay in the list.
     pub(crate) fn finish_deletions(&self, inner: &mut Inner) {
-        let _ = inner.deletions.finish(self.root());
+        let _ = self.finish_now(inner);
+    }
+
+    /// Step 1 for ways in.
+    pub(crate) fn begin_entries(&self, inner: &mut Inner, entries: &[DeletedEntry]) -> Result<()> {
+        let mut next = inner.deletions.clone();
+        next.entries.extend(entries.iter().cloned());
+        next.save(self.root())?;
+        inner.deletions = next;
+        Ok(())
+    }
+
+    /// Steps 2 to 4 of an open knowledge base. Returns whether any file held something.
+    pub(crate) fn finish_now(&self, inner: &mut Inner) -> Result<bool> {
+        let done = inner.deletions.finish(self.root())?;
+        if let Some(seq) = done.last_seq {
+            inner.last_seq = seq;
+        }
+        Ok(done.held)
     }
 }

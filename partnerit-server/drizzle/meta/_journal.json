@@ -232,6 +232,13 @@
       "when": 1798623920934,
       "tag": "0032_agent_fact_retracted",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798634886388,
+      "tag": "0033_access_deleted",
+      "breakpoints": true
     }
   ]
 }

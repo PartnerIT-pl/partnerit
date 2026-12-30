@@ -293,6 +293,8 @@ pub(crate) struct Inner {
     /// The slots whose last statement took the fact back (see `retract`): kept out of `agent_facts`, so that no reader shows
     /// them, and remembered, so that an older value does not come back. A slot is in one of the two maps.
     pub retracted_facts: BTreeMap<(String, Option<String>), BTreeMap<String, AgentFact>>,
+    /// When the deleted ways into each host were deleted, by the beginning of their keys (see `access_deletion.rs`).
+    pub deleted_access: BTreeMap<String, BTreeMap<String, String>>,
     /// The later versions of notes that were not made here ([`crate::notes::NoteLine::imported_version`]).
     pub imported_versions: BTreeSet<crate::notes::VersionKey>,
     pub last_seq: u64,
@@ -334,6 +336,10 @@ impl Inner {
 fn read_agent_facts(inner: &mut Inner, own: &mut Vec<AgentFact>, dir: &Path, host: &str, system: Option<&str>) -> Result<()> {
     for mut f in store::read_lines::<AgentFact>(&dir.join(AGENT_FACTS))? {
         f.system_id = system.map(str::to_string);
+        // What a deletion could not remove yet.
+        if inner.closed(host, &f.key, &f.recorded_at, true) {
+            continue;
+        }
         if f.origin.is_none() {
             own.push(f.clone());
         }
@@ -488,10 +494,19 @@ impl Kb {
         let mut recorded: Vec<AgentFact> = Vec::new();
         // What a deletion could not remove yet is not read.
         let deleted = inner.deletions.clone();
+        for e in &deleted.entries {
+            inner.mark_deleted(&e.host_id, &e.prefix(), &e.deleted_at);
+        }
         for (h, dir) in store::subdirs(&root.join("hosts"), |n| is_uuid(n) && !deleted.has_host(n))? {
+            crate::access_deletion::read_marks(&mut inner, &dir, &h)?;
             let mut hs = HostState::default();
-            let records = store::read_lines::<Record>(&dir.join(FACTS))?;
+            let mut records = store::read_lines::<Record>(&dir.join(FACTS))?;
             hs.records = records.len();
+            records.retain(|r| match r {
+                Record::Fact(f) => !inner.closed(&h, &f.key, &f.collected_at, true),
+                Record::Gone(g) => !inner.closed(&h, &g.key, &g.gone_at, true),
+                Record::Run(_) => true,
+            });
             for r in &records {
                 match r.clone() {
                     Record::Fact(f) => {
@@ -694,6 +709,8 @@ impl Kb {
         let mut new_facts = Vec::new();
         let mut new_keys = 0;
         for (key, (value, confidence)) in &seen {
+            // A reading of the past does not bring back a way in that was deleted since.
+            let Some(collected_at) = inner.statement_time(&host, &hs, key, &read) else { continue };
             let supersedes = match hs.current.get(key) {
                 // A way in that another core reported and this one now reads itself is written again: it counts as read only
                 // when it was read here.
@@ -723,7 +740,7 @@ impl Kb {
                 value: value.clone(),
                 collector: collector_id.to_string(),
                 command: collector_command.to_string(),
-                collected_at: hs.statement_time(key, &read),
+                collected_at,
                 confidence: *confidence,
                 supersedes,
                 origin: None,
@@ -940,7 +957,11 @@ impl Kb {
         // The new fact is the later statement everywhere, also after a retraction, and after one that a clock which ran ahead
         // dated: the server, the other cores and a merge order the statements of a slot by their time.
         let last = current.or_else(|| inner.retracted_facts.get(&place).and_then(|m| m.get(&slot)).cloned());
-        let recorded_at = last.as_ref().map_or_else(|| now.clone(), |l| crate::retract::later(&now, &l.recorded_at));
+        let mut recorded_at = last.as_ref().map_or_else(|| now.clone(), |l| crate::retract::later(&now, &l.recorded_at));
+        // And after the deletion of the way in it makes again.
+        if let Some(mark) = inner.deleted_at(&host, &key) {
+            recorded_at = crate::retract::later(&recorded_at, mark);
+        }
         let fact = AgentFact {
             id: new_uuid(),
             host_id: host.clone(),

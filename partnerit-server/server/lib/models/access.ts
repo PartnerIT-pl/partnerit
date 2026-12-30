@@ -486,6 +486,9 @@ const settled = (c: AccessFactInput): boolean => c.kind === 'person' || (c.kind 
 const display = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : value === true ? 'yes' : value === false ? 'no' : String(value ?? ''))
 const iso = (d: Date) => d.toISOString()
 
+/** The fields that do not say where an entry leads, as whom, or what it is. */
+export const BOOKKEEPING_FIELDS = ['last_used', 'reached_from', 'retired', 'state', 'verified_at', 'rights', 'login', 'identity', 'client_version']
+
 /** Groups the facts of one host into entries (retired ones dropped unless `includeRetired`). Facts that do not parse as access keys are ignored. */
 export function groupAccess(facts: AccessFactInput[], includeRetired = false): AccessEntry[] {
   const byEntry = new Map<string, { protocol: string; id: string; cands: Candidate[] }>()
@@ -501,6 +504,8 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
   for (const { protocol, id, cands } of byEntry.values()) {
     // Best first; of equal rank the newest.
     cands.sort((a, b) => a.rank - b.rank || b.at.getTime() - a.at.getTime())
+    // What a use or a check adds to an entry says nothing of the way in by itself (as in the application's `group`).
+    if (cands.every((c) => BOOKKEEPING_FIELDS.includes(c.field))) continue
     const winners = new Map<string, Candidate>()
     for (const c of cands) if (!winners.has(c.field)) winners.set(c.field, c)
     // A field the person emptied has a winner that says "no value".

@@ -145,6 +145,8 @@ fg_run "${LIM[@]}" npx tsx tests/request-limits-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/deletion-authority-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+fg_run "${LIM[@]}" npx tsx tests/access-deletion-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Clusters and cloud accounts: the items the application writes (recorded by its feed crate), folded, filtered by scope, related by evidence.
 fg_run "${LIM[@]}" npx tsx tests/clusters-fold.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

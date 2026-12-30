@@ -53,11 +53,20 @@
 //! - `kb_access_retire {hostId, protocol, id}` → the `Entry` (with `retired: true`). Hides the entry from `host_access`
 //!   unless `includeRetired`; its history stays.
 //!
+//! - `kb_access_delete {hostId, protocol, id}` → `{host_id, protocol, id, facts}` (`facts`: how many current facts it had).
+//!   Window only (`window_only` without a link): it cannot be undone, and no agent has a tool or a command for it. Only a
+//!   retired entry, else `kb_access_not_retired`; one there is not is `kb_access_unknown_entry`. The entry's facts and their
+//!   history are removed here, on the server (when it is reached) and from this person's other cores (`partnerit_kb`,
+//!   `access_deletion.rs`); the addresses of the host in the registry stay. A new connection, collection or entry makes a
+//!   new one.
+//!
 //! # Audit
 //!
 //! `access_entry_set`, `access_entry_confirmed` and `access_entry_retired`, written for the user with the host in the
 //! record's own field. `data`: `{protocol, entry, fields:{<name>: <value>}}` (names, ports and addresses only), and
 //! for `access_entry_set` `created`, for `access_entry_confirmed` `facts:[{fact_id, field, from}]` with the source kind.
+//! `access_entry_deleted` is all that stays of a deleted entry: `{protocol, entry, fields:[<name>]}` without the values, and
+//! `parts`, the ids of the entries that connections had made of the same way in and that went with it.
 //! The fact changes themselves are in the knowledge base's change list, as for every fact. The records carry no
 //! `window` object: the commands of this crate have no window identity yet.
 
@@ -65,7 +74,7 @@ use std::sync::Arc;
 
 use partnerit_audit::{Context, Event};
 use partnerit_feed::partnerit_kb::{
-    access_clearable, check_person_fact, default_access_id, is_cleared_access, valid_access_id, AccessEntry, AccessKey, Error as KbError, Kb, PersonFactInput, Target, Value, access_fields, key_fits_kind,
+    AccessDeletion, access_clearable, check_person_fact, default_access_id, is_cleared_access, valid_access_id, AccessEntry, AccessKey, Error as KbError, Kb, PersonFactInput, Target, Value, access_fields, key_fits_kind,
 };
 use partnerit_feed::partnerit_systems::{Fingerprint, Host, Registry};
 use partnerit_kb_tools::sources::host_part;
@@ -80,6 +89,8 @@ use crate::services::Services;
 pub const SET: &str = "access_entry_set";
 pub const CONFIRMED: &str = "access_entry_confirmed";
 pub const RETIRED: &str = "access_entry_retired";
+
+pub const DELETED: &str = "access_entry_deleted";
 
 const SET_BASIS: &str = "entered in the Systems view";
 const CONFIRM_BASIS: &str = "confirmed in the Systems view";
@@ -222,6 +233,8 @@ fn map_kb(e: KbError) -> ApiError {
     match e {
         KbError::SecretInFact { rule } => detail("kb_access_secret", format!("the value looks like a secret (rule {rule}); nothing was stored")),
         KbError::Invalid { .. } => detail("kb_invalid", e),
+        KbError::UnknownAccessEntry(_) => ApiError::new("kb_access_unknown_entry"),
+        KbError::AccessEntryNotRetired(_) => detail("kb_access_not_retired", e),
         e => kb_error(e),
     }
 }
@@ -487,6 +500,16 @@ pub fn retire(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol
     Ok(Written { entry, fields: vec![("retired".to_string(), Value::Bool(true))], created: false, facts: Vec::new() })
 }
 
+/// The person deletes a retired entry completely. The addresses of the registry stay: a session or the person recorded that the
+/// host is there, which the end of one way in does not change, and one that only an agent's merge brought still waits.
+pub fn delete(registry: &Registry, kb: &Kb, host_id: &str, protocol: &str, id: &str) -> Result<AccessDeletion, ApiError> {
+    let host = host_of(registry, host_id)?;
+    check_protocol_id(protocol, id)?;
+    let out = kb.delete_access_entry(&host.id, &host.systems, protocol, id).map_err(map_kb)?;
+    refresh_documents(registry, kb, &host);
+    Ok(out)
+}
+
 // ---- audit and the commands
 
 fn fields_json(fields: &[(String, Value)]) -> serde_json::Value {
@@ -568,6 +591,34 @@ pub async fn kb_access_retire(services: &Arc<Services>, host_id: String, protoco
     let host = host.trim().to_ascii_lowercase();
     audit(services, &host, RETIRED, json!({ "protocol": w.entry.protocol, "entry": w.entry.id, "fields": fields_json(&w.fields) }));
     Ok(w.entry)
+}
+
+/// The answer of `kb_access_delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Deleted {
+    pub host_id: String,
+    pub protocol: String,
+    pub id: String,
+    pub facts: usize,
+}
+
+/// `kb_access_delete`. The event `kb_changed` follows from the change list, which grows by the deletion.
+pub async fn kb_access_delete(services: &Arc<Services>, host_id: String, protocol: String, id: String) -> Result<Deleted, ApiError> {
+    let s = services.clone();
+    let host_id = host_id.trim().to_ascii_lowercase();
+    let (h, p, i) = (host_id.clone(), protocol.clone(), id.clone());
+    let out = blocking(move || {
+        let (registry, kb, _) = context(&s)?;
+        delete(&registry, &kb, &h, &p, &i)
+    })
+    .await?;
+    audit(services, &host_id, DELETED, deletion_record(&protocol, &out));
+    Ok(Deleted { host_id, protocol, id, facts: out.facts })
+}
+
+fn deletion_record(protocol: &str, d: &AccessDeletion) -> serde_json::Value {
+    let (entry, parts) = d.entries.split_first().map_or(("", &[][..]), |(e, p)| (e.as_str(), p));
+    json!({ "protocol": protocol, "entry": entry, "fields": d.fields, "parts": parts })
 }
 
 #[cfg(test)]
@@ -764,6 +815,31 @@ mod tests {
         assert!(e.needs_confirmation);
         let w = confirm(&f.registry, &f.kb, BY, &host.id, "web", "https-443", &[e.sources.iter().find(|s| s.field == "url").unwrap().fact_id.clone()]).unwrap();
         assert!(!w.entry.needs_confirmation && f.registry.host(&host.id).unwrap().known_at("192.0.2.40:443"));
+    }
+
+    /// An address in the registry is the host's own: the end of a way in neither takes it away nor makes one that waits count.
+    #[test]
+    fn a_deleted_way_in_leaves_the_addresses_of_the_host_as_they_were() {
+        use partnerit_feed::partnerit_systems::HostAddition;
+        let (f, host) = fixture();
+        let HostAddition::Created(second) = f.registry.add_host_by_agent("192.0.2.40", 443, None, "claude:conv-example", "the switch", true).unwrap() else { panic!() };
+        let panel = ConnectionInput { protocol: "web".into(), address: None, port: None, account: None, url: Some("https://192.0.2.40".into()), ..connection(443) };
+        f.kb.record_agent_connection(&second.id, &panel, None).unwrap();
+        f.kb.merge_claimed_host(&host.id, &second.id).unwrap();
+        f.registry.merge_claimed_hosts(&host.id, &second.id).unwrap();
+        f.kb.record_connection(&host.id, &connection(22), None).unwrap();
+        let before = f.registry.host(&host.id).unwrap();
+        for (protocol, id) in [("web", "https-443"), ("ssh", "22")] {
+            assert_eq!(delete(&f.registry, &f.kb, &host.id, protocol, id).unwrap_err().code, "kb_access_not_retired");
+            retire(&f.registry, &f.kb, BY, &host.id, protocol, id).unwrap();
+            assert!(delete(&f.registry, &f.kb, &host.id, protocol, id).unwrap().facts > 1);
+            assert_eq!(delete(&f.registry, &f.kb, &host.id, protocol, id).unwrap_err().code, "kb_access_unknown_entry");
+        }
+        assert!(host_access(&f.registry, &f.kb, &host.id, true).unwrap().entries.is_empty());
+        let after = f.registry.host(&host.id).unwrap();
+        assert_eq!(after.addresses, before.addresses);
+        assert!(!after.known_at("192.0.2.40:443") && after.newest_address().is_some_and(|a| a.address.starts_with("web01.example.test")), "{after:?}");
+        assert_eq!(delete(&f.registry, &f.kb, &host.id, "Web x", "22").unwrap_err().code, "kb_invalid");
     }
 
     #[test]

@@ -209,6 +209,7 @@ pub const COMMANDS: &[&str] = &[
     "kb_access_set",
     "kb_access_confirm",
     "kb_access_retire",
+    "kb_access_delete",
     "access_check",
     "access_probe_defaults",
     "access_check_target",
@@ -1212,6 +1213,19 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(access::kb_access_retire(s, a.host_id, a.protocol, a.id).await)
             }
+            // It cannot be undone, so it is the person's own act in the window.
+            "kb_access_delete" if link.is_none() => Err(ApiError::new("window_only")),
+            "kb_access_delete" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    id: String,
+                }
+                let a: A = args(raw)?;
+                done(access::kb_access_delete(s, a.host_id, a.protocol, a.id).await)
+            }
             "access_check" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
@@ -1378,9 +1392,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 199);
+        assert_eq!(COMMANDS.len(), 200);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 199);
+        assert_eq!(unique.len(), 200);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
@@ -1400,7 +1414,7 @@ mod tests {
     fn what_only_the_person_may_do_is_for_the_window_only() {
         let c = commands();
         crate::rt::block_on(async {
-            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "host_merge_info", "host_merge", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password", "secret_prompts_pending", "secret_prompt_answer", "incident_dismiss"] {
+            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "host_merge_info", "host_merge", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password", "secret_prompts_pending", "secret_prompt_answer", "incident_dismiss", "kb_access_delete"] {
                 assert_eq!(c.call_from(None, name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
                 assert_ne!(c.call_from(Some(1), name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
             }

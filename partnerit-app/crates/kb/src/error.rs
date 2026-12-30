@@ -27,6 +27,11 @@ pub enum Error {
     /// What a person, not an agent, recorded: no agent takes it back.
     #[error("{0} was not recorded by an agent, so no agent takes it back")]
     NotAnAgents(String),
+    #[error("there is no way in {0} of this host")]
+    UnknownAccessEntry(String),
+    /// Only what the person retired is deleted.
+    #[error("the way in {0} is not retired; retire it before it is deleted")]
+    AccessEntryNotRetired(String),
     /// The caller saw an older version of the note than the one stored now.
     #[error("the note {note} was changed in the meantime (revision {revision}); nothing was stored")]
     NoteChanged { note: String, revision: u32 },

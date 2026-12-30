@@ -45,7 +45,7 @@ fn note(id: &str, document: NoteDocument, text: &str) -> ImportedNote {
 }
 
 fn set(facts: Vec<ImportedFact>, notes: Vec<ImportedNote>) -> ImportSet {
-    ImportSet { from: "server".into(), facts, notes, agent_facts: Vec::new() }
+    ImportSet { from: "server".into(), facts, notes, ..ImportSet::default() }
 }
 
 #[test]
