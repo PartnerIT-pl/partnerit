@@ -113,6 +113,11 @@ export const agentEnds: Record<string, Pick<AgentEnded, 'reason' | 'exit_code' |
   gone: { reason: 'gone', exit_code: null, signal: null },
 }
 
+/** release=<version>  the version the window and an installation name (the README's pictures show the released one). */
+export function releaseShown(): string | null {
+  return typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('release')
+}
+
 export const sessions: SessionRow[] = [
   {
     kind: 'ssh', name: 'ssh-1', target: 'demo-admin@web-01.example.test:22', host: 'web-01.example.test', systems: ['Demo shop', 'Demo billing'], system_assigned: true,
@@ -180,6 +185,48 @@ export const vncQuestions: Record<string, VncQuestion> = {
     id: 43, kind: 'apple_account', session: 'ai-mac-01-vnc-5900', purpose: 'VNC localhost:5900 through demo-admin@mac-01.example.test:22', target: 'localhost:5900',
     account: 'demo-admin', via: 'demo-admin@mac-01.example.test:22',
   },
+}
+
+/**
+ * appliance=1: a session of the Claude Code agent whose login ended in a menu, with a tab that shows it, and the entry it chose there
+ * held for approval (words and labels as in `Selected`, crates/tool-common/src/menu.rs, and `send_raw`, crates/ssh/src/manager.rs).
+ */
+export const applianceRow: SessionRow = {
+  kind: 'ssh', name: 'ai-gw-01', target: 'demo-admin@gw-01.example.test:22', host: 'gw-01.example.test', systems: ['Demo shop'], system_assigned: true,
+  account: 'demo-admin', phase: 'ready', state: 'BUSY', no_shell: true, no_shell_shows: 'program',
+  holder: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }, lease_left_secs: 540, paused: null, jobs: [], last_command: null,
+}
+export const APPLIANCE_MENU = [
+  '*** Welcome to the firewall gw-01 ***',
+  '',
+  ' WAN (wan)       -> em0        -> v4: 192.0.2.1/24',
+  ' LAN (lan)       -> em1        -> v4: 198.51.100.1/24',
+  '',
+  ' 0) Logout / Disconnect SSH            9) pfTop',
+  ' 1) Assign Interfaces                 10) Filter Logs',
+  ' 2) Set interface(s) IP address       11) Restart GUI',
+  ' 3) Reset admin account and password  12) PHP shell',
+  ' 4) Reset to factory defaults         13) Update from console',
+  ' 5) Reboot system                     14) Disable Secure Shell (sshd)',
+  ' 6) Halt system                       15) Restore recent configuration',
+  ' 7) Ping host                         16) Restart PHP-FPM',
+  ' 8) Shell',
+  '',
+  'Enter an option: ',
+].join('\r\n')
+export const holdMenu: HoldView = {
+  id: 'hold-demo-menu',
+  command: '5',
+  origin: { kind: 'ssh', session: 'ai-gw-01', target: 'demo-admin@gw-01.example.test:22' },
+  conversation: 'conv-demo-0001',
+  asker: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' },
+  forced: false,
+  measuring: false,
+  summary: '',
+  remaining_ms: 4 * 60_000 + 38_000,
+  sections: [
+    { title: 'ssh send_raw', server: 'gw-01.example.test', outcome: { kind: 'unmeasured', action: 'type_into_terminal', labels: ['menu entry 5: Reboot system'] }, summary: '', items: [], more: 0, notes: [{ kind: 'typed_without_guard', text: '' }] },
+  ],
 }
 
 /** Text an agent typed into a terminal on a VNC desktop, held for approval. */
@@ -1374,7 +1421,7 @@ export function refusedStepsLocal(): { kind: string; session: string | null; con
 // ---- installing partnerit-core on the computer of a core being added (CoreInstall.vue, `setup=install-…`)
 
 /** The window's version in the preview: the version every installation brings. */
-export const INSTALL_VERSION = '0.2.3'
+export const INSTALL_VERSION = releaseShown() ?? '0.2.3'
 const RELEASE = `https://github.com/PartnerIT-pl/partnerit/releases/download/v${INSTALL_VERSION}`
 /** A visibly fake SHA-256. */
 export const FAKE_SHA = 'fa4efa4efa4efa4e00000000000000000000000000000000fa4efa4efa4efa4e'

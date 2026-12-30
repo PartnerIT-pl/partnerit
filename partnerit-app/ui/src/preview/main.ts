@@ -140,6 +140,8 @@
 //   unseen=1              with a held command, handover= or dialog=web-ask: the agent's texts have characters that are not
 //                         seen or turn the direction of the text, and are long
 //   heldmsg=…, incprompt=1  a message to an agent that was not sent: held-messages-mock.ts lists them; with holds=1 beside a command
+//   holds=menu            the entry of a server's menu, held; appliance=1 the session that shows the menu, in a tab of its own (tab=last)
+//   release=0.3.5         the version the window and an installation name
 //   holds=rdp             one command held from an RDP session
 //   holds=secret          a held command with a secret in it (its original: incevidence=); inccommands=1: the incidents of
 //                         commands with a secret, one for each thing that became of them; incissues=1: a secret in the
@@ -388,6 +390,8 @@ let holds: HoldView[] =
         ? [F.holdWeb]
       : q.get('holds') === 'console'
         ? [holdConsole]
+      : q.get('holds') === 'menu'
+        ? [F.holdMenu]
       : q.get('holds') === 'cluster'
         ? [F.holdCluster]
       : q.get('holds') === 'clusters'
@@ -476,6 +480,7 @@ const shownDesktop = desktopParam?.startsWith('vnc-')
 const WEB_USER = ['user', 'tabs', 'select', 'dialog', 'asked', 'prompt-other', 'prompt-unknown']
 const userControl = shownDesktop.state === 'user' || (shownDesktop.kind === 'web' && WEB_USER.includes(shownDesktop.state ?? ''))
 let sessions: SessionRow[] = empty ? [] : q.get('control') ? structuredClone(F.controlRows[q.get('control')!]) : [...structuredClone(F.sessions), structuredClone(F.webRow)]
+if (q.get('appliance')) sessions.unshift(structuredClone(F.applianceRow))
 if (q.get('webplace') === 'local') for (const s of sessions) if (s.kind === 'web' && s.web) s.web.placement = 'local'
 if (shownDesktop.kind === 'web') {
   const web = sessions.find((s) => s.kind === 'web')!.web!
@@ -907,7 +912,7 @@ function writeLater(id: string): void {
     const own = q.get('agenttitle')
     if (tab?.agent === 'claude' && own) tab.session.term.write(`\x1b]2;\u2810 ${own === 'long' ? 'Rework the login form validation and its error messages for the customer portal' : 'Fix the login form validation'}\x07`)
     const said = consoleMock.terminalText(id) ?? accessMock.terminalText(id)
-    tab?.session.term.write(said !== undefined ? said : tab?.view ? F.viewOutput(host ?? tab.view) : `${tab?.agent ? '\x1b[?2004h' : ''}${F.SHELL_OUTPUT}`)
+    tab?.session.term.write(said !== undefined ? said : tab?.view === F.applianceRow.name ? F.APPLIANCE_MENU : tab?.view ? F.viewOutput(host ?? tab.view) : `${tab?.agent ? '\x1b[?2004h' : ''}${F.SHELL_OUTPUT}`)
   }, 50)
 }
 
@@ -1866,7 +1871,7 @@ async function workspaceScenario(): Promise<void> {
   if (!tabset) {
     openAgentTab('claude', '~/projects/demo-site')
     openAgentTab(thirdCli, '~/projects/demo-infra')
-    openSessionTab('ssh-2')
+    openSessionTab(q.get('appliance') ? F.applianceRow.name : 'ssh-2')
   }
   if (q.get('tabs') === 'many' || q.get('tabs') === 'crowd') for (let i = 0; i < 8; i++) openTab()
   if (q.get('coretabs') === '1') {

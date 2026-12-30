@@ -30,7 +30,7 @@ CLAUDE.md
 .beads/
 .claude/
 /docs/
-# branding/ stays private except the files README.md links to
+# branding/ stays private except the files README.md and the Wiki link to
 /branding/*
 !/branding/partnerit-lockup-light.svg
 !/branding/partnerit-lockup-dark.svg
@@ -60,3 +60,7 @@ CLAUDE.md
 !/branding/screenshot-core-install-sudo-dark.png
 !/branding/screenshot-core-install-uac-light.png
 !/branding/screenshot-core-install-uac-dark.png
+!/branding/screenshot-addresses-light.png
+!/branding/screenshot-addresses-dark.png
+!/branding/screenshot-server-menu-light.png
+!/branding/screenshot-server-menu-dark.png

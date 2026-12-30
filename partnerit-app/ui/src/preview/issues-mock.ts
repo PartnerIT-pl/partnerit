@@ -36,7 +36,7 @@ const PAY01 = host(K.PAY01, 'pay01.example.test')
 type Seed = Partial<IssueDetail> & { db: DbInfo; id: string; title: string }
 const seeds: Seed[] = [
   { db: SHOP, id: 'shop-12', title: 'The certificate of shop.example.test expires in nine days', priority: 0, issue_type: 'bug', host: WEB01, created_by: CLAUDE, created_at: ago(5), comment_count: 2,
-    description: 'nginx on web01 serves a certificate that is valid until 2026-12-26.\nThe renewal timer has been off since the move to the new load balancer.\n\nWhere: /etc/nginx/conf.d/shop.conf, systemctl status certbot.timer\n\n<b>Not markup</b>: [a link](https://example.test/) and ![a picture](x.png) stay text.',
+    description: 'nginx on web01 serves a certificate that is valid until ' + ago(-9 * 24).slice(0, 10) + '.\nThe renewal timer has been off since the move to the new load balancer.\n\nWhere: /etc/nginx/conf.d/shop.conf, systemctl status certbot.timer\n\n<b>Not markup</b>: [a link](https://example.test/) and ![a picture](x.png) stay text.',
     acceptance: 'The new certificate is served on 443 and the timer runs again.',
     comments: [
       { id: 'c1', author: CLAUDE, text: 'certbot renew --dry-run fails: the challenge directory is not served by the new load balancer.', created_at: ago(4) },

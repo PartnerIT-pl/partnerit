@@ -39,10 +39,11 @@
 import { emit as emitRaw } from '@tauri-apps/api/event'
 import { nextTick } from 'vue'
 import type { ReleaseNotes } from '../api'
+import { releaseShown } from './fixtures'
 import type { CorePart, InstallInfo, Mismatch, UpdatePlan, UpdateStatus } from '../updates'
 
 const VERSION = '0.2.9'
-const LATEST = '0.3.0'
+const LATEST = releaseShown() ?? '0.3.0'
 const RELEASE_PAGE = `https://github.com/PartnerIT-pl/partnerit/releases/tag/v${LATEST}`
 
 // The notes of a release in the format of .claude/agents/release-notes-writer.md, and in the plain one before it.

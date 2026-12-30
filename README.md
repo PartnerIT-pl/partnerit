@@ -65,7 +65,7 @@ control, do your part, and give it back. Put two tabs side by side, or drag one 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
-  <img alt="The window with the Windows desktop of an RDP session in a tab, which Claude Code controls, with the button Take control, and the Sessions panel listing the sessions, each with its host, its account and who has control" src="branding/screenshot-rdp-light.png" width="720">
+  <img alt="The window with the Windows desktop of an RDP session in a tab, which Claude Code controls, with the button Take control, and the panel Sessions and agents listing the sessions, each with its host, its account and who has control" src="branding/screenshot-rdp-light.png" width="720">
 </picture>
 
 ### A shared knowledge base, so work is not done twice
@@ -83,7 +83,7 @@ versions, dependencies, ways in, notes and open issues, each fact with its sourc
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
-  <img alt="The Systems view: the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts; Shop is shown with its hosts, each with its address and Connect, its clusters and cloud accounts, and the first of its open issues" src="branding/screenshot-systems-light.png" width="720">
+  <img alt="The Systems view: the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts; Shop is shown with its three hosts, each with Connect, its clusters and cloud accounts with their state, and its most urgent open issues" src="branding/screenshot-systems-light.png" width="720">
 </picture>
 
 ### Risky commands wait for you

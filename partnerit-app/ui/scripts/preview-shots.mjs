@@ -8,7 +8,7 @@
 //   (--only keeps the screenshots whose name contains the text, or one of several separated by
 //   commas, --keys the groups of keyboard checks whose title does; a text that matches no group is a failure; --mode keeps
 //   one of their three modes, for a quick look while something is being changed)
-//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>]
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>] [--release <version>]
 //   (takes the pictures of the README again, README_PICTURES below, light and dark, straight into branding/)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--motion] [--scrollbars] [--shot <name>]
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --decisions [--only <substring>]
@@ -958,6 +958,8 @@ const VIEWS = [
   // Views that only the README shows (README_PICTURES); in readme-sessions the first row has its details unfolded.
   ['readme-agent-approval', 'panel=approvals&tab=2'],
   ['readme-sessions', 'panel=sessions&tab=1&rowdetails=ssh-1'],
+  ['readme-server-menu', 'appliance=1&tab=last&panel=approvals&holds=menu'],
+  ['readme-addresses', 'view=kb&kbsel=web01&kbwaiting=1'],
   ['readme-rdp', 'desktop=agent&panel=sessions'],
   ['readme-issues', 'view=issues&issuelook=open&issuesel=shop-12&issuemarkup=0&ws=tree&wssel=prod'],
   ['toast-incident', 'toast=incident'],
@@ -1694,8 +1696,8 @@ const VIEWS = [
   ['iss-kb-too-old-local', 'view=kb&kbsel=shop&corecaps=old&update=outdated'],
   ['core-add-compatible', 'screen=core-setup&setup=ssh-link-compatible'],
 ]
-// The pictures of the window in the README: branding/screenshot-<name>-{light,dark}.png is this view at 1280x800,
-// or, for the steps of the wizard, the part of it around the wizard (clip; height is the window's when 800 is too low),
+// The pictures of the window in the README: branding/screenshot-<name>-{light,dark}.png is this view at 1280x800, or
+// 1280 wide with a height of its own, or, for the steps of the wizard, the part of it around the wizard (clip; height is the window's when 800 is too low),
 // reduced to 256 colours by ImageMagick. --readme takes them all again. The server's pages have their own script (partnerit-server/scripts/screenshots.mjs).
 const README_PICTURES = {
   'agent-approval': 'readme-agent-approval',
@@ -1703,6 +1705,8 @@ const README_PICTURES = {
   audit: 'audit',
   systems: 'kt-system',
   issues: 'readme-issues',
+  addresses: 'readme-addresses',
+  'server-menu': 'readme-server-menu',
   incidents: 'incidents-all',
   rdp: 'readme-rdp',
   browser: 'web-page-agent',
@@ -1713,9 +1717,12 @@ const README_PICTURES = {
 const README_CLIP = {
   'core-install-question': { x: 160, y: 0, width: 960, height: 800 },
   'core-install-sudo': { x: 160, y: 92, width: 960, height: 770 },
-  'core-install-uac': { x: 336, y: 0, width: 608, height: 800 },
+  'core-install-uac': { x: 336, y: 14, width: 608, height: 986 },
 }
-const README_HEIGHT = { 'core-install-sudo': 900 }
+// The heights end a list between two rows, or show the whole of what the picture is about.
+const README_HEIGHT = { systems: 925, incidents: 870, addresses: 928, rdp: 767, 'core-install-sudo': 900, 'core-install-uac': 1000 }
+// The version in the pictures: that of package.json, or of --release when the pictures are taken before the release sets it.
+const RELEASE = args.includes('--release') ? args[args.indexOf('--release') + 1] : JSON.parse(readFileSync(join(ui, 'package.json'), 'utf8')).version
 const VARIANTS = [
   ['light', { dark: false }, ''],
   ['dark', { dark: true }, ''],
@@ -1788,7 +1795,9 @@ if (!args.includes('--no-shots')) {
       if (only && !only.split(',').some((part) => name.includes(part))) continue
       const tall = readme ? README_HEIGHT[picture] : opts.width ? undefined : TALL[view]
       await setup(tall ? { ...opts, height: tall * (opts.scale ?? 1) } : opts)
-      if (!(await openOrReport(name, query + extra))) continue
+      if (!(await openOrReport(name, query + extra + (readme ? `&release=${RELEASE}` : '')))) continue
+      // The buttons that decide wait for a moment before they can be pressed (settle.ts); a picture shows them ready.
+      if (readme) await sleep(1200)
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
       if (view === 'audit') {
         await evaluate(`document.querySelectorAll('[data-testid=audit-toggle]')[6]?.click()`)
