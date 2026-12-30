@@ -118,7 +118,9 @@
 //!   then removes what it holds of the system (registry, knowledge, issues) and refuses later items about it.
 //!   `removed.knowledge` is true when the knowledge base or the settings held anything of the system, `removed.issues`
 //!   when an issue database existed. The audit log gets `system_deleted` (`system_id`, `data.name`, `data.hosts`; no
-//!   content). Other cores that still hold the system keep their copy: it is not deleted from a distance, they mark it
+//!   content). When a step after the registry's fails, the system is deleted all the same: the record has `data.problems` and
+//!   `data.failures` as well, and the command answers `registry_error`. Other cores that still hold the system keep their
+//!   copy: it is not deleted from a distance, they mark it
 //!   ([`crate::server_deleted`]) and their person removes it with this command or keeps it with the next one. Errors:
 //!   `system_not_found`, `system_name_mismatch`, `system_busy`, `registry_unavailable`, `registry_error` (`data.detail`).
 //! - `registry_system_keep_local {system}` -> `SystemHead`: keeps the copy of a system that was deleted on the server
@@ -690,16 +692,18 @@ pub struct Removed {
     pub issues: bool,
 }
 
-/// The name of a deleted system, for the audit record.
+/// What the audit record of a deleted system needs, and what failed after the registry had deleted it.
 pub struct DeletedInfo {
     pub name: String,
+    pub failed: Vec<ApiError>,
 }
 
 fn io_detail(what: &str, e: impl std::fmt::Display) -> ApiError {
     detail("registry_error", format!("{what}: {e}"))
 }
 
-/// Deletes a system (see the module documentation). Every store is optional: a store that is not open has nothing to remove.
+/// Deletes a system (see the module documentation). An error means that it was not deleted; what failed afterwards is in
+/// [`DeletedInfo::failed`], for the caller to record and to report. Every store is optional: a store that is not open has nothing to remove.
 pub fn system_delete(
     registry: &Registry,
     kb: Option<&Kb>,
@@ -723,11 +727,16 @@ pub fn system_delete(
         None => false,
     };
     let deletion = registry.delete_system(&system.id, by).map_err(registry_error)?;
-    // Past the commit point an error of one store does not keep the rest from being done; the first one is reported at the end.
-    let of_kb = kb.map_or(Ok(false), |kb| kb.delete_system(&system.id).map_err(|e| io_detail("the knowledge of the system could not be removed", e)));
-    let of_settings = settings.map_or(Ok(false), |s| {
-        s.remove(&partnerit_kb_tools::SettingsTarget::System(system.id.clone())).map_err(|e| io_detail("the collection settings could not be removed", e))
+    // Past the commit point an error of one store does not keep the rest from being done.
+    let mut failed = Vec::new();
+    let mut done = |r: Result<bool, ApiError>| r.unwrap_or_else(|e| {
+        failed.push(e);
+        false
     });
+    let mut knowledge = done(kb.map_or(Ok(false), |kb| kb.delete_system(&system.id).map_err(|e| io_detail("the knowledge of the system could not be removed", e))));
+    knowledge |= done(settings.map_or(Ok(false), |s| {
+        s.remove(&partnerit_kb_tools::SettingsTarget::System(system.id.clone())).map_err(|e| io_detail("the collection settings could not be removed", e))
+    }));
     // The documents of the hosts that left no longer list the system. A failure does not undo the deletion.
     if let Some(kb) = kb {
         let catalog = partnerit_feed::catalog_of(registry);
@@ -739,8 +748,7 @@ pub fn system_delete(
             }
         }
     }
-    let knowledge = of_kb? | of_settings?;
-    Ok((SystemDeletion { system: system.id, unassigned_hosts: deletion.unassigned_hosts, removed: Removed { knowledge, issues } }, DeletedInfo { name: system.name }))
+    Ok((SystemDeletion { system: system.id, unassigned_hosts: deletion.unassigned_hosts, removed: Removed { knowledge, issues } }, DeletedInfo { name: system.name, failed }))
 }
 
 /// Renames a system and writes its document again (a failure of that is only logged).
@@ -870,6 +878,7 @@ pub async fn registry_system_keep_local(services: &Arc<Services>, system: String
 }
 
 /// The audit record of a deleted system: `system_id` of the context, `data.name`, `data.hosts` (the number of hosts that left).
+/// When a step after the registry's failed also `data.problems` (how many) and `data.failures` (what, one text each).
 pub const SYSTEM_DELETED: &str = "system_deleted";
 
 /// Deletes a system for good (see the module documentation).
@@ -883,14 +892,21 @@ pub async fn registry_system_delete(services: &Arc<Services>, system: String, co
         let (done, info) = system_delete(&registry, kb.as_deref(), settings, running.beads.as_ref(), &system, &confirm_name, &by)?;
         // The deletion is stored; a log that cannot be written must not turn it into an error for the user.
         let ctx = Context { user_id: Some(by), system_id: Some(done.system.clone()), ..Context::default() };
-        let data = json!({ "name": info.name, "hosts": done.unassigned_hosts.len() });
+        let mut data = json!({ "name": info.name, "hosts": done.unassigned_hosts.len() });
+        if !info.failed.is_empty() {
+            data["problems"] = json!(info.failed.len());
+            data["failures"] = info.failed.iter().map(|e| e.data["detail"].clone()).collect();
+        }
         if let Err(e) = running.audit().append(&ctx, Event::Unknown { kind: SYSTEM_DELETED.into(), data }) {
             eprintln!("[PartnerIT] the record {SYSTEM_DELETED} could not be written to the audit log: {e}");
         }
         if let Some(kb) = &kb {
             crate::kb_view::send(&**services.ui(), crate::kb_view::Changed { kb_seq: kb.last_change(), settings: true, ..Default::default() });
         }
-        Ok(done)
+        match info.failed.into_iter().next() {
+            Some(e) => Err(e),
+            None => Ok(done),
+        }
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -1293,7 +1309,7 @@ mod tests {
         settings.set(&SettingsTarget::System(next.id.clone()), Switches { disabled: vec!["linux.packages".into()], collection_disabled: false }).unwrap();
         let obstacle = f.kb.root().join("changes.jsonl.tmp");
         std::fs::create_dir(&obstacle).unwrap();
-        let e = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, &next.id, "CRM", BY).err().unwrap();
+        let e = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, &next.id, "CRM", BY).unwrap().1.failed.remove(0);
         assert!(e.code == "registry_error" && serde_json::to_string(&e).unwrap().contains("the knowledge of the system"), "{e:?}");
         assert_eq!(settings.switches(&b.id, Some(&next.id)), Switches::default());
         std::fs::remove_dir(&obstacle).unwrap();

@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::*;
-use partnerit_kb::{ChangeEvent, ConnectionInput, Fact, ImportSet, ImportedFact, Kb, Value};
+use partnerit_kb::{parse, ChangeEvent, ConnectionInput, Fact, ImportSet, ImportedFact, Kb, PersonFactInput, Value};
 
 const KEY: &str = "pkg.count";
 const AHEAD: &str = "2026-12-30T10:10:00Z";
@@ -155,6 +155,52 @@ fn a_merge_takes_the_newer_of_a_value_and_the_kept_hosts_word_that_the_key_is_go
         for kb in [kb].into_iter().chain(std::iter::repeat_with(|| open(dir.path(), &clock)).take(1)) {
             assert_eq!(kb.facts(HOST_A).iter().any(|f| port(&f)), there, "{case}");
             assert_eq!(server(&kb, HOST_A).values().any(|f| port(&f)), there, "the server: {case}");
+        }
+    }
+}
+
+/// A run of the collector `linux.listening` that reports exactly these keys.
+fn reports(kb: &Kb, host: &str, keys: &[(&str, i64)]) {
+    let mut r = parse("linux.listening", &fixture("linux-handwritten", "linux.listening"), Some(0));
+    assert!(r.complete);
+    let one = r.facts[0].clone();
+    r.facts = keys.iter().map(|(k, v)| { let mut f = one.clone(); (f.key, f.value) = (k.to_string(), Value::Int(*v)); f }).collect();
+    kb.record(host, &r, Some(0), None).unwrap();
+}
+
+#[test]
+fn a_merge_takes_the_absorbed_records_newer_word_that_a_key_is_gone() {
+    let on_both = ["demo.both", "access.rdp[3389].port"];
+    // When the kept host read the keys; when the other record had them and found them gone; whether they are there afterwards.
+    for (read, had, gone, there) in [
+        ("2026-12-30T09:00:00Z", "2026-12-30T08:00:00Z", "2026-12-30T10:00:00Z", false),
+        ("2026-12-30T09:30:00Z", "2026-12-30T09:00:00Z", "2026-12-30T10:00:00Z", false),
+        ("2026-12-30T11:00:00Z", "2026-12-30T09:00:00Z", "2026-12-30T10:00:00Z", true),
+        // The other record's reading is dated by a clock that ran ahead; the kept host's was still made after the key was gone.
+        ("2026-12-30T11:00:00Z", "2026-12-30T12:00:00Z", "2026-12-30T10:00:00Z", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::at(read);
+        let kb = open(dir.path(), &clock);
+        let login = serde_json::from_value::<ConnectionInput>(serde_json::json!({"protocol": "ssh", "address": "web.example.test", "port": 22, "account": "alice", "core": "core-example", "command": "a login"})).unwrap();
+        kb.record_connection(HOST_A, &login, None).unwrap();
+        reports(&kb, HOST_A, &[("demo.both", 1), ("demo.never_there", 1), ("access.rdp[3389].port", 3389), ("access.ssh[22].port", 22), ("access.vnc[5901].port", 5901)]);
+        kb.add_person_fact(HOST_A, &PersonFactInput { key: "access.vnc[5901].port".into(), value: Value::Int(5901), basis: "typed".into(), label: "alice.example".into() }).unwrap();
+        clock.set(had);
+        reports(&kb, HOST_B, &[("demo.both", 1), ("access.rdp[3389].port", 3389), ("access.ssh[22].port", 22), ("access.vnc[5901].port", 5901)]);
+        clock.set(gone);
+        reports(&kb, HOST_B, &[("demo.other", 1)]);
+        kb.merge_host(HOST_A, HOST_B).unwrap();
+        let case = format!("read {read}, had {had}, gone {gone}");
+        for kb in [kb].into_iter().chain(std::iter::repeat_with(|| open(dir.path(), &clock)).take(1)) {
+            let has = |key: &str| kb.facts(HOST_A).iter().any(|f| f.key == key);
+            for key in on_both {
+                assert_eq!((has(key), server(&kb, HOST_A).contains_key(key)), (there, there), "{key}: {case}");
+            }
+            assert!(has("demo.other") && has("demo.never_there"), "what was never collected there is not gone: {case}");
+            assert!(has("access.ssh[22].port") && server(&kb, HOST_A).contains_key("access.ssh[22].port"), "a connection came in this way: {case}");
+            let ways: Vec<String> = kb.access_entries(HOST_A, &[], false).into_iter().map(|e| e.protocol).collect();
+            assert!(ways.contains(&"vnc".to_string()), "the person wrote it: {case}: {ways:?}");
         }
     }
 }

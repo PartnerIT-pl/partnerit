@@ -94,6 +94,21 @@ fn naming_assigning_and_renaming_are_each_one_record_of_the_person() {
     let kinds: Vec<(String, String)> = ["system_deleted_on_server", "system_kept_local", "system_back_on_server", "system_deleted_on_server", "system_deleted"].iter().map(|k| (k.to_string(), "Web shop".to_string())).collect();
     assert_eq!(of_server(), kinds);
 
+    // The deletion is on record also when a step after the registry's fails, with what failed; the command reports it.
+    let made = call("registry_system_create", json!({"hostId": host, "name": "CRM", "prefix": "crm", "areas": []})).unwrap();
+    let crm = made["system"]["id"].as_str().unwrap().to_string();
+    let obstacle = dir.path().join("data/kb/changes.jsonl.tmp");
+    std::fs::create_dir(&obstacle).unwrap();
+    assert_eq!(call("registry_system_delete", json!({"system": crm, "confirmName": "CRM"})).unwrap_err(), "registry_error");
+    std::fs::remove_dir(&obstacle).unwrap();
+    assert!(registry.system(&crm).is_none());
+    let text = std::fs::read_to_string(r.audit().path()).unwrap();
+    let deleted: Vec<Value> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|v| v["kind"] == json!("system_deleted")).collect();
+    assert_eq!(deleted.len(), 2, "{deleted:#?}");
+    assert!(deleted[0]["data"].get("problems").is_none(), "nothing failed there");
+    assert_eq!((&deleted[1]["system"], &deleted[1]["data"]["name"], &deleted[1]["data"]["hosts"], &deleted[1]["data"]["problems"]), (&json!(crm), &json!("CRM"), &json!(1), &json!(1)));
+    assert!(deleted[1]["data"]["failures"][0].as_str().unwrap().starts_with("the knowledge of the system could not be removed: "), "{deleted:#?}");
+
     // The takeover of an SSH session is in the same table; the takeover itself is tested in the SSH crate.
     assert_eq!(call("session_takeover", json!({"name": "ai-none", "conversation": "fake"})).unwrap_err(), "session_failed");
     drop(r);

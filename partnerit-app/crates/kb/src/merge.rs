@@ -5,7 +5,8 @@
 //! absorbed record knew moves onto the kept one. Nothing is lost and nothing is invented:
 //! - collectors' facts: per key the newer `collected_at` is current; the other value is dropped (the absorbed record's
 //!   superseded history is not carried over), and a key that is gone on the kept host comes back only with a value read
-//!   after that. A collector's last run is kept per collector, the later one;
+//!   after that. A key the absorbed record found gone, by a run later than the kept host's reading, is gone there too; one it
+//!   never had says nothing, and a way in by which this core has connected stays. A collector's last run is kept per collector, the later one;
 //! - agents' facts: per place (the host's own, or a placement) and key the newer `recorded_at`, where a retraction is a
 //!   statement like the others: the newer one takes the other record's older value away, and an older value does not come
 //!   back over it. It is carried over also when the kept host has no such fact, for the imports that follow;
@@ -27,10 +28,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::access::{parse_access_key, AccessKey};
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::Result;
 use crate::kb::{host_dir, line, new_uuid, placement_dir, Kb};
-use crate::model::{check_uuid, AgentFact, Fact, Note, Record, MAX_CURRENT_FACTS_PER_HOST};
+use crate::model::{check_uuid, is_connection_collector, AgentFact, Fact, Gone, Note, Record, MAX_CURRENT_FACTS_PER_HOST};
 use crate::store::{self, AGENT_FACTS, DOCUMENT, FACTS, NOTES};
 
 /// What [`Kb::merge_host`] carried over.
@@ -39,6 +41,13 @@ pub struct HostMerge {
     pub facts: usize,
     pub agent_facts: usize,
     pub notes: usize,
+}
+
+/// Whether `key` belongs to a way in by which this core has connected: the entry has a fact one of its connections wrote.
+fn connected_by(key: &str, current: &BTreeMap<String, Fact>) -> bool {
+    let Ok(Some(k)) = parse_access_key(key) else { return false };
+    let prefix = AccessKey::entry_prefix(&k.protocol, &k.id);
+    current.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).any(|(_, f)| f.origin.is_none() && is_connection_collector(&f.collector))
 }
 
 impl Kb {
@@ -76,6 +85,21 @@ impl Kb {
                 new_facts.push(Fact { id: if f.origin.is_some() { f.id.clone() } else { new_uuid() }, host_id: keep.clone(), supersedes, ..f.clone() });
             }
             lines.extend(new_facts.iter().cloned().map(Record::Fact).map(|r| line(&r)));
+            // The other way round: the absorbed record's last word is that the key is gone. It counts for a value of the same
+            // collector that was read before that. Unlike above, the time of the fact that is gone does not matter: the
+            // server ends the kept host's fact by its identifier, so a value that was read later need not go for its sake.
+            let new_gone: Vec<Gone> = from
+                .gone
+                .iter()
+                .filter_map(|(key, (last, gone_at))| {
+                    let cur = into.current.get(key).filter(|cur| cur.collector == last.collector && cur.collected_at <= *gone_at)?;
+                    if connected_by(key, &into.current) || connected_by(key, &from.current) {
+                        return None;
+                    }
+                    Some(Gone { host_id: keep.clone(), key: key.clone(), fact_id: cur.id.clone(), collector: cur.collector.clone(), gone_at: gone_at.clone() })
+                })
+                .collect();
+            lines.extend(new_gone.iter().cloned().map(Record::Gone).map(|r| line(&r)));
             let mut new_runs = Vec::new();
             for (collector, run) in &from.runs {
                 if into.runs.get(collector).is_none_or(|r| r.collected_at < run.collected_at) {
@@ -93,6 +117,11 @@ impl Kb {
                     st.gone.remove(&f.key);
                     st.current.insert(f.key.clone(), f.clone());
                 }
+                for g in &new_gone {
+                    if let Some(f) = st.current.remove(&g.key) {
+                        st.gone.insert(g.key.clone(), (f, g.gone_at.clone()));
+                    }
+                }
                 for r in new_runs {
                     st.runs.insert(r.collector.clone(), r);
                 }
@@ -104,6 +133,9 @@ impl Kb {
                     None => ChangeEvent::FactAdded { fact_id: f.id.clone(), host_id: keep.clone(), fact: f },
                 };
                 events.push((UNASSIGNED_SYSTEM_ID.to_string(), ev));
+            }
+            for g in new_gone {
+                events.push((UNASSIGNED_SYSTEM_ID.to_string(), ChangeEvent::FactGone { fact_id: g.fact_id, host_id: g.host_id, key: g.key, collector: g.collector, gone_at: g.gone_at }));
             }
         }
 
