@@ -679,6 +679,8 @@ mod tests {
             serial_port: None,
             line: None,
             ready_lines: None,
+            pages: vec![],
+            systems: vec![],
             core: "alice@jump-example (core-aaaa)".into(),
             command: "connected to web01.example.test from jump-example".into(),
         }

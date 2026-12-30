@@ -160,6 +160,13 @@ pub struct ConnectionInput {
     /// recorded `false`.
     #[serde(default)]
     pub ready_lines: Option<bool>,
+    /// Web: the pages of the panel the session was on, as `scheme://host[:port]/path`, beside the address it was opened with. They
+    /// only tell which entry was used: a login page, or `https` after a redirect. The caller leaves out a page of another host.
+    #[serde(default)]
+    pub pages: Vec<String>,
+    /// The host's systems whose placements the one who connected sees: entries written there count too.
+    #[serde(default)]
+    pub systems: Vec<String>,
     /// The core that connected: `<account>@<computer> (<instance>)`.
     pub core: String,
     /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.
@@ -169,7 +176,7 @@ pub struct ConnectionInput {
 /// What [`Kb::record_connection`] did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionOutcome {
-    /// The id of the entry the facts went to.
+    /// The id of the entry the facts went to; the first, when several entries say what was used.
     pub id: String,
     /// Facts appended (new fields, changed values, the day, the core).
     pub written: usize,

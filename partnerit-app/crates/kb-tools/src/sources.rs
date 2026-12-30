@@ -53,6 +53,9 @@ pub struct Connection {
     pub display: Option<u16>,
     /// The page the session opened (web), `scheme://host:port/path`.
     pub url: Option<String>,
+    /// The pages of the panel the session is on (web), as `scheme://host[:port]/path`: a login page, or `https` after a redirect
+    /// (`partnerit_kb::ConnectionInput::pages`). Never a page of another host than the panel's.
+    pub pages: Vec<String>,
     /// The account name used (never a password).
     pub account: Option<String>,
     /// The Windows domain of the account (RDP).
@@ -107,6 +110,11 @@ pub trait SessionSource: Send + Sync {
     /// session reaches for the first time is recorded in the workspace of that conversation.
     fn holder(&self, _session: &str) -> Option<ConversationId> {
         None
+    }
+    /// The conversation that opened the named session, also when it holds it no longer; `None` for the person's session, or when
+    /// the source cannot say.
+    fn opener(&self, session: &str) -> Option<ConversationId> {
+        self.holder(session)
     }
     /// Whether the named session is the person's own (opened from the window, in the person's custody): `Some(delegate)`,
     /// where `delegate` is the conversation the person handed it to; `None` for an agent's session or no such session.

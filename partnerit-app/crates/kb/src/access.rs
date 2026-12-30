@@ -26,6 +26,14 @@
 //! value still to be confirmed there stay so. What the person wrote on this core still comes before what they wrote there. A server that predates the flag says nothing, and every entry from elsewhere
 //! is confirmed; so is a fact this core imported before the flag existed.
 //!
+//! # An agent's entry that was used
+//!
+//! An agent's word alone confirms nothing. What a session of this core connected to does, wherever an agent wrote the same: a
+//! connection is recorded in every entry that says what it used ([`Used::is`]: the address and the port, or the URL, up to the
+//! default port and a trailing slash, over the same route), whatever id the entry has. The route itself still waits when an
+//! agent chose it, and an entry with another URL is another one. The entry that a connection had made for itself before the agent
+//! named the panel then says nothing more, and [`group`] shows the two as one.
+//!
 //! # Bindings: the contexts of a cluster and the profiles of a cloud account
 //!
 //! The protocols `k8s` and `cloud` ([`BINDING_PROTOCOLS`]) belong to records that are no machines. An entry of theirs is a
@@ -74,6 +82,9 @@ pub fn clearable(protocol: &str, field: &str) -> bool {
         _ => true,
     }
 }
+
+/// The fields that say what a connection goes through.
+pub(crate) const ROUTE_FIELDS: [&str; 5] = ["via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"];
 
 /// The protocols whose entries are bindings (see the module).
 pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
@@ -907,6 +918,106 @@ fn rank_of(kind: SourceKind, c: &Candidate) -> u8 {
     }
 }
 
+/// A URL as its origin (with the port written out) and its path, so that two ways to write one address are equal.
+fn url_parts(url: &str) -> Option<(String, String)> {
+    let reduced = reduce_url(url).ok()?;
+    let (scheme, rest) = reduced.split_once("://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = split_host_port(authority);
+    let port = port.unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((format!("{scheme}://{}:{port}", host.trim_end_matches('.')), path.to_string()))
+}
+
+/// The host a URL names.
+pub(crate) fn url_host(url: &str) -> Option<String> {
+    let (origin, _) = url_parts(url)?;
+    Some(split_host_port(origin.split_once("://")?.1).0)
+}
+
+fn port_of(protocol: &str, port: Option<i64>, display: Option<i64>) -> Option<i64> {
+    port.or_else(|| display.filter(|_| protocol == "vnc").map(|d| 5900 + d))
+}
+
+/// What a connection used, to find the entries that say the same.
+pub(crate) struct Used<'a> {
+    pub protocol: &'a str,
+    pub address: Option<&'a str>,
+    pub port: Option<i64>,
+    pub display: Option<i64>,
+    pub url: Option<&'a str>,
+    /// The pages of the panel the session was on ([`crate::ConnectionInput::pages`]).
+    pub pages: &'a [String],
+    /// In the order of [`ROUTE_FIELDS`].
+    pub route: [Option<String>; 5],
+}
+
+impl Used<'_> {
+    /// Whether the connection went through what `e` says. An entry without an address is at the host's own, and one without a
+    /// port at the protocol's. What another core said is not taken over ([`crate::access`], "Whose word counts"), nor what the
+    /// person retired.
+    pub(crate) fn is(&self, e: &AccessEntry) -> bool {
+        let target: &[&str] = if e.protocol == "web" { &["url"] } else { &["address", "port", "display"] };
+        let elsewhere = target.iter().any(|f| e.sources.iter().find(|s| s.field == *f).is_some_and(|s| s.elsewhere));
+        if e.protocol != self.protocol || e.retired || elsewhere || e.route() != self.route.each_ref().map(Option::as_deref) {
+            return false;
+        }
+        if self.protocol == "web" {
+            let Some(said) = e.url.as_deref().and_then(url_parts) else { return false };
+            // A panel without a path is the whole origin; one with a path must have been open itself.
+            return self.url.and_then(url_parts).is_some_and(|u| u == said) || self.pages.iter().filter_map(|p| url_parts(p)).any(|p| p.0 == said.0 && (said.1.is_empty() || p.1 == said.1));
+        }
+        let usual = match self.protocol {
+            "ssh" => 22,
+            "rdp" => 3389,
+            "vnc" => 5900,
+            "telnet" => 23,
+            _ => return false,
+        };
+        let at = |a: &str, b: &str| a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'));
+        let says_something = e.address.is_some() || e.port.is_some() || e.display.is_some();
+        says_something && port_of("vnc", e.port, e.display).unwrap_or(usual) == port_of(self.protocol, self.port, self.display).unwrap_or(usual) && e.address.as_deref().is_none_or(|a| self.address.is_some_and(|b| at(a, b)))
+    }
+}
+
+impl AccessEntry {
+    /// In the order of [`ROUTE_FIELDS`].
+    fn route(&self) -> [Option<&str>; 5] {
+        [&self.via, &self.kubernetes, &self.aws_ssm, &self.gcp_iap, &self.azure_bastion].map(|f| f.as_deref())
+    }
+
+    /// Whether only connections of this core say anything of it: nobody named it, and its id is made up from what was used.
+    pub(crate) fn unnamed(&self) -> bool {
+        !is_binding_protocol(&self.protocol) && self.sources.iter().all(|s| s.kind == SourceKind::Connection && !s.elsewhere)
+    }
+}
+
+/// Shows an entry that only connections made as the named one that a connection has used since: one panel, one entry. Nothing
+/// is stored, so the entry is there again when the named one is taken back. The named one counts also when the person retired it
+/// after it was used; otherwise the panel would come back under its other id.
+fn fold_unnamed(all: &mut Vec<AccessEntry>) {
+    let (unnamed, mut named): (Vec<AccessEntry>, Vec<AccessEntry>) = std::mem::take(all).into_iter().partition(AccessEntry::unnamed);
+    for u in unnamed {
+        let same = |n: &AccessEntry| {
+            let target = if u.protocol == "web" {
+                // A web connection knows only the origin it was opened with, whatever page of it the named one is.
+                let (a, b) = (u.url.as_deref().and_then(url_parts), n.url.as_deref().and_then(url_parts));
+                matches!((a, b), (Some(a), Some(b)) if a == b || (a.1.is_empty() && a.0 == b.0))
+            } else {
+                u.port.is_some() && u.port == n.port && matches!((&u.address, &n.address), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+            };
+            n.protocol == u.protocol && target && n.route() == u.route() && n.sources.iter().any(|s| s.kind == SourceKind::Connection && !s.elsewhere)
+        };
+        match named.iter_mut().find(|n| same(n)) {
+            Some(n) => {
+                n.last_used = n.last_used.take().max(u.last_used);
+                n.reached_from.extend(u.reached_from.into_iter().filter(|c| !n.reached_from.contains(c)).collect::<Vec<_>>());
+            }
+            None => all.push(u),
+        }
+    }
+    all.append(&mut named);
+}
+
 /// Groups the facts of a host into entries. `collected` are its current collected facts, `gone` the collected facts a
 /// later complete run no longer found, `agent` the agents' and the person's current facts (every place). Retired
 /// entries are dropped unless `include_retired`.
@@ -959,9 +1070,6 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         // A person of another core retires what other cores said, never an entry that anything of this core supports.
         let theirs = cands.iter().all(|c| c.imported);
         let retired = winners.get("retired").is_some_and(|c| c.value == Value::Bool(true) && (!c.imported || theirs));
-        if retired && !include_retired {
-            continue;
-        }
         let mut differs = Vec::new();
         for c in &cands {
             let w = winners[c.field.as_str()];
@@ -982,9 +1090,8 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         };
         // What the connection goes through decides who sees it, so it is confirmed like the address (`server` of a binding is
         // written by the core's check alone).
-        let route = ["via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"];
         let winner = identifying.iter().find_map(|f| value_of(f)).map(|c| c.kind);
-        let needs_confirmation = identifying.iter().chain(&route).filter(|f| confirmable(f)).filter_map(|f| value_of(f)).any(|c| !c.settled());
+        let needs_confirmation = identifying.iter().chain(&ROUTE_FIELDS).filter(|f| confirmable(f)).filter_map(|f| value_of(f)).any(|c| !c.settled());
         let updated = cands.iter().map(|c| c.date.clone()).max().unwrap_or_default();
         let reached_from = match winners.get("reached_from").map(|c| &c.value) {
             Some(Value::List(l)) => l.clone(),
@@ -1071,6 +1178,8 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             id,
         });
     }
+    fold_unnamed(&mut out);
+    out.retain(|e| include_retired || !e.retired);
     // By protocol (the known ones first), what is current before what is outdated, then by id.
     out.sort_by_key(|e| (ACCESS_PROTOCOLS.iter().position(|p| *p == e.protocol).unwrap_or(ACCESS_PROTOCOLS.len()), e.protocol.clone(), e.outdated.is_some(), e.retired, e.id.clone()));
     out

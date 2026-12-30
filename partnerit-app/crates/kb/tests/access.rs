@@ -38,7 +38,7 @@ fn connection(protocol: &str, address: &str, port: i64, account: &str) -> Connec
         domain: None,
         via: None,
         kubernetes: None,
-        aws_ssm: None, gcp_iap: None, azure_bastion: None, serial_port: None, line: None, ready_lines: None,
+        aws_ssm: None, gcp_iap: None, azure_bastion: None, serial_port: None, line: None, ready_lines: None, pages: vec![], systems: vec![],
         core: "alice@jump-example (core-aaaa)".into(),
         command: format!("connected to {address}:{port} from jump-example"),
     }
@@ -719,4 +719,166 @@ fn an_emptied_field_is_carried_to_another_core() {
     assert_eq!((r.agent_facts_added, r.agent_facts_rejected.len(), r.facts_added), (1, 1, 2), "an agent empties nothing: {r:?}");
     let e = &entries(&kb)[0];
     assert_eq!((e.via.as_deref(), e.url.as_deref(), e.account.as_deref(), e.conflict), (None, Some(OWN_URL), None, false), "{e:?}");
+}
+
+// ---- a way in an agent wrote and a session of this core used
+
+/// A web session as a source tells it: the origin it was opened with, and nothing else.
+fn opened(url: &str) -> ConnectionInput {
+    ConnectionInput { url: Some(url.into()), port: None, account: None, address: None, ..connection("web", "x", 443, "x") }
+}
+
+fn wrote(kb: &Kb, key: &str, value: &str) {
+    kb.add_agent_fact(HOST_A, None, &agent(key, value)).unwrap();
+}
+
+#[test]
+fn a_used_panel_confirms_the_address_beside_its_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-30T10:00:00Z"));
+    wrote(&kb, "access.web[https-443].url", "https://sw01.example.test/");
+    wrote(&kb, "access.web[https-443].address", "SW01.example.test");
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test"), None).unwrap();
+    let e = &entries(&kb)[0];
+    assert!(!e.needs_confirmation && !e.conflict, "{e:?}");
+    // An address the URL does not name is still the agent's word alone.
+    wrote(&kb, "access.web[https-443].address", "192.0.2.99");
+    wrote(&kb, "access.web[other].url", "https://sw01.example.test:8443");
+    wrote(&kb, "access.web[other].address", "192.0.2.99");
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test:8443"), None).unwrap();
+    let all = entries(&kb);
+    let other = all.iter().find(|e| e.id == "other").unwrap();
+    assert!(other.needs_confirmation && other.settled(&["url"]) && !other.settled(&["address"]), "{other:?}");
+
+    // The display of a VNC server is its port in another form.
+    wrote(&kb, "access.vnc[5901].display", "1");
+    let vnc = ConnectionInput { account: None, ..connection("vnc", "sw01.example.test", 5901, "x") };
+    kb.record_agent_connection(HOST_A, &vnc, None).unwrap();
+    let e = entries(&kb).into_iter().find(|e| e.protocol == "vnc").unwrap();
+    assert!(!e.needs_confirmation, "{e:?}");
+}
+
+#[test]
+fn a_used_way_in_is_the_agents_entry_whatever_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-30T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    // As the owner's data has it: the connection's entry, and the agent's of the same panel under its own name.
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test:9090"), None).unwrap();
+    wrote(&kb, "access.web[cockpit].url", "https://sw01.example.test:9090/");
+    wrote(&kb, "access.web[cockpit].product", "Cockpit");
+    clock.set("2026-12-30T11:00:00Z");
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test:9090"), None).unwrap();
+    let all = entries(&kb);
+    assert_eq!(all.len(), 1, "one panel, one entry: {all:?}");
+    let e = &all[0];
+    assert_eq!((e.id.as_str(), e.needs_confirmation, e.conflict, e.last_used.as_deref(), e.reached_from.len()), ("cockpit", false, false, Some("2026-12-30"), 1), "{e:?}");
+    let before = kb.last_change();
+    assert_eq!(kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test:9090"), None).unwrap().written, 0);
+    assert_eq!(kb.last_change(), before, "the same way in again writes nothing");
+
+    // The other protocols, the default port of a URL, and an entry that names no address: the host's own.
+    wrote(&kb, "access.web[main].url", "https://sw01.example.test:443/");
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test"), None).unwrap();
+    for (protocol, port) in [("ssh", 2222), ("rdp", 33890), ("vnc", 5901), ("telnet", 23)] {
+        wrote(&kb, &format!("access.{protocol}[mgmt].port"), &port.to_string());
+        if protocol != "ssh" {
+            wrote(&kb, &format!("access.{protocol}[mgmt].address"), "Sw01.example.test");
+        }
+        let c = ConnectionInput { account: None, ..connection(protocol, "sw01.example.test", port, "x") };
+        assert_eq!(kb.record_agent_connection(HOST_A, &c, None).unwrap().id, "mgmt", "{protocol}");
+    }
+    let all = entries(&kb);
+    assert_eq!(all.len(), 6, "{all:?}");
+    assert!(all.iter().all(|e| !e.needs_confirmation && !e.conflict), "{all:?}");
+}
+
+#[test]
+fn what_was_not_used_still_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-30T10:00:00Z"));
+    let of = |id: &str| kb.access_entries(HOST_A, &[], true).into_iter().find(|e| e.id == id).unwrap_or_else(|| panic!("no entry {id}"));
+    let untouched = |id: &str| of(id).needs_confirmation && of(id).last_used.is_none();
+    // Another port, scheme, host or path, and an address in the place of the user name.
+    for (id, url) in [("port", "https://sw01.example.test:8443"), ("scheme", "http://sw01.example.test"), ("host", "https://sw01.example.test.evil.example.test"), ("path", "https://sw01.example.test/other"), ("user", "https://sw01.example.test@evil.example.test/")] {
+        wrote(&kb, &format!("access.web[{id}].url"), url);
+    }
+    // A route: the agent's, though the session went without one.
+    wrote(&kb, "access.web[route].url", "https://sw01.example.test");
+    wrote(&kb, "access.web[route].via", "admin@jump.example.test:22");
+    // What the person retired, and what another core said.
+    wrote(&kb, "access.web[old].url", "https://sw01.example.test");
+    kb.add_person_fact(HOST_A, &person("access.web[old].retired", Value::Bool(true))).unwrap();
+    let there = from_elsewhere(1, "access.web[theirs].url", Value::text("https://sw01.example.test"), "claude:conv-other", "2026-12-29T10:00:00Z");
+    kb.import(HOST_A, SYSTEM, &ImportSet { from: "server".into(), agent_facts: vec![there], ..ImportSet::default() }).unwrap();
+    // A place the one who connected does not see.
+    kb.add_agent_fact(HOST_A, Some(SYSTEM), &agent("access.web[placed].url", "https://sw01.example.test")).unwrap();
+    assert_eq!(kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test"), None).unwrap().id, "https-443");
+    for id in ["port", "scheme", "host", "path", "user", "route", "old", "theirs"] {
+        assert!(untouched(id), "{id}: {:?}", of(id));
+    }
+    assert!(kb.access_entries(HOST_A, &[SYSTEM.into()], false).iter().find(|e| e.id == "placed").unwrap().needs_confirmation);
+    // With the system in view it is the entry that was used.
+    let seen = ConnectionInput { systems: vec![SYSTEM.into()], ..opened("https://sw01.example.test") };
+    assert_eq!(kb.record_agent_connection(HOST_A, &seen, None).unwrap().id, "placed");
+    // Another address or port of another protocol.
+    wrote(&kb, "access.ssh[a].port", "2222");
+    wrote(&kb, "access.ssh[b].port", "22");
+    wrote(&kb, "access.ssh[b].address", "evil.example.test");
+    wrote(&kb, "access.ssh[c].label", "the console");
+    kb.record_agent_connection(HOST_A, &connection("ssh", "sw01.example.test", 22, "admin"), None).unwrap();
+    assert!(untouched("a") && untouched("b") && of("c").last_used.is_none() && of("22").last_used.is_some());
+}
+
+#[test]
+fn the_route_of_a_used_entry_waits_and_does_not_carry_its_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-30T10:00:00Z"));
+    let via = "admin@jump.example.test:22";
+    let through = ConnectionInput { via: Some(via.into()), ..opened("https://inner.example.test") };
+    wrote(&kb, "access.web[inner].url", "https://inner.example.test/");
+    wrote(&kb, "access.web[inner].via", via);
+    assert_eq!(kb.record_agent_connection(HOST_A, &through, None).unwrap().id, "inner");
+    let e = &entries(&kb)[0];
+    assert!(e.needs_confirmation && !e.settled(&["via"]) && e.last_used.is_some(), "{e:?}");
+    // The person's own session over the same route settles both.
+    kb.record_connection(HOST_A, &through, None).unwrap();
+    assert!(!entries(&kb)[0].needs_confirmation && entries(&kb).len() == 1);
+
+    // The person confirmed the route alone. The name of a page behind it is the agent's choice (the tunnel's `to`): it waits.
+    let evil = ConnectionInput { url: Some("https://evil.example.test".into()), ..through };
+    wrote(&kb, "access.web[evil].url", "https://evil.example.test");
+    wrote(&kb, "access.web[evil].via", via);
+    kb.add_person_fact(HOST_A, &person("access.web[evil].via", Value::text(via))).unwrap();
+    kb.record_agent_connection(HOST_A, &evil, None).unwrap();
+    let e = entries(&kb).into_iter().find(|e| e.id == "evil").unwrap();
+    assert!(e.needs_confirmation && !e.settled(&["url"]), "{e:?}");
+}
+
+#[test]
+fn the_entry_a_connection_made_comes_back_with_the_agents_mistake_and_not_with_the_persons_retiring() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-30T10:00:00Z"));
+    let ids = |kb: &Kb| entries(kb).into_iter().map(|e| e.id).collect::<Vec<_>>();
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test"), None).unwrap();
+    wrote(&kb, "access.web[panel].url", "https://sw01.example.test");
+    assert_eq!(ids(&kb), ["https-443", "panel"], "the agent's word alone hides nothing");
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test"), None).unwrap();
+    assert_eq!(ids(&kb), ["panel"]);
+    // The person's retiring of the one that is shown retires the panel.
+    kb.add_person_fact(HOST_A, &person("access.web[panel].retired", Value::Bool(true))).unwrap();
+    assert!(ids(&kb).is_empty());
+    kb.add_person_fact(HOST_A, &person("access.web[panel].retired", Value::Bool(false))).unwrap();
+    // One the person retired before anything used it says nothing about the one that works.
+    kb.add_agent_fact(HOST_A, None, &agent("access.web[twin].url", "https://sw01.example.test:9443")).unwrap();
+    kb.add_person_fact(HOST_A, &person("access.web[twin].retired", Value::Bool(true))).unwrap();
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test:9443"), None).unwrap();
+    assert_eq!(ids(&kb), ["https-9443", "panel"]);
+    // Taken back by an agent: the entry the connection had made is there again.
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test:7443"), None).unwrap();
+    let wrong = kb.add_agent_fact(HOST_A, None, &agent("access.web[wrong].url", "https://sw01.example.test:7443")).unwrap().fact;
+    kb.record_agent_connection(HOST_A, &opened("https://sw01.example.test:7443"), None).unwrap();
+    assert_eq!(ids(&kb), ["https-9443", "panel", "wrong"]);
+    kb.retract_agent_facts(HOST_A, &[wrong.id], "claude:conv-example", "a wrong name").unwrap();
+    assert!(ids(&kb).contains(&"https-7443".to_string()), "{:?}", ids(&kb));
 }

@@ -137,7 +137,7 @@ async fn of_a_mixed_entry_the_agents_fields_go_and_the_rest_is_listed() {
     assert!(text.contains("ask the user") && text.contains("Systems view"), "{text}");
     let login = ConnectionInput {
         protocol: "ssh".into(), id: Some("22".into()), address: Some("192.0.2.10".into()), port: Some(22), display: None, url: None, account: Some("deploy".into()), domain: None, via: None, kubernetes: None, aws_ssm: None, gcp_iap: None,
-        azure_bastion: None, serial_port: None, line: None, ready_lines: None, core: "alice@jump-example (core-aaaa)".into(), command: "connected to 192.0.2.10:22".into(),
+        azure_bastion: None, serial_port: None, line: None, ready_lines: None, pages: vec![], systems: vec![], core: "alice@jump-example (core-aaaa)".into(), command: "connected to 192.0.2.10:22".into(),
     };
     w.kb.record_connection(&w.web.id, &login, None).unwrap();
     assert!(w.refused(json!({"host": w.web.id, "key": "access.ssh[22].account", "why": WHY}), "collected_fact").await.contains("connection"));

@@ -194,6 +194,9 @@ impl KnowledgeLayer {
             // The first placement takes the notes written while the host had no system (as the window's assignment does).
             self.sync_placement(&host);
         }
+        // Before the host is announced, so that it is not told as "not connected yet" while the agent works in its panel.
+        self.record_sessions_of(&ctx.conversation, &host.id, &view);
+        let host = view.host(&host.id).unwrap_or(host);
         if added || placed {
             self.write_documents(&host);
         }
@@ -211,6 +214,7 @@ impl KnowledgeLayer {
         });
         self.add_connection_state(&mut v, &host);
         v["message"] = json!(match (added, placed) {
+            (true, _) if !host.not_connected_yet() => "The host is in the registry; every tool knows it at once. The user is notified. Your open session to this address is recorded on it as a way in that works.",
             (true, _) => "The host is in the registry; every tool knows it at once. The user is notified. Its first connection to exactly this address completes this record; that connection still asks the user about the host key or certificate.",
             (false, true) => "The host was in the registry already; it is in the system now. No second record was made.",
             (false, false) => "The host was in the registry already. Nothing changed.",

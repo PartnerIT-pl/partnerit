@@ -651,6 +651,10 @@ impl KnowledgeLayer {
             }
         }
         let conflict = out.conflict();
+        // Also for a value that was there: the session may be open only now.
+        if let Some(k) = key {
+            self.record_written_way(&ctx.conversation, &host, k, &view);
+        }
         if !out.unchanged {
             // The documents that show the fact: the host's, and each system's that shows it.
             let catalog = self.catalog();

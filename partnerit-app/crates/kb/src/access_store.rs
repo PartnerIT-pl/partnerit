@@ -4,7 +4,7 @@
 use partnerit_secrets::scan;
 use time::OffsetDateTime;
 
-use crate::access::{binding_id, check_fact, default_id, group, is_binding_protocol, serial_id, split_host_port, valid_id, AccessEntry, AccessKey, GoneFact, Writer};
+use crate::access::{binding_id, check_fact, default_id, group, is_binding_protocol, serial_id, split_host_port, url_host, valid_id, AccessEntry, AccessKey, GoneFact, Used, Writer, ROUTE_FIELDS};
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Result};
 use crate::kb::{host_dir, line, new_uuid, ConnectionInput, ConnectionOutcome, Inner, Kb, ReadAt};
@@ -44,20 +44,13 @@ impl Kb {
     /// The access entries of a host (see [`crate::access`]), `systems` being the host's current systems (the placements
     /// whose agents' facts show with it). Retired entries only with `include_retired`.
     pub fn access_entries(&self, host: &str, systems: &[String], include_retired: bool) -> Vec<AccessEntry> {
-        let host = host.to_ascii_lowercase();
-        let systems: Vec<String> = systems.iter().map(|s| s.to_ascii_lowercase()).collect();
-        let inner = self.lock();
-        let (collected, gone): (Vec<&Fact>, Vec<GoneFact>) = match inner.hosts.get(&host) {
-            Some(hs) => (hs.current.values().collect(), hs.gone.values().map(|(fact, at)| GoneFact { fact: fact.clone(), gone_at: at.clone() }).collect()),
-            None => (Vec::new(), Vec::new()),
-        };
-        let agent = inner.agent_facts_of(&host, &systems);
-        group(&collected, &gone, &agent, include_retired)
+        entries_in(&self.lock(), host, systems, include_retired)
     }
 
     /// Records what a successful login tells about the way it came in, as collected facts of the collector
     /// `connection.<protocol>` under `access.<protocol>[<id>].…`: the address, port (or display, or URL), account and
-    /// domain it used, `last_used` (the day) and the core in `reached_from`. A value the key already holds (from any
+    /// domain it used, `last_used` (the day) and the core in `reached_from`. They go to every entry that says what was used
+    /// (see [`crate::access`]); without one the login makes an entry of its own. A value the key already holds (from any
     /// source) is not written again, so a login changes nothing it already knows; a field that fails the check of the
     /// family is left out and named in [`ConnectionOutcome::refused`]. `at` defaults to now.
     pub fn record_connection(&self, host: &str, input: &ConnectionInput, at: Option<OffsetDateTime>) -> Result<ConnectionOutcome> {
@@ -141,6 +134,20 @@ impl Kb {
         let command = clean_command(&input.command);
 
         let mut inner = self.lock();
+        let used = Used { protocol, address: address.as_deref(), port, display, url: url.as_deref(), pages: &input.pages, route: ROUTE_FIELDS.map(|f| get(f).map(|v| v.display())) };
+        let known: Vec<AccessEntry> = match &input.id {
+            // An entry that only connections made is found by its default id.
+            None => entries_in(&inner, &host, &input.systems, false).into_iter().filter(|e| !e.unnamed() && used.is(e)).collect(),
+            Some(_) => Vec::new(),
+        };
+        if !known.is_empty() {
+            let mut out = ConnectionOutcome { id: known[0].id.clone(), written: 0, refused };
+            for e in &known {
+                let fields = as_the_entry_says(checked.clone(), e, port, route);
+                out.written += self.write_way(&mut inner, &host, protocol, &e.id, fields, input, &command, &at, route)?;
+            }
+            return Ok(out);
+        }
         let own: Vec<String> = address.iter().cloned().chain(url.as_deref().and_then(|u| u.split_once("://")).map(|(_, r)| split_host_port(r.split('/').next().unwrap_or("")).0)).collect();
         let id = match &input.id {
             Some(id) if valid_id(id) => id.clone(),
@@ -158,13 +165,20 @@ impl Kb {
                 }
             }
         };
-        let hs = inner.hosts.get(&host).cloned().unwrap_or_default();
-        let mut wanted: Vec<(String, Value)> = checked.into_iter().map(|(f, v)| (AccessKey::key(protocol, &id, f), v)).collect();
+        let written = self.write_way(&mut inner, &host, protocol, &id, checked, input, &command, &at, route)?;
+        Ok(ConnectionOutcome { id, written, refused })
+    }
+
+    /// Writes what a connection used into the entry `id`, with the day and the core.
+    #[allow(clippy::too_many_arguments)]
+    fn write_way(&self, inner: &mut Inner, host: &str, protocol: &str, id: &str, fields: Vec<(&'static str, Value)>, input: &ConnectionInput, command: &str, at: &ReadAt, route: Confidence) -> Result<usize> {
+        let hs = inner.hosts.get(host).cloned().unwrap_or_default();
+        let mut wanted: Vec<(String, Value)> = fields.into_iter().map(|(f, v)| (AccessKey::key(protocol, id, f), v)).collect();
         // "On" is what an entry without the field means, so it is written only where "off" is recorded.
-        let ready = AccessKey::key(protocol, &id, "ready_lines");
+        let ready = AccessKey::key(protocol, id, "ready_lines");
         wanted.retain(|(k, v)| *k != ready || *v != Value::Bool(true) || hs.current.contains_key(&ready));
-        wanted.push((AccessKey::key(protocol, &id, "last_used"), Value::Text(at.time[..10].to_string())));
-        let reached_key = AccessKey::key(protocol, &id, "reached_from");
+        wanted.push((AccessKey::key(protocol, id, "last_used"), Value::Text(at.time[..10].to_string())));
+        let reached_key = AccessKey::key(protocol, id, "reached_from");
         let mut cores: Vec<String> = match hs.current.get(&reached_key).map(|f| &f.value) {
             Some(Value::List(l)) => l.clone(),
             _ => Vec::new(),
@@ -186,8 +200,7 @@ impl Kb {
                 }
             }
         }
-        let written = self.append_connection_facts(&mut inner, &host, protocol, &command, &at, route, wanted)?;
-        Ok(ConnectionOutcome { id, written, refused })
+        self.append_connection_facts(inner, host, protocol, command, at, route, wanted)
     }
 
     /// Records one context of a cluster or one profile of a cloud account on one core, as collected facts of the collector
@@ -283,7 +296,7 @@ impl Kb {
         let mut new_facts = Vec::new();
         let mut new_keys = 0;
         for (key, value) in wanted {
-            let is_route = [".via", ".kubernetes", ".aws_ssm", ".gcp_iap", ".azure_bastion"].iter().any(|f| key.ends_with(f));
+            let is_route = ROUTE_FIELDS.iter().any(|f| key.ends_with(&format!(".{f}")));
             // The address of the page an agent went to does not replace the known one of the entry by itself.
             let other_url = key.ends_with(".url") && hs.current.get(&key).is_some_and(|cur| cur.confidence == Confidence::Read && cur.value != value);
             let confidence = if is_route || other_url { route } else { Confidence::Read };
@@ -340,6 +353,49 @@ impl Kb {
         let _ = self.compact_if_due(inner, host);
         Ok(written)
     }
+}
+
+/// What a connection used, in the words of an entry that says the same: the forms may differ (`:443`, letter case, a login page),
+/// and a value that only repeats another one (the host of the URL, the display of the port) was used with it.
+fn as_the_entry_says(mut fields: Vec<(&'static str, Value)>, e: &AccessEntry, port: Option<i64>, route: Confidence) -> Vec<(&'static str, Value)> {
+    let mut put = |field: &'static str, v: Value| match fields.iter_mut().find(|(f, _)| *f == field) {
+        Some((_, old)) => *old = v,
+        None => fields.push((field, v)),
+    };
+    if e.protocol == "web" {
+        if let Some(u) = &e.url {
+            put("url", Value::Text(u.clone()));
+            if let Some(a) = e.address.as_ref().filter(|a| url_host(u).is_some_and(|h| h.eq_ignore_ascii_case(a.trim_end_matches('.')))) {
+                put("address", Value::Text(a.clone()));
+            }
+        }
+        // The name of a page behind a tunnel is the agent's choice (`to` of the tunnel says where it really leads). It waits with
+        // the route; when the person has confirmed the route alone, the name still waits for them.
+        let settled_route = ROUTE_FIELDS.iter().any(|f| e.settled(&[f]));
+        if route == Confidence::ToConfirm && settled_route && !e.settled(&["url"]) {
+            fields.retain(|(f, _)| !matches!(*f, "url" | "address"));
+        }
+    } else {
+        if let Some(a) = &e.address {
+            put("address", Value::Text(a.clone()));
+        }
+        if let Some(d) = e.display.filter(|d| port == Some(5900 + d)) {
+            put("display", Value::Int(d));
+        }
+    }
+    fields
+}
+
+/// [`Kb::access_entries`] under a lock that is held already.
+fn entries_in(inner: &Inner, host: &str, systems: &[String], include_retired: bool) -> Vec<AccessEntry> {
+    let host = host.to_ascii_lowercase();
+    let systems: Vec<String> = systems.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let (collected, gone): (Vec<&Fact>, Vec<GoneFact>) = match inner.hosts.get(&host) {
+        Some(hs) => (hs.current.values().collect(), hs.gone.values().map(|(fact, at)| GoneFact { fact: fact.clone(), gone_at: at.clone() }).collect()),
+        None => (Vec::new(), Vec::new()),
+    };
+    let agent = inner.agent_facts_of(&host, &systems);
+    group(&collected, &gone, &agent, include_retired)
 }
 
 /// What a fact's command field keeps: one line of at most 500 characters, without secrets.

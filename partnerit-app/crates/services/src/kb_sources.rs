@@ -77,6 +77,10 @@ impl SessionSource for RdpSource {
         m.list().into_iter().find(|s| s.name == session && s.state != ENDED).and_then(|s| s.holder)
     }
 
+    fn opener(&self, session: &str) -> Option<ConversationId> {
+        self.0.upgrade()?.standing(session)?.opener
+    }
+
     fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
         let m = self.0.upgrade()?;
         m.list().into_iter().find(|s| s.name == session && s.state != ENDED).and_then(|s| s.person).map(|p| p.delegate)
@@ -139,6 +143,10 @@ impl SessionSource for VncSource {
     fn holder(&self, session: &str) -> Option<ConversationId> {
         let m = self.0.upgrade()?;
         m.list().into_iter().find(|s| s.name == session && s.state != ENDED).and_then(|s| s.holder)
+    }
+
+    fn opener(&self, session: &str) -> Option<ConversationId> {
+        self.0.upgrade()?.standing(session)?.opener
     }
 
     fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
@@ -217,6 +225,10 @@ impl SessionSource for ConsoleSource {
         self.one(session)?.holder
     }
 
+    fn opener(&self, session: &str) -> Option<ConversationId> {
+        self.0.upgrade()?.standing(session)?.opener
+    }
+
     fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
         self.one(session)?.person.map(|p| p.delegate)
     }
@@ -259,6 +271,14 @@ fn panel_origin(opened: &str, now: &str, named: bool) -> Option<String> {
     (named || (!now.is_empty() && host(opened) == host(now))).then(|| opened.to_string())
 }
 
+/// The page the session is on, when it belongs to the panel: of the panel's host, and through a tunnel of the very origin,
+/// because every other site's connections go directly.
+fn panel_page(opened: &str, origin: &str, url: &str, tunnelled: bool) -> Vec<String> {
+    use crate::sessions::target_host_part as host;
+    let same = !origin.is_empty() && if tunnelled { opened == origin } else { host(opened) == host(origin) };
+    if same { vec![url.to_string()] } else { Vec::new() }
+}
+
 pub struct WebSource(pub Weak<WebManager>);
 
 impl SessionSource for WebSource {
@@ -279,6 +299,10 @@ impl SessionSource for WebSource {
     fn holder(&self, session: &str) -> Option<ConversationId> {
         let m = self.0.upgrade()?;
         m.list().into_iter().find(|s| s.name == session && s.state != ENDED).and_then(|s| s.holder)
+    }
+
+    fn opener(&self, session: &str) -> Option<ConversationId> {
+        self.0.upgrade()?.standing(session)?.opener
     }
 
     fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
@@ -340,8 +364,10 @@ impl SessionSource for WebSource {
         // panel reached through an SSH tunnel records that way in as `via` (`account@host:port` of the SSH end, job-vygv).
         // Through the core's port-forward (job-kps7) the way in is what it forwards to, on the cluster's record.
         let named = s.person.as_ref().is_some_and(|p| p.host_id.is_some()) || s.tunnel.as_ref().is_some_and(|t| t.kind != "ssh");
-        let origin = panel_origin(&m.standing(session)?.address, &s.origin, named)?;
-        Some(match s.tunnel {
+        let opened = m.standing(session)?.address;
+        let origin = panel_origin(&opened, &s.origin, named)?;
+        let pages = panel_page(&opened, &s.origin, &s.url, s.tunnel.is_some());
+        let way = match s.tunnel {
             Some(t) if t.kind == "kubernetes" => Connection { url: Some(origin), kubernetes: Some(t.remote), ..Connection::default() },
             // job-m9st: what the Session Manager forward reaches, on the account's record.
             Some(t) if t.kind == "aws_ssm" => Connection { url: Some(origin), aws_ssm: Some(t.remote), ..Connection::default() },
@@ -350,7 +376,8 @@ impl SessionSource for WebSource {
             // job-jh8v: what the Azure Bastion tunnel reaches, on the subscription's record.
             Some(t) if t.kind == "azure_bastion" => Connection { url: Some(origin), azure_bastion: Some(t.remote), ..Connection::default() },
             t => Connection { url: Some(origin), via: t.map(|t| t.via), ..Connection::default() },
-        })
+        };
+        Some(Connection { pages, ..way })
     }
 
     fn session_key(&self, session: &str) -> Option<String> {
@@ -371,5 +398,15 @@ mod tests {
         assert_eq!(panel_origin(opened, "https://elsewhere.example.test", false), None);
         assert_eq!(panel_origin(opened, "https://panel.example.test", false).as_deref(), Some(opened));
         assert_eq!(panel_origin(opened, "", false), None);
+    }
+
+    #[test]
+    fn a_page_counts_for_the_panel_only_on_its_host_and_in_its_tunnel() {
+        let opened = "http://panel.example.test";
+        let page = |origin: &str, tunnelled| panel_page(opened, origin, &format!("{origin}/login"), tunnelled);
+        assert_eq!(page("https://panel.example.test", false), ["https://panel.example.test/login"], "a redirect to https");
+        assert_eq!(page(opened, true), ["http://panel.example.test/login"]);
+        assert!(page("https://panel.example.test", true).is_empty(), "not through the tunnel");
+        assert!(page("https://evil.example.test", false).is_empty() && panel_page(opened, "", "about:blank", false).is_empty());
     }
 }

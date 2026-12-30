@@ -79,6 +79,8 @@ pub struct KnowledgeLayer {
     pub(crate) gcp: crate::gcp::GcpState,
     /// The report of the last collection of each cluster and account since this core started (`person.rs`).
     pub(crate) last_collections: Mutex<std::collections::HashMap<String, KeptCollection>>,
+    /// The pages each open web session was seen on when its connection was recorded, by the session's audit key (`connection.rs`).
+    pub(crate) pages: Mutex<std::collections::HashMap<String, std::collections::BTreeSet<String>>>,
     /// Asks the person before an agent uses a record of another workspace ([`KnowledgeLayer::set_workspace_gate`]).
     pub(crate) gate: OnceLock<Arc<dyn WorkspaceGate>>,
     /// The scope of a launch by its conversation ([`KnowledgeLayer::set_launch_scopes`]).
