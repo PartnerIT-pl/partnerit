@@ -83,7 +83,7 @@ import { delegated, isPerson, personApi, personState, questionFor, questionKey, 
 import { protocolName } from '../access-text'
 import { askerWords, holderWords } from '../person-text'
 import { canStart, runs, stateIcon, stateWords } from '../powershell-text'
-import { controlOf, isKept, shellOf, type SessionControl } from '../session-control'
+import { controlOf, isKept, shellOf, type SessionControl, type ShellState } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
 import { agentTabName, agentTabWords } from '../agent-name'
@@ -137,7 +137,7 @@ function badge(c: SessionControl): { tone: Tone; icon: IconName } {
   if (c.who === 'free') return { tone: 'neutral', icon: 'dot' }
   return c.pausedSince === null ? { tone: 'neutral', icon: 'user' } : { tone: 'warning', icon: 'keyboard' }
 }
-const SHELL_ICON = { READY: 'check', BUSY: 'clock', NO_SHELL: 'list', BLOCKED: 'ban', CONNECTING: 'refresh' } satisfies Record<string, IconName>
+const SHELL_ICON = { READY: 'check', BUSY: 'clock', NO_SHELL_PROGRAM: 'list', NO_SHELL_PROMPT: 'terminal', NO_SHELL_UNCLEAR: 'question', BLOCKED: 'ban', CONNECTING: 'refresh' } satisfies Record<ShellState, IconName>
 
 /** The commands of the desktop sessions, per kind. */
 const DESKTOP = {

@@ -64,9 +64,12 @@ for (const kind of KINDS) {
     const s = row(kind, { holder: AGENT, state })
     expect(`ssh ${state}: control`, controlOf(s).who, 'agent')
     expect(`ssh ${state}: shell`, shellOf(s), state)
-    // A menu of the server instead of a shell: said in place of busy only.
+    // No shell that the core knows: said in place of busy only, and not guessed when the core does not tell what it is.
     expect(`ssh ${state}, no shell: control`, controlOf({ ...s, no_shell: true }).who, 'agent')
-    expect(`ssh ${state}, no shell: shell`, shellOf({ ...s, no_shell: true }), state === 'BUSY' ? 'NO_SHELL' : state)
+    for (const [shows, said] of [['program', 'PROGRAM'], ['prompt', 'PROMPT'], ['unclear', 'UNCLEAR'], [null, 'UNCLEAR'], [undefined, 'UNCLEAR'], ['something newer', 'UNCLEAR']]) {
+      expect(`ssh ${state}, no shell, ${shows}: shell`, shellOf({ ...s, no_shell: true, no_shell_shows: shows }), state === 'BUSY' ? `NO_SHELL_${said}` : state)
+    }
+    expect(`ssh ${state}, a shell found since: shell`, shellOf({ ...s, no_shell: false, no_shell_shows: null }), state)
   }
   if (kind !== 'ssh') expect(`${kind}: no shell`, shellOf(row(kind, { holder: AGENT })), null)
   expect(`${kind}, no shell, then ended`, shellOf({ ...row(kind, { holder: AGENT }), state: kind === 'ssh' ? 'CLOSED' : 'ENDED', no_shell: true }), null)

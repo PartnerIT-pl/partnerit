@@ -10,7 +10,8 @@
 // running programs and a forwarded SSH agent; for a desktop the screen, mouse and keyboard; for a page the page as it
 // is, logged in), and the agent's purpose quoted as the agent's own words, never as the application's statement.
 // When the protocol has lines to share (`share_lines_max` above 0) the person may let the agent see the last lines of
-// output: none by default whatever the agent asked (owner's decision 7); secrets are hidden.
+// output: none by default whatever the agent asked (owner's decision 7); secrets are hidden. When the login ended without a shell
+// (a menu, as on pfSense), the agent gets no picture of what is on the screen: the question says so and points at that choice.
 // The core answers at once. A grant it could not carry out (text on the command line, a running program, a shell the
 // agents' tools cannot drive) ends the question as `not_ready`, said in a notification with the reason
 // (person-sessions.ts); an error of the answer itself (the question already closed) is said under the question.
@@ -61,7 +62,9 @@ const where = computed(() => {
   return [t(`sessions.kind.${props.q.protocol}`), props.q.target, tag ? t('cores.tag.line', { core: tag }) : null].filter(Boolean).join(' · ')
 })
 /** The session as its card and its tab name it. */
-const session = computed(() => namedWithAddress(props.q.session, sessionOf(props.q.session, props.q.protocol, props.q.core ?? null), services.sessions))
+const row = computed(() => sessionOf(props.q.session, props.q.protocol, props.q.core ?? null))
+const session = computed(() => namedWithAddress(props.q.session, row.value, services.sessions))
+const unseen = computed(() => (row.value?.no_shell ? t(row.value.no_shell_shows === 'program' ? 'person.question.shareMenu' : 'person.question.shareNoShell') : null))
 /** A console is a terminal of a device, for which the question's `inherits` has no word of its own. */
 const gets = computed(() => (props.q.protocol === 'console' ? t('console.handover.gets') : te(`person.question.gets.${props.q.inherits}`) ? t(`person.question.gets.${props.q.inherits}`) : t('person.question.gets.shell')))
 
@@ -144,6 +147,7 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
         <p class="handover-label">{{ t('person.question.purpose') }}</p>
         <blockquote class="handover-quote" data-testid="handover-purpose"><AgentText :text="q.purpose" :label="t('person.question.purpose')" /></blockquote>
       </div>
+      <p v-if="unseen && q.share_lines_max > 0" :id="`${id}-unseen`" class="message" data-tone="info" data-testid="handover-unseen"><Icon name="info" /><span>{{ unseen }}</span></p>
       <FormField
         v-if="q.share_lines_max > 0"
         :id="`${id}-share`"
@@ -153,7 +157,7 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
         :note="t('person.question.shareHint')"
       >
         <span class="select-wrap">
-          <select :id="`${id}-share`" v-model.number="share" class="input" :aria-describedby="describedby" data-testid="handover-share">
+          <select :id="`${id}-share`" v-model.number="share" class="input" :aria-describedby="[unseen && `${id}-unseen`, describedby].filter(Boolean).join(' ')" data-testid="handover-share">
             <option v-for="n in shareChoices" :key="n" :value="n">{{ n ? t('person.question.shareLines', { n }) : t('person.question.shareNone') }}</option>
           </select>
           <Icon name="chevronDown" />

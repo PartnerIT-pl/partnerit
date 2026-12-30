@@ -9,8 +9,8 @@
 //
 // When it is over: RDP and VNC with their command (`endAttempt` in the caller's `finally`); SSH and web later than their
 // command, because the login goes on in the tab and the page is still loading. For those call `followAttempt(a)` when the
-// command has answered: the attempt leaves the list when the session's row proves the login (`prompt_seen`: typing alone
-// is no login), or when the session is gone; `outcome` then says which.
+// command has answered: the attempt leaves the list when the session's row proves the login (`prompt_seen`: a prompt, or a
+// menu of the server; typing alone is no login), or when the session is gone; `outcome` then says which.
 //
 // Where an attempt is shown: SSH on its tab (TerminalPanel.vue: the bar with Cancel, ssh's question over the terminal);
 // RDP, VNC, web and consoles in the Connect dialog (connect-run.ts), which steps aside for the attempt's question
@@ -38,7 +38,7 @@ export interface ConnectAttempt {
   outcome: 'connected' | 'ended' | null
   /** The person answered a question of the attempt with Cancel or refused the host's key: they stopped it themselves. */
   declined: boolean
-  /** The person typed in the terminal before a prompt was recognised (an unusual prompt, or a question of the server). */
+  /** The person typed in the terminal before the core saw that the login is over. */
   typed: boolean
 }
 

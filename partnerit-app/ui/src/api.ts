@@ -1103,6 +1103,9 @@ export interface SessionRow {
   /** SSH: the login ended in a menu or another program of the server and no shell was found yet; `state` is then BUSY, or
    * BLOCKED. Absent from an older core. */
   no_shell?: boolean
+  /** With `no_shell`, what is on the screen: `program` (a menu, a question, a full-screen program of the server waits), `prompt` (one
+   * line that ends as prompts do: most likely a shell whose prompt is not recognised) or `unclear`. Absent from an older core. */
+  no_shell_shows?: 'program' | 'prompt' | 'unclear' | null
   holder: SessionHolder | null
   /** Seconds until the holder's lease runs out when it stays idle, when the event was sent. */
   lease_left_secs: number | null

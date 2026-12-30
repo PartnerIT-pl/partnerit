@@ -22,6 +22,7 @@ import { onTerminalContext } from '../webview-defaults'
 import { calmOn, questionOn } from '../question-turn'
 import { itemKey } from '../cores'
 import { cancelAttempt, isRunning, phaseOf } from '../connect-attempt'
+import { startHold } from '../keyboard-hold'
 import { delegated, personRow, personTypes, questionFor } from '../person-sessions'
 import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
@@ -147,11 +148,17 @@ watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
 })
 // The login of the person's own session, while it runs and when it did not succeed (connect-attempt.ts): the bar over the
-// terminal says what it waits for and stops it. With a shell whose prompt is not recognised the bar says so and stays, until an
-// agent asks for the session.
+// terminal says what it waits for and stops it. A prompt, or a menu that the login ended in, closes it. When the person
+// typed and the core has seen neither (a connection shared with another ssh, a screen that does not rest), the bar says that and
+// stays, until an agent asks for the session.
 const attempt = computed(() => props.tab.person?.attempt ?? null)
 const phase = computed(() => (attempt.value && isRunning(attempt.value) ? phaseOf(attempt.value) : null))
 const loggingIn = computed(() => Boolean(phase.value && (personSession.value?.person?.custody ?? 'yours') === 'yours'))
+const loginBar = ref<HTMLElement | null>(null)
+// Before the bar leaves the page: its Cancel may have the keyboard.
+watch(loggingIn, (on) => {
+  if (!on && attempt.value?.outcome === 'connected' && loginBar.value?.contains(document.activeElement)) startHold({ typed: false, what: 'login', back: null })
+})
 const loginStep = computed(() => (phase.value === 'connecting' && attempt.value?.typed ? 'typed' : phase.value))
 const loginFailed = computed(() => {
   const a = attempt.value
@@ -323,7 +330,7 @@ watch(
       </template>
     </div>
     <template v-if="tab.person">
-      <div v-if="loggingIn" class="term-bar" data-tone="neutral" data-testid="person-opening" :data-phase="phase">
+      <div v-if="loggingIn" ref="loginBar" class="term-bar" data-tone="neutral" data-testid="person-opening" :data-phase="phase">
         <Icon name="clock" />
         <span class="term-bar-text" role="status">{{ t(`person.login.${loginStep}`, { host: tab.person.host }) }}</span>
         <button type="button" class="btn btn-sm term-bar-end" :aria-disabled="phase === 'cancelling'" data-testid="person-login-cancel" @click="stopLogin()"><Icon name="x" />{{ t('person.login.cancel') }}</button>

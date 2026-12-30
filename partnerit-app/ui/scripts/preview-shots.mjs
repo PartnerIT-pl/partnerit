@@ -1208,6 +1208,8 @@ const VIEWS = [
   ['tab-long-view', 'tabs=long&longtab=view&tab=last'],
   ['tab-long-ssh', 'tabs=long&longtab=ssh&tab=last'],
   ['dc-handover-tab', 'person=1&persontab=ssh&handover=answer'],
+  ['dc-handover-menu', 'person=1&persontab=ssh&handover=answer&noshell=program'],
+  ['dc-handover-noshell-panel', 'person=1&handover=1&panel=sessions&noshell=unclear'],
   ['dc-handover-panel', 'person=1&handover=1&panel=sessions'],
   ['dc-handover-not-ready', 'person=1&persontab=ssh&handover=answer&handovererr=command_line'],
   ['dc-handover-timeout', 'person=1&persontab=ssh&handover=timeout'],
@@ -3756,7 +3758,7 @@ const inTerm = '#panel-1 .xterm-screen'
       const CASES = {
         agents: [
           ['held-busy', 'agent', claude, '-', '-', 'holder'],
-          ['held-menu', 'agent', claude, '-', '-', 'holder'],
+          ...['held-menu', 'held-prompt', 'held-unclear'].map((n) => [n, 'agent', claude, '-', '-', 'holder']),
           ['held-paused', 'you', you, 'pause', 'edge', 'holder'],
           ['free', 'free', free, '-', '-', 'holder'],
           ['other-blocked', 'agent', other, '-', '-', 'holder'],
@@ -3781,11 +3783,15 @@ const inTerm = '#panel-1 .xterm-screen'
         }
       }
     }
-    for (const [lang, busy, menu] of [['en', 'Shell busy', 'Server menu or program waits for an answer'], ['pl', 'Powłoka zajęta', 'Menu lub program na serwerze czeka na odpowiedź']]) {
+    for (const [lang, ...words] of [
+      ['en', 'Shell busy', "Server menu or program waits for an answer", "Probably a shell; its prompt is not recognised", "Logged in; no shell recognised"],
+      ['pl', 'Powłoka zajęta', "Menu lub program na serwerze czeka na odpowiedź", "Raczej powłoka; nieznany znak zachęty", "Zalogowano; nie rozpoznano powłoki"],
+    ]) {
       await open(`panel=sessions&control=agents&lang=${lang}${extra}`)
       await waitFor(`document.querySelector('[data-testid=session-row]')`)
-      const shell = (name) => evaluate(`document.querySelector('[data-testid=session-row][data-name=${name}] [data-testid=session-shell]').textContent.trim()`)
-      ok((await shell('held-busy')) === busy && (await shell('held-menu')) === menu, `${lang}: a login that ended in a menu is not called busy`, await shell('held-menu'))
+      const said = await evaluate(`['held-busy', 'held-menu', 'held-prompt', 'held-unclear'].map((n) => document.querySelector('[data-testid=session-row][data-name=' + n + '] [data-testid=session-shell]').textContent.trim())`)
+      ok(JSON.stringify(said) === JSON.stringify(words), `${lang}: a login without a shell is not called busy, and says what is known of it`, said.join(' | '))
+      ok(await evaluate(`(() => { const h = (n) => document.querySelector('[data-testid=session-row][data-name=' + n + '] [data-testid=session-shell]').getBoundingClientRect().height; return ['held-menu', 'held-prompt', 'held-unclear'].every((n) => h(n) <= h('held-busy') + 1) })()`), `${lang}: each on one line`, 'wrapped')
     }
     // A handed-over session: its row opens it and changes control; taking it back is in the row's menu.
     await open(`panel=sessions&control=own${extra}`)
@@ -9058,6 +9064,27 @@ const inTerm = '#panel-1 .xterm-screen'
     await waitFor(`document.querySelector('[data-testid=connect-dialog]')`)
     await sleep(150)
     ok((await value('connect-address')) === '192.0.2.60' && (await value('connect-account')) === 'demo' && !(await problem()) && !(await shown('person-opening')), 'Cancel stops the login, closes the tab and brings the form back as typed', await value('connect-address'))
+    // A login that ends in a menu of the server (job-x81d): the row proves it, and the bar goes without a key.
+    const inTerminal = () => evaluate(`Boolean(document.activeElement?.matches('.term-panel .xterm-helper-textarea'))`)
+    for (const from of ['the terminal', 'Cancel']) {
+      await open(`connectaddr=demo@192.0.2.60&connectwait=slow&connectgo=1${extra}`)
+      await waitFor(`document.querySelector('[data-testid=person-opening]')`)
+      await evaluate(`window.__preview.loginNow('typed')`)
+      await sleep(200)
+      ok((await bar()) === 'connecting' && /cannot tell yet/.test(await evaluate(`document.querySelector('[data-testid=person-opening]').textContent`)), `typing alone keeps the bar, which says what is not known (${from})`, await bar())
+      await evaluate(`document.querySelector('${from === 'Cancel' ? '[data-testid=person-login-cancel]' : '.term-panel:not([style*="display: none"]) .xterm-helper-textarea'}').focus()`)
+      await evaluate(`window.__preview.loginNow('menu')`)
+      await sleep(300)
+      ok(!(await shown('person-opening')) && !(await shown('person-login-failed')) && !(await shown('connect-dialog')), `at a menu the login is over (${from} had the keyboard)`, await bar())
+      if (from === 'Cancel') {
+        ok((await shown('keyboard-hold')) && !(await inTerminal()), 'an Enter meant for Cancel does not reach the menu: the keyboard rests first', await active())
+        await waitFor(`!document.querySelector('[data-testid=keyboard-hold][open]')`, 4000)
+        await sleep(100)
+      }
+      ok(await inTerminal(), `and the terminal has the keyboard (from ${from})`, await active())
+      const out = await evaluate(`import('/src/workspace.ts').then((m) => { const a = m.workspace.tabs.find((x) => x.key === m.workspace.activeKey).person.attempt; return a.outcome })`)
+      ok(out === 'connected', `the attempt ended as connected (${from})`, String(out))
+    }
     await open(`connectaddr=demo@192.0.2.60&connectwait=ask&connectgo=1${extra}`)
     await waitFor(`document.querySelector('[data-testid=prompt-field]')`)
     await sleep(200)
@@ -9186,6 +9213,19 @@ const inTerm = '#panel-1 .xterm-screen'
       })()`)
       ok(Object.values(seen).every(Boolean), `${query}${lang}: the session, the start of what the answer gives and the answers are in view, then the reason, the time at the end`, JSON.stringify(seen))
     }
+  })
+  await group(mode, 'a hand-over question of a session without a shell', async (ok) => {
+    const told = () => evaluate(`document.querySelector('[data-testid=handover-unseen]')?.textContent.trim() ?? ''`)
+    for (const [shows, words] of [['program', /menu or program of the server/], ['prompt', /not recognised a shell/], ['unclear', /not recognised a shell/]]) {
+      await open(`person=1&persontab=ssh&handover=answer&noshell=${shows}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=handover]')`)
+      ok(words.test(await told()) && /share the last lines/.test(await told()), `${shows}: it says that the agent sees the screen only from the lines shared`, await told())
+      ok(await evaluate(`(() => { const s = document.querySelector('[data-testid=handover-share]'); return s.value === '0' && s.getAttribute('aria-describedby').split(' ').some((i) => document.getElementById(i)?.dataset.testid === 'handover-unseen') })()`), `${shows}: still nothing is shared by itself, and the choice is described by it`, 'not')
+      ok((await active()) === 'handover-refuse', `${shows}: Refuse has the keyboard`, await active())
+    }
+    await open(`person=1&persontab=ssh&handover=answer${extra}`)
+    await waitFor(`document.querySelector('[data-testid=handover]')`)
+    ok((await told()) === '', 'with a shell it says nothing of it', await told())
   })
   await group(mode, 'the notification of a hand-over question', async (ok) => {
     await open(`person=1&handover=1${extra}`)

@@ -5,7 +5,8 @@
 // How it ends, and why both ways: when something had been typed, or a key arrives meanwhile, only the person ends it
 // (Escape or the button). A pause says little then: people stop in the middle of a password to look it up. When nothing
 // had been typed and no key comes, it ends by itself after a short pause, so a question that nobody was answering costs
-// nothing. A question the person answered or refused gives the keyboard back at once, as before.
+// nothing. The bar of a login whose Cancel had the keyboard goes by itself too, and rests in the same way (TerminalPanel.vue): an
+// Enter meant for Cancel must not answer a menu of the server. A question the person answered or refused gives the keyboard back at once, as before.
 import { nextTick, reactive } from 'vue'
 import { HOLD_PAUSE_MS } from './question-rules'
 import { modalClosed } from './notify'
@@ -15,7 +16,7 @@ export const hold = reactive({
   active: false,
   /** Something was typed: only the person's act ends it. */
   typed: false,
-  what: 'question' as 'question' | 'form',
+  what: 'question' as 'question' | 'form' | 'login',
   /** It ends: a dialog that stepped aside is drawn again, so it can take the keyboard back. */
   ending: false,
 })
@@ -29,7 +30,7 @@ export function registerHold(d: HTMLDialogElement | null): void {
 }
 
 /** Takes the keyboard now, before the dialog that had it leaves the page. */
-export function startHold(o: { typed: boolean; what: 'question' | 'form'; back: Element | null }): void {
+export function startHold(o: { typed: boolean; what: 'question' | 'form' | 'login'; back: Element | null }): void {
   if (!dialog || hold.active) return
   hold.active = true
   hold.typed = o.typed && o.what === 'question'

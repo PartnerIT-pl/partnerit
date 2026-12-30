@@ -44,6 +44,7 @@ const READINESS: [string, string][] = [
   ['another operation on the session', 'busy'],
   ['another call on the console', 'busy'],
   ['the device waits for a password', 'devicePassword'],
+  ['the server asks for a password', 'serverPassword'],
   ['the session was handed to another conversation', 'otherConversation'],
 ]
 export function readinessWords(t: T, reason: string | undefined): string {

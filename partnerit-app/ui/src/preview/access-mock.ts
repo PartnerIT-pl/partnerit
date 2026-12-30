@@ -52,6 +52,7 @@
 //   probevia=1             with connect=bare and cores=many: the other core chosen for the probe, and the probe run
 //   person=1               the person's own sessions: an SSH session (yours), a remote desktop handed to Claude Code and
 //                          a web panel an agent asks for; persontab=ssh|rdp|web shows that one's tab
+//   noshell=program|prompt|unclear  with person=1: the login of the SSH session ended without a shell, and what its screen shows
 //   hostkey=unverified     with person=1: ssh accepted the host's key without a question
 //   hostdiffers=1          with person=1: the key, or the certificate, of the SSH and the RDP session matched none recorded
 //                          for the host
@@ -276,7 +277,8 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   const personRows = (): SessionRow[] => [
     {
       kind: 'ssh', name: 'user-web01', target: 'deploy@web01.example.test:2222', host: 'web01.example.test', systems: ['Demo shop'], system_assigned: true,
-      account: 'deploy', phase: 'ready', state: 'READY', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
+      account: 'deploy', phase: 'ready', state: q.get('noshell') ? 'BUSY' : 'READY', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
+      ...(q.get('noshell') ? { no_shell: true, no_shell_shows: q.get('noshell') as 'program' } : {}),
       person: person(q.get('handover') ? 'requested' : 'yours', null, q.get('handover') ? claude : null, K.WEB01, q.get('hostdiffers') === '1', q.get('hostkey') === 'unverified'),
     },
     {
@@ -482,6 +484,12 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     waiting = null
     ask(w, false)
     w.done()
+  }
+
+  /** The login of the SSH attempt that waits (connectwait=slow): the person typed, or it ended in a menu of the server. */
+  function loginNow(how: 'typed' | 'menu'): void {
+    const change = how === 'menu' ? { state: 'BUSY' as const, no_shell: true, no_shell_shows: 'program' as const } : {}
+    rows.set(rows.get().map((s) => (s.kind === 'ssh' && s.name === waiting?.session && s.person ? { ...s, ...change, person: { ...s.person, logged_in: true, prompt_seen: how === 'menu' } } : s)))
   }
 
   function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
@@ -928,5 +936,5 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     }
   }
 
-  return { handle, scenario, terminalText, endAttemptNow }
+  return { handle, scenario, terminalText, endAttemptNow, loginNow }
 }

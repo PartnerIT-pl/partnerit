@@ -1078,7 +1078,9 @@
     "state": {
       "READY": "Powłoka gotowa",
       "BUSY": "Powłoka zajęta",
-      "NO_SHELL": "Menu lub program na serwerze czeka na odpowiedź",
+      "NO_SHELL_PROGRAM": "Menu lub program na serwerze czeka na odpowiedź",
+      "NO_SHELL_PROMPT": "Raczej powłoka; nieznany znak zachęty",
+      "NO_SHELL_UNCLEAR": "Zalogowano; nie rozpoznano powłoki",
       "BLOCKED": "Powłoka zablokowana po błędzie",
       "CONNECTING": "Łączenie"
     },
@@ -5056,6 +5058,8 @@
       "shareNone": "Nic",
       "shareLines": "Ostatnie wiersze: {n}",
       "shareAsked": "Agent prosi o wiersze: {n}.",
+      "shareMenu": "Na ekranie jest menu lub program serwera. Agent zobaczy je tylko wtedy, gdy udostępnisz tu ostatnie wiersze.",
+      "shareNoShell": "PartnerIT nie rozpoznał powłoki w tej sesji. Agent zobaczy to, co jest na ekranie, tylko wtedy, gdy udostępnisz tu ostatnie wiersze.",
       "shareHint": "Sekrety w nich są ukryte.",
       "refuse": "Odmów",
       "grant": "Przekaż",
@@ -5071,7 +5075,8 @@
         "otherConversation": "W międzyczasie sesję przekazano innej rozmowie.",
         "other": "Rdzeń podaje: {reason}",
         "unknown": "Rdzeń nie podał powodu.",
-        "devicePassword": "Urządzenie czekało na hasło. Najpierw je wpisz; agent może wtedy poprosić ponownie."
+        "devicePassword": "Urządzenie czekało na hasło. Najpierw je wpisz; agent może wtedy poprosić ponownie.",
+        "serverPassword": "Serwer pytał o hasło. Odpowiedz albo wyjdź z tego pytania; agent może wtedy poprosić ponownie."
       }
     },
     "toast": {
@@ -5088,7 +5093,7 @@
     },
     "login": {
       "connecting": "Logowanie do {host}…",
-      "typed": "Logowanie do {host}… Nie rozpoznano jeszcze znaku zachęty powłoki.",
+      "typed": "PartnerIT nie wie jeszcze, czy logowanie do {host} się zakończyło. Możesz dalej pracować w terminalu.",
       "asking": "{host} czeka na Twoją odpowiedź poniżej.",
       "cancelling": "Przerywam logowanie do {host}…",
       "cancel": "Anuluj",
@@ -6289,6 +6294,7 @@
   "keyboardHold": {
     "question": "Pytanie zostało zamknięte",
     "form": "Formularz został zamknięty",
+    "login": "Logowanie się zakończyło",
     "typed": "Wpisany tekst został skasowany i nigdzie nie trafił. Klawisze nie działają, dopóki nie wybierzesz „Kontynuuj”.",
     "text": "Klawisze przez chwilę nie działają, żeby nic z tego, co piszesz, nie trafiło w inne miejsce.",
     "end": "Kontynuuj"

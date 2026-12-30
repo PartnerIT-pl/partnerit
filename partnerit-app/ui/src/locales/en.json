@@ -1078,7 +1078,9 @@
     "state": {
       "READY": "Shell ready",
       "BUSY": "Shell busy",
-      "NO_SHELL": "Server menu or program waits for an answer",
+      "NO_SHELL_PROGRAM": "Server menu or program waits for an answer",
+      "NO_SHELL_PROMPT": "Probably a shell; its prompt is not recognised",
+      "NO_SHELL_UNCLEAR": "Logged in; no shell recognised",
       "BLOCKED": "Shell blocked after an error",
       "CONNECTING": "Connecting"
     },
@@ -5056,6 +5058,8 @@
       "shareNone": "None",
       "shareLines": "The last lines: {n}",
       "shareAsked": "The agent asked for lines: {n}.",
+      "shareMenu": "A menu or program of the server is on the screen. The agent will see it only if you share the last lines here.",
+      "shareNoShell": "PartnerIT has not recognised a shell in this session. The agent will see what is on the screen only if you share the last lines here.",
       "shareHint": "Secrets in them are hidden.",
       "refuse": "Refuse",
       "grant": "Hand over",
@@ -5071,7 +5075,8 @@
         "otherConversation": "The session was handed to another conversation in the meantime.",
         "other": "The core says: {reason}",
         "unknown": "The core did not say why.",
-        "devicePassword": "The device was waiting for a password. Type it first; the agent can then ask again."
+        "devicePassword": "The device was waiting for a password. Type it first; the agent can then ask again.",
+        "serverPassword": "The server was asking for a password. Answer it or leave the question; the agent can then ask again."
       }
     },
     "toast": {
@@ -5088,7 +5093,7 @@
     },
     "login": {
       "connecting": "Logging in to {host}…",
-      "typed": "Logging in to {host}… No shell prompt has been recognised yet.",
+      "typed": "PartnerIT cannot tell yet whether the login to {host} has finished. You can go on working in the terminal.",
       "asking": "{host} waits for your answer below.",
       "cancelling": "Stopping the login to {host}…",
       "cancel": "Cancel",
@@ -6289,6 +6294,7 @@
   "keyboardHold": {
     "question": "The question has closed",
     "form": "The form has closed",
+    "login": "The login has finished",
     "typed": "What you typed was cleared and not sent anywhere. Keys do nothing until you continue.",
     "text": "Keys do nothing for a moment, so that nothing you type lands somewhere else.",
     "end": "Continue"

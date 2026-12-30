@@ -2713,6 +2713,7 @@ async function scenario(): Promise<void> {
     },
     /** The person's attempt to connect ends by itself while it asks. */
     endAttemptNow: () => accessMock.endAttemptNow(),
+    loginNow: (how: 'typed' | 'menu') => accessMock.loginNow(how),
     /** ssh stopped asking: every open question of the link is withdrawn. */
     withdrawLink: () => {
       for (const x of linkPrompts) void emit('ssh-link-prompt-withdrawn', { id: x.id })

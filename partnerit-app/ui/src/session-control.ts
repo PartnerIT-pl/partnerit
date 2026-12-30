@@ -72,14 +72,18 @@ export const waitsForPerson = (s: SessionRow, askedInPage = false): boolean => {
   return who !== 'none' && (why === 'requested' || why === 'pausedByAgent' || askedInPage)
 }
 
+/** `NO_SHELL_…`: the login ended without a shell that the core knows, and what the screen shows instead. */
+export type ShellState = 'READY' | 'BUSY' | 'NO_SHELL_PROGRAM' | 'NO_SHELL_PROMPT' | 'NO_SHELL_UNCLEAR' | 'BLOCKED' | 'CONNECTING'
+
 /**
- * What an SSH session's shell is doing, beside who has control; null for the other kinds and for an ended session. `NO_SHELL`:
- * the login ended in a menu or another program of the server, which waits for an answer; the core calls that BUSY too, although
- * no command runs. A session blocked after an error says so first.
+ * What an SSH session's shell is doing, beside who has control; null for the other kinds and for an ended session. The core calls
+ * a session without a known shell BUSY too, although no command runs; what it does not tell apart (an older core never does) is
+ * not guessed. A session blocked after an error says so first.
  */
-export function shellOf(s: SessionRow): 'READY' | 'BUSY' | 'NO_SHELL' | 'BLOCKED' | 'CONNECTING' | null {
-  if (s.kind === 'ssh' && s.no_shell && (s.state === 'BUSY' || s.state === 'READY')) return 'NO_SHELL'
-  return s.kind === 'ssh' && (s.state === 'READY' || s.state === 'BUSY' || s.state === 'BLOCKED' || s.state === 'CONNECTING') ? s.state : null
+export function shellOf(s: SessionRow): ShellState | null {
+  if (s.kind !== 'ssh') return null
+  if (s.no_shell && (s.state === 'BUSY' || s.state === 'READY')) return s.no_shell_shows === 'program' ? 'NO_SHELL_PROGRAM' : s.no_shell_shows === 'prompt' ? 'NO_SHELL_PROMPT' : 'NO_SHELL_UNCLEAR'
+  return s.state === 'READY' || s.state === 'BUSY' || s.state === 'BLOCKED' || s.state === 'CONNECTING' ? s.state : null
 }
 
 /**
