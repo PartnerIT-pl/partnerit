@@ -362,7 +362,9 @@ impl SessionSource for WebSource {
         let s = m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?;
         // The origin the session was opened with, not the one of the page it is on now: a page can lead to another site. A
         // panel reached through an SSH tunnel records that way in as `via` (`account@host:port` of the SSH end, job-vygv).
-        // Through the core's port-forward (job-kps7) the way in is what it forwards to, on the cluster's record.
+        // Through the core's port-forward (job-kps7) the way in is what it forwards to, on the cluster's record. A browser on the
+        // person's computer (`placement: local`) makes no difference: this core opens every connection of it (`partnerit_web::proxy`,
+        // the relay of the link), so the panel is one this core reached.
         let named = s.person.as_ref().is_some_and(|p| p.host_id.is_some()) || s.tunnel.as_ref().is_some_and(|t| t.kind != "ssh");
         let opened = m.standing(session)?.address;
         let origin = panel_origin(&opened, &s.origin, named)?;

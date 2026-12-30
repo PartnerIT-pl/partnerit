@@ -317,9 +317,10 @@ only when your tool list has them. A `session` argument names a session of any c
    port, for example `2222`, or `cockpit`), and the fields are `address`, `port` (any port), `display` (VNC), `url`
    and `product` (a web administration panel), `label`, `account`, `domain` and `via`; for example
    `access.ssh[2222].port` = `2222` and `access.web[cockpit].url` = `https://host:9090/`. An `account` is a name, never a
-   password or a key, and a URL is kept without user information, query or fragment. The user confirms an entry you
-   recorded before it is used. Connect by the access entries the knowledge base lists, and never scan ports to find a
-   way in. Correct what an agent recorded wrongly, in any conversation, as soon as you see it: a wrong value with
+   password or a key, and a URL is kept without user information, query or fragment. An entry that one of your sessions
+   really used counts as used; any other you recorded waits until the user confirms it, and so does what a connection
+   goes through (`via` or a forward). Connect by the access entries the knowledge base lists, and never scan ports to
+   find a way in. Correct what an agent recorded wrongly, in any conversation, as soon as you see it: a wrong value with
    `kb_fact` under the same key; a wrong key, way in or note with `kb_retract` (`key`, `entry` such as
    `access.web[https-443]`, or `note` with its id, and `why`), then record the right one.
 5. `kb_note` records what is not one fact: a reason, an explanation, a quirk, a conclusion, with `kind`, `text` and
@@ -342,7 +343,11 @@ only when your tool list has them. A `session` argument names a session of any c
    every addition. A host added like this is marked as not connected yet; its first connection to the same address and
    port completes the record and still asks the user about the host key or certificate. You cannot rename or delete a
    system, delete a host or take it out of a system: ask the user. So add only hosts you are sure exist. When you find
-   that two host records are one machine, join them with `kb_merge_hosts`; when both were connected to, only the user can.
+   that two host records are one machine, join them with `kb_merge_hosts`. It refuses (`needs_person`,
+   `machine_names_differ`) when the merge would replace a record the user knows or that was used before, when both records
+   have a key or certificate and no collected host key proves them one machine, or when their machine names differ: then
+   tell the user what you found, because only they can merge them. When it merges on your word alone, the addresses and
+   ways in of the absorbed record wait until the user confirms them.
 
 ## Commands that need the user's approval
 

@@ -761,6 +761,41 @@ fn a_used_panel_confirms_the_address_beside_its_url() {
     assert!(!e.needs_confirmation, "{e:?}");
 }
 
+/// A panel that sends http on to https is one entry, in whatever order and with whatever address it is opened.
+#[test]
+fn a_panel_that_leads_from_http_to_https_is_one_entry() {
+    let (http, https) = ("http://sw01.example.test", "https://sw01.example.test");
+    let led = |pages: &[&str]| ConnectionInput { pages: pages.iter().map(|p| p.to_string()).collect(), ..opened(http) };
+    let urls = |kb: &Kb| entries(kb).into_iter().map(|e| (e.id, e.url.unwrap())).collect::<Vec<_>>();
+    let one = |id: &str, url: &str| vec![(id.to_string(), url.to_string())];
+    let clock = TestClock::at("2026-12-30T10:00:00Z");
+    for order in [[true, false], [false, true]] {
+        let dir = tempfile::tempdir().unwrap();
+        let kb = open(dir.path(), &clock);
+        for through_http in order {
+            let way = if through_http { led(&["https://sw01.example.test/login"]) } else { opened(https) };
+            kb.record_agent_connection(HOST_A, &way, None).unwrap();
+        }
+        assert_eq!(urls(&kb), one("https-443", https));
+        assert!(!entries(&kb)[0].needs_confirmation);
+    }
+    // A page that stayed on http, or was on both, or another host's: the address it was opened with.
+    for pages in [&["http://sw01.example.test/login"][..], &["http://sw01.example.test", "https://sw01.example.test"], &["https://evil.example.test"], &["https://sw01.example.test", "https://evil.example.test"], &["https://sw01.example.test", "https://sw01.example.test:8443"], &[]] {
+        let dir = tempfile::tempdir().unwrap();
+        let kb = open(dir.path(), &clock);
+        kb.record_agent_connection(HOST_A, &led(pages), None).unwrap();
+        assert_eq!(urls(&kb), one("http-80", http), "{pages:?}");
+        // The entry that is there goes on.
+        kb.record_agent_connection(HOST_A, &led(&["https://sw01.example.test/login"]), None).unwrap();
+        assert_eq!(urls(&kb), one("http-80", http), "{pages:?}");
+    }
+    // Another port of the same host.
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &clock);
+    kb.record_agent_connection(HOST_A, &led(&["https://sw01.example.test:8443/ui"]), None).unwrap();
+    assert_eq!(urls(&kb), one("https-8443", "https://sw01.example.test:8443"));
+}
+
 #[test]
 fn a_used_way_in_is_the_agents_entry_whatever_its_id() {
     let dir = tempfile::tempdir().unwrap();

@@ -331,6 +331,21 @@ const usedOnly = [
 ]
 check(groupAccess(usedOnly, true).length === 0 && groupAccess([...usedOnly, { ...usedOnly[0]!, key: 'access.web[p].url', value: 'http://a.example' }]).length === 1, 'that something was used is no way in by itself')
 
+// A connection makes an entry of its own; the one a person or an agent named is the same panel once a connection used it.
+const say = (key: string, value: unknown, kind: 'person' | 'agent' | 'connection', n: string, day = '2026-12-01') => ({ key, value: value as string, kind, at: at(`${day}T00:00:00Z`), basis: 'x', confidence: kind === 'connection' ? 'read' : null, factId: n, author: kind === 'connection' ? null : 'claude:x', goneAt: null })
+const made = [
+  say('access.web[https-443].url', 'https://sw01.example.test', 'connection', 'o1'), say('access.web[https-443].last_used', '2026-12-05', 'connection', 'o2'), say('access.web[https-443].reached_from', ['ann@jump (core-aaaa)'], 'connection', 'o3'),
+]
+const panelNamed = [say('access.web[panel].url', 'https://SW01.example.test:443/admin', 'agent', 'n1'), say('access.web[panel].last_used', '2026-12-02', 'connection', 'n2'), say('access.web[panel].reached_from', ['bob@pc (core-bbbb)'], 'connection', 'n3')]
+const folded = groupAccess([...made, ...panelNamed])
+check(folded.length === 1 && folded[0]!.id === 'panel' && folded[0]!.last_used === '2026-12-05' && folded[0]!.reached_from.length === 2, 'one panel is one entry', JSON.stringify(folded))
+check(groupAccess([...made, panelNamed[0]!]).length === 2, 'an entry that nobody used stays beside the one a connection made')
+check(groupAccess([...made, ...panelNamed, say('access.web[panel].via', 'ops@jump.example.test:22', 'person', 'n4')]).length === 2, 'another route is another way in')
+const put = say('access.web[panel].retired', true, 'person', 'n5')
+check(groupAccess([...made, ...panelNamed, put]).length === 0 && groupAccess([...made, ...panelNamed, put], true).length === 1, 'a retired panel does not come back under its other id')
+const box = [say('access.ssh[2222].port', 2222, 'connection', 's1'), say('access.ssh[2222].address', 'sw01.example.test', 'connection', 's2')]
+check(groupAccess([...box, say('access.ssh[admin].port', 2222, 'agent', 's3'), say('access.ssh[admin].address', 'SW01.example.test', 'connection', 's4')]).length === 1 && groupAccess([...box, say('access.ssh[admin].port', 2222, 'agent', 's3'), say('access.ssh[admin].address', '192.0.2.4', 'connection', 's4')]).length === 2, 'the same for an address and a port')
+
 // Items uploaded before the server knew the fields are kept; the rebuild of the upgrade (a new models version) folds them.
 const HB = 'ac010000-0000-4000-8000-0000000000b1'
 const onHost = (draft: Draft): Draft => ({ ...draft, payload: { ...draft.payload, host_id: HB, fact: { ...(draft.payload.fact as object), host_id: HB } } })

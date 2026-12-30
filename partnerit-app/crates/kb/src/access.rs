@@ -928,6 +928,16 @@ fn url_parts(url: &str) -> Option<(String, String)> {
     Some((format!("{scheme}://{}:{port}", host.trim_end_matches('.')), path.to_string()))
 }
 
+/// The `https` origin a panel opened with the `http` address `opened` led to: every page the session was on is there, on the
+/// panel's own host. `None` when it was also on another page, so it is not known to be the panel's one address.
+pub(crate) fn led_to_https(opened: &str, pages: &[String]) -> Option<String> {
+    let (from, _) = url_parts(opened)?;
+    let host = url_host(opened)?;
+    let mut origins = pages.iter().map(|p| url_parts(p).filter(|(o, _)| o.starts_with("https://") && url_host(p).as_deref() == Some(host.as_str())).map(|(o, _)| o));
+    let to = origins.next()??;
+    (from.starts_with("http://") && origins.all(|o| o.as_deref() == Some(to.as_str()))).then(|| reduce_url(to.strip_suffix(":443").unwrap_or(&to)).ok())?
+}
+
 /// The host a URL names.
 pub(crate) fn url_host(url: &str) -> Option<String> {
     let (origin, _) = url_parts(url)?;
@@ -977,6 +987,12 @@ impl Used<'_> {
         let says_something = e.address.is_some() || e.port.is_some() || e.display.is_some();
         says_something && port_of("vnc", e.port, e.display).unwrap_or(usual) == port_of(self.protocol, self.port, self.display).unwrap_or(usual) && e.address.as_deref().is_none_or(|a| self.address.is_some_and(|b| at(a, b)))
     }
+}
+
+/// Whether an entry (also a retired one) is at the origin of `url`, over `route`.
+pub(crate) fn at_origin(entries: &[AccessEntry], url: &str, route: &[Option<String>; 5]) -> bool {
+    let origin = url_parts(url).map(|(o, _)| o);
+    origin.is_some() && entries.iter().any(|e| e.protocol == "web" && e.route() == route.each_ref().map(Option::as_deref) && e.url.as_deref().and_then(url_parts).map(|(o, _)| o) == origin)
 }
 
 /// Whether two entries of one host are the same way in: one address and port, or one URL, over one route.

@@ -489,6 +489,39 @@ const iso = (d: Date) => d.toISOString()
 /** The fields that do not say where an entry leads, as whom, or what it is. */
 export const BOOKKEEPING_FIELDS = ['last_used', 'reached_from', 'retired', 'state', 'verified_at', 'rights', 'login', 'identity', 'client_version']
 
+/** A URL as its origin (with the port written out) and its path, so that two ways to write one address are equal. */
+function urlParts(url: string | null): { origin: string; path: string } | null {
+  const reduced = url === null ? null : reduceUrl(url)
+  if (reduced === null) return null
+  const [scheme = '', rest = ''] = reduced.split('://')
+  const slash = rest.indexOf('/')
+  const { host, port } = splitHostPort(slash < 0 ? rest : rest.slice(0, slash))
+  return { origin: `${scheme}://${host.replace(/\.+$/, '')}:${port ?? (scheme === 'https' ? 443 : 80)}`, path: slash < 0 ? '' : rest.slice(slash + 1) }
+}
+
+/**
+ * Shows an entry that only connections made as the named one that a connection has used since: one panel, one entry (as
+ * `fold_unnamed` of the application). A named one counts also when it is retired, or the panel would come back under its other id.
+ */
+function foldUnnamed(all: AccessEntry[]): AccessEntry[] {
+  const unnamed = (e: AccessEntry) => !isBindingProtocol(e.protocol) && e.sources.every((s) => s.kind === 'connection')
+  const named = all.filter((e) => !unnamed(e))
+  const left = all.filter(unnamed).filter((u) => {
+    const same = named.find((n) => {
+      if (n.protocol !== u.protocol || ROUTE_FIELDS.some((f) => n[f as 'via'] !== u[f as 'via']) || !n.sources.some((s) => s.kind === 'connection')) return false
+      if (u.protocol !== 'web') return u.port !== null && u.port === n.port && u.address !== null && u.address.toLowerCase() === n.address?.toLowerCase()
+      // A web connection knows only the origin it was opened with, whatever page of it the named one is.
+      const [a, b] = [urlParts(u.url), urlParts(n.url)]
+      return a !== null && b !== null && a.origin === b.origin && (a.path === b.path || a.path === '')
+    })
+    if (!same) return true
+    if (u.last_used !== null && (same.last_used === null || u.last_used > same.last_used)) same.last_used = u.last_used
+    same.reached_from.push(...u.reached_from.filter((c) => !same.reached_from.includes(c)))
+    return false
+  })
+  return [...left, ...named]
+}
+
 /** Groups the facts of one host into entries (retired ones dropped unless `includeRetired`). Facts that do not parse as access keys are ignored. */
 export function groupAccess(facts: AccessFactInput[], includeRetired = false): AccessEntry[] {
   const byEntry = new Map<string, { protocol: string; id: string; cands: Candidate[] }>()
@@ -519,7 +552,6 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
       return valueOf(f) && Number.isFinite(n) ? n : null
     }
     const retired = winners.get('retired')?.value === true
-    if (retired && !includeRetired) continue
     const differs: AccessEntry['differs'] = []
     for (const c of cands) {
       const w = winners.get(c.field)!
@@ -541,7 +573,7 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     out.push({
       protocol, id,
       address: text('address'), port: int('port'), display: int('display'), url: text('url'), product: text('product'), label: text('label'), account: text('account'),
-      domain: text('domain'), via: text('via'), kubernetes: text('kubernetes'), aws_ssm: text('aws_ssm'), gcp_iap: text('gcp_iap'), azure_bastion: text('azure_bastion'), core: protocol === 'serial' ? text('core') : null, serial_port: text('serial_port'), line: text('line'), ready_lines: typeof ready === 'boolean' ? ready : null, reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
+      domain: text('domain'), via: text('via'), kubernetes: text('kubernetes'), aws_ssm: text('aws_ssm'), gcp_iap: text('gcp_iap'), azure_bastion: text('azure_bastion'), core: protocol === 'serial' ? text('core') : null, serial_port: text('serial_port'), line: text('line'), ready_lines: typeof ready === 'boolean' ? ready : null, reached_from: Array.isArray(reached) ? [...(reached as string[])] : [], last_used: text('last_used'), retired,
       sources, winner: winnerField ? winners.get(winnerField)!.kind : null, conflict: differs.length > 0, differs,
       outdated: goneSince && !liveConfiguration ? { reason: 'gone', since: iso(goneSince) } : null,
       needs_confirmation: [...identifying, ...ROUTE_FIELDS].some((f) => !UNCONFIRMABLE_FIELDS.includes(f) && valueOf(f) !== undefined && !settled(valueOf(f)!)),
@@ -551,12 +583,13 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
         : null,
     })
   }
+  const shown = foldUnnamed(out).filter((e) => includeRetired || !e.retired)
   const known = (p: string) => {
     const i = (ACCESS_PROTOCOLS as readonly string[]).indexOf(p)
     return i < 0 ? ACCESS_PROTOCOLS.length : i
   }
   const byBytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
   // By protocol (the known ones first), what is current before what is outdated, then by id.
-  out.sort((a, b) => known(a.protocol) - known(b.protocol) || byBytes(a.protocol, b.protocol) || Number(!!a.outdated) - Number(!!b.outdated) || Number(a.retired) - Number(b.retired) || byBytes(a.id, b.id))
-  return out
+  shown.sort((a, b) => known(a.protocol) - known(b.protocol) || byBytes(a.protocol, b.protocol) || Number(!!a.outdated) - Number(!!b.outdated) || Number(a.retired) - Number(b.retired) || byBytes(a.id, b.id))
+  return shown
 }

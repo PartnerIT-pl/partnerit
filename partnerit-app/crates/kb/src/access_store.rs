@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use partnerit_secrets::scan;
 use time::OffsetDateTime;
 
-use crate::access::{binding_id, check_fact, default_id, group, is_binding_protocol, serial_id, split_host_port, url_host, valid_id, AccessEntry, AccessKey, GoneFact, Used, Writer, ROUTE_FIELDS};
+use crate::access::{at_origin, binding_id, check_fact, default_id, group, is_binding_protocol, led_to_https, serial_id, split_host_port, url_host, valid_id, AccessEntry, AccessKey, GoneFact, Used, Writer, ROUTE_FIELDS};
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Result};
 use crate::kb::{host_dir, line, new_uuid, ConnectionInput, ConnectionOutcome, Inner, Kb, ReadAt};
@@ -132,11 +132,12 @@ impl Kb {
             try_field("ready_lines", Value::Bool(r));
         }
         let get = |f: &str| checked.iter().find(|(n, _)| *n == f).map(|(_, v)| v.clone());
-        let (address, port, display, url) = (get("address").map(|v| v.display()), get("port").and_then(int), get("display").and_then(int), get("url").map(|v| v.display()));
+        let (address, port, display, mut url) = (get("address").map(|v| v.display()), get("port").and_then(int), get("display").and_then(int), get("url").map(|v| v.display()));
+        let (serial_port, through) = (get("serial_port").map(|v| v.display()), ROUTE_FIELDS.map(|f| get(f).map(|v| v.display())));
         let command = clean_command(&input.command);
 
         let mut inner = self.lock();
-        let used = Used { protocol, address: address.as_deref(), port, display, url: url.as_deref(), pages: &input.pages, route: ROUTE_FIELDS.map(|f| get(f).map(|v| v.display())) };
+        let used = Used { protocol, address: address.as_deref(), port, display, url: url.as_deref(), pages: &input.pages, route: through.clone() };
         let known: Vec<AccessEntry> = match &input.id {
             // An entry that only connections made is found by its default id.
             None => entries_in(&inner, &host, &input.systems, false).into_iter().filter(|e| !e.unnamed() && used.is(e)).collect(),
@@ -150,13 +151,23 @@ impl Kb {
             }
             return Ok(out);
         }
+        // A panel that sends http on to https is one way in, under the address it is really at. Not when the http address is
+        // recorded already (also as a retired entry): that entry goes on.
+        if let Some(led) = url.as_deref().and_then(|u| led_to_https(u, &input.pages)).filter(|_| input.id.is_none()) {
+            if !url.as_deref().is_some_and(|u| at_origin(&entries_in(&inner, &host, &input.systems, true), u, &through)) {
+                for (_, v) in checked.iter_mut().filter(|(f, _)| *f == "url") {
+                    *v = Value::Text(led.clone());
+                }
+                url = Some(led);
+            }
+        }
         let own: Vec<String> = address.iter().cloned().chain(url.as_deref().and_then(|u| u.split_once("://")).map(|(_, r)| split_host_port(r.split('/').next().unwrap_or("")).0)).collect();
         let id = match &input.id {
             Some(id) if valid_id(id) => id.clone(),
             Some(id) => return Err(invalid("access id", id, "must be 1 to 32 characters of a-z, 0-9 and '-'")),
             None if protocol == "serial" => {
-                let port = get("serial_port").ok_or_else(|| invalid("access entry", protocol, "needs a serial port"))?;
-                serial_id(&input.core, &port.display())
+                let port = serial_port.ok_or_else(|| invalid("access entry", protocol, "needs a serial port"))?;
+                serial_id(&input.core, &port)
             }
             None => {
                 let base = default_id(protocol, None, port, display, url.as_deref(), &own).ok_or_else(|| invalid("access entry", protocol, "needs a port, a display or a url"))?;
