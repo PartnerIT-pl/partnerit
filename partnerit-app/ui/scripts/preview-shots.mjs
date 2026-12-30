@@ -2031,6 +2031,8 @@ const SHIFT = 8
 const active = () => evaluate(`(() => { const a = document.activeElement; return a ? (a.dataset.testid || a.id || a.getAttribute('role') || a.className || a.tagName) : null })()`)
 const shown = (testid) => evaluate(`Boolean(document.querySelector('[data-testid=${testid}]')?.getClientRects().length)`)
 const count = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}').length`)
+/** What keeps a person from seeing it, by the rule of the window's self-test; null when they see it. */
+const unseen = (testid) => evaluate(`import('/src/selftest-seen.ts').then((m) => m.notSeen(document.querySelector('[data-testid=${testid}]')?.closest('dialog')))`)
 /** A button that approves takes a press only after a moment (settle.ts). */
 const settled = (testid) => waitFor(`document.querySelector('[data-testid=${testid}]')?.getAttribute('aria-disabled') !== 'true'`, 4000)
 /** Presses it as a person does: while it says "Show the rest", what is below comes first (reached.ts). */
@@ -8722,6 +8724,26 @@ const inTerm = '#panel-1 .xterm-screen'
   })
 
   // The question about a new host: announced, never opened by itself; the choices are radio buttons; Escape is "later".
+  await group(mode, 'a dialog of a view when another tab comes to the front', async (ok) => {
+    // As a shortcut in a window of tabs does it (panels.ts `openAsked`): the open dialog of this window does not hold it back.
+    const terminalInFront = () => evaluate(`import('/src/panels.ts').then((p) => { p.openAsked({ open: 'terminal' }, () => {}) })`)
+    for (const [what, url, id, cancel] of [
+      ['deleting a host', 'view=kb&kbsel=web01&kbhostdel=open', 'host-delete', 'host-delete-cancel'],
+      ['merging hosts', 'view=kb&kbsel=web01&kbmerge=plain', 'host-merge', 'host-merge-cancel'],
+      ['opening the Windows session', 'cores=windows&display=disconnected&winsession=confirm', 'windows-session-confirm', 'windows-session-confirm-cancel'],
+    ]) {
+      await open(`${url}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=${id}]')`)
+      await terminalInFront()
+      await sleep(300)
+      ok(await evaluate(`Boolean([...document.querySelectorAll('.term-panel')].some((p) => p.getClientRects().length))`), `${what}: the new terminal is in front`)
+      ok((await unseen(id)) === null, `${what}: the dialog is still seen`, await unseen(id))
+      await evaluate(`document.querySelector('[data-testid=${cancel}]').click()`)
+      await sleep(300)
+      ok(await evaluate(`!document.querySelector('dialog:modal') && document.activeElement !== document.body`), `${what}: after Cancel the window can be used`, await active())
+    }
+  })
+
   await group(mode, 'the question about a new host', async (ok) => {
     await open(`tab=1&host=unknown${extra}`)
     ok(!(await shown('host-dialog')), 'a new host is announced without opening the question', 'opened by itself')
@@ -8730,6 +8752,7 @@ const inTerm = '#panel-1 .xterm-screen'
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=host-dialog]') && document.querySelector('[data-testid=host-dialog]').dataset.lookup !== 'looking'`)
     await sleep(200)
+    ok((await unseen('host-dialog')) === null, 'the question is seen over the terminal', await unseen('host-dialog'))
     ok((await active()) === 'host-choice-new', 'the question opens with the keyboard on its first choice', await active())
     await key('ArrowDown')
     ok((await active()) === 'host-choice-existing' && (await evaluate(`document.activeElement.checked`)), 'ArrowDown chooses the next option', await active())

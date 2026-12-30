@@ -92,7 +92,8 @@
 //   mode-pinned  a start with PARTNERIT_WORK_MODE=standalone: the settings show the mode read-only, say who set it, and the
 //            application refuses a change
 //   kb       start with the stored login and an empty registry; through the test-only direct call a connect to the local
-//            sshd container records a new host and opens no question by itself; the Systems view lists it among the
+//            sshd container records a new host and opens no question by itself; its notification opens the question over a
+//            terminal, where it must be seen, and Escape closes it; the Systems view lists the host among the
 //            hosts without a system and opens its question with the server's answer; a wrong prefix is refused at its
 //            field and nothing stored, then the new system is stored with the host; the view lists it with its host,
 //            shows its document as the application gives it, stores a switched-off collector only on Save (checked
@@ -154,6 +155,7 @@ import { activate, closeTab, openAgentTab, openTab, tabCore, workspace, type Tab
 import { coreReplacedCase, updateAfterCase, updateOutsideCase, updateTerminalCase, type UpdateKit } from './selftest-update'
 import { closeViewTab, pressBeside, pressInRowMenu, pressTool, toolInMenu } from './selftest-menu'
 import { rdpCase } from './selftest-rdp'
+import { notSeen, requestClose } from './selftest-seen'
 import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
 import { displayCase } from './selftest-display'
@@ -2889,6 +2891,36 @@ Then report the exact output of step 2.`
       if (toast) announced = `"${toast.querySelector('.toast-title')?.textContent?.trim()}"; count ${byId('kb-count')?.textContent?.trim()}`
       if (byId('host-dialog')) throw new Error('the question opened by itself')
       return `host ${host.short_id}; announced: ${announced ?? 'no'}`
+    })
+
+    await step('with a terminal in front, the notification of the new host opens its question where it is seen; Escape closes it and the terminal works', async () => {
+      const tab = await openShell()
+      if (byId('kb-view')?.getClientRects().length) throw new Error('the Systems view is on screen: the question would be seen anyway')
+      ;(await waitFor('the button of the notification', () => byId('toast-host-choose'), 5000)).click()
+      const form = await waitFor('the question', () => byId('host-dialog'), 5000)
+      if (form.dataset.host !== hostId) throw new Error(`the question is about ${form.dataset.host}`)
+      const dialog = form.closest('dialog')!
+      const lookup = await waitFor('the server to answer', () => (form.dataset.lookup === 'looking' ? null : form.dataset.lookup), 20000)
+      await waitFor('the choices', () => form.querySelector('[name=host-choice]'), 10000)
+      const wrong = notSeen(dialog)
+      if (wrong) throw new Error(`the question is open and is not seen: ${wrong}`)
+      const choices = () => [...form.querySelectorAll<HTMLElement>('[name=host-choice]')]
+      // A server's candidates can come above the choice that has the keyboard already.
+      await waitFor('the keyboard on the first choice', () => {
+        const at = choices().indexOf(document.activeElement as HTMLElement)
+        return at === 0 || (at > 0 && lookup === 'known')
+      }, 3000)
+      const on = (document.activeElement as HTMLElement).dataset.testid
+      requestClose(dialog)
+      await waitFor('the question to close', () => !byId('host-dialog') && !document.querySelector('dialog:modal'), 5000)
+      const panel = document.getElementById(`panel-${tab.key}`)
+      const covered = notSeen(panel)
+      if (covered) throw new Error(`the terminal is not usable after the question: ${covered}`)
+      tab.session.focus()
+      await waitFor('the keyboard in the terminal', () => panel!.contains(document.activeElement), 3000)
+      if (!(await invoke<{ host_id: string }[]>('registry_hosts_unassigned')).some((h) => h.host_id === hostId)) throw new Error('closing the question placed the host')
+      await closeTab(tab.key)
+      return `seen over the terminal, keyboard on ${on}`
     })
 
     await step('the Systems view lists the host without a system, and its question opens from there', async () => {

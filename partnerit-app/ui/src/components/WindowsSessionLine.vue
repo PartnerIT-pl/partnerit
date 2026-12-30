@@ -148,5 +148,6 @@ async function confirm(): Promise<void> {
       ><Icon name="x" /></button>
     </span>
   </div>
-  <WindowsSessionConfirm v-if="asking" :core="core" @cancel="asking = false" @confirm="confirm()" />
+  <!-- Out of the tab's panel, for the reason given in KbView.vue. -->
+  <Teleport to="body"><WindowsSessionConfirm v-if="asking" :core="core" @cancel="asking = false" @confirm="confirm()" /></Teleport>
 </template>

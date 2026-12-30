@@ -671,17 +671,21 @@ watch(() => kb.unassigned, pruneWaiting)
       </div>
     </div>
   </section>
-  <template v-for="d in kbDialogs.open ? [kbDialogs.open] : []" :key="kbDialogs.key">
-    <SystemForm v-if="d.kind === 'system-form'" :system="d.system" @cancel="closeKbDialog()" @saved="systemSaved" @show="(id: string) => follow({ kind: 'system', id })" />
-    <HostForm v-else-if="d.kind === 'host-form'" :host="d.host" :system-id="d.systemId" @cancel="closeKbDialog()" @saved="hostSaved" @show="(id: string) => follow({ kind: 'host', id })" />
-    <SystemDeleteConfirm v-else-if="d.kind === 'system-delete'" :system="d.system" @cancel="closeKbDialog()" @deleted="systemDeleted" />
-    <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
-    <HostAddressSplit v-else-if="d.kind === 'address-split'" :host="d.host" @cancel="closeKbDialog()" @split="addressSplit" />
-    <HostMerge v-else-if="d.kind === 'host-merge'" :host="d.host" @cancel="closeKbDialog()" @merged="hostMerged" />
-    <HostMove v-else-if="d.kind === 'host-move'" :hosts="d.hosts" :from="d.from" @cancel="closeKbDialog()" @moved="hostsMoved" @unfinished="reloadKb()" />
-    <TargetLink v-else-if="d.kind === 'target-link'" :system="d.system" :context="d.context" @cancel="closeKbDialog()" @linked="targetLinked" @placed="(row, system) => targetPlaced(row, system, true)" />
-    <TargetPlace v-else-if="d.kind === 'target-place'" :target="d.target" :placement="d.placement" @cancel="closeKbDialog()" @saved="targetPlaced" />
-    <WorkspaceMove v-else-if="d.kind === 'workspace-move'" :system="d.system" :host="d.host" @cancel="closeKbDialog()" @moved="workspaceMoved" />
-    <TargetDelete v-else-if="d.kind === 'target-delete'" :target="d.target" @cancel="closeKbDialog()" @deleted="targetDeleted" />
-  </template>
+  <!-- Out of the view's pane: another tab can come to the front while one of these is open (a tab docked from another window, a
+       shortcut pressed there), and a modal dialog in a pane that is not on screen is not seen and still blocks the window. -->
+  <Teleport to="body">
+    <template v-for="d in kbDialogs.open ? [kbDialogs.open] : []" :key="kbDialogs.key">
+      <SystemForm v-if="d.kind === 'system-form'" :system="d.system" @cancel="closeKbDialog()" @saved="systemSaved" @show="(id: string) => follow({ kind: 'system', id })" />
+      <HostForm v-else-if="d.kind === 'host-form'" :host="d.host" :system-id="d.systemId" @cancel="closeKbDialog()" @saved="hostSaved" @show="(id: string) => follow({ kind: 'host', id })" />
+      <SystemDeleteConfirm v-else-if="d.kind === 'system-delete'" :system="d.system" @cancel="closeKbDialog()" @deleted="systemDeleted" />
+      <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
+      <HostAddressSplit v-else-if="d.kind === 'address-split'" :host="d.host" @cancel="closeKbDialog()" @split="addressSplit" />
+      <HostMerge v-else-if="d.kind === 'host-merge'" :host="d.host" @cancel="closeKbDialog()" @merged="hostMerged" />
+      <HostMove v-else-if="d.kind === 'host-move'" :hosts="d.hosts" :from="d.from" @cancel="closeKbDialog()" @moved="hostsMoved" @unfinished="reloadKb()" />
+      <TargetLink v-else-if="d.kind === 'target-link'" :system="d.system" :context="d.context" @cancel="closeKbDialog()" @linked="targetLinked" @placed="(row, system) => targetPlaced(row, system, true)" />
+      <TargetPlace v-else-if="d.kind === 'target-place'" :target="d.target" :placement="d.placement" @cancel="closeKbDialog()" @saved="targetPlaced" />
+      <WorkspaceMove v-else-if="d.kind === 'workspace-move'" :system="d.system" :host="d.host" @cancel="closeKbDialog()" @moved="workspaceMoved" />
+      <TargetDelete v-else-if="d.kind === 'target-delete'" :target="d.target" @cancel="closeKbDialog()" @deleted="targetDeleted" />
+    </template>
+  </Teleport>
 </template>
