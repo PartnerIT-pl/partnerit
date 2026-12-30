@@ -540,8 +540,9 @@ fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (Stri
 
 fn place_in(systems: Option<&Registry>, evidence: Option<&Evidence>, chosen: Option<&str>, from_shell: Option<&str>, target_host: &str) -> (String, Vec<String>, Option<String>) {
     let record = systems.zip(evidence).and_then(|(reg, ev)| reg.lookup(ev).known());
-    // A person session has no host evidence before the hand-over (job-w646.3): the host the person chose names it.
-    let record = record.or_else(|| systems.zip(chosen).and_then(|(reg, id)| reg.host(&reg.current_id(id))));
+    // A person session has no host evidence before the hand-over (job-w646.3): the host the person chose names it, not
+    // one that only an agent's merge put in its place.
+    let record = record.or_else(|| systems.zip(chosen).and_then(|(reg, id)| reg.host(&reg.proven_id(id))));
     let host = record.as_ref().and_then(|h| h.shown_name().map(str::to_string)).or_else(|| from_shell.map(remote_text)).unwrap_or_else(|| target_host.to_string());
     let names = record.as_ref().zip(systems).map(|(h, reg)| system_names(reg, &h.id)).unwrap_or_default();
     (host, names, record.map(|h| h.id))
@@ -952,7 +953,8 @@ fn all_rows(ssh: &SshManager, rdp: &RdpManager, vnc: &VncManager, web: &WebManag
     rows.extend(tunnel_rows(ssh, |n| web.is_opening(n)));
     rows.extend(kube_tunnel_rows(web));
     if let Some(registry) = systems {
-        // The record the person opened the session from may have been merged into another one since.
+        // The record the person opened the session from may have been merged into another one since. Also on an agent's word:
+        // this says only which host has the session open (`sessions_to`), and nothing is recorded or allowed by it.
         for id in rows.iter_mut().filter_map(|r| r.person.as_mut()?.host_id.as_mut()) {
             *id = registry.current_id(id);
         }
@@ -1585,6 +1587,10 @@ mod tests {
             let Observation::New { host: kept } = r.observe(&ev("shop.example.test", None, 7)).unwrap() else { panic!() };
             r.merge_hosts(&kept.id, &host.id).unwrap();
             assert_eq!(place_in(Some(&r), None, Some(&host.id), None, "web01.example.test").2.as_deref(), Some(kept.id.as_str()));
+            // Merged on an agent's word alone: the row does not say that the session is on the kept host.
+            let Observation::New { host: other } = r.observe(&ev("other.example.test", None, 8)).unwrap() else { panic!() };
+            r.merge_claimed_hosts(&kept.id, &other.id).unwrap();
+            assert_eq!(place_in(Some(&r), None, Some(&other.id), None, "other.example.test"), ("other.example.test".to_string(), Vec::new(), None));
         }
     }
 }

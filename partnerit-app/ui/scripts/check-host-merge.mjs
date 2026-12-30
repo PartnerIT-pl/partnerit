@@ -1,7 +1,7 @@
 // The rules of merging two host records (src/host-merge-rules.ts, job-0umt): which way round the preview starts and what
 // turning it does, which doubts are serious and need the person's word, and that an absorbed record's identifier leads to the
 // kept host and is told of once. Needs a Node that runs TypeScript files (22.18 or later).
-import { candidates, directionNote, doubtsOf, isNews, keptOf, likeness, mergeBook, mergesOf, sameHost, mustConfirm, swapped, twoNames, usualWay, workspaceStays } from '../src/host-merge-rules.ts'
+import { candidates, directionNote, doubtsOf, followDialogs, isNews, keptOf, likeness, mergeBook, mergesOf, sameHost, mustConfirm, swapped, twoNames, usualWay, workspaceStays } from '../src/host-merge-rules.ts'
 
 let failed = 0
 const same = (got, want, what) => {
@@ -54,6 +54,13 @@ same([book.take(view('a', 'c')), book.follow('a')], [false, 'c'], 'a circle is n
 same([isNews({ by: 'agent' }), isNews({ by: 'person' }), isNews({ by: 'partnerit' })], [true, false, false], "only an agent's merge is announced")
 book.reset()
 same(book.follow('a'), 'a', 'nothing is left after the login ended')
+
+// ---- the dialogs that are open during a merge
+const dialogs = () => ({ connect: { hostId: 'a' }, entry: { hostId: 'a' }, ask: { hostId: 'a' } })
+const during = dialogs()
+same([followDialogs(during, 'a', 'b'), during.connect.hostId, during.ask.hostId, during.entry.hostId], [true, 'b', 'b', 'a'], 'the form of a way in stays with the absorbed record, where the core refuses it')
+const form = { connect: null, entry: { hostId: 'a' }, ask: null }
+same([followDialogs(form, 'a', 'b'), form.entry.hostId, followDialogs(dialogs(), 'x', 'b')], [false, 'a', false], 'nothing else follows')
 
 // ---- what the audit log tells of merges
 const log = [{ kept: 'c', absorbed: 'b' }, { kept: 'b', absorbed: 'a' }, { kept: 7, absorbed: 'x' }].map((data) => ({ data }))

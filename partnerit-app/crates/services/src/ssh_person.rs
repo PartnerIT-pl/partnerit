@@ -159,10 +159,10 @@ fn reached_host(registry: &Registry, chosen: Option<&str>, seen: &[Fingerprint])
 }
 
 /// Whether the login shows a machine the registry does not know (see the module): no host has its key, and no identified
-/// host has its address.
+/// host has its address (one that only an agent's merge brought is not known to be the host's).
 fn new_machine(registry: &Registry, evidence: &Evidence) -> bool {
     !evidence.fingerprints.is_empty()
-        && !registry.hosts().iter().any(|h| shares_a_key(h, &evidence.fingerprints) || (h.is_host() && !h.awaits_identity() && h.has_address(&evidence.address)))
+        && !registry.hosts().iter().any(|h| shares_a_key(h, &evidence.fingerprints) || (h.is_host() && !h.awaits_identity() && h.known_at(&evidence.address)))
 }
 
 /// `user_ssh_open`: see the module.
@@ -221,7 +221,8 @@ impl PersonRecorder {
         let (Some(ssh), Some(systems)) = (self.ssh.upgrade(), self.systems.as_ref().and_then(Weak::upgrade)) else { return };
         let Some(info) = ssh.list().into_iter().find(|i| i.name == session) else { return };
         let Some(seen) = ssh.person_fingerprints(session) else { return };
-        let chosen = info.person.as_ref().and_then(|p| p.host_id.as_deref()).map(|id| systems.current_id(id));
+        // Of several clones the chosen one is taken: not one that only an agent's word put in its place.
+        let chosen = info.person.as_ref().and_then(|p| p.host_id.as_deref()).map(|id| systems.proven_id(id));
         // The row's target is `account@host:port` (`Target::label`).
         let (destination, port) = info.target.rsplit_once(':').unwrap_or((&info.target, "22"));
         let target = Target::parse(destination, port.parse().ok()).ok();
@@ -332,6 +333,11 @@ mod tests {
         assert!(!new_machine(&registry, &at(2222, vec![fp("SHA256:fakeKeyA")])), "a known key");
         assert!(!new_machine(&registry, &at(22, vec![fp("SHA256:fakeKeyB")])), "another key at a known address is the person's to decide");
         assert!(new_machine(&registry, &at(2222, vec![fp("SHA256:fakeKeyB")])));
+        // An address that only an agent's merge brought to a host is not known to be its: the machine there is a new one.
+        let known = registry.hosts().remove(0);
+        let partnerit_feed::partnerit_systems::HostAddition::Created(agents) = registry.add_host_by_agent("other.example.test", 22, None, "claude:conv-example", "seen in a list", false).unwrap() else { panic!("a new record") };
+        registry.merge_claimed_hosts(&known.id, &agents.id).unwrap();
+        assert!(new_machine(&registry, &Evidence::new("other.example.test", 22, None, vec![fp("SHA256:fakeKeyC")])));
     }
 
     #[test]

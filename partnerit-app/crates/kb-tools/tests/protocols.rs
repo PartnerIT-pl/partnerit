@@ -629,3 +629,57 @@ async fn a_direct_vnc_session_and_a_web_session_for_a_chosen_host_record_their_w
     assert_eq!(systems.hosts().len(), 1, "no host was added");
     fx.finish().await;
 }
+
+/// The person has a session open to a record that an agent added, and the agent merges that record into a host the person knows, on
+/// its word alone. The next connect of any agent records every open session again: the person's says nothing about the kept host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_session_to_a_record_an_agent_merged_proves_nothing_about_the_kept_host() {
+    let script = Script::new();
+    let fx = Fx::new(script, |_| {}).await;
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let known = systems.create_host(&partnerit_systems::Evidence::new("db.example.test", 22, Some("db"), vec![ssh_fp("ZGJmYWtla2V5")])).unwrap();
+    let partnerit_systems::HostAddition::Created(agents) = systems.add_host_by_agent("other.example.test", 22, None, "claude:conv-example", "seen in a list", false).unwrap() else { panic!("a new record") };
+
+    let to = |port: u16| Connection { address: Some("other.example.test".into()), port: Some(port), ..Connection::default() };
+    let web = Fake::new("web", vec![("user-web", web_far_end("https://other.example.test"))]);
+    let vnc = Fake::new("vnc", vec![("user-vnc", vnc_direct_far_end("other.example.test"))]);
+    let telnet = Fake::new("telnet", vec![("user-telnet", FarEnd::Address { host: "other.example.test".into(), what: "its address".into() })]);
+    let rdp = Fake::new("rdp", vec![("user-rdp", FarEnd::Record { record: agents.id.clone(), what: "the host the person opened it from".into() })]);
+    let ways = [(&web, Connection { url: Some("https://other.example.test/".into()), ..Connection::default() }), (&vnc, to(5901)), (&telnet, to(23)), (&rdp, to(3389))];
+    for (source, way) in ways {
+        let session = source.sessions()[0].clone();
+        *source.connection.lock().unwrap() = Some(way);
+        source.person.lock().unwrap().push((session.clone(), None));
+        if source.protocol != "rdp" {
+            source.chosen.lock().unwrap().push((session, agents.id.clone()));
+        }
+        layer.add_session_source(source.clone());
+    }
+    layer.record_open_connections();
+    let entries = |id: &str| kb.access_entries(id, &[], false).into_iter().map(|e| (e.protocol, e.needs_confirmation)).collect::<Vec<_>>();
+    assert_eq!(entries(&agents.id).len(), 4, "{:?}", entries(&agents.id));
+    assert!(entries(&agents.id).iter().all(|(_, waits)| !waits), "the person opened them on the agent's record: {:?}", entries(&agents.id));
+
+    kb.merge_claimed_host(&known.id, &agents.id).unwrap();
+    systems.merge_claimed_hosts(&known.id, &agents.id).unwrap();
+    let before = (entries(&known.id), kb.last_change());
+    assert!(before.0.len() == 4 && before.0.iter().all(|(_, waits)| *waits), "{before:?}");
+    layer.record_open_connections();
+    let now = systems.host(&known.id).unwrap();
+    assert!(!now.known_at("other.example.test:22") && now.newest_address().unwrap().address == "db.example.test:22", "{now:?}");
+    assert_eq!((entries(&known.id), kb.last_change()), before, "nothing was recorded");
+    assert!(now.reachable_from.is_empty());
+
+    // The person's choice of the kept host itself still counts.
+    web.chosen.lock().unwrap()[0].1 = known.id.clone();
+    layer.record_open_connections();
+    assert!(systems.host(&known.id).unwrap().known_at("other.example.test:22"));
+    assert!(entries(&known.id).contains(&("web".into(), false)), "{:?}", entries(&known.id));
+    fx.finish().await;
+}

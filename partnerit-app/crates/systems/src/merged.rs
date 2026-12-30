@@ -6,6 +6,10 @@
 //! the server knows a merge from the audit record of it. It needs no new version of the file: a build that does not know
 //! the list ignores it and drops it at its next write, and loses nothing but this help.
 //!
+//! A merge on an agent's word alone ([`MergedHost::claimed`]) is followed only where nothing comes of it but a warning or an
+//! audit record ([`Registry::current_id`]). A session or a permission of the absorbed record says nothing about the kept one: the
+//! machine there is still the one that the agent named ([`Registry::proven_id`], [`View::host`]).
+//!
 //! An entry goes when the kept record is deleted. A record merged into one that is merged itself leads to the last.
 
 use serde::{Deserialize, Serialize};
@@ -57,9 +61,9 @@ impl State {
         self.merged_hosts.iter().find(|m| m.absorbed == id).filter(|_| !self.hosts.iter().any(|h| h.id == id))
     }
 
-    /// The record `id`, or the one it was merged into.
-    pub(crate) fn current(&self, id: &str) -> Option<&Host> {
-        let id = self.merged(id).map_or(id, |m| m.kept.as_str());
+    /// The record `id`, or the one it was merged into by more than an agent's word.
+    pub(crate) fn proven(&self, id: &str) -> Option<&Host> {
+        let id = self.merged(id).filter(|m| !m.claimed).map_or(id, |m| m.kept.as_str());
         self.hosts.iter().find(|h| h.id == id)
     }
 
@@ -74,9 +78,15 @@ impl State {
 }
 
 impl Registry {
-    /// The record that `id` stands for now: `id` itself, or the record it was merged into.
+    /// The record that `id` stands for now: `id` itself, or the record it was merged into, whoever said so. Not for what makes the
+    /// kept host reached, known or allowed: that is [`Registry::proven_id`].
     pub fn current_id(&self, id: &str) -> String {
         self.read(|st| st.merged(id).map_or_else(|| id.to_string(), |m| m.kept.clone()))
+    }
+
+    /// [`Registry::current_id`] without the merges on an agent's word alone: `id` itself then, which names no record any more.
+    pub fn proven_id(&self, id: &str) -> String {
+        self.read(|st| st.proven(id).map_or_else(|| id.to_string(), |h| h.id.clone()))
     }
 
     /// The record into which the one named `id` (its identifier or short identifier) was merged; `None` when `id` names a

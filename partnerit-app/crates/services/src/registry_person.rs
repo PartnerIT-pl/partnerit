@@ -453,7 +453,8 @@ pub(crate) fn sessions_to(running: &Running, host: &Host) -> Vec<OpenSession> {
                 "ssh" => running.ssh.host_evidence(&r.name).map(|evidence| FarEnd::Evidence { evidence, what: String::new() }),
                 kind => running.knowledge.as_ref().and_then(|k| k.far_end(kind, &r.name)),
             };
-            // The record of a session may have been merged into another one since it opened.
+            // The record of a session may have been merged into another one since it opened, also on an agent's word: the person is
+            // told of one session too many rather than too few.
             let far = match (far, &running.systems) {
                 (Some(FarEnd::Record { record, what }), Some(registry)) => Some(FarEnd::Record { record: registry.current_id(&record), what }),
                 (far, _) => far,

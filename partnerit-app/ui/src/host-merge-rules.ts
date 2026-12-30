@@ -158,5 +158,24 @@ export function mergeBook() {
   }
 }
 
+/** The dialogs about one host that can be open during a merge (`connectUi` of access.ts). */
+export interface HostDialogs {
+  connect: { hostId: string } | null
+  entry: { hostId: string } | null
+  ask: { hostId: string } | null
+}
+
+/**
+ * The record `from` was merged into `to`: the dialog that connects and the one that asks an agent go on with the kept host. The
+ * one that adds or edits a way in stays with the absorbed record: what the person typed is their word about that one, and saved
+ * for the kept host it would confirm an address there that perhaps only the agent of the merge says is its. True when a dialog
+ * went on.
+ */
+export function followDialogs(open: HostDialogs, from: string, to: string): boolean {
+  const moved = [open.connect, open.ask].filter((d) => d?.hostId === from)
+  for (const d of moved) d!.hostId = to
+  return moved.length > 0
+}
+
 /** The person merges with the preview in front of them; only an agent's merge is news. */
 export const isNews = (view: Pick<MergedView, 'by'>): boolean => view.by === 'agent'

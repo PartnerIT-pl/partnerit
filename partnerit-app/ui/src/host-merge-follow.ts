@@ -2,7 +2,7 @@
 // with the kept one's. The event comes before `kb_changed`, so the shown page is on the kept host when the lists are read.
 //
 // A dialog that changes or deletes the absorbed record itself is left as it is: its answer was meant for that record, and
-// the core refuses it (`registry_unknown_host`). It must never reach the kept host.
+// the core refuses it (`registry_unknown_host`). It must never reach the kept host. So is the one that adds or edits a way in.
 import { followWays } from './access'
 import { listenShown } from './api'
 import { MERGED_EVENT, mergeApi, mergeCount, merges } from './host-merge'

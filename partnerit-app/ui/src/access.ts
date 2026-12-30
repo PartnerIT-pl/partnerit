@@ -23,6 +23,7 @@ import type { SignInWay } from './entra-rules'
 import { hostRow, isHost, kb } from './kb'
 import type { HostRow } from './kb-api'
 import { merges } from './host-merge'
+import { followDialogs } from './host-merge-rules'
 import { hostName } from './registry'
 import type { SerialDraft } from './serial-line'
 import type { WayDraft } from './web-ways'
@@ -575,15 +576,10 @@ export function openAskAgent(hostId: string): void {
   connectUi.ask = { hostId: merges.follow(hostId), key: ++dialogKey }
 }
 
-/** The record `from` was merged into `to`: an open dialog goes on with the kept host, whose ways in are read again. What the
- *  person typed stays, because the dialog itself stays. */
+/** The record `from` was merged into `to`: an open dialog goes on with the kept host, whose ways in are read again, but not the one
+ *  that adds or edits a way in (`followDialogs`). What the person typed stays, because the dialog itself stays. */
 export function followWays(from: string, to: string): void {
-  let open = false
-  for (const d of [connectUi.connect, connectUi.entry, connectUi.ask]) {
-    if (d?.hostId !== from) continue
-    d.hostId = to
-    open = true
-  }
+  const open = followDialogs(connectUi, from, to)
   store.delete(keyOf(from, shownCore()))
   if (open || store.has(keyOf(to, shownCore()))) void loadWays(to)
 }

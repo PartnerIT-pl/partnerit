@@ -684,6 +684,25 @@ async fn a_session_of_a_merged_record_is_on_the_kept_host() {
     assert!(f.gate.outside_of_session(&a, "ssh", "user-old", Some(&old.id)).is_none());
 }
 
+/// Merged on an agent's word alone: the question still names the kept host, and a yes to it allows nothing on that host, because the
+/// session is one to the machine the agent named.
+#[tokio::test]
+async fn a_hand_over_of_a_session_whose_record_an_agent_merged_gives_no_permission_for_the_kept_host() {
+    let f = fx();
+    let a = f.agent("a");
+    let mut facts = own(&a, "192.0.2.77:22", None, true);
+    facts.standing.opener = None;
+    f.session("ssh", "user-old", facts);
+    let old = f.registry.create_host(&evidence("192.0.2.77", "db01", 9)).unwrap();
+    f.registry.merge_claimed_hosts(&f.theirs.id, &old.id).unwrap();
+    assert_eq!(f.gate.current_host(&old.id), old.id);
+    let view = f.gate.outside_of_session(&a, "ssh", "user-old", Some(&old.id)).unwrap();
+    let shown: Vec<String> = view.hosts.iter().map(|h| h.id.clone()).collect();
+    assert_eq!(shown, [f.theirs.id.clone()]);
+    f.gate.handed_over(&a, "ssh", "user-old", Some(&old.id), &shown, Duration::from_secs(4));
+    assert!(f.granted(&a).is_empty() && f.records().is_empty(), "{:?}", f.granted(&a));
+}
+
 #[tokio::test]
 async fn records_recognised_without_a_session_and_the_site_of_an_outside_host() {
     let f = fx();

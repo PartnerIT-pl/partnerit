@@ -132,6 +132,11 @@ impl KnowledgeLayer {
                 (SessionRef { protocol: src.protocol(), name: session.to_string(), source: Some(src) }, c)
             }
         };
+        // The person opened it from a record that only an agent said is another host. That host is not what they chose, so the
+        // session says nothing about it, also not by the address: the way in waits there for the person.
+        if chosen.as_deref().is_some_and(|id| self.systems.person().merge_was_claimed(id)) {
+            return;
+        }
         // A session whose host the registry cannot tell (still connecting, ambiguous, a changed key) records nothing.
         let view = match for_host {
             Some((_, view)) => view.clone(),

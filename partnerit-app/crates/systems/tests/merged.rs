@@ -81,6 +81,11 @@ fn a_permission_follows_a_proven_merge_and_not_an_agents_word_and_a_view_names_o
     assert_eq!(v.standing(&hosts[1].id), Some(Standing::Granted), "the machine the person allowed is this record now");
     assert_eq!(v.standing(&hosts[0].id), Some(Standing::Granted), "also by the old identifier, which a session holds");
     assert_eq!(v.standing(&hosts[3].id), None, "the person allowed the other record, not this one");
+    // A session holds an old identifier, too: it is one to the kept host only when the two were proven to be one.
+    let all = agents.view(None, &[]);
+    assert_eq!((all.host(&hosts[0].id).map(|h| h.id), all.host(&hosts[2].id)), (Some(hosts[1].id.clone()), None));
+    assert_eq!((r.proven_id(&hosts[0].id), r.proven_id(&hosts[2].id)), (hosts[1].id.clone(), hosts[2].id.clone()));
+    assert_eq!(r.current_id(&hosts[2].id), hosts[3].id, "for a warning it leads there");
     assert!(v.merged_into(&hosts[0].id).is_none() && v.merged_into(&hosts[2].id).is_none(), "nothing is said about another workspace");
     let own = agents.view(Some(&theirs), &[]);
     assert_eq!(own.merged_into(&hosts[2].short_id()).unwrap().id, hosts[3].id);

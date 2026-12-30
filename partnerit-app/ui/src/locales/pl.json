@@ -4905,7 +4905,8 @@
       "displayHint": "Zamiast portu: ekran 1 to port 5901.",
       "addPanelTitle": "Nowy panel WWW w {host}",
       "editPanelTitle": "Zmiana panelu WWW w {host}",
-      "wayRefused": "Rdzeń nie przyjął tych wartości. Sprawdź nazwy i port tunelu."
+      "wayRefused": "Rdzeń nie przyjął tych wartości. Sprawdź nazwy i port tunelu.",
+      "hostMerged": "Gdy formularz był otwarty, ten wpis scalono z hostem {host}, więc nic nie zapisano. Jeśli ta droga dostępu prowadzi do {host}, dodaj ją tam."
     },
     "picker": {
       "title": "Połącz z hostem",

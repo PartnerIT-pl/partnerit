@@ -369,15 +369,16 @@ impl WindowGate {
         self.outside_view(who, &self.hosts_of_person_session(who, protocol, session, host_id))
     }
 
-    /// The identifier of a record now: one that was merged leads to the kept one.
+    /// The identifier of a record now: one that was merged leads to the kept one, unless only an agent said that they are one.
     pub(crate) fn current_host(&self, id: &str) -> String {
-        self.systems.as_ref().map_or_else(|| id.to_string(), |s| s.person().current_id(id))
+        self.systems.as_ref().map_or_else(|| id.to_string(), |s| s.person().proven_id(id))
     }
 
     fn hosts_of_person_session(&self, who: &ConversationId, protocol: &str, session: &str, host_id: Option<&str>) -> Vec<Host> {
         let Some(view) = self.view(who) else { return Vec::new() };
         let mut hosts = self.sessions.facts(protocol, session).map(|f| self.outside_now(&view, &f)).unwrap_or_default();
-        let current = host_id.map(|id| self.current_host(id));
+        // The question names the kept host also when only an agent merged the two; the answer then allows nothing on it (`handed_over`).
+        let current = host_id.map(|id| self.systems.as_ref().map_or_else(|| id.to_string(), |s| s.person().current_id(id)));
         let host_id = current.as_deref();
         // The host the person opened it from, also when the session itself shows no identity yet.
         let named = host_id.filter(|id| view.standing(id).is_none() && !hosts.iter().any(|h| h.id == *id));
@@ -396,6 +397,8 @@ impl WindowGate {
             // The session's own recorder may be first; then the host is outside below, and granted.
             let _ = self.record_unknown(who, &view, &facts);
         }
+        // Only an agent said that the record the session was opened from is that host.
+        let host_id = host_id.filter(|id| !self.systems.as_ref().is_some_and(|s| s.person().merge_was_claimed(id)));
         let ids: Vec<String> = self.hosts_of_person_session(who, protocol, session, host_id).into_iter().map(|h| h.id).filter(|id| shown.contains(id)).collect();
         if !ids.is_empty() && self.grant(who, &ids) {
             self.record(who, &ids, ANSWERED, json!({"stage": "identity", "protocol": protocol, "outcome": GateOutcome::HandedOver.as_str(), "after_s": after.as_secs()}));

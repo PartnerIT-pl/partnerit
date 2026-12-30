@@ -19,6 +19,7 @@ import { coreLabel } from '../cores'
 import { lineText, serialDraft, validBaud } from '../serial-line'
 import ConnectCoreField from './ConnectCoreField.vue'
 import SerialFields from './SerialFields.vue'
+import { merges } from '../host-merge'
 import { hostRow } from '../kb'
 import { kbErrorText } from '../kb-text'
 import { announce } from '../notify'
@@ -37,7 +38,9 @@ const host = computed(() => hostRow(props.hostId))
 /** The record of a cluster or a cloud account: its panels are its only entries of this form. */
 const target = computed(() => targetRow(props.hostId))
 const inside = computed(() => isTarget(host.value) || Boolean(target.value))
-const name = computed(() => target.value?.label ?? (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
+/** The record can be merged into another one while the form is open; the title keeps the name it was opened with. */
+const openedAs = host.value ? hostName(host.value) : props.hostId.slice(0, 8)
+const name = computed(() => target.value?.label ?? (host.value ? hostName(host.value) : openedAs))
 const own = computed(() => hostPart(host.value?.address))
 const editing = props.edit !== null
 /** A saved address can be changed and not emptied (the core refuses it), so the form does not offer the host's own for an empty one. */
@@ -160,9 +163,22 @@ function toError(): void {
   field?.closest('.field')?.scrollIntoView({ block: 'center' })
 }
 
+/** In a long form the refusal stands under the fold, above the docked buttons. */
+const toProblem = () => void nextTick(() => document.querySelector('[data-testid=access-entry-problem]')?.scrollIntoView({ block: 'center' }))
+
+/** The record of this form went into another one (host-merge-follow.ts): says so, and that nothing was saved. */
+function saidMerged(): boolean {
+  if (!merges.absorbed(props.hostId)) return false
+  const kept = hostRow(merges.follow(props.hostId))
+  problem.value = t('connect.entry.hostMerged', { host: kept ? hostName(kept) : merges.follow(props.hostId).slice(0, 8) })
+  toProblem()
+  return true
+}
+
 async function save(): Promise<void> {
   if (busy.value) return
   problem.value = null
+  if (saidMerged()) return
   const fields = validate(true)
   if (!fields) {
     // The keyboard goes to the first field with an error, where its message is read.
@@ -179,6 +195,8 @@ async function save(): Promise<void> {
     leave(`${saved.protocol}:${saved.id}`)
   } catch (e) {
     const err = asApiError(e)
+    // Merged while it was being saved.
+    if (err.code === 'kb_unknown_host' && saidMerged()) return
     // What an entry needs was cleared: the refusal stands at that field, when the form shows it.
     const needed = err.code === 'kb_access_field_needed' ? String((err.data as { field?: string } | undefined)?.field) : ''
     if (needed === 'address' || needed === 'port') {
@@ -187,8 +205,7 @@ async function save(): Promise<void> {
       return
     }
     problem.value = err.code === 'kb_invalid' && protocol.value === 'web' && way.value.way !== 'direct' ? t('connect.entry.wayRefused') : kbErrorText(t, te, err)
-    // In a long form the refusal stands under the fold, above the docked buttons.
-    void nextTick(() => document.querySelector('[data-testid=access-entry-problem]')?.scrollIntoView({ block: 'center' }))
+    toProblem()
   } finally {
     busy.value = false
   }

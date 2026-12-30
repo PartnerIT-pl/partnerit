@@ -483,6 +483,14 @@ impl KnowledgeLayer {
             // The cluster of a web session forwarded by the core (job-kps7): the record the core's own context reaches.
             Some(FarEnd::Record { record, what }) => match view.host(&record) {
                 Some(h) => HostOf::Known(h),
+                // person(): only whether the record is gone by a merge; the answer names no host.
+                None if self.systems.person().merge_was_claimed(&record) => HostOf::Refused {
+                    status: "host_not_identified",
+                    message: format!(
+                        "The {} session '{session}' was opened from a host record that was merged into another one on an agent's word alone, so the session is not taken for the kept host. Nothing is read from or written to the knowledge base for it. The user can open a session from the kept host; what you know of that host is read and written with `host`.",
+                        s.protocol
+                    ),
+                },
                 None => HostOf::Refused {
                     status: crate::reader::OUTSIDE,
                     message: format!("The {} session '{session}' reaches {what}, which is outside your workspace. Nothing is read from or written to the knowledge base for it.", s.protocol),

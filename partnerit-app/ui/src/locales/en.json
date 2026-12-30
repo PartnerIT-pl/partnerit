@@ -4905,7 +4905,8 @@
       "displayHint": "Instead of a port: display 1 is port 5901.",
       "addPanelTitle": "Add a web panel in {host}",
       "editPanelTitle": "Edit a web panel in {host}",
-      "wayRefused": "The core did not accept these values. Check the names and the port of the tunnel."
+      "wayRefused": "The core did not accept these values. Check the names and the port of the tunnel.",
+      "hostMerged": "This host record was merged into {host} while the form was open, so nothing was saved. If this way in leads to {host}, add it there."
     },
     "picker": {
       "title": "Connect to a host",
