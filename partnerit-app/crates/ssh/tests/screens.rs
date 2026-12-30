@@ -178,6 +178,14 @@ async fn an_appliance_menu_a_csh_and_a_program_on_the_main_screen() {
         assert!(panel.pending().iter().any(|p| format!("{:?}", p.report).contains(words)), "{key}: {}", f.message);
         err_of(m.keys(&c, None, &keys(&[key, "Enter"]), None).await, "held_for_approval");
     }
+    // However the keys are written, and behind what earlier keys left.
+    for k in [&["5", "Return"][..], &["5", "KPEnter"], &["5", "C-m"], &["5", "C-j"], &["C-u", "5", "Enter"], &["x", "BSpace", "5", "Enter"], &["5\r"], &["7", "Enter", "5", "Return"]] {
+        let f = err_of(m.keys(&c, None, &keys(k), None).await, "held_for_approval");
+        assert!(panel.pending().iter().any(|p| format!("{:?}", p.report).contains("Reboot system")), "{k:?}: {}", f.message);
+    }
+    m.keys(&c, None, &keys(&["7x"]), None).await.unwrap();
+    m.keys(&c, None, &keys(&["BSpace", "BSpace"]), None).await.unwrap();
+    err_of(m.keys(&c, None, &keys(&["5", "C-m"]), None).await, "held_for_approval");
     // A digit without Enter, as some menus act on one key; and an entry whose number begins with a harmless one.
     err_of(m.keys(&c, None, &keys(&["1"]), None).await, "held_for_approval");
     m.keys(&c, None, &keys(&["0"]), None).await.unwrap();

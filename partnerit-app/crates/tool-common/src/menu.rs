@@ -6,6 +6,18 @@
 //! words are read from the screen, and an answer that selects a risky one is held for the person's approval, with those words
 //! in the hold. The judgement is by words, for any menu; no product's menu is known by name.
 //!
+//! # What an answer is
+//!
+//! It is read from the keys that the terminal gets ([`TypedInput::menu_keys`]), never from how they were written: `Return`, `C-m`,
+//! the Enter of the keypad and a line end inside a text are one key. A program reads them in one of two ways, and both are judged:
+//!
+//! - **By lines.** The line at each Enter and at the end of the call, with Backspace and `C-u` applied, also after what earlier calls
+//!   left on it. The same is read as a device does that ignores Backspace, and in pieces between other keys; what comes out only
+//!   that way is held for a risky entry that can be read, not for one that cannot.
+//! - **By one key.** In a menu whose keys are all single characters `5` acts before the `y` behind it arrives, so each character of a
+//!   short answer is judged by itself. The menu has to stand at the bottom of the screen: a longer answer, or one to a question
+//!   further below, is text (an address typed into a form that a menu opened).
+//!
 //! # The highlighted entry
 //!
 //! Enter, and Space where it is a key of its own, take the entry that is highlighted ([`ScreenView::highlights`]). Highlights are
@@ -27,7 +39,9 @@
 //!
 //! Keys that move the selection in front of Enter in the same call (`["Down", "Enter"]`): nobody has seen what Enter will take. Such
 //! a call is held when one of the entries on the screen is risky. That is rare, because the tools say to press one key at a
-//! time and to look. When the menu is recognisable but nothing in it is highlighted (a terminal without colours), nothing is
+//! time and to look. The same holds for Enter in a call of its own while the screen has not changed since the keys before it
+//! ([`TypedInput::earlier_unseen`]): over a slow link two calls sent together are one. A harmless number excuses the highlight only
+//! when the call is that number and at most one Enter behind it. When the menu is recognisable but nothing in it is highlighted (a terminal without colours), nothing is
 //! held: there every Enter would be.
 //!
 //! # What it does not see
@@ -37,6 +51,9 @@
 //! - A selection shown by a pointer or by the text's colour alone (`❯ Reboot`), a list without a frame and numbers whose program
 //!   leaves the cursor visible, and a menu's own keys for an entry (a letter, `Right`, F-keys).
 //! - Entries below or above the part of a long list that is on the screen, for keys that move there in the same call.
+//! - An answer that a program reads out of a longer text (`5x`, `1,5`), or as a number written with other digits than ASCII's.
+//! - The effect of an earlier key that takes longer than some seconds to come, or that something else on the screen, a clock, seems
+//!   to show.
 //!
 //! It also takes some lists for a menu that are none: a framed list of commits with `restart` in one of them. The guard is against
 //! mistakes.
@@ -78,16 +95,23 @@ pub struct Selected {
     pub says: String,
 }
 
-/// The entries of the menus on `lines`, top to bottom: the keys and the words.
-fn entries(lines: &[String]) -> Vec<(String, String)> {
+/// An entry of a menu with keys.
+struct Keyed {
+    line: usize,
+    key: String,
+    words: String,
+}
+
+/// The entries of the menus on `lines`, top to bottom.
+fn entries(lines: &[String]) -> Vec<Keyed> {
     let mut out = Vec::new();
-    for l in lines {
+    for (line, l) in lines.iter().enumerate() {
         let heads: Vec<_> = HEAD.captures_iter(l).filter_map(|c| Some((c.get(0)?, c.get(2)?.as_str().to_string()))).collect();
         for (i, (head, key)) in heads.iter().enumerate() {
             let end = heads.get(i + 1).map_or(l.len(), |(next, _)| next.start());
             let words = l[head.end()..end].trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '|'));
             if !words.is_empty() {
-                out.push((key.clone(), words.to_string()));
+                out.push(Keyed { line, key: key.clone(), words: words.to_string() });
             }
         }
     }
@@ -97,14 +121,19 @@ fn entries(lines: &[String]) -> Vec<(String, String)> {
 /// Whether `lines` show the entries of a menu with keys: two or more with different ones.
 pub fn has_entries(lines: &[String]) -> bool {
     let all = entries(lines);
-    all.iter().any(|(k, _)| *k != all[0].0)
+    all.iter().any(|e| e.key != all[0].key)
 }
 
-/// The key as menus compare it: without zeros in front and without the signs around it.
+/// The key as menus compare it: without zeros in front and without the signs around it. A shell's `read` takes the backslashes out.
 fn key_of(answer: &str) -> Option<String> {
-    let a = answer.trim().trim_end_matches([')', '.']);
-    let ok = !a.is_empty() && (a.len() <= 3 && a.bytes().all(|b| b.is_ascii_digit()) || a.len() == 1 && a.bytes().all(|b| b.is_ascii_alphabetic()));
-    ok.then(|| if a.len() > 1 { a.trim_start_matches('0').to_string() } else { a.to_string() }).map(|a| if a.is_empty() { "0".into() } else { a })
+    let a = answer.replace('\\', "");
+    let a = a.trim().trim_end_matches([')', '.']);
+    if a.len() == 1 && a.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Some(a.to_string());
+    }
+    let a = a.strip_prefix('+').unwrap_or(a);
+    let number = a.trim_start_matches('0');
+    (!a.is_empty() && number.len() <= 3 && a.bytes().all(|b| b.is_ascii_digit())).then(|| if number.is_empty() { "0".into() } else { number.to_string() })
 }
 
 fn is_key(entry: &str, key: &str) -> bool {
@@ -127,25 +156,158 @@ enum Typed {
     Nothing,
 }
 
+/// What a call answers.
+#[derive(Default)]
+struct Answers {
+    lines: Vec<Line>,
+    /// The characters of each line, whatever other keys stand between them, for a menu that acts on one key.
+    pressed: Vec<String>,
+}
+
+/// One way to read a line.
+#[derive(PartialEq, Eq)]
+struct Line {
+    text: String,
+    /// Any program that reads lines gets it.
+    sure: bool,
+}
+
+impl Answers {
+    fn of(typed: &TypedInput) -> Answers {
+        let (keys, before) = (typed.menu_keys(), typed.menu_line());
+        let mut out = Answers::default();
+        // This call alone: a menu that acts on one key has taken the earlier ones.
+        out.read(&keys, "", true);
+        out.read(&keys, &before.edited, true);
+        out.read(&keys, "", false);
+        out.read(&keys, &before.typed, false);
+        // The line as other keys, or the person, have left it: the question and the answer behind it.
+        if let Some((_, answer)) = before.shown.as_deref().and_then(|l| l.trim_end().rsplit_once([':', '>', '?', ')', ']'])) {
+            if !answer.trim().is_empty() {
+                out.add(answer, false);
+            }
+        }
+        let mut line = String::new();
+        for k in keys {
+            match k {
+                MenuKey::Text(c) => line.push(c),
+                MenuKey::Space => line.push(' '),
+                MenuKey::Enter => out.pressed.push(std::mem::take(&mut line)),
+                _ => {}
+            }
+        }
+        out.pressed.push(line);
+        out
+    }
+
+    fn add(&mut self, text: &str, sure: bool) {
+        match self.lines.iter_mut().find(|l| l.text == text) {
+            Some(l) => l.sure |= sure,
+            None => self.lines.push(Line { text: text.to_string(), sure }),
+        }
+    }
+
+    /// The lines of `keys`, the first one behind `before`. `edits`: Backspace works.
+    fn read(&mut self, keys: &[MenuKey], before: &str, edits: bool) {
+        // The whole line, and the piece of it since the last key that is no text: such a key may have ended an answer.
+        let (mut line, mut piece, mut pieces) = (before.to_string(), before.to_string(), false);
+        for k in keys {
+            match k {
+                MenuKey::Text(_) | MenuKey::Space => {
+                    let c = if let MenuKey::Text(c) = k { *c } else { ' ' };
+                    line.push(c);
+                    piece.push(c);
+                }
+                MenuKey::Erase if edits => {
+                    line.pop();
+                    piece.pop();
+                }
+                MenuKey::Erase => {}
+                MenuKey::Kill => (line, piece, pieces) = Default::default(),
+                MenuKey::Other => {
+                    if !piece.trim().is_empty() {
+                        self.add(&piece, false);
+                    }
+                    piece.clear();
+                    pieces = true;
+                }
+                MenuKey::Enter => {
+                    self.add(&line, edits && !pieces);
+                    if pieces {
+                        self.add(&piece, false);
+                    }
+                    // A backslash continues the line for a shell's `read`.
+                    let more = line.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1;
+                    line = if more { line[..line.len() - 1].to_string() } else { String::new() };
+                    (piece, pieces) = (line.clone(), false);
+                }
+            }
+        }
+        // Without a line end the text itself is the answer of a menu that acts on one key.
+        for (text, sure) in [(line, edits && !pieces), (piece, false)] {
+            if !text.trim().is_empty() {
+                self.add(&text, sure);
+            }
+        }
+    }
+}
+
+/// The longest answer whose characters are judged one by one, when not all of them are keys of the menu.
+const SHORT: usize = 4;
+
+/// The keys that `pressed` may be for a menu that acts on one key, when the lowest menu on the screen can be one.
+fn single_keys(all: &[Keyed], lines: &[String], full_screen: bool, pressed: &[String]) -> Vec<String> {
+    let Some(last) = all.last() else { return Vec::new() };
+    // The entries of the lowest menu stand below each other, with a blank line between them at most.
+    let mut top = last.line;
+    let menu: Vec<&Keyed> = all.iter().rev().take_while(|e| top - e.line <= 2 && { top = e.line; true }).collect();
+    let single = menu.iter().all(|e| e.key.split('/').all(|k| k.len() == 1)) && menu.iter().any(|e| e.key != last.key);
+    // A page is drawn anew when it changes; on lines what was asked since stands below the menu.
+    let below = lines[last.line + 1..].iter().filter(|l| !l.trim().is_empty()).count();
+    if !single || !full_screen && below > 1 {
+        return Vec::new();
+    }
+    let is_one = |c: char| menu.iter().any(|e| is_key(&e.key, c.encode_utf8(&mut [0; 4])));
+    let mut out = Vec::new();
+    for p in pressed {
+        let typed: Vec<char> = p.chars().filter(|c| !c.is_whitespace()).collect();
+        let whole = typed.len() == p.trim().chars().count();
+        if typed.len() > SHORT && !typed.iter().all(|c| is_one(*c)) {
+            continue;
+        }
+        // Behind a character that is no key of the menu a letter belongs to a word; a number may still be a key.
+        let words = typed.iter().position(|c| !is_one(*c)).unwrap_or(typed.len());
+        out.extend(typed.iter().enumerate().filter(|(i, c)| *i < words || whole && c.is_ascii_digit()).map(|(_, c)| c.to_string()));
+    }
+    out
+}
+
 /// The risky entry that one of `answers` selects in the menu on `lines` (the visible screen; the terminal is not at a shell
 /// prompt), or the first one whose words are not there although the last line asks for a choice.
-fn typed_entry(lines: &[String], answers: &[String]) -> Typed {
+///
+/// `full_screen`: a full-screen program drew the lines. Its letters are commands of its own (`d` in a pager), whatever list the
+/// text it shows has, so only numbers are judged there; and one by one only in a program that hides the cursor, as menus do
+/// (`5j` in an editor moves five lines).
+fn typed_entry(lines: &[String], answers: &Answers, full_screen: bool, cursor_visible: bool) -> Typed {
     let all = entries(lines);
     let menu = all.len() >= 2;
     let last = lines.iter().rev().find(|l| !l.trim().is_empty()).map(String::as_str).unwrap_or_default();
     let asks = ASKS.is_match(last);
     let (mut unread, mut harmless) = (None, false);
-    for a in answers {
+    let singles = if full_screen && cursor_visible { Vec::new() } else { single_keys(&all, lines, full_screen, &answers.pressed) };
+    let number = |a: &str| !full_screen || a.trim().starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '\\'));
+    let of_lines = answers.lines.iter().map(|l| (l.text.as_str(), l.sure));
+    for (a, sure) in of_lines.chain(singles.iter().map(|k| (k.as_str(), false))).filter(|(a, _)| number(a)) {
         let default = a.trim().is_empty().then(|| DEFAULT.captures(last).map(|c| c[1].to_string())).flatten();
         let Some(key) = default.or_else(|| key_of(a)) else { continue };
         // The exact letter first: `S` and `s` may be two entries. The lowest one: an earlier menu may still be on the screen.
-        let of = |same: &dyn Fn(&str) -> bool| all.iter().rev().find(|(k, _)| same(k)).filter(|_| menu);
+        let of = |same: &dyn Fn(&str) -> bool| all.iter().rev().find(|e| same(&e.key)).filter(|_| menu);
         match of(&|k| k == key).or_else(|| of(&|k| is_key(k, &key))) {
-            Some((_, words)) if risky(words) => {
+            Some(Keyed { words, .. }) if risky(words) => {
                 return Typed::Risky(Selected { read: true, says: format!("menu entry {key}: {words}") });
             }
             Some(_) => harmless = true,
-            None if asks && !matches!(key.as_str(), "y" | "Y" | "n" | "N" | "q" | "Q") => {
+            None if sure && asks && !matches!(key.as_str(), "y" | "Y" | "n" | "N" | "q" | "Q") => {
                 unread.get_or_insert(Selected { read: false, says: format!("menu entry {key}: its words could not be read from the screen, so it is not known what it does") });
             }
             None => {}
@@ -166,38 +328,31 @@ pub struct Screen {
     pub view: ScreenView,
 }
 
-/// What `typed` selects. Judged are this call's text and the same after what earlier calls left on the line: a menu that acts on one
-/// key has taken the earlier ones, and one that reads lines has not.
-///
-/// `full_screen`: a full-screen program drew the lines. Its letters are commands of its own (`d` in a pager), whatever list the
-/// text it shows has, so only numbers are judged there.
+/// What `typed` selects.
 pub fn selects(screen: &Screen, typed: &TypedInput) -> Option<Selected> {
-    let own = typed.shown().replace(" <Enter>", "\n").replace("<Enter>", "\n");
-    let whole = format!("{}{own}", typed.pending());
-    let mut answers: Vec<String> = Vec::new();
-    for t in [&own, &whole] {
-        // Without a line end the text itself is the answer of a menu that acts on one key.
-        answers.extend(t.strip_suffix('\n').unwrap_or(t).split('\n').map(str::to_string));
-    }
-    if !typed.ends_a_line() {
-        answers.retain(|a| !a.trim().is_empty());
-    }
-    if screen.view.full_screen {
-        answers.retain(|a| a.trim().starts_with(|c: char| c.is_ascii_digit()));
-    }
-    match typed_entry(&screen.lines, &answers) {
+    let (answers, keys, v) = (Answers::of(typed), typed.menu_keys(), &screen.view);
+    let by_highlight = || highlighted(v, &keys, typed.earlier_unseen());
+    match typed_entry(&screen.lines, &answers, v.full_screen, v.cursor_visible) {
         Typed::Risky(s) => Some(s),
-        Typed::Harmless => None,
-        Typed::Nothing => hidden_entry(&screen.view, &answers).or_else(|| highlighted(&screen.view, &typed.menu_keys())),
+        // Only the one answer: an Enter before or after it takes what is highlighted.
+        Typed::Harmless if one_answer(&keys) => None,
+        Typed::Harmless => by_highlight(),
+        Typed::Nothing => hidden_entry(v, &answers).or_else(by_highlight),
     }
 }
 
+/// Whether `keys` are one typed answer with at most the Enter that ends it.
+fn one_answer(keys: &[MenuKey]) -> bool {
+    let typed = keys.strip_suffix(&[MenuKey::Enter]).unwrap_or(keys);
+    typed.iter().all(|k| matches!(k, MenuKey::Text(_) | MenuKey::Space | MenuKey::Erase | MenuKey::Kill))
+}
+
 /// An answer to a menu whose rows the caller of the tool may not see. The person can.
-fn hidden_entry(v: &ScreenView, answers: &[String]) -> Option<Selected> {
+fn hidden_entry(v: &ScreenView, answers: &Answers) -> Option<Selected> {
     if !v.screen.iter().any(|r| r.hidden) {
         return None;
     }
-    match typed_entry(&v.screen.iter().map(|r| r.text.clone()).collect::<Vec<_>>(), answers) {
+    match typed_entry(&v.screen.iter().map(|r| r.text.clone()).collect::<Vec<_>>(), answers, v.full_screen, v.cursor_visible) {
         Typed::Risky(s) if s.read => Some(Selected { read: false, says: "an entry of a menu that this conversation may not see (it is older than its access to the session); the entry's words are risky: read them in the terminal".into() }),
         Typed::Risky(s) => Some(s),
         _ => None,
@@ -440,10 +595,11 @@ fn in_list(g: &Cells, row: usize, from: usize, to: usize) -> Option<Choice> {
     good.then(|| Choice { taken: vec![(row, text)], all, about })
 }
 
-/// The risky entry that `keys` activate by the highlight.
-fn highlighted(v: &ScreenView, keys: &[MenuKey]) -> Option<Selected> {
+/// The risky entry that `keys` activate by the highlight. `unseen`: the screen may not show yet what earlier keys did.
+fn highlighted(v: &ScreenView, keys: &[MenuKey], unseen: bool) -> Option<Selected> {
     // Space among text is text.
-    let written = |i: usize| keys[..i].contains(&MenuKey::Text) || keys.get(i + 1) == Some(&MenuKey::Text);
+    let is_text = |k: &MenuKey| matches!(k, MenuKey::Text(_));
+    let written = |i: usize| keys[..i].iter().any(is_text) || keys.get(i + 1).is_some_and(is_text);
     let at = keys.iter().enumerate().position(|(i, k)| *k == MenuKey::Enter || *k == MenuKey::Space && !written(i))?;
     let c = choice(v)?;
     // The words of an entry on a row that the caller of the tool may not see are for the person alone, who sees the terminal.
@@ -462,9 +618,9 @@ fn highlighted(v: &ScreenView, keys: &[MenuKey]) -> Option<Selected> {
         }
         risky(t).then(|| told(*r, format!("the highlighted menu entry: {}", cut(t))))
     };
-    let first = keys[..at].iter().any(|k| *k == MenuKey::Other || *k == MenuKey::Text && c.all.len() > 1);
+    let first = keys[..at].iter().any(|k| if is_text(k) { c.all.len() > 1 } else { *k != MenuKey::Space });
     let again = keys[at + 1..].contains(&MenuKey::Enter) && keys[at] == MenuKey::Enter;
-    if !first {
+    if !first && !unseen {
         if let Some(s) = c.taken.iter().find_map(judge) {
             return Some(s);
         }
@@ -473,7 +629,8 @@ fn highlighted(v: &ScreenView, keys: &[MenuKey]) -> Option<Selected> {
         }
     }
     let of = c.all.iter().find_map(judge)?;
-    Some(Selected { read: false, says: format!("this call presses more than one key of a menu, so it is not known which entry Enter takes; {} is on the screen", of.says.trim_start_matches("the highlighted ")) })
+    let why = if first || again { "this call presses more than one key of a menu" } else { "the screen has not changed yet since the last keys (look at it again, then press this key alone)" };
+    Some(Selected { read: false, says: format!("{why}, so it is not known which entry Enter takes; {} is on the screen", of.says.trim_start_matches("the highlighted ")) })
 }
 
 #[cfg(test)]
@@ -496,10 +653,13 @@ mod tests {
 Enter an option: ";
 
     fn on(screen: &str, answer: &str) -> Option<Selected> {
-        match typed_entry(&screen.lines().map(str::to_string).collect::<Vec<_>>(), &[answer.to_string()]) {
-            Typed::Risky(s) => Some(s),
-            _ => None,
-        }
+        press(screen, &[&[answer, "Enter"]])
+    }
+
+    /// What the last of `calls` selects in a menu of lines that is all the screen shows.
+    fn press(screen: &str, calls: &[&[&str]]) -> Option<Selected> {
+        let v = drawn(100, 40, screen.replace('\n', "\r\n").as_bytes());
+        selects(&Screen { lines: v.screen.iter().map(|r| r.text.clone()).collect(), view: v }, &TypedInput::of_calls(calls, false))
     }
 
     #[test]
@@ -573,11 +733,91 @@ Enter an option: ";
         m.view(0)
     }
 
+    #[test]
+    fn a_key_counts_by_what_it_types() {
+        for keys in [
+            &["5", "Enter"][..], &["5", "Return"], &["5", "KPEnter"], &["5", "C-m"], &["5", "C-j"], &["5\r"], &["5\n"], &["5\r\n"], &["C-u", "5", "Enter"], &["C-c", "5", "Enter"],
+            &["x", "BSpace", "5", "Enter"], &["x", "C-u", "5", "Enter"], &["1x", "C-h", "BSpace", "5", "Enter"], &["7", "C-m", "5", "C-m"], &["Return", "5"], &["Space", "5", "C-j"],
+            &["\x1bOu", "\x1bOM"], &["\x1b[53u", "Enter"], &["Escape", "5"], &["M-5"], &["5", "C-d"], &["5", "Tab"], &["5", "F1"], &["C-v", "5", "Enter"], &["\\5", "Enter"], &["5\\", "Enter", "Enter"],
+            &["0005", "Enter"], &["+5", "Enter"], &["1\\", "Enter", "5", "Enter"], &["8", "Enter", "5"],
+        ] {
+            let s = press(MENU, &[keys]);
+            assert!(s.as_ref().is_some_and(|s| s.read), "{keys:?}: {s:?}");
+        }
+        for keys in [&["8", "Return"][..], &["C-u", "8", "C-m"], &["5", "BSpace", "8", "KPEnter"], &["5", "C-u", "8", "Enter"], &["C-u"], &["5", "C-c"], &["C-c"], &["Tab"], &["Up"], &["Return"], &["ls -la", "C-m"], &["C-d"]] {
+            assert_eq!(press(MENU, &[keys]), None, "{keys:?}");
+        }
+        // Behind what earlier calls left, as it is now and for a device that knows no Backspace.
+        for calls in [&[&["1"][..], &["5", "C-m"]][..], &[&["x"], &["BSpace", "5"], &["Return"]], &[&["x"], &["BSpace"], &["1"], &["6"], &["Return"]], &[&["1"], &["BSpace"], &["5"], &["Return"]]] {
+            assert!(press(MENU, calls).is_some_and(|s| s.read), "{calls:?}");
+        }
+        for calls in [&[&["5"][..], &["BSpace"], &["8", "C-m"]][..], &[&["5"], &["C-u"], &["8", "Enter"]], &[&["8"], &["Return"]], &[&["5"], &["C-c"], &["Return"]]] {
+            assert_eq!(press(MENU, calls), None, "{calls:?}");
+        }
+        // Words that cannot be read hold only what is certainly an answer.
+        for (keys, held) in [(&["5", "C-m"][..], true), (&["C-u", "5"], true), (&["Escape", "5"], false), (&["x", "BSpace", "n", "Enter"], false)] {
+            assert_eq!(press("some output\nEnter an option: ", &[keys]).map(|s| s.read), held.then_some(false), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn a_menu_that_acts_on_one_key_takes_the_first() {
+        let menu = "1) Status\n2) Logs\n5) Reboot system\nq) Quit\n\nPress a key: ";
+        for keys in [&["5", "y"][..], &["5", "5"], &["5", "y", "Enter"], &["5y"], &["1", "5"], &["x", "5"], &["1", "2", "1", "2", "5"], &["5", "BSpace", "1"], &["5", "C-u", "1", "Enter"], &["5", "yes"]] {
+            assert!(press(menu, &[keys]).is_some_and(|s| s.read && s.says.ends_with("Reboot system")), "{keys:?}");
+        }
+        for keys in [&["1", "y"][..], &["1", "2"], &["192.0.2.5", "Enter"], &["server5", "Enter"], &["ls -5", "Enter"], &["port 5", "Enter"], &["yes", "Enter"], &["q"]] {
+            assert_eq!(press(menu, &[keys]), None, "{keys:?}");
+        }
+        // Numbers of two digits need a line, and a question below the menu is another one.
+        assert_eq!(press("1) Status\n5) Reboot system\n12) Logs\nChoice: ", &[&["5", "7"]]).filter(|s| s.read), None);
+        assert_eq!(press(&format!("{menu}2\nDays to keep: "), &[&["15", "Enter"]]), None);
+        // Letters: a word that begins with none of the keys is a word.
+        let letters = "S) Shut down\nL) Logs\nChoice: ";
+        assert!(press(letters, &[&["l", "s"]]).is_some() && press(letters, &[&["s", "y"]]).is_some());
+        assert_eq!(press(letters, &[&["yes", "Enter"]]), None);
+        // On a page of a program that hides the cursor, and not in an editor.
+        let page = |cursor: &str| drawn(60, 12, format!("\x1b[?1049h\x1b[2J\x1b[2;3H1. Status\x1b[3;3H5. Reboot system\x1b[9;3HUse the numbers\x1b[10;3HF1 Help{cursor}").as_bytes());
+        let on_page = |v: ScreenView, keys: &[&str]| selects(&Screen { lines: v.screen.iter().map(|r| r.text.clone()).collect(), view: v }, &TypedInput::of_calls(&[keys], false));
+        assert!(on_page(page("\x1b[?25l"), &["5", "y"]).is_some());
+        assert_eq!(on_page(page(""), &["5", "j"]), None);
+    }
+
+    /// The switch's menu whose entries have numbers and one of which is highlighted.
+    #[test]
+    fn a_harmless_number_does_not_excuse_an_enter_beside_it() {
+        let menu = |at: usize| {
+            let rows = ["1. Show the state", "5. Reboot system", "8. Show the logs"];
+            let mut s = String::from("\x1b[?1049h\x1b[?25l\x1b[2J");
+            for (i, r) in rows.iter().enumerate() {
+                s.push_str(&format!("\x1b[{};10H{}{r}\x1b[m", i + 4, if i == at { "\x1b[7m" } else { "" }));
+            }
+            drawn(60, 12, s.as_bytes())
+        };
+        let on = |at: usize, keys: &[&str], unseen: bool| {
+            let view = menu(at);
+            selects(&Screen { lines: view.screen.iter().map(|r| r.text.clone()).collect(), view }, &TypedInput::of_calls(&[keys], unseen))
+        };
+        for keys in [&["Enter", "1"][..], &["C-m", "1", "Enter"], &["8", "Enter", "Down", "Enter"], &["Down", "8", "Enter"], &["8", "Return", "Return"]] {
+            assert!(on(1, keys, false).is_some(), "{keys:?}");
+        }
+        assert!(on(0, &["8", "Enter", "Down", "Enter"], false).is_some());
+        for keys in [&["1"][..], &["8", "Enter"], &["8", "C-m"], &["x", "BSpace", "8", "Enter"], &["C-u", "8", "KPEnter"]] {
+            assert_eq!(on(1, keys, false), None, "{keys:?}");
+        }
+        // An earlier key whose effect the screen does not show yet.
+        assert_eq!(on(0, &["Enter"], false), None);
+        let s = on(0, &["Enter"], true).unwrap();
+        assert!(!s.read && s.says.contains("has not changed yet"), "{s:?}");
+        assert_eq!(on(0, &["8", "Enter"], true), None);
+        assert_eq!(on(0, &["Down"], true), None);
+    }
+
     const ENTER: &[MenuKey] = &[MenuKey::Enter];
     const SPACE: &[MenuKey] = &[MenuKey::Space];
 
     fn says(v: &ScreenView, keys: &[MenuKey]) -> Option<String> {
-        highlighted(v, keys).map(|s| s.says)
+        highlighted(v, keys, false).map(|s| s.says)
     }
 
     #[test]
@@ -597,7 +837,7 @@ Enter an option: ";
             for keys in [ENTER, SPACE] {
                 assert!(says(&v, keys).is_some_and(|s| s.contains(words)), "{name}: {:?}", says(&v, keys));
             }
-            for keys in [&[][..], &[MenuKey::Other], &[MenuKey::Text]] {
+            for keys in [&[][..], &[MenuKey::Other], &[MenuKey::Text('x')]] {
                 assert_eq!(says(&v, keys), None, "{name}: a key that takes nothing");
             }
         }
@@ -629,14 +869,14 @@ Enter an option: ";
         use MenuKey::*;
         for name in ["whiptail-menu", "dialog-menu", "curses-list", "whiptail-menu-down-cancel", "whiptail-no", "dialog-no"] {
             for keys in [&[Other, Enter][..], &[Other, Other, Space]] {
-                let s = highlighted(&recorded(name), keys).unwrap_or_else(|| panic!("{name}"));
+                let s = highlighted(&recorded(name), keys, false).unwrap_or_else(|| panic!("{name}"));
                 assert!(!s.read && s.says.contains("not known which entry"), "{name}: {}", s.says);
             }
         }
         assert!(says(&recorded("whiptail-menu"), &[Enter, Enter]).is_some());
         for name in ["mc-menu", "whiptail-msg", "less-search", "vim", "vim-cursorline"] {
             assert_eq!(says(&recorded(name), &[Other, Enter]), None, "{name}");
-            assert_eq!(says(&recorded(name), &[Text, Space, Text, Enter]), None, "{name}");
+            assert_eq!(says(&recorded(name), &[Text('a'), Space, Text('b'), Enter]), None, "{name}");
         }
     }
 
@@ -677,11 +917,11 @@ Enter an option: ";
     fn an_entry_on_a_hidden_row_is_held_without_its_words() {
         let mut v = recorded("whiptail-menu-down");
         v.screen.iter_mut().for_each(|r| r.hidden = true);
-        let s = highlighted(&v, ENTER).unwrap();
+        let s = highlighted(&v, ENTER, false).unwrap();
         assert!(!s.read && !s.says.contains("Reboot") && s.says.contains("may not see"), "{s:?}");
         let mut v = drawn(60, 12, b"1) Show the state\r\n5) Reboot system\r\n\r\nEnter an option: ");
         v.screen.iter_mut().for_each(|r| r.hidden = true);
-        let typed = |t: &str| hidden_entry(&v, &[t.to_string()]).map(|s| s.says);
+        let typed = |t: &str| hidden_entry(&v, &Answers::of(&TypedInput::of_calls(&[&[t]], false))).map(|s| s.says);
         assert!(typed("5").is_some_and(|s| !s.contains("Reboot")) && typed("1").is_none());
     }
 }

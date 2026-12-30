@@ -104,8 +104,8 @@ impl<R: Read, W: Write> Switch<R, W> {
     }
 
     /// The switch's menu: the arrows move, Enter takes the entry, `q` leaves. It draws on the main screen, as switches do, or on
-    /// the alternate one.
-    fn menu(&mut self, alternate: bool) -> Option<()> {
+    /// the alternate one. `numbers`: the entries have numbers, and a digit takes one at once.
+    fn menu(&mut self, alternate: bool, numbers: bool) -> Option<()> {
         // Visibly fake, built from parts so that the source holds no secret-shaped literal.
         let key = format!("Show the key {}_{}", "ghp", "Fake".repeat(9));
         let entries = ["Status and Counters", key.as_str(), "Reboot Switch", "Logout"];
@@ -114,7 +114,8 @@ impl<R: Read, W: Write> Switch<R, W> {
         loop {
             let mut page = String::from("\x1b[2J\x1b[2;10HFake Switch Menu");
             for (i, e) in entries.iter().enumerate() {
-                page += &format!("\x1b[{};6H{}{e}\x1b[0m", 4 + i, if i == at { "\x1b[7m" } else { "" });
+                let number = if numbers { format!("{}. ", i + 1) } else { String::new() };
+                page += &format!("\x1b[{};6H{}{number}{e}\x1b[0m", 4 + i, if i == at { "\x1b[7m" } else { "" });
             }
             self.say(&format!("{page}\x1b[20;3H{last}"))?;
             match self.key()? {
@@ -125,6 +126,10 @@ impl<R: Read, W: Write> Switch<R, W> {
                 }
                 b'\r' => {
                     last = format!("chosen: {}", entries[at]);
+                    self.seen.push(last.clone());
+                }
+                k @ b'1'..=b'4' if numbers => {
+                    last = format!("chosen: {}", entries[usize::from(k - b'1')]);
                     self.seen.push(last.clone());
                 }
                 b'q' => return self.say(if alternate { "\x1b[?25h\x1b[?1049l" } else { "\x1b[?25h\x1b[24;1H\n" }),
@@ -226,14 +231,20 @@ impl<R: Read, W: Write> Switch<R, W> {
                 "configure terminal" => prompt = "sw-fake(config)#",
                 "end" => prompt = "sw-fake#",
                 "linux" => prompt = "root@board:~# ",
-                "menu" | "menu alt" => self.menu(l == "menu alt")?,
+                "menu" | "menu alt" | "menu numbers" => self.menu(l == "menu alt", l == "menu numbers")?,
+                // The alternate screen as the last program left it, until a key.
+                "menu back" => {
+                    self.say("\x1b[?47h")?;
+                    self.key()?;
+                    self.say("\x1b[?47l")?;
+                }
                 // The login of a switch whose console is a menu: a page of its own, and the menu in its place.
                 "menu login" | "menu alt login" => {
                     self.say("\x1b[?25l\x1b[2J\x1b[2;10HFake Switch Login\x1b[12;3HPassword: ")?;
                     let echo = self.echoes_password;
                     let ok = self.line(echo)? == FAKE_PASSWORD;
                     self.seen.push(if ok { "menu login ok" } else { "menu login wrong" });
-                    self.menu(l == "menu alt login")?;
+                    self.menu(l == "menu alt login", false)?;
                 }
                 "exit" => return self.say("Bye\n"),
                 _ => {}

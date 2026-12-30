@@ -596,6 +596,32 @@ async fn a_menu_is_seen_as_text_and_its_entries_are_judged() {
     }
 }
 
+/// A menu whose entries have numbers that act at once, and one of which is highlighted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_number_is_judged_as_the_device_gets_it() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    fx.open(telnet(port)).await;
+    assert!(fx.send("menu numbers").await["screen"].as_str().unwrap().contains("3. Reboot Switch"));
+    let told = || fx.panel.pending().iter().any(|p| format!("{:?}", p.report).contains("Reboot Switch"));
+    for keys in [&["3", "Return"][..], &["3", "KPEnter"], &["3", "C-m"], &["3", "C-j"], &["C-u", "3", "Enter"], &["x", "BSpace", "3", "Enter"], &["3", "y"], &["3", "3"], &["1", "3"]] {
+        fx.held(fx.keys(keys).await);
+        assert!(told(), "{keys:?}");
+    }
+    // The digit is harmless, the Enter behind another key is not.
+    fx.held(fx.keys(&["1", "Enter", "Down", "Enter"]).await);
+    assert!(!seen.has("chosen: Status and Counters") && !seen.has("chosen: Reboot Switch"), "{:?}", seen.all());
+    assert!(ok(fx.keys(&["1"]).await)["screen"].as_str().unwrap().contains("chosen: Status"));
+    ok(fx.keys(&["Down"]).await);
+    ok(fx.keys(&["Down"]).await);
+    fx.held(fx.keys(&["Enter", "1"]).await);
+    ok(fx.keys(&["1"]).await);
+    ok(fx.keys(&["4"]).await);
+    assert!(!seen.has("chosen: Reboot Switch"));
+    ok(fx.keys(&["q"]).await);
+    fx.m.end_all("core_stopped", "the test ends").await;
+}
+
 /// The menu stands where the password question was, and what the device echoed of the password is nowhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_menu_behind_a_password_question_is_whole() {

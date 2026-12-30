@@ -33,4 +33,4 @@ pub use screen::{ModelStatus, ScreenModel, ScreenOptions};
 pub use session::{refuse_control_characters, Baseline, Proof, DirtyClear, Exclusive, InputHold, InputOutput, RunOptions, RunOutput, SessionConfig, TermSession};
 pub use view::{Highlight, ScreenRow, ScreenView};
 pub use shell::{ShellInfo, ShellKind};
-pub use typed::{Before, LineUnknown, MenuKey, Reading, TypedInput};
+pub use typed::{Before, LineUnknown, MenuKey, MenuLine, Reading, TypedInput};

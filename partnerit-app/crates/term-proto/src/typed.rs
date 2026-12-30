@@ -84,9 +84,25 @@ pub struct Reading {
 pub enum MenuKey {
     Enter,
     Space,
-    Text,
+    Text(char),
+    /// Backspace.
+    Erase,
+    /// `C-u`, `C-c`: the line is empty.
+    Kill,
     /// Every other key: an arrow, Tab, Escape, a control character.
     Other,
+}
+
+/// The unfinished line that earlier calls left, as a menu that reads lines has it now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MenuLine {
+    /// With the Backspaces applied.
+    pub edited: String,
+    /// For a program that ignores them.
+    pub typed: String,
+    /// The line on the screen with the text of this call up to its first line end, when keys changed the line in a way that only
+    /// the screen shows.
+    pub shown: Option<String>,
 }
 
 /// One call of `keys` or `send-raw`, as the terminal receives it. Made by [`crate::TermSession::typed_keys`] and
@@ -100,25 +116,56 @@ pub struct TypedInput {
     readings: Vec<Reading>,
     ends: bool,
     pub(crate) unknown: Option<LineUnknown>,
+    edited: String,
+    on_screen: Option<String>,
+    pub(crate) unseen: bool,
 }
 
 impl TypedInput {
+    /// The last of `calls` of `keys`, typed after the others into an empty line: for the tests of the guards, which have no session.
+    /// `unseen`: see [`TypedInput::earlier_unseen`].
+    pub fn of_calls(calls: &[&[&str]], unseen: bool) -> TypedInput {
+        let mut line = TypedLine::default();
+        let mut last = None;
+        for names in calls {
+            let (typed, left) = read(&line, &Input::keys(names, false), &OnScreen::NotShown);
+            line = left;
+            last = Some(typed);
+        }
+        TypedInput { unseen, ..last.expect("a call") }
+    }
+
     /// The input for people and records: the characters as typed, other keys by name (`<C-c>`, ` <Enter>`).
     pub fn shown(&self) -> &str {
         &self.shown
     }
 
-    /// The keys one by one, for the entry of a menu that they activate.
+    /// The keys one by one, for the entry of a menu that they activate. Made from the bytes: how a key was written does not count.
     pub fn menu_keys(&self) -> Vec<MenuKey> {
         tokens(&self.bytes)
             .iter()
             .map(|t| match t {
                 Token::LineEnd => MenuKey::Enter,
                 Token::Text(' ') => MenuKey::Space,
-                Token::Text(_) => MenuKey::Text,
+                Token::Text(c) => MenuKey::Text(*c),
+                Token::Erase => MenuKey::Erase,
+                Token::Kill | Token::Interrupt => MenuKey::Kill,
+                Token::Sequence(Some('\r')) => MenuKey::Enter,
+                Token::Sequence(Some(c)) => MenuKey::Text(*c),
                 _ => MenuKey::Other,
             })
             .collect()
+    }
+
+    /// What stands on the line before these keys.
+    pub fn menu_line(&self) -> MenuLine {
+        MenuLine { edited: self.edited.clone(), typed: self.pending.clone(), shown: self.on_screen.clone() }
+    }
+
+    /// Whether an earlier call typed a moment ago and the screen has not changed since: what this input is judged on may be older
+    /// than what the earlier keys did.
+    pub fn earlier_unseen(&self) -> bool {
+        self.unseen
     }
 
     /// The unfinished line with this input, when earlier calls left one: `None` when the input stands alone.
@@ -290,7 +337,7 @@ impl Input {
                 if b != b'\t' {
                     out.push(format!("^{}", char::from(b ^ 0x40)));
                 }
-            } else if let Token::Sequence = t {
+            } else if let Token::Sequence(_) = t {
                 out.push("^[".into());
             }
         }
@@ -318,8 +365,28 @@ enum Token {
     AtCursor,
     /// An editing key; its first byte.
     Edit(u8),
-    /// The sequence of a cursor or function key.
-    Sequence,
+    /// The sequence of a cursor or function key, or of a key of the keypad with the character on it. A line editor knows none of
+    /// them as text.
+    Sequence(Option<char>),
+}
+
+/// The character of a keypad key in the application's mode (`ESC O u` is 5, `ESC O M` Enter).
+fn keypad(last: char) -> Option<char> {
+    match last {
+        'p'..='y' => char::from_digit(last as u32 - 'p' as u32, 10),
+        'M' => Some('\r'),
+        _ => None,
+    }
+}
+
+/// The character of a key that is sent by its number (`CSI 53 u` is 5), which some programs ask the terminal for.
+fn numbered(params: &str, last: Option<char>) -> Option<char> {
+    let code: u32 = params.split([';', ':']).next()?.parse().ok().filter(|_| last == Some('u'))?;
+    match code {
+        57399..=57408 => char::from_digit(code - 57399, 10),
+        57414 => Some('\r'),
+        _ => char::from_u32(code).filter(|c| *c == '\r' || c.is_ascii_graphic()),
+    }
 }
 
 /// Whether a key after `prefix` runs the line although it is no line end: `accept-and-hold` of zsh, `edit-and-execute-command` of
@@ -361,12 +428,10 @@ fn tokens(bytes: &[u8]) -> Vec<Token> {
                 // The parameters of a cursor or function key are not text.
                 // They end at a control character: a line end in the middle of a sequence is a line end.
                 if it.next_if_eq(&'[').is_some() {
-                    while it.next_if(|c| (' '..='?').contains(c)).is_some() {}
-                    it.next_if(|c| ('@'..='~').contains(c));
-                    Token::Sequence
+                    let params: String = std::iter::from_fn(|| it.next_if(|c| (' '..='?').contains(c))).collect();
+                    Token::Sequence(numbered(&params, it.next_if(|c| ('@'..='~').contains(c))))
                 } else if it.next_if_eq(&'O').is_some() {
-                    it.next_if(|c| (' '..='~').contains(c));
-                    Token::Sequence
+                    Token::Sequence(it.next_if(|c| (' '..='~').contains(c)).and_then(keypad))
                 } else {
                     Token::Edit(0x1b)
                 }
@@ -387,6 +452,7 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
     }
     let from_screen = left.unknown;
     let pending: Vec<String> = left.raw.0.clone();
+    let pending_edited = left.edited.0.concat();
     // The same text with everything of this call in it: `left` starts again at each line end.
     let mut raw = left.raw.clone();
     let mut edited = left.edited.clone();
@@ -436,7 +502,7 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
                         edited_now = true;
                     }
                 }
-                Token::Edit(_) | Token::Sequence => {
+                Token::Edit(_) | Token::Sequence(_) => {
                     left.unknown = true;
                     edited_now = true;
                 }
@@ -501,6 +567,10 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
             add(&p.0[at..].concat(), before);
         }
     }
+    let line_shown = on_screen.as_ref().and_then(|first| match screen {
+        OnScreen::Program { before, after } | OnScreen::Line { before, after, .. } => Some(format!("{before}{first}{after}")),
+        _ => None,
+    });
     if let Some(first) = on_screen {
         match screen {
             OnScreen::Program { before, after } => {
@@ -540,7 +610,18 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
             OnScreen::Empty => {}
         }
     }
-    let input = TypedInput { bytes: input.pieces.concat(), shown: input.shown.clone(), pending: pending.concat(), continues, readings, ends, unknown };
+    let input = TypedInput {
+        bytes: input.pieces.concat(),
+        shown: input.shown.clone(),
+        pending: pending.concat(),
+        continues,
+        readings,
+        ends,
+        unknown,
+        edited: pending_edited,
+        on_screen: line_shown,
+        unseen: false,
+    };
     (input, left)
 }
 
@@ -753,6 +834,28 @@ mod tests {
         assert_eq!(a.exact_after(before), b.exact_after(before), "the same bytes");
         assert_ne!(a.exact_after(before), a.exact_after(&Before::Nothing));
         assert_ne!(a.exact_after(before), keys(&line, &["m x"]).0.exact_after(before), "Enter is part of it");
+    }
+
+    #[test]
+    fn a_menu_gets_keys_and_not_their_names() {
+        use MenuKey::*;
+        let of = |names: &[&str]| keys(&known(), names).0.menu_keys();
+        for names in [&["5", "Enter"][..], &["5", "Return"], &["5", "KPEnter"], &["5", "C-m"], &["5", "C-j"], &["5\r"], &["5\n"], &["\x1bOu", "\x1bOM"], &["\x1b[53u", "\x1b[13u"], &["\x1b[53;1:1u\x1b[57414u"], &["\x1b[57404u", "Enter"]] {
+            assert_eq!(of(names), [Text('5'), Enter], "{names:?}");
+        }
+        assert_eq!(of(&["C-u", "x", "BSpace", "C-h", "C-c", "Space", "F4", "PageUp", "Up"]), [Kill, Text('x'), Erase, Erase, Kill, Space, Other, Other, Other]);
+    }
+
+    #[test]
+    fn a_menu_gets_the_line_as_it_is_now() {
+        let line = |calls: &[&[&str]]| TypedInput::of_calls(calls, false).menu_line();
+        let l = line(&[&["x"], &["BSpace", "1"], &["Enter"]]);
+        assert_eq!((l.edited.as_str(), l.typed.as_str()), ("1", "x1"));
+        assert_eq!(line(&[&["x"], &["C-u"], &["Enter"]]), MenuLine::default());
+        // Moved in the line: what stands there now is on the screen only.
+        let (_, moved) = keys(&known(), &["5", "Left", "1"]);
+        let at = OnScreen::Line { above: vec![], before: "Enter an option: 1".into(), after: "5".into() };
+        assert_eq!(read(&moved, &Input::keys(&["Enter"], false), &at).0.menu_line().shown.as_deref(), Some("Enter an option: 15"));
     }
 
     #[test]
