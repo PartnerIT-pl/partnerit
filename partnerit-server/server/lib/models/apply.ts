@@ -297,8 +297,8 @@ async function applyNoteVersion(conn: Conn, row: NoteRow): Promise<void> {
  * Versions of a person's note (`note_edited`, `note_deleted`: the whole new version under the same id) follow the rule of the application
  * (crates/kb/src/notes.rs), which depends only on the versions and not on their order: a deletion wins for good, then the
  * higher revision, then the later `edited_at`, then the greater text and basis by bytes. A version counts only from the user who wrote
- * the note: an item of anyone else under the same id changes nothing. The note keeps the document and system of its first
- * item, because another device names the same host by its own id.
+ * the note: what anyone else sends under the same id is a note of its own (the key of `kb_note` is the note and the account). The note
+ * keeps the document and system of its first item, because another device names the same host by its own id.
  *
  * A `host_placed` also gives the notes of the host that the same device wrote earlier (lower item id) in the system it came from
  * (nil: the unplaced ones; a real system: a move of the host from one system to another) the new system: the one update of a

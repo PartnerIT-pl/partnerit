@@ -13,7 +13,8 @@ import { BadRequest, describe, NotFound, SystemDeleted } from '../../../../lib/r
 //   in this system now, at most 1000),
 //   facts:{items:[ (of a cluster or an account only what the scope of its placement covers: namespaces, regions, tags; the rights of a context are reduced to those namespaces; an access entry whose route leads outside the scope is left out whole, except for the caller's own facts of it){fact_id, host_id, key, value, collector, command, collected_at, confidence, supersedes,
 //   device:{id,name}, own (true when the account that uploaded it is the caller's)}], page, limit (1 to 500, default 500), total} (the current facts that are not gone, by host and key),
-//   notes:[{note_id, document_id, kind, text, basis, author, created_at, refs, revision, edited_at, deleted_at}] (the current version of each; a note the person deleted has
+//   notes:[{note_id, document_id, kind, text, basis, author, created_at, refs, revision, edited_at, deleted_at, device, account, own}] (the current version of each; `account` uploaded it, and only
+//   the two together name a note: two accounts may have one under the same note_id; a note the person deleted has
 //   its deleted_at and no text, so that the device deletes its copy; of `system:<id>` and the notes its hosts have in this system, never
 //   notes of another system; oldest first, paged by notes_page (from 1) and notes_limit (1 to 500, default 500); the facts page and the notes page are
 //   independent), notes_page, notes_limit, notes_total,

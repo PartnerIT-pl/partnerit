@@ -239,6 +239,13 @@
       "when": 1798634886388,
       "tag": "0033_access_deleted",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798655818645,
+      "tag": "0034_note_key_account",
+      "breakpoints": true
     }
   ]
 }

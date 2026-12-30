@@ -113,13 +113,13 @@ pub(crate) fn unsynced_notes(inner: &Inner, changes: &[Change]) -> Vec<(String, 
         .values()
         .flatten()
         .chain(inner.deleted_notes.values())
-        .filter(|n| (n.origin.is_none() || n.revision > 0 || n.deleted_at.is_some()) && !inner.imported_versions.contains(&crate::notes::version_key(n)) && !sent.contains(&(n.id.as_str(), n.revision, n.deleted_at.is_some())))
+        .filter(|n| (n.origin.is_none() || n.revision > 0 || n.deleted_at.is_some()) && !inner.imported_versions.contains(&crate::notes::version_key(n)) && !sent.contains(&(crate::notes::server_id(n), n.revision, n.deleted_at.is_some())))
         .collect();
     missing.sort_by(|a, b| a.created_at.cmp(&b.created_at));
     missing
         .into_iter()
         .map(|n| {
-            let (document_id, note_id, note) = (n.document_id.clone(), n.id.clone(), n.clone());
+            let (document_id, note_id, note) = (n.document_id.clone(), crate::notes::server_id(n).to_string(), crate::notes::as_sent(n));
             let event = match (&n.deleted_at, n.revision) {
                 (Some(_), _) => ChangeEvent::NoteDeleted { document_id, note_id, note },
                 (None, 0) => ChangeEvent::NoteAdded { document_id, note_id, note },

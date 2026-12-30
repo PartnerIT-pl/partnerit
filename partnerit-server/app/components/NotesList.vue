@@ -11,7 +11,8 @@ const label = useLabel()
 <template>
   <p v-if="!notes.length" class="muted">{{ empty }}</p>
   <ul v-else class="notes">
-    <li v-for="note in notes" :key="note.note_id" class="panel">
+    <!-- Two accounts may each have a note under one identifier, so the place in the list is the key. -->
+    <li v-for="(note, i) in notes" :key="i" class="panel">
       <p class="note-head">
         <span class="tag">{{ note.kind ? label('knowledge.noteKind', note.kind) : t('knowledge.note') }}</span>
         <AuthorName v-if="note.author" :author="note.author" />

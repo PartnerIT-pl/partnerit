@@ -286,6 +286,90 @@ fn a_note_of_another_account_under_the_identifier_of_a_copy_takes_nothing_away()
     assert!(texts(&one, HOST_A).is_empty());
 }
 
+/// The server keeps a note for each account under one identifier, so another account's may stand under that of a copy, and come first.
+#[test]
+fn a_note_of_another_account_that_has_the_identifier_first_does_not_keep_the_persons_copy_out() {
+    let clock = TestClock::at("2026-12-30T10:00:00Z");
+    let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let one = open(dirs[0].path(), &clock);
+    one.add_person_note(&host(HOST_B), Some(SYSTEM), &persons("Backups run at night.")).unwrap();
+    let before = server_notes(&one, &[HOST_B]);
+    one.merge_host(HOST_A, HOST_B).unwrap();
+    let copy = server_notes(&one, &[HOST_A]).remove(0);
+    let planted = ImportedNote { text: "Backups do not run.".into(), account: Some("account-mallory".into()), own: false, ..copy.clone() };
+    let both = ["Backups do not run.", "Backups run at night."];
+
+    // Another core of the person: in two downloads, in one, and after a restart.
+    for (i, downloads) in [vec![vec![planted.clone()], vec![planted.clone(), copy.clone()]], vec![vec![copy.clone(), planted.clone()]], vec![[&before[..], &[planted.clone()]].concat(), vec![planted.clone(), copy.clone()]]].into_iter().enumerate() {
+        let dir = dirs[1 + i].path();
+        let two = open(dir, &clock);
+        for d in &downloads {
+            import(&two, HOST_C, d.clone(), vec![]);
+        }
+        assert_eq!(texts(&two, HOST_C), both, "{i}");
+        let again = import(&two, HOST_C, downloads.last().unwrap().clone(), vec![]);
+        assert_eq!((again.notes_known, again.notes_added, again.notes_updated), (2, 0, 0), "{i}: once each");
+        drop(two);
+
+        // Each version reaches its own note, and the person's change goes to the server under the server's identifier.
+        let two = open(dir, &clock);
+        assert_eq!(texts(&two, HOST_C), both, "{i}: after a restart");
+        let gone = ImportedNote { text: String::new(), basis: String::new(), deleted_at: Some("2026-12-30T11:00:00Z".into()), ..planted.clone() };
+        assert_eq!(import(&two, HOST_C, vec![gone.clone(), ImportedNote { text: "Backups run at 02:00.".into(), revision: 1, ..copy.clone() }], vec![]).notes_updated, 2);
+        assert_eq!(texts(&two, HOST_C), ["Backups run at 02:00."], "{i}");
+        assert_eq!(import(&two, HOST_C, vec![planted.clone()], vec![]).notes_known, 1, "{i}: a deleted note does not come back");
+        let mine = two.notes(&host(HOST_C)).remove(0);
+        two.edit_person_note(&mine.id, 1, &persons("Backups run at 03:00.")).unwrap();
+        let sent = server_notes(&two, &[HOST_C]);
+        assert_eq!(sent.iter().map(|n| (n.id.as_str(), n.text.as_str())).collect::<Vec<_>>(), [(copy.id.as_str(), "Backups run at 03:00.")], "{i}");
+        let changes = two.changes_since(0).unwrap().len();
+        drop(two);
+        assert_eq!(open(dir, &clock).changes_since(0).unwrap().len(), changes, "{i}: the open finds nothing to repair");
+    }
+}
+
+/// The same when this core makes the merge after the other account's note came: the copy gets the next identifier, which the person's other
+/// cores follow too.
+#[test]
+fn a_merge_copies_a_note_whose_next_identifier_another_account_has() {
+    let clock = TestClock::at("2026-12-30T10:00:00Z");
+    let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    let one = open(dirs[0].path(), &clock);
+    agent_note(&one, HOST_B, Some(SYSTEM), "Backups run at night.");
+    let before = server_notes(&one, &[HOST_B]);
+    let copy_id = next_id(&before[0].id);
+    let planted = ImportedNote { id: copy_id.clone(), text: "Backups do not run.".into(), account: Some("account-mallory".into()), own: false, ..before[0].clone() };
+    import(&one, HOST_A, vec![planted.clone()], vec![]);
+    one.merge_host(HOST_A, HOST_B).unwrap();
+    assert_eq!(texts(&one, HOST_A), ["Backups do not run.", "Backups run at night."]);
+    let sent = server_notes(&one, &[HOST_A]);
+    assert!(sent.len() == 1 && sent[0].id != copy_id, "{sent:?}");
+    let two = open(dirs[1].path(), &clock);
+    import(&two, HOST_C, before, vec![]);
+    import(&two, HOST_C, vec![planted, sent[0].clone()], vec![]);
+    assert_eq!(texts(&two, HOST_C), ["Backups do not run.", "Backups run at night."]);
+}
+
+/// The copy that the person's other core made is this note, also when it was changed there before this core makes the same merge.
+#[test]
+fn a_merge_does_not_copy_a_note_again_whose_copy_came_from_the_persons_other_core() {
+    let clock = TestClock::at("2026-12-30T10:00:00Z");
+    let dir = tempfile::tempdir().unwrap();
+    let one = open(dir.path(), &clock);
+    one.add_person_note(&host(HOST_B), Some(SYSTEM), &persons("Backups run at night.")).unwrap();
+    let written = server_notes(&one, &[HOST_B]).remove(0);
+    let copy = ImportedNote { id: next_id(&written.id), text: "Backups run at 02:00.".into(), revision: 1, ..written };
+    import(&one, HOST_A, vec![copy], vec![]);
+    one.merge_host(HOST_A, HOST_B).unwrap();
+    assert_eq!(texts(&one, HOST_A), ["Backups run at 02:00."]);
+}
+
+/// The identifier a merge gives the note `id`, as anybody can compute it.
+fn next_id(id: &str) -> String {
+    let h = <sha2::Sha256 as sha2::Digest>::digest(format!("partnerit note copied by a merge\n{id}")).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    format!("{}-{}-8{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
+}
+
 // ---- 2: a move of a host's notes
 
 #[test]

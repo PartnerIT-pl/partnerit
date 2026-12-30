@@ -33,6 +33,10 @@
 //! Anybody can compute that identifier, and everybody who may add notes to the system can upload one under it, with the author of
 //! the agent. So a copy counts as the note only when the server says that one account uploaded both (`Origin::account`,
 //! `ImportedNote::own`). A server that does not say it leaves both notes standing.
+//!
+//! So the identifier alone names no note that came from the server; the identifier and the account do. When two accounts have a note
+//! under one identifier, the one that came first keeps it here and the other gets one of its own ([`local_id`]), with the server's in
+//! `Origin::note_id`. What goes to the server carries the server's ([`as_sent`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -120,17 +124,34 @@ const COPIES: usize = 8;
 
 /// The identifiers the note `id` gets when its record is merged into another, that one into a third, and so on.
 pub(crate) fn copies_of(id: &str) -> impl Iterator<Item = String> {
-    let next = |id: &String| {
-        let h = sha256_hex(format!("partnerit note copied by a merge\n{id}").as_bytes());
-        // A UUID of version 8 (RFC 9562: the content is the application's own).
-        Some(format!("{}-{}-8{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]))
-    };
+    let next = |id: &String| Some(hashed_id(&format!("partnerit note copied by a merge\n{id}")));
     std::iter::successors(Some(id.to_string()), next).skip(1).take(COPIES)
 }
 
-/// Whether `id` is one of those a merge gives ([`copies_of`]): no other identifier here has version 8.
-pub(crate) fn is_copy(id: &str) -> bool {
-    id.as_bytes().get(14) == Some(&b'8')
+/// The identifier of the note on the server.
+pub(crate) fn server_id(n: &Note) -> &str {
+    n.origin.as_ref().and_then(|o| o.note_id.as_deref()).unwrap_or(&n.id)
+}
+
+/// The note as a change carries it to the server.
+pub(crate) fn as_sent(n: &Note) -> Note {
+    Note { id: server_id(n).to_string(), ..n.clone() }
+}
+
+/// The identifier here of the note that `account` has on the server under `id`: `id` itself, or when another note has it (`taken`)
+/// one that follows from both.
+pub(crate) fn local_id(id: &str, account: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut local = id.to_string();
+    while taken(&local) {
+        local = hashed_id(&format!("partnerit note of another account\n{account}\n{local}"));
+    }
+    local
+}
+
+/// A UUID of version 8 (RFC 9562: the content is the application's own) from the hash of `text`.
+fn hashed_id(text: &str) -> String {
+    let h = sha256_hex(text.as_bytes());
+    format!("{}-{}-8{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
 }
 
 /// What tells one version of a note from another: the id, the revision and whether it is the deletion.
@@ -197,7 +218,7 @@ impl Kb {
         let now = self.now();
         let note = Note { kind: input.kind, text, basis, refs, revision: old.revision + 1, edited_at: Some(now.clone()), ..old };
         self.store_version(&mut inner, note.clone())?;
-        let ev = ChangeEvent::NoteEdited { document_id: note.document_id.clone(), note_id: note.id.clone(), note: note.clone() };
+        let ev = ChangeEvent::NoteEdited { document_id: note.document_id.clone(), note_id: server_id(&note).to_string(), note: as_sent(&note) };
         self.push_changes(&mut inner, &now, vec![(place(&note), ev)])?;
         Ok(note)
     }
@@ -221,7 +242,7 @@ impl Kb {
     /// Stores the deletion version `gone` of `old` and its change.
     pub(crate) fn delete_version(&self, inner: &mut Inner, old: &Note, gone: Note, now: &str) -> Result<()> {
         self.store_version(inner, gone.clone())?;
-        let ev = ChangeEvent::NoteDeleted { document_id: old.document_id.clone(), note_id: old.id.clone(), note: gone };
+        let ev = ChangeEvent::NoteDeleted { document_id: old.document_id.clone(), note_id: server_id(old).to_string(), note: as_sent(&gone) };
         self.push_changes(inner, now, vec![(place(old), ev)])
     }
 

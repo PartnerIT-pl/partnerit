@@ -791,7 +791,7 @@ await inRollback(async (tx) => {
     // nv-2: deleted on one, changed later on the other.
     draft('nv-a', 'note_deleted', 'nv-2', '2026-12-16T11:00:00.000Z', { text: '', basis: '', deleted_at: '2026-12-16T11:00:00.000Z' }),
     edited('nv-b', 'nv-2', 3, '2026-12-16T13:00:00.000Z', 'Late.'),
-    // nv-3: equal revisions and times: the greater text by bytes ("a" after "Z"); and another user's version of it.
+    // nv-3: equal revisions and times: the greater text by bytes ("a" after "Z"); and another user's version of it, which is a note of that user's own.
     edited('nv-a', 'nv-3', 1, '2026-12-16T12:00:00.000Z', 'Zebra.'),
     edited('nv-b', 'nv-3', 1, '2026-12-16T12:00:00.000Z', 'apple.'),
     edited('nv-other', 'nv-3', 9, '2026-12-16T14:00:00.000Z', 'Not theirs.'),
@@ -809,10 +809,10 @@ await inRollback(async (tx) => {
       if (how === 'single') for (const i of items) await applyItems(tx, [i])
       else await applyItems(tx, items)
       if (how === 'rebuilt') await rebuildModels(tx as unknown as Db)
-      const rows = await tx.select().from(kbNote).where(inArray(kbNote.noteId, ['nv-1', 'nv-2', 'nv-3'])).orderBy(kbNote.noteId)
+      const rows = await tx.select().from(kbNote).where(inArray(kbNote.noteId, ['nv-1', 'nv-2', 'nv-3'])).orderBy(kbNote.noteId, kbNote.userId)
       return rows.map((r: typeof kbNote.$inferSelect) => [r.noteId, r.text, r.deletedAt !== null, r.systemId, r.deviceId])
     })
-  const expected = JSON.stringify([['nv-1', 'From two, again.', false, S1, 'nv-a'], ['nv-2', null, true, S1, 'nv-a'], ['nv-3', 'apple.', false, S1, 'nv-a']])
+  const expected = JSON.stringify([['nv-1', 'From two, again.', false, S1, 'nv-a'], ['nv-2', null, true, S1, 'nv-a'], ['nv-3', 'apple.', false, S1, 'nv-a'], ['nv-3', 'Not theirs.', false, S1, 'nv-other']])
   for (const [name, order] of [['as written', later], ['reversed', [...later].reverse()], ['devices swapped', [...later.filter((d) => d.device !== 'nv-a'), ...later.filter((d) => d.device === 'nv-a')]]] as const) {
     for (const how of ['whole', 'single', 'rebuilt'] as const) {
       const got = JSON.stringify(await play([...base, ...order], how))

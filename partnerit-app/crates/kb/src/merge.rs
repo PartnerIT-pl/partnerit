@@ -260,15 +260,17 @@ impl Kb {
 
         // Notes, in the same place of the kept host.
         let (old_doc, new_doc) = (format!("host:{absorb}"), format!("host:{keep}"));
-        let ids = |here: bool| -> BTreeSet<String> { inner.notes.values().flatten().chain(inner.deleted_notes.values()).filter(|n| (n.document_id == new_doc) == here).map(|n| n.id.clone()).collect() };
-        let (here, elsewhere) = (ids(true), ids(false));
+        let ids = |of: &dyn Fn(&Note) -> bool| -> BTreeSet<String> { inner.notes.values().flatten().chain(inner.deleted_notes.values()).filter(|n| of(n)).map(|n| n.id.clone()).collect() };
+        let theirs = |n: &Note| n.origin.as_ref().is_some_and(|o| !o.own);
+        let (here, elsewhere, of_others) = (ids(&|n| n.document_id == new_doc), ids(&|n| n.document_id != new_doc), ids(&theirs));
         // The identifier on the kept host; `None`: the note is there already, or was deleted there. One that another record has
         // is left by a merge that stopped halfway and was then made with another record: the next one is as good.
+        // So it is when another account has a note under it, which is not this one.
         let new_id = |n: &Note| {
             if n.origin.is_some() {
                 return Some(n.id.clone()).filter(|id| !here.contains(id));
             }
-            let id = crate::notes::copies_of(&n.id).find(|id| !elsewhere.contains(id)).unwrap_or_else(new_uuid);
+            let id = crate::notes::copies_of(&n.id).find(|id| !elsewhere.contains(id) && !of_others.contains(id)).unwrap_or_else(new_uuid);
             Some(id).filter(|id| !here.contains(id))
         };
         let note_keys: Vec<(String, Option<String>)> = inner.notes.keys().filter(|(d, _)| *d == old_doc).cloned().collect();

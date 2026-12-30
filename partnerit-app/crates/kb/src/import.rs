@@ -23,7 +23,8 @@
 //! - a note that another core copied when it merged two records of this machine is known by its identifier as the note held here
 //!   ([`crate::notes`]): the copy takes the held one's place, unless the held one is a later version, was deleted here, or was
 //!   written here. When both come in one download, only the copy is taken. All this only when one account uploaded the note and
-//!   the copy; otherwise the copy is a note of its own, and the held one stays;
+//!   the copy; otherwise the copy is a note of its own, and the held one stays. In the same way two accounts' notes under one
+//!   identifier are two notes;
 //! - a way in that the person deleted on another core of theirs is deleted here first, and what is not later than its deletion
 //!   is not taken from anywhere (see [`crate::access_deletion`]);
 //! - nothing is added to the change list (but the deletion of a way in that the server knows under another identifier of the
@@ -42,6 +43,7 @@ use crate::error::Result;
 use crate::kb::{clean_key, host_dir, line, placement_dir, Kb};
 use crate::access::{self, Writer};
 use crate::model::{check_uuid, cut, fact_slot, is_connection_collector, PERSON_AUTHOR_PREFIX, is_channel_name, AgentFact, Confidence, Fact, Note, NoteKind, Origin, Record, Subject, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, NOTE_ITEM_BYTES, json_bytes};
+use crate::notes::server_id;
 use crate::store::{self, AGENT_FACTS, FACTS, NOTES};
 
 /// Longest command of an imported fact, in bytes.
@@ -263,6 +265,7 @@ impl Kb {
             imported_at: now.clone(),
             own,
             account: None,
+            note_id: None,
         };
 
         // ---- deleted ways in, before the facts that would bring them back
@@ -544,22 +547,32 @@ impl Kb {
         let mut by_doc: BTreeMap<String, Vec<Note>> = BTreeMap::new();
         let mut updates: Vec<Note> = Vec::new();
         // The notes of the host's document by the identifiers a merge gives them: what is held here and is live counts before
-        // what was deleted. The author must be the same, as for a later version.
+        // what was deleted. One identifier may name a note of each account. The author must be the same, as for a later version.
         let host_document = Target::Host(host.clone()).document_id();
-        let held_ids: BTreeMap<String, Note> = {
-            let deleted = inner.deleted_notes.values().filter(|n| n.document_id == host_document);
-            deleted.chain(inner.notes.iter().filter(|((d, _), _)| *d == host_document).flat_map(|(_, v)| v)).map(|n| (n.id.clone(), n.clone())).collect()
-        };
+        let mut held_ids: BTreeMap<String, Vec<Note>> = BTreeMap::new();
+        for n in inner.deleted_notes.values().chain(inner.notes.values().flatten()).filter(|n| n.document_id == host_document) {
+            held_ids.entry(server_id(n).to_string()).or_default().push(n.clone());
+        }
         let account = |n: &ImportedNote| n.account.as_deref().and_then(label);
-        let arriving: BTreeMap<String, (&str, Option<String>)> = set.notes.iter().filter(|n| n.document == NoteDocument::Host).map(|n| (n.id.to_ascii_lowercase(), (n.author.trim(), account(n)))).collect();
-        let mut copies: BTreeMap<String, &Note> = BTreeMap::new();
-        if arriving.keys().any(|id| !held_ids.contains_key(id)) {
-            for live in [false, true] {
-                for n in held_ids.values().filter(|n| n.deleted_at.is_none() == live) {
-                    copies.extend(crate::notes::copies_of(&n.id).map(|c| (c, n)));
+        let arriving: BTreeSet<(String, &str, Option<String>)> = set.notes.iter().filter(|n| n.document == NoteDocument::Host).map(|n| (n.id.to_ascii_lowercase(), n.author.trim(), account(n))).collect();
+        let mut copies: BTreeMap<String, Vec<&Note>> = BTreeMap::new();
+        if !arriving.is_empty() {
+            for live in [true, false] {
+                for n in held_ids.values().flatten().filter(|n| n.deleted_at.is_none() == live) {
+                    for c in crate::notes::copies_of(server_id(n)) {
+                        copies.entry(c).or_default().push(n);
+                    }
                 }
             }
         }
+        // Which notes have an identifier here, and the deleted ones: the server's identifier and the account (`None`: this core's own).
+        type Named = (String, Option<Option<String>>);
+        let named = |n: &Note| -> Named { (server_id(n).to_string(), n.origin.as_ref().map(|o| o.account.clone())) };
+        let mut here: BTreeMap<String, Vec<Named>> = BTreeMap::new();
+        for n in inner.notes.values().flatten().chain(inner.deleted_notes.values()) {
+            here.entry(n.id.clone()).or_default().push(named(n));
+        }
+        let gone: BTreeSet<Named> = inner.deleted_notes.values().map(named).collect();
         // Held notes whose place a copy takes.
         let mut replaced: Vec<Note> = Vec::new();
         for n in &set.notes {
@@ -573,37 +586,41 @@ impl Kb {
             };
             let document_id = target.document_id();
             // Known in any system of the document (an id is a UUID, unique across them).
-            let held = inner.notes.iter().filter(|((d, _), _)| *d == document_id).find_map(|(_, v)| v.iter().find(|x| x.id == id)).cloned();
-            if inner.deleted_notes.contains_key(&id) || by_doc.get(&document_id).is_some_and(|v| v.iter().any(|x| x.id == id)) {
+            // The identifier alone does not name it: another account may have taken that of a copy on the server first.
+            let uploaded_by = account(n);
+            let is_named = |(server, whose): &Named| *server == id && whose.as_ref().map_or(n.own, |a| *a == uploaded_by);
+            let is_it = |x: &Note| is_named(&named(x));
+            let held = inner.notes.iter().filter(|((d, _), _)| *d == document_id).find_map(|(_, v)| v.iter().find(|x| is_it(x))).cloned();
+            if gone.contains(&(id.clone(), Some(uploaded_by.clone()))) || (n.own && gone.contains(&(id.clone(), None))) || by_doc.get(&document_id).is_some_and(|v| v.iter().any(is_it)) {
                 // Deleted here: a deletion is final, whatever version the server has.
                 report.notes_known += 1;
                 continue;
             }
             let author = n.author.trim();
-            // The copy that a merge here made has an identifier that another account may have taken on the server first.
-            if held.as_ref().is_some_and(|h| h.origin.is_none()) && crate::notes::is_copy(&id) && !n.own {
+            // A note of this core has it, or nobody says whose this one is.
+            if held.is_none() && here.get(&id).into_iter().flatten().any(|x| !is_named(x) && (x.1.is_none() || uploaded_by.is_none())) {
                 report.notes_known += 1;
                 continue;
             }
             // One account uploaded this note and the other one.
-            let uploaded_by = account(n);
             let same_account = |other: Option<&String>| uploaded_by.is_some() && other == uploaded_by.as_ref();
             // The copy of a held note, or a note whose copy is held or arrives too (see the module).
             let mut original: Option<&Note> = None;
             if n.document == NoteDocument::Host && held.is_none() {
                 // A copy that is held as this core's own was made here from this note: that needs no word of the server.
                 let is_held = |h: &Note| h.author == author && h.origin.as_ref().is_none_or(|o| same_account(o.account.as_ref()));
-                if crate::notes::copies_of(&id).any(|c| held_ids.get(&c).is_some_and(is_held) || arriving.get(&c).is_some_and(|(a, acc)| *a == author && same_account(acc.as_ref()))) {
+                if crate::notes::copies_of(&id).any(|c| held_ids.get(&c).is_some_and(|v| v.iter().any(is_held)) || (uploaded_by.is_some() && arriving.contains(&(c, author, uploaded_by.clone())))) {
                     report.notes_known += 1;
                     continue;
                 }
-                original = copies.get(&id).copied().filter(|h| h.author == author);
-                // Whoever uploaded it: the original is not touched, and a deleted note does not come back.
-                if original.is_some_and(|h| h.deleted_at.is_some() || h.origin.is_none()) {
+                let held_account = |h: &Note| h.origin.as_ref().and_then(|o| o.account.clone());
+                let originals = || copies.get(&id).into_iter().flatten().copied().filter(|h| h.author == author);
+                // The original of this core is not touched, and a deleted note does not come back, but as the note of another account.
+                if originals().any(|h| h.origin.is_none() || (h.deleted_at.is_some() && (held_account(h).is_none() || uploaded_by.is_none() || held_account(h) == uploaded_by))) {
                     report.notes_known += 1;
                     continue;
                 }
-                original = original.filter(|h| same_account(h.origin.as_ref().and_then(|o| o.account.as_ref())));
+                original = originals().find(|h| same_account(held_account(h).as_ref()));
             }
             let (edited_at, deleted_at) = (n.edited_at.as_deref().and_then(normalize_time), n.deleted_at.as_deref().and_then(normalize_time));
             if let Some(at) = deleted_at {
@@ -648,8 +665,11 @@ impl Kb {
                 continue;
             }
             replaced.extend(original.cloned());
+            let local = crate::notes::local_id(&id, uploaded_by.as_deref().unwrap_or_default(), |local| here.get(local).into_iter().flatten().any(|x| !is_named(x)));
+            here.entry(local.clone()).or_default().push((id.clone(), Some(uploaded_by.clone())));
+            let note_id = (local != id).then_some(id);
             by_doc.entry(document_id.clone()).or_default().push(Note {
-                id,
+                id: local,
                 document_id,
                 kind: n.kind,
                 text: text.to_string(),
@@ -657,7 +677,7 @@ impl Kb {
                 author: author.to_string(),
                 created_at,
                 refs,
-                origin: Some(Origin { account: uploaded_by, ..origin(&n.device, None, false) }),
+                origin: Some(Origin { account: uploaded_by.clone(), note_id, ..origin(&n.device, None, n.own) }),
                 revision: n.revision,
                 edited_at,
                 deleted_at: None,

@@ -163,6 +163,9 @@ pub struct Origin {
     /// A note: the account that uploaded it, as the server names it. `None` from a server that does not say it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// A note: its identifier on the server, when a note of another account has that one here (see `notes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
 }
 
 /// A key that a later complete run of its collector no longer reported.

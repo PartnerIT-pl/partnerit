@@ -297,15 +297,15 @@ check(JSON.stringify(given) === JSON.stringify([
 ]) && taken1.read.agent_facts_total === 5, 'the download gives the current facts and the retractions of each place, without a value or a reason', JSON.stringify(given))
 check(JSON.stringify(taken1.paged) === JSON.stringify(taken1.read.agent_facts), 'the pages of the download hold the same rows in the same order')
 
-// An agent's note taken back: the deletion of its writer's user folds as a person's does; another user's changes nothing.
+// An agent's note taken back: the deletion of its writer's user folds as a person's does; another user's is about a note of that user.
 const notesAfter = await inRollback(async (tx) => {
   const note = (id: string, extra: Record<string, unknown> = {}) => ({ id, document_id: `host:${HA}`, kind: 'observation', text: 'Wrong.', basis: 'a guess', author: 'claude:conv-1', created_at: '2026-12-12T10:00:00Z', refs: [], ...extra })
   const item = (device: string, kind: string, id: string, extra: Record<string, unknown> = {}): Draft => ({ device, kind, payload: { at: '2026-12-12T11:00:00Z', system_id: SA, document_id: `host:${HA}`, host_id: HA, note_id: id, note: note(id, extra) } })
   const gone = { text: '', basis: '', deleted_at: '2026-12-12T11:00:00Z', deleted_by: 'codex:conv-2', deleted_why: 'a guess' }
   await applyItems(tx, await store(tx, [item('dev-af-a', 'note_added', 'af-n1'), item('dev-af-a', 'note_added', 'af-n2'), item('dev-af-a', 'note_deleted', 'af-n1', gone), item('dev-af-b', 'note_deleted', 'af-n2', gone)]))
-  return tx.select().from(kbNote).where(inArray(kbNote.noteId, ['af-n1', 'af-n2'])).orderBy(kbNote.noteId)
+  return tx.select().from(kbNote).where(inArray(kbNote.noteId, ['af-n1', 'af-n2'])).orderBy(kbNote.noteId, kbNote.userId)
 })
-check(notesAfter.length === 2 && notesAfter[0].text === null && notesAfter[0].deletedAt !== null && notesAfter[1].text === 'Wrong.' && notesAfter[1].deletedAt === null,
+check(notesAfter.length === 3 && notesAfter[2].userId !== notesAfter[1].userId && notesAfter[0].text === null && notesAfter[0].deletedAt !== null && notesAfter[1].text === 'Wrong.' && notesAfter[1].deletedAt === null,
   'an agent\'s note is deleted by the user whose agent wrote it and not by another user', JSON.stringify(notesAfter))
 
 await pool.end()

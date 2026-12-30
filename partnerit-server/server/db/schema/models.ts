@@ -293,10 +293,14 @@ export const kbAccessDeleted = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.hostId, t.protocol, t.entry] }), index('kb_access_deleted_host_idx').on(t.hostId)],
 )
 
+/**
+ * Notes. The key is the note and the account that uploaded it: the identifier alone names no note, because everybody can compute the one
+ * that a merge of two host records gives a note (crates/kb/src/notes.rs) and take it first. A reader tells two of them apart by the account.
+ */
 export const kbNote = pgTable(
   'kb_note',
   {
-    noteId: text('note_id').primaryKey(),
+    noteId: text('note_id').notNull(),
     itemId: bigint('item_id', { mode: 'number' }).notNull(),
     deviceId: text('device_id').notNull(),
     userId: text('user_id').notNull(),
@@ -314,7 +318,7 @@ export const kbNote = pgTable(
     /** The person deleted the note: the row stays without its text, so that the other devices hear of it; no page shows it. */
     deletedAt: timestamp('deleted_at'),
   },
-  (t) => [index('kb_note_document_idx').on(t.documentId), index('kb_note_system_idx').on(t.systemId)],
+  (t) => [primaryKey({ columns: [t.noteId, t.userId] }), index('kb_note_document_idx').on(t.documentId), index('kb_note_system_idx').on(t.systemId)],
 )
 
 /** A regeneration of a document: its hash and size. The application does not upload the text of a document. */
