@@ -183,7 +183,7 @@ pub struct Running {
     observed: Mutex<Vec<crate::registry::LookupView>>,
     /// The latest systems agents created, for `registry_systems_observed`.
     added_systems: Mutex<Vec<crate::registry::SystemHead>>,
-    /// The merges of host records by agents ([`crate::host_merge`]).
+    /// The latest merges of host records in this login, whoever made them, for `registry_hosts_merged` ([`crate::host_merge`]).
     merged: Mutex<Vec<crate::host_merge::MergedView>>,
 }
 

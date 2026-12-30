@@ -42,7 +42,9 @@
 //! After every merge of this core, whoever made it, the windows get the event `registry_hosts_merged` with `{kept:HostRow, absorbed:{host_id,
 //! short_id, label}, by:"person"|"agent"|"partnerit", agent|null, how|null}` (`how` is the agent's own text: data), and
 //! `kb_changed`. A tab or a page that shows `absorbed.host_id` goes on with `kept.host_id`. `registry_hosts_merged {}` returns the
-//! latest merges of this login by agents, oldest first, for a window that was away.
+//! merges of this login in the same form, whoever made them, oldest first, for a window that was away. Follow them in that order: a
+//! record that was kept may be absorbed by a later one. The latest 20 of each `by` are kept, so a busy agent never pushes out the merges
+//! of the person or those PartnerIT made on proof. Only the ones by agents are for announcing; the others are for following.
 //!
 //! # Audit
 //!
@@ -67,7 +69,7 @@ use crate::workspaces::Places;
 
 pub const MERGED_EVENT: &str = "registry_hosts_merged";
 
-/// The most merges kept for a window that was away.
+/// The most merges of each `by` kept for a window that was away.
 const KEPT: usize = 20;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -324,24 +326,27 @@ pub async fn host_merge(services: &Arc<Services>, m: Merge) -> Result<HostMerged
     })
 }
 
-/// The merges by agents that a window which was away has not been told of.
+/// The latest merges of this login, for a window that was away (see the module).
 pub fn registry_hosts_merged(services: &Arc<Services>) -> Result<Vec<MergedView>, ApiError> {
     Ok(services.require_login()?.merged_hosts())
 }
 
+/// Remembers a merge: the latest [`KEPT`] of each `by`, all of them oldest first.
 pub(crate) fn keep(kept: &mut Vec<MergedView>, v: MergedView) {
+    let by = v.by;
     kept.push(v);
-    let over = kept.len().saturating_sub(KEPT);
-    kept.drain(..over);
+    if kept.iter().filter(|m| m.by == by).count() > KEPT {
+        if let Some(oldest) = kept.iter().position(|m| m.by == by) {
+            kept.remove(oldest);
+        }
+    }
 }
 
 fn tell(services: &Services, running: &Running, registry: &Registry, j: &HostsJoined, by: &'static str) {
     running.forget_observed(&j.absorbed.id);
     let (agent, how) = j.by_agent.as_ref().map(|(a, h)| (shown(a), shown(h))).unzip();
     let view = MergedView { kept: row(registry, &j.kept), absorbed: absorbed_row(&j.absorbed), by, agent, how };
-    if by == "agent" {
-        running.note_merged(view.clone());
-    }
+    running.note_merged(view.clone());
     ui::emit(&**services.ui(), MERGED_EVENT, view);
     crate::kb_view::send(&**services.ui(), crate::kb_view::Changed { kb_seq: running.kb.as_ref().map_or(0, |k| k.last_change()), facts: true, settings: true, ..Default::default() });
 }
@@ -507,5 +512,78 @@ mod tests {
         f.registry.set_host_workspace(&a.id, Some(&one)).unwrap();
         f.registry.set_host_workspace(&b.id, Some(&two)).unwrap();
         assert_eq!(f.info(&a, &b).unwrap().differences, [Difference::Workspaces { keep: vec![one], absorb: vec![two] }]);
+    }
+
+    #[test]
+    fn a_busy_agent_pushes_out_only_merges_of_agents() {
+        let f = Fixture::new(false);
+        let h = f.host("web01.example.test", None, (SSH, "fakea"));
+        let view = |by: &'static str, n: usize| MergedView { kept: row(&f.registry, &h), absorbed: AbsorbedRow { host_id: format!("{by}{n}"), short_id: String::new(), label: String::new() }, by, agent: None, how: None };
+        let mut kept = Vec::new();
+        keep(&mut kept, view("person", 0));
+        for n in 0..KEPT + 5 {
+            keep(&mut kept, view("agent", n));
+        }
+        keep(&mut kept, view("partnerit", 0));
+        let ids: Vec<String> = kept.iter().map(|m| m.absorbed.host_id.clone()).collect();
+        let expected: Vec<String> = std::iter::once("person0".to_string()).chain((5..KEPT + 5).map(|n| format!("agent{n}"))).chain(["partnerit0".to_string()]).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_window_that_was_away_reads_every_merge_in_order() {
+        use crate::services::{test_core, Ending, ServicesConfig};
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(crate::pty_host::Manager::new(Vec::new(), "/".into()));
+        rt::handle().block_on(manager.start()).map_err(|e| e.code).unwrap();
+        let gate = crate::gate::Gate::new(true);
+        let services = Services::new(ServicesConfig {
+            ui: Arc::new(crate::ui::NoUi),
+            gate: gate.clone(),
+            manager: manager.clone(),
+            data_dir: dir.path().join("data"),
+            runtime_dir: dir.path().join("run"),
+            resource_dir: None,
+            program: dir.path().join("bin/partnerit-core"),
+            core: test_core(),
+            standalone: true,
+            hooks: Default::default(),
+            kube: None,
+        });
+        services.want();
+        rt::handle().block_on(services.start());
+        let running = services.running().expect("the services run");
+        let registry = running.systems.clone().unwrap();
+        let commands = crate::dispatch::Commands { services: services.clone(), manager, gate, facets: Default::default() };
+        let call = |command: &str, args: Value| -> Value {
+            let args = serde_json::value::to_raw_value(&args).unwrap();
+            let r = rt::handle().block_on(commands.call_from(Some(1), command, &args)).map_err(|e| e.code).unwrap();
+            serde_json::from_str(r.get()).unwrap()
+        };
+        let host = |n: u8| registry.create_host(&Evidence::new(&format!("192.0.2.{n}"), 22, None, vec![Fingerprint::new(SSH, "ED25519", &format!("SHA256:fake{n}")).unwrap()])).unwrap();
+        let hosts: Vec<Host> = (1..=4).map(host).collect();
+
+        // The person, in some window; then an agent and PartnerIT on proof, which the knowledge layer reports.
+        let pair = json!({ "keep": hosts[0].id, "absorb": hosts[1].id });
+        let state = call("host_merge_info", pair.clone())["state"].clone();
+        call("host_merge", json!({ "keep": hosts[0].id, "absorb": hosts[1].id, "state": state }));
+        for (absorbed, by_agent) in [(&hosts[2], Some(("claude:conv-test".to_string(), "the same serial number".to_string()))), (&hosts[3], None)] {
+            let before = running.merged_hosts().len();
+            announce_joined(&Arc::downgrade(&services), HostsJoined { kept: hosts[0].clone(), absorbed: absorbed.clone(), by_agent });
+            for _ in 0..200 {
+                if running.merged_hosts().len() > before {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        let all = call("registry_hosts_merged", json!({}));
+        let read: Vec<(&str, &str, &str)> = all.as_array().unwrap().iter().map(|m| (m["by"].as_str().unwrap(), m["absorbed"]["host_id"].as_str().unwrap(), m["kept"]["host_id"].as_str().unwrap())).collect();
+        let kept = hosts[0].id.as_str();
+        assert_eq!(read, [("person", hosts[1].id.as_str(), kept), ("agent", hosts[2].id.as_str(), kept), ("partnerit", hosts[3].id.as_str(), kept)]);
+        assert_eq!((&all[0]["agent"], &all[1]["how"]), (&Value::Null, &json!("the same serial number")));
+        drop(running);
+        services.stop_blocking(Ending::CoreStopped);
     }
 }
