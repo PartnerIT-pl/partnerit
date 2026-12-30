@@ -14,10 +14,12 @@
 //!
 //! The caller deletes in the registry first. An identifier in the file therefore belongs to a record the registry no longer
 //! has, and finishing takes nothing from one that is still there. A crash after the registry's write and before step 1 is
-//! not seen here: the knowledge base does not know the registry.
+//! not seen here, because the knowledge base does not know the registry: the caller compares the two when it starts
+//! ([`Kb::delete_left_behind`]).
 //!
 //! An older build does not know the file and ignores it, as before there was one; the next open of this build does the rest.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -106,28 +108,34 @@ impl Deletions {
     pub(crate) fn purge(&self, changes: &mut [Change]) -> bool {
         let mut any = false;
         for c in changes {
-            let event = match c.event.host() {
-                Some(h) if self.has_host(h) && !matches!(c.event, ChangeEvent::HostPurged { .. }) => ChangeEvent::HostPurged { document_id: format!("host:{h}") },
-                // The facts the collectors read belong to the host, which stays.
-                _ if self.has_system(&c.system_id)
-                    && matches!(
-                        c.event,
-                        ChangeEvent::NoteAdded { .. }
-                            | ChangeEvent::NoteEdited { .. }
-                            | ChangeEvent::NoteDeleted { .. }
-                            | ChangeEvent::AgentFactAdded { .. }
-                            | ChangeEvent::DocumentRegenerated { .. }
-                            | ChangeEvent::HostPlaced { .. }
-                    ) =>
-                {
-                    ChangeEvent::SystemPurged { document_id: format!("system:{}", c.system_id) }
-                }
-                _ => continue,
-            };
-            c.event = event;
-            any = true;
+            if let Some(event) = self.purged(c) {
+                c.event = event;
+                any = true;
+            }
         }
         any
+    }
+
+    /// What takes the place of the content of a change; `None` for one that stays as it is.
+    fn purged(&self, c: &Change) -> Option<ChangeEvent> {
+        match c.event.host() {
+            Some(h) if self.has_host(h) && !matches!(c.event, ChangeEvent::HostPurged { .. }) => Some(ChangeEvent::HostPurged { document_id: format!("host:{h}") }),
+            // The facts the collectors read belong to the host, which stays.
+            _ if self.has_system(&c.system_id)
+                && matches!(
+                    c.event,
+                    ChangeEvent::NoteAdded { .. }
+                        | ChangeEvent::NoteEdited { .. }
+                        | ChangeEvent::NoteDeleted { .. }
+                        | ChangeEvent::AgentFactAdded { .. }
+                        | ChangeEvent::DocumentRegenerated { .. }
+                        | ChangeEvent::HostPlaced { .. }
+                ) =>
+            {
+                Some(ChangeEvent::SystemPurged { document_id: format!("system:{}", c.system_id) })
+            }
+            _ => None,
+        }
     }
 }
 
@@ -187,6 +195,45 @@ impl Kb {
         forget_host(&mut inner, &host);
         inner.deletions.finish(self.root())?;
         Ok(held)
+    }
+
+    /// [`Kb::delete_system`] and [`Kb::delete_host`] for records of which something may have been left behind, because the
+    /// caller stopped after it had deleted them in the registry and before it called those. The caller names only records whose
+    /// deletion the registry has on record. Returns of how many something was still there; without any, nothing is written.
+    pub fn delete_left_behind(&self, systems: &[String], hosts: &[String]) -> Result<usize> {
+        let checked = |what, ids: &[String]| ids.iter().map(|id| check_uuid(what, id)).collect::<Result<Vec<String>>>();
+        let all = Deletions { systems: checked("system identifier", systems)?, hosts: checked("host identifier", hosts)? };
+        if all.is_empty() {
+            return Ok(0);
+        }
+        let mut inner = self.lock();
+        // The documents of the records: in the files, and named by the changes that would lose their content.
+        let mut left: BTreeSet<String> = store::read_lines::<Change>(&self.root().join(CHANGES))?
+            .iter()
+            .filter_map(|c| match all.purged(c)? {
+                ChangeEvent::SystemPurged { document_id } | ChangeEvent::HostPurged { document_id } => Some(document_id),
+                _ => None,
+            })
+            .collect();
+        let placed = store::subdirs(&self.root().join("systems"), is_uuid)?;
+        left.extend(all.systems.iter().filter(|s| self.root().join("systems").join(s).exists()).map(|s| format!("system:{s}")));
+        left.extend(all.hosts.iter().filter(|h| host_dir(self.root(), h).exists() || placed.iter().any(|(s, _)| placement_dir(self.root(), h, s).exists())).map(|h| format!("host:{h}")));
+        if left.is_empty() {
+            return Ok(0);
+        }
+        let mut next = inner.deletions.clone();
+        next.systems.extend(all.systems.into_iter().filter(|s| left.contains(&format!("system:{s}"))));
+        next.hosts.extend(all.hosts.into_iter().filter(|h| left.contains(&format!("host:{h}"))));
+        next.save(self.root())?;
+        for s in &next.systems {
+            forget_system(&mut inner, s);
+        }
+        for h in &next.hosts {
+            forget_host(&mut inner, h);
+        }
+        inner.deletions = next;
+        inner.deletions.finish(self.root())?;
+        Ok(left.len())
     }
 
     /// Step 1: writes down that `id` is being deleted.

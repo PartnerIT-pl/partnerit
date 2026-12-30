@@ -128,3 +128,33 @@ fn a_time_the_caller_gives_is_kept() {
     kb.record_run(HOST_A, &run("linux.packages", &out), Some(time::OffsetDateTime::from_unix_timestamp(1796119200).unwrap())).unwrap();
     assert_eq!(kb.facts(HOST_A).into_iter().find(|f| f.key == KEY).unwrap().collected_at, "2026-12-01T10:00:00.000Z");
 }
+
+#[test]
+fn a_merge_takes_the_newer_of_a_value_and_the_kept_hosts_word_that_the_key_is_gone() {
+    let listening = fixture("linux-handwritten", "linux.listening");
+    let without: String = listening.lines().filter(|l| !l.contains(":0050 ")).map(|l| format!("{l}\n")).collect();
+    let port = |f: &&Fact| f.key.starts_with("net.listen[tcp/80]");
+    // When the kept host had the key and when it was gone; when the other record read it; whether it is there after the merge.
+    for (had, gone, read, there) in [
+        ("2026-12-30T10:00:00Z", "2026-12-30T11:00:00Z", "2026-12-30T09:00:00Z", false),
+        ("2026-12-30T10:00:00Z", "2026-12-30T11:00:00Z", "2026-12-30T10:30:00Z", false),
+        ("2026-12-30T10:00:00Z", "2026-12-30T11:00:00Z", "2026-12-30T12:00:00Z", true),
+        // Read by a clock that ran ahead: the server goes by that time, and still takes the key for gone.
+        ("2026-12-30T13:00:00Z", "2026-12-30T11:00:00Z", "2026-12-30T12:00:00Z", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::at(had);
+        let kb = open(dir.path(), &clock);
+        kb.record_run(HOST_A, &run("linux.listening", &listening), None).unwrap();
+        clock.set(gone);
+        kb.record_run(HOST_A, &run("linux.listening", &without), None).unwrap();
+        clock.set(read);
+        kb.record_run(HOST_B, &run("linux.listening", &listening), None).unwrap();
+        kb.merge_host(HOST_A, HOST_B).unwrap();
+        let case = format!("had {had}, gone {gone}, read {read}");
+        for kb in [kb].into_iter().chain(std::iter::repeat_with(|| open(dir.path(), &clock)).take(1)) {
+            assert_eq!(kb.facts(HOST_A).iter().any(|f| port(&f)), there, "{case}");
+            assert_eq!(server(&kb, HOST_A).values().any(|f| port(&f)), there, "the server: {case}");
+        }
+    }
+}

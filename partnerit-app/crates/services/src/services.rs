@@ -1162,6 +1162,10 @@ impl Services {
             let (kb, by) = (kb.clone(), user.clone().unwrap_or_else(|| "partnerit".to_string()));
             let _ = crate::rt::spawn_blocking(move || crate::host_move::recover(&b, &r, kb.as_deref(), &by)).await;
         }
+        if let (Some(kb), Some(r)) = (kb.clone(), systems.clone()) {
+            // Before the synchronisation, which would send what a deletion left behind.
+            let _ = crate::rt::spawn_blocking(move || crate::left_behind::settle(&r, &kb)).await;
+        }
         let observer = systems.as_ref().map(|s| observe_connects(&self.me, &host, &ssh, s, core_ref(&self.core)));
         let kb_beads = beads.clone();
         let beads_store = beads.clone();

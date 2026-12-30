@@ -723,15 +723,11 @@ pub fn system_delete(
         None => false,
     };
     let deletion = registry.delete_system(&system.id, by).map_err(registry_error)?;
-    let mut knowledge = false;
-    if let Some(kb) = kb {
-        knowledge |= kb.delete_system(&system.id).map_err(|e| io_detail("the knowledge of the system could not be removed", e))?;
-    }
-    if let Some(settings) = settings {
-        knowledge |= settings
-            .remove(&partnerit_kb_tools::SettingsTarget::System(system.id.clone()))
-            .map_err(|e| io_detail("the collection settings could not be removed", e))?;
-    }
+    // Past the commit point an error of one store does not keep the rest from being done; the first one is reported at the end.
+    let of_kb = kb.map_or(Ok(false), |kb| kb.delete_system(&system.id).map_err(|e| io_detail("the knowledge of the system could not be removed", e)));
+    let of_settings = settings.map_or(Ok(false), |s| {
+        s.remove(&partnerit_kb_tools::SettingsTarget::System(system.id.clone())).map_err(|e| io_detail("the collection settings could not be removed", e))
+    });
     // The documents of the hosts that left no longer list the system. A failure does not undo the deletion.
     if let Some(kb) = kb {
         let catalog = partnerit_feed::catalog_of(registry);
@@ -743,6 +739,7 @@ pub fn system_delete(
             }
         }
     }
+    let knowledge = of_kb? | of_settings?;
     Ok((SystemDeletion { system: system.id, unassigned_hosts: deletion.unassigned_hosts, removed: Removed { knowledge, issues } }, DeletedInfo { name: system.name }))
 }
 
@@ -1290,6 +1287,16 @@ mod tests {
         if let Some(doc) = doc {
             assert!(!doc.text.contains("Shop"), "{}", doc.text);
         }
+        // An error of the knowledge base is reported, and the settings go all the same.
+        let next = system_create(&f.registry, Some(&f.kb), &b.id, "CRM", "crm", &[], BY).unwrap().system.unwrap();
+        f.kb.add_note(&Target::host(&b.id).unwrap(), Some(&next.id), &input).unwrap();
+        settings.set(&SettingsTarget::System(next.id.clone()), Switches { disabled: vec!["linux.packages".into()], collection_disabled: false }).unwrap();
+        let obstacle = f.kb.root().join("changes.jsonl.tmp");
+        std::fs::create_dir(&obstacle).unwrap();
+        let e = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, &next.id, "CRM", BY).err().unwrap();
+        assert!(e.code == "registry_error" && serde_json::to_string(&e).unwrap().contains("the knowledge of the system"), "{e:?}");
+        assert_eq!(settings.switches(&b.id, Some(&next.id)), Switches::default());
+        std::fs::remove_dir(&obstacle).unwrap();
         // A new system may reuse the prefix.
         system_create(&f.registry, Some(&f.kb), &b.id, "Shop again", "shop", &[], BY).unwrap();
     }

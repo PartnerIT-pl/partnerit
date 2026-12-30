@@ -40,6 +40,7 @@ mod person_entry;
 #[cfg(test)]
 mod person_gate_tests;
 mod person_record;
+mod left_behind;
 pub mod prompts;
 pub mod pty_host;
 pub mod rdp;

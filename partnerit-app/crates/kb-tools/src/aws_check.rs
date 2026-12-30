@@ -32,7 +32,7 @@ use time::OffsetDateTime;
 use crate::aws::{aws_message, LinkedProfile, Named};
 use crate::collect::{CollectorReport, Refusal, Status};
 use crate::kube::{Answer, Asker, CommandRun, Trouble};
-use crate::layer::{clean, host_label, parse_ts, KnowledgeLayer};
+use crate::layer::{clean, host_label, younger, KnowledgeLayer};
 use crate::reader::{scope_by, CLOUD};
 
 /// The kind of the audit record of a profile that was linked to an account.
@@ -789,10 +789,6 @@ pub(crate) fn fail(entry: &mut CollectorReport, t: Option<&Trouble>) {
             });
         }
     }
-}
-
-pub(crate) fn younger(at: &str, than: Duration) -> bool {
-    parse_ts(at).is_some_and(|t| OffsetDateTime::now_utc() - t < than)
 }
 
 /// The region of `region[<name>]...`.

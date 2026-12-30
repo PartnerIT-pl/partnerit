@@ -136,6 +136,19 @@ pub(crate) fn clean(s: &str) -> String {
     }
 }
 
+/// How far the clocks of two computers may differ before a time in the future counts as wrong; the server allows the same.
+const CLOCK_DIFFERENCE: Duration = Duration::from_secs(15 * 60);
+
+/// Whether what was read at `at` is younger than `than`. A time further in the future is not: the clock was wrong then, and
+/// the reading would count as fresh until the time has passed.
+pub(crate) fn younger(at: &str, than: Duration) -> bool {
+    younger_at(OffsetDateTime::now_utc(), at, than)
+}
+
+fn younger_at(now: OffsetDateTime, at: &str, than: Duration) -> bool {
+    parse_ts(at).is_some_and(|t| now - t < than && t - now <= CLOCK_DIFFERENCE)
+}
+
 /// Parses the knowledge base's timestamps (`YYYY-MM-DDTHH:MM:SS.mmmZ`, UTC).
 pub(crate) fn parse_ts(s: &str) -> Option<OffsetDateTime> {
     let b = s.as_bytes();
@@ -755,6 +768,17 @@ impl KnowledgeLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_in_the_future_is_not_young() {
+        let now = parse_ts("2026-12-30T12:00:00.000Z").unwrap();
+        let day = Duration::from_secs(24 * 3600);
+        let young = |at: &str| younger_at(now, at, day);
+        assert!(young("2026-12-30T11:00:00.000Z") && young("2026-12-29T12:00:01.000Z") && !young("2026-12-29T12:00:00.000Z"));
+        // The clocks of two computers differ a little; a clock that was wrong differs more.
+        assert!(young("2026-12-30T12:10:00Z"));
+        assert!(!young("2026-12-30T13:00:00.000Z") && !young("2027-12-30T12:00:00.000Z") && !young("no time"));
+    }
 
     #[test]
     fn timestamps_and_ages() {

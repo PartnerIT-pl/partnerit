@@ -44,7 +44,7 @@ use partnerit_systems::{Host, Identification, System};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::layer::{age_text, host_label, parse_ts, HostOf, KnowledgeLayer, SessionRef};
+use crate::layer::{age_text, host_label, parse_ts, younger, HostOf, KnowledgeLayer, SessionRef};
 use crate::sources::SessionSource;
 
 /// The tool name in the audit records and incidents of a collection.
@@ -342,13 +342,11 @@ impl KnowledgeLayer {
                 continue;
             };
             if !req.refresh {
-                let fresh = last_runs.iter().find(|r| r.collector == c.id && r.complete).and_then(|r| parse_ts(&r.collected_at).map(|t| (r.collected_at.clone(), t)));
-                if let Some((at, t)) = fresh {
+                let fresh = last_runs.iter().find(|r| r.collector == c.id && r.complete && younger(&r.collected_at, self.options.freshness));
+                if let Some((at, t)) = fresh.and_then(|r| Some((&r.collected_at, parse_ts(&r.collected_at)?))) {
                     let age = (time::OffsetDateTime::now_utc() - t).unsigned_abs();
-                    if age < self.options.freshness {
-                        report.collectors.push(CollectorReport::new(c.id, Status::Fresh, Some(format!("last complete run {} ago ({at}); `refresh` runs it again", age_text(age)))));
-                        continue;
-                    }
+                    report.collectors.push(CollectorReport::new(c.id, Status::Fresh, Some(format!("last complete run {} ago ({at}); `refresh` runs it again", age_text(age)))));
+                    continue;
                 }
             }
             to_run.push(cmd.clone());

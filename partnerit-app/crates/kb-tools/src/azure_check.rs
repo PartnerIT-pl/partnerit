@@ -31,11 +31,11 @@ use partnerit_kb::{BindingInput, ParseResult, Value};
 use partnerit_systems::{AccountAddition, AccountEvidence, Host, PlacementScope, Provider, Recognised};
 
 use crate::aws::Named;
-use crate::aws_check::{fail, now, younger, AccountReport, AccountRequest, LinkedAccount, ProfileCheck, ProfileLink, Run};
+use crate::aws_check::{fail, now, AccountReport, AccountRequest, LinkedAccount, ProfileCheck, ProfileLink, Run};
 use crate::azure::{azure_message, login_command};
 use crate::collect::{CollectorReport, Refusal, Status};
 use crate::kube::{Asker, Trouble};
-use crate::layer::{clean, host_label, KnowledgeLayer};
+use crate::layer::{clean, host_label, younger, KnowledgeLayer};
 use crate::reader::{scope_by, CLOUD};
 
 /// What a check read.

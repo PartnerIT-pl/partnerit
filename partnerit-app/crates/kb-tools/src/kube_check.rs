@@ -23,7 +23,7 @@ use time::OffsetDateTime;
 
 use crate::collect::{CollectorReport, Refusal, Status};
 use crate::kube::{Answer, Asker, CommandRun, LinkedContext, Named, Trouble};
-use crate::layer::{clean, host_label, parse_ts, KnowledgeLayer};
+use crate::layer::{clean, host_label, younger, KnowledgeLayer};
 use crate::reader::{scope_by, KUBERNETES};
 
 /// The kind of the audit record of a context that was linked to a cluster.
@@ -995,10 +995,6 @@ fn fail(entry: &mut CollectorReport, t: Option<&Trouble>) {
 
 fn seconds(since: Instant) -> f64 {
     (since.elapsed().as_secs_f64() * 10.0).round() / 10.0
-}
-
-fn younger(at: &str, than: Duration) -> bool {
-    parse_ts(at).is_some_and(|t| OffsetDateTime::now_utc() - t < than)
 }
 
 fn labels(hosts: &[Host]) -> String {

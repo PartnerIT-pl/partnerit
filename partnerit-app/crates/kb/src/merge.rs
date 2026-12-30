@@ -4,7 +4,8 @@
 //! recorded as two hosts; when the registry learns they are one (`partnerit_systems::Registry::identify`), what the
 //! absorbed record knew moves onto the kept one. Nothing is lost and nothing is invented:
 //! - collectors' facts: per key the newer `collected_at` is current; the other value is dropped (the absorbed record's
-//!   superseded history is not carried over). A collector's last run is kept per collector, the later one;
+//!   superseded history is not carried over), and a key that is gone on the kept host comes back only with a value read
+//!   after that. A collector's last run is kept per collector, the later one;
 //! - agents' facts: per place (the host's own, or a placement) and key the newer `recorded_at`, where a retraction is a
 //!   statement like the others: the newer one takes the other record's older value away, and an older value does not come
 //!   back over it. It is carried over also when the kept host has no such fact, for the imports that follow;
@@ -63,6 +64,9 @@ impl Kb {
                 let supersedes = match into.current.get(key) {
                     Some(cur) if !crate::access::replaces(key, cur, &f.collected_at, f.origin.is_some()) => continue,
                     Some(cur) => Some(cur.id.clone()),
+                    // The kept host's last word is that the key is gone: only a value read after that counts. The server
+                    // compares with the time of the fact that is gone, which a clock that ran ahead may have dated later.
+                    None if into.gone.get(key).is_some_and(|(last, gone_at)| f.collected_at <= *gone_at || f.collected_at <= last.collected_at) => continue,
                     None if room == 0 => continue,
                     None => {
                         room -= 1;
@@ -86,6 +90,7 @@ impl Kb {
                 let st = inner.hosts.entry(keep.clone()).or_default();
                 st.records += lines.len();
                 for f in &new_facts {
+                    st.gone.remove(&f.key);
                     st.current.insert(f.key.clone(), f.clone());
                 }
                 for r in new_runs {

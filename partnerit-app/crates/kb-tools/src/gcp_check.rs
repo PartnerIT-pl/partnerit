@@ -28,11 +28,11 @@ use partnerit_kb::{BindingInput, Value};
 use partnerit_systems::{AccountAddition, AccountEvidence, Host, PlacementScope, Provider, Recognised};
 
 use crate::aws::Named;
-use crate::aws_check::{now, younger, AccountReport, AccountRequest, LinkedAccount, ProfileCheck, ProfileLink, Run};
+use crate::aws_check::{now, AccountReport, AccountRequest, LinkedAccount, ProfileCheck, ProfileLink, Run};
 use crate::collect::{CollectorReport, Refusal, Status};
 use crate::gcp::{gcp_message, login_command};
 use crate::kube::{Asker, Trouble};
-use crate::layer::{clean, host_label, KnowledgeLayer};
+use crate::layer::{clean, host_label, younger, KnowledgeLayer};
 use crate::reader::{scope_by, CLOUD};
 
 /// What a check read.
