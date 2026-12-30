@@ -439,6 +439,15 @@ details.kb-collector-groups > .kb-collectors {
       justify-content: flex-start;
       justify-self: start;
     }
+
+    /* The question of a row is under the whole row, and its length does not move the columns. */
+    .view-pane:not([data-pane]) .kb-detail .kb-placement-list > li > .access-delete {
+      grid-column: 1 / -1;
+      box-sizing: border-box;
+      justify-self: stretch;
+      inline-size: 0;
+      min-inline-size: 100%;
+    }
   }
 }
 
@@ -1582,6 +1591,24 @@ details.kb-collector-groups > .kb-collectors {
 .access-actions {
   flex: 0 1 auto;
   justify-content: flex-end;
+}
+
+/* The question before a retired way in is deleted: under its row, across it. */
+.access-delete {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  margin-block-start: var(--space-1);
+  scroll-margin-block: var(--space-2);
+}
+
+.access-delete p {
+  max-inline-size: var(--measure);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.access-delete-title {
+  font-weight: var(--weight-strong);
 }
 
 .access-probing {

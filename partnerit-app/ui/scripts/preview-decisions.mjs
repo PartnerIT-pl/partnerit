@@ -41,7 +41,7 @@ const RECORDS = {
 
 const PAGE = `(() => {
   const BESIDE = 'button, select, textarea, script, style, .actions, .hold-decision, .time-left, .visually-hidden, [hidden]'
-  const REGIONS = '.access-entry, .hold, .handover-card, .modal-body, .core-setup'
+  const REGIONS = '.access-delete, .access-entry, .hold, .handover-card, .modal-body, .core-setup'
   const seen = new WeakMap()
   const DECIDES = '[data-decides], [data-decides-part]'
   const regionOf = (b) => b.matches('[data-decides-part]') ? b.closest('dialog')?.querySelector('[data-decided]') : b.closest('.prompt-question') ?? b.closest(REGIONS)
@@ -102,6 +102,8 @@ const PAGE = `(() => {
     press: (i) => buttons()[i].click(),
     calls: () => window.__preview.calls.length,
   }
+  // What is on the screen as the questions come counts for each of them, also when the button of another one is used first.
+  for (const b of buttons()) { const region = regionOf(b); if (region) look(region) }
 })()`
 
 /** The test ids of the deciding buttons in the source, as patterns (a test id built from an expression counts for each part). */

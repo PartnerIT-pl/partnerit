@@ -1374,6 +1374,7 @@
       "web_host_refused": "Local browser: host refused",
       "access_checked": "Way in checked",
       "access_entry_confirmed": "Way in confirmed",
+      "access_entry_deleted": "Way in deleted",
       "access_entry_retired": "Way in retired",
       "access_entry_set": "Way in saved",
       "access_probed": "Ways in tested",
@@ -2525,7 +2526,8 @@
       "kb_access_field_needed": "This entry cannot do without this value. Enter another one, or retire the entry.",
       "kb_access_entry_exists": "This panel is already recorded: {url}. Edit that entry instead.",
       "kb_access_secret": "This looks like a password, a key or a token. A way in holds no secrets: the window asks for the password when it connects.",
-      "kb_access_unknown_entry": "This way in is no longer recorded: it was retired or changed in the meantime.",
+      "kb_access_not_retired": "This way in is in use again, so it was not deleted. Retire it first.",
+      "kb_access_unknown_entry": "This way in is no longer recorded: it was retired, deleted or changed in the meantime.",
       "kb_access_unknown_fact": "This value changed in the meantime. Look at the entry again and confirm it once more.",
       "access_check_unsupported": "This kind of entry cannot be checked; connecting shows whether it works.",
       "access_check_no_target": "The entry has no address to check. Add an address to it, or record the host's own address.",
@@ -4784,13 +4786,14 @@
     },
     "list": {
       "title": "Ways in",
-      "none": "No way into this host is recorded yet.",
+      "none": "No way into this host is recorded.",
       "account": "account {account}",
       "via": "through SSH {via}",
       "domain": "domain {domain}",
       "differs": "{field} differs: {value} ({source}, {date})",
       "confirmed": "Confirmed: {target}. It is your own entry now.",
       "retired": "Retired: {target}. It stays in the history; Show retired brings it back into view.",
+      "noRetired": "No way in is retired here.",
       "confirmLead": "Not confirmed yet. Confirm takes these values as yours:"
     },
     "action": {
@@ -4805,7 +4808,17 @@
       "probe": "Check the default ports",
       "ask": "Ask an agent to find it",
       "showRetired": "Show retired",
-      "hideRetired": "Hide retired"
+      "hideRetired": "Hide retired",
+      "delete": "Delete…"
+    },
+    "delete": {
+      "ask": "Delete {way} of {name} for good?",
+      "goesServer": "This cannot be undone. Its history is removed too, also on the server; the audit log keeps a record of the deletion.",
+      "goesLocal": "This cannot be undone. Its history is removed too; the audit log keeps a record of the deletion.",
+      "again": "If a later connection or collection finds this way in, it is recorded again as new.",
+      "keep": "Keep it",
+      "ok": "Delete the way in",
+      "done": "Deleted: {way}. The audit log keeps a record."
     },
     "suggest": {
       "probing": "Checking the default ports through {core}…",
@@ -5153,10 +5166,10 @@
       "add": "Add a web panel…",
       "noRetired": "No web panel was retired here.",
       "none": {
-        "cluster": "No web panel in this cluster is recorded yet. The core reaches such a panel through kubectl port-forward.",
-        "account": "No web panel in this account is recorded yet. The core reaches such a panel through AWS Session Manager.",
-        "azure": "No web panel in this subscription is recorded yet. The core reaches such a panel through Azure Bastion.",
-        "gcp": "No web panel in this project is recorded yet. The core reaches such a panel through Google Cloud IAP."
+        "cluster": "No web panel in this cluster is recorded. The core reaches such a panel through kubectl port-forward.",
+        "account": "No web panel in this account is recorded. The core reaches such a panel through AWS Session Manager.",
+        "azure": "No web panel in this subscription is recorded. The core reaches such a panel through Azure Bastion.",
+        "gcp": "No web panel in this project is recorded. The core reaches such a panel through Google Cloud IAP."
       }
     },
     "other": {

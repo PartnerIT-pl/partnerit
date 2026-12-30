@@ -6,7 +6,8 @@
 // suggestion), and its marks in words with an icon, never by colour alone: to be confirmed, a value that differs in
 // another source, no longer in the configuration, and the last check from a core. Its own button is Connect (the
 // connection dialog, ConnectDialog.vue), and Confirm while an entry waits for it; Check, Edit and Retire, which are
-// rarer, are in the row's menu (ui/RowMenu.vue, job-7qhx.23).
+// rarer, are in the row's menu (ui/RowMenu.vue, job-7qhx.23). A retired entry, shown on request, has Delete instead of Connect: it
+// is what the person shows the retired ones for, it is not next to a button pressed often, and it asks first (access-delete.ts).
 // In the heading: Add a way in, and a menu with Check the default ports (22, 3389, 5900; the core also does it once by
 // itself when a host is first shown, owner's decision 9), Ask an agent to find them, and the retired entries. What the
 // probe finds waits as a suggestion ("answers on the default port: add it?") until the person adds it or puts it aside.
@@ -38,13 +39,16 @@ import {
   type ProbeSuggestion,
 } from '../access'
 import { confirmKey, toConfirm } from '../access-confirm'
+import { wayDeletion } from '../access-delete'
 import { checkText, coreOfInstance, coreWords, day, entrySource, kindWord, protocolName, valueText } from '../access-text'
 import { asApiError, shownCore } from '../api'
 import { activeCore, coreLabel } from '../cores'
 import { kbErrorText } from '../kb-text'
 import type { HostRow } from '../kb-api'
 import { announce } from '../notify'
+import { hostName } from '../registry'
 import { entryTunnel } from '../web-ways'
+import AccessDeleteAsk from './AccessDeleteAsk.vue'
 import ConfirmValues from './ConfirmValues.vue'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -58,6 +62,9 @@ const core = shownCore()
 const ways = computed(() => waysOf(props.host.host_id, core))
 const entries = computed(() => ways.value.data?.entries ?? [])
 const fallback = computed(() => hostPart(props.host.address))
+const { asking, failed, ask: askDelete, remove: removeEntry } = wayDeletion(() => props.host.host_id, core, () => loadWays(props.host.host_id, core))
+/** The retired ones are asked for and there is none (any more). */
+const noRetired = computed(() => ways.value.includeRetired && Boolean(ways.value.data) && !entries.value.some((e) => e.retired))
 const status = ref<{ tone: 'info' | 'danger'; text: string } | null>(null)
 const busy = ref<string | null>(null)
 /** The cores a check can run through; the default is the one whose registry lists the host. */
@@ -73,6 +80,7 @@ watch(
   () => props.host.host_id,
   () => {
     status.value = null
+    askDelete(null)
     void loadWays(props.host.host_id, core)
   },
   { immediate: true },
@@ -81,6 +89,7 @@ watch(
 const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', telnet: 'terminal', serial: 'terminal' }
 const key = (e: AccessEntry) => `${e.protocol}:${e.id}`
 const suggestionKey = (s: ProbeSuggestion) => `${s.protocol}:${s.id}`
+const wayText = (e: AccessEntry) => `${protocolName(t, e.protocol)} ${targetText(e, fallback.value)}`
 const rowId = (e: AccessEntry) => `access-${e.protocol}-${e.id}`
 /** The core that a check of the entry runs through: a serial port is seen only by the core whose computer has it. Undefined while
  *  this window is not linked to that one. */
@@ -152,6 +161,14 @@ const retire = (e: AccessEntry) =>
     return t('connect.list.retired', { target: targetText(e, fallback.value) })
   }))
 
+const remove = (e: AccessEntry) =>
+  onEntry(e, () => act(`delete:${key(e)}`, async () => ((await removeEntry(e)) ? t('connect.delete.done', { way: wayText(e) }) : null)))
+async function keep(e: AccessEntry): Promise<void> {
+  askDelete(null)
+  await nextTick()
+  document.getElementById(rowId(e))?.querySelector<HTMLElement>('[data-testid=access-delete]')?.focus()
+}
+
 const add = (s: ProbeSuggestion) =>
   onSuggestion(s, () => act(`add:${suggestionKey(s)}`, async () => {
     await addSuggestion(props.host.host_id, s, core)
@@ -177,7 +194,9 @@ async function probe(): Promise<void> {
 
 async function toggleRetired(): Promise<void> {
   ways.value.includeRetired = !ways.value.includeRetired
+  askDelete(null)
   await loadWays(props.host.host_id, core)
+  if (noRetired.value) announce(t('connect.list.noRetired'))
 }
 
 // ---- the menus
@@ -206,6 +225,7 @@ const listActions = computed<RowAction[]>(() => [
     </div>
     <p v-if="ways.problem" class="message" data-tone="danger" data-testid="access-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
     <p v-else-if="ways.data && !entries.length" class="field-hint" data-testid="access-none">{{ t('connect.list.none') }}</p>
+    <p v-else-if="noRetired" class="field-hint" data-testid="access-no-retired">{{ t('connect.list.noRetired') }}</p>
     <ul v-if="entries.length" class="kb-placement-list access-list">
       <li
         v-for="e in entries"
@@ -266,8 +286,10 @@ const listActions = computed<RowAction[]>(() => [
           <ApproveButton v-if="e.needs_confirmation && !e.retired" class="btn btn-sm" :busy="busy !== null" :after="confirmKey(e)" :aria-describedby="`${rowId(e)}-values`" data-testid="access-confirm" @approve="confirm(e)">
             <Icon name="check" />{{ t('connect.action.confirm') }}
           </ApproveButton>
-          <RowMenu :of="`${protocolName(t, e.protocol)} ${targetText(e, fallback)}`" :actions="actionsOf(e)" testid="access-row-menu" />
+          <button v-if="e.retired && asking !== key(e)" type="button" class="btn btn-sm" data-testid="access-delete" @click="askDelete(key(e))"><Icon name="trash" />{{ t('connect.action.delete') }}</button>
+          <RowMenu :of="wayText(e)" :actions="actionsOf(e)" testid="access-row-menu" />
         </div>
+        <AccessDeleteAsk v-if="e.retired && asking === key(e)" :row="rowId(e)" :way="wayText(e)" :name="hostName(host)" :busy="busy !== null" :problem="failed" @keep="keep(e)" @remove="remove(e)" />
       </li>
     </ul>
 

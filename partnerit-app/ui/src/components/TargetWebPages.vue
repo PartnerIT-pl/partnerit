@@ -3,11 +3,13 @@
 // that are reached through a tunnel into the record (`TargetRow.web_entries`). A row says the panel, the way to it in words
 // (web-ways.ts `tunnelLine`), where the entry comes from, and what waits for the person; it is a row of the ways into a host
 // (AccessList.vue) with the same actions and test ids. There is no Check: nothing outside the tunnel can reach the panel.
-// The list shows the entries in use; the retired ones are read on request, and editing one brings it back.
+// The list shows the entries in use; the retired ones are read on request: editing one brings it back, and Delete removes it for
+// good after a question (access-delete.ts).
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accessApi, openConnect, openEntryDialog, type AccessEntry } from '../access'
 import { confirmKey, toConfirm } from '../access-confirm'
+import { wayDeletion } from '../access-delete'
 import { day, entrySource, kindWord, valueText } from '../access-text'
 import { asApiError, shownCore } from '../api'
 import { kbErrorText } from '../kb-text'
@@ -15,6 +17,7 @@ import { announce } from '../notify'
 import { loadTargets, textOf } from '../targets'
 import type { TargetRow } from '../targets-api'
 import { entryTunnel, tunnelLine } from '../web-ways'
+import AccessDeleteAsk from './AccessDeleteAsk.vue'
 import ConfirmValues from './ConfirmValues.vue'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
@@ -88,10 +91,18 @@ const retire = (e: AccessEntry) =>
     await reread()
     return t('connect.list.retired', { target: urlOf(e) })
   }, rowId(e))
+const { asking, failed, ask: askDelete, remove: removeEntry } = wayDeletion(() => props.target.record_id, core, reread)
+const remove = (e: AccessEntry) => act(async () => ((await removeEntry(e)) ? t('connect.delete.done', { way: urlOf(e) }) : null), rowId(e))
+async function keep(e: AccessEntry): Promise<void> {
+  askDelete(null)
+  await nextTick()
+  document.getElementById(rowId(e))?.querySelector<HTMLElement>('[data-testid=access-delete]')?.focus()
+}
 const toggleRetired = () =>
   act(async () => {
+    askDelete(null)
     if (retired.value) retired.value = null
-    else if (!(await readRetired()).length) return t('targets.web.noRetired')
+    else if (!(await readRetired()).length) announce(t('targets.web.noRetired'))
     return null
   })
 
@@ -114,7 +125,8 @@ const listActions = computed<RowAction[]>(() => [
       </span>
     </div>
     <p v-if="!entries.length" class="field-hint" data-testid="target-web-none">{{ t(`targets.web.none.${textOf(target)}`) }}</p>
-    <ul v-else class="kb-placement-list access-list">
+    <p v-else-if="retired && !entries.some((e) => e.retired)" class="field-hint" data-testid="target-web-no-retired">{{ t('targets.web.noRetired') }}</p>
+    <ul v-if="entries.length" class="kb-placement-list access-list">
       <li v-for="e in entries" :id="rowId(e)" :key="e.id" class="access-entry" data-testid="access-entry" data-protocol="web" :data-id="e.id" :data-confirm="e.needs_confirmation || undefined" :data-retired="e.retired || undefined">
         <div class="access-main">
           <p class="access-line">
@@ -145,8 +157,10 @@ const listActions = computed<RowAction[]>(() => [
           <ApproveButton v-if="e.needs_confirmation && !e.retired" class="btn btn-sm" :busy="busy" :after="confirmKey(e)" :aria-describedby="`${rowId(e)}-values`" data-testid="access-confirm" @approve="confirm(e)">
             <Icon name="check" />{{ t('connect.action.confirm') }}
           </ApproveButton>
+          <button v-if="e.retired && asking !== e.id" type="button" class="btn btn-sm" data-testid="access-delete" @click="askDelete(e.id)"><Icon name="trash" />{{ t('connect.action.delete') }}</button>
           <RowMenu :of="urlOf(e)" :actions="actionsOf(e)" testid="access-row-menu" />
         </div>
+        <AccessDeleteAsk v-if="e.retired && asking === e.id" :row="rowId(e)" :way="urlOf(e)" :name="target.label" :busy="busy" :problem="failed" @keep="keep(e)" @remove="remove(e)" />
       </li>
     </ul>
     <p v-if="status" class="message" :data-tone="status.tone" role="status" data-testid="target-web-status"><Icon :name="status.tone === 'danger' ? 'alert' : 'check'" /><span><PlainText :text="status.text" /></span></p>

@@ -1068,6 +1068,9 @@ const VIEWS = [
   ['dc-ways', 'view=kb&kbsel=web01'],
   ['dc-ways-list', 'view=kb&kbsel=web01&kbscroll=access'],
   ['dc-ways-probe', 'view=kb&kbsel=bare'],
+  ['ways-retired', 'view=kb&kbsel=web01&accessdelete=shown'],
+  ['ways-delete-ask', 'view=kb&kbsel=web01&accessdelete=ask'],
+  ['ways-delete-ask-panel', 'view=kb&targets=on&targetsel=prod-eu&webentries=1&accessdelete=ask'],
   ['dc-ways-probing', 'view=kb&kbsel=bare&probe=slow'],
   ['dc-ways-known-only', 'view=kb&kbsel=bare&probeout=known_only'],
   ['dc-ways-unresolved', 'view=kb&kbsel=bare&probeout=unresolved'],
@@ -8460,6 +8463,7 @@ const inTerm = '#panel-1 .xterm-screen'
 
   // The ways into a host: what is pressed goes away with its row or its mark, and the keyboard goes on in the list (AccessList.vue).
   await group(mode, 'the keyboard in the ways into a host', async (ok) => {
+    const call = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.findLast((c) => c.cmd === '${cmd}')?.args ?? null)`).then(JSON.parse)
     const rows = () => evaluate(`[...document.querySelectorAll('[data-testid=access-entry]')].map((r) => r.dataset.protocol + ':' + r.dataset.id)`)
     const at = () => evaluate(`(() => { const a = document.activeElement, r = a?.closest('[data-testid=access-entry]'); return (r ? r.dataset.protocol + ':' + r.dataset.id + ' ' : '') + (a?.dataset.testid ?? a?.tagName) })()`)
     const row = (id) => `[data-testid=access-entry][data-protocol="${id.split(':')[0]}"][data-id="${id.split(':')[1]}"]`
@@ -8499,6 +8503,65 @@ const inTerm = '#panel-1 .xterm-screen'
     await menuItem('.access > .kb-part-head', 'access-retired-toggle')
     await waitFor(`document.querySelector('${row(second)}[data-retired]')`)
     ok((await at()) === 'access-menu', 'Show retired leaves the keyboard on its menu', await at())
+
+    // Deleting for good: only a retired one, after one question, and the list of retired ones stays.
+    list = await rows()
+    ok(await evaluate(`document.querySelectorAll('[data-testid=access-delete]').length === ${list.length}`), 'each retired way in has Delete', String(list.length))
+    const askFor = async (id) => {
+      await evaluate(`document.querySelector('${row(id)} [data-testid=access-delete]').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('${row(id)} [data-testid=access-delete-ask]')`)
+      await sleep(100)
+    }
+    await askFor(list[0])
+    ok((await at()) === `${list[0]} access-delete-keep`, 'the question has the keyboard on the safe answer', await at())
+    ok(await evaluate(`(() => { const t = document.querySelector('[data-testid=access-delete-ask]').textContent; return t.includes(document.querySelector('${row(list[0])} [data-testid=access-target]').textContent.trim()) && t.includes(document.querySelector('[data-testid=kb-detail-title]').textContent.trim()) })()`), 'and names the way in and the host', await evaluate(`document.querySelector('[data-testid=access-delete-ask]').textContent`))
+    await key('Escape')
+    await sleep(100)
+    ok((await at()) === `${list[0]} access-delete` && (await count('kb_access_delete')) === 0 && (await shown('kb-view')), 'Escape keeps it, and the keyboard is back on Delete', await at())
+    while (list.length) {
+      const last = list.length === 2 ? 1 : 0
+      const next = list.length === 1 ? 'access-add' : `${list[last ? 0 : 1]} access-delete`
+      await askFor(list[last])
+      await pressDeciding('access-delete-ok')
+      await waitFor(`!document.querySelector('${row(list[last])}')`)
+      await sleep(200)
+      ok((await at()) === next, `after Delete with ${list.length - 1} left the keyboard is on ${next}`, await at())
+      list = await rows()
+    }
+    ok((await shown('access-status')) && (await shown('access-none')) && !(await shown('access-no-retired')), 'the last one gone: the deletion is confirmed and the list says that nothing is recorded', 'not')
+    await menuItem('.access > .kb-part-head', 'access-retired-toggle')
+    ok(!(await shown('access-delete-ask')), 'Hide retired works on an empty list', 'the question is there')
+
+    // With others in use, only the retired ones run out.
+    await open(`view=kb&kbsel=web01&accessdelete=ask${extra}`)
+    await waitFor(`document.querySelector('[data-testid=access-delete-ask]')`)
+    await pressDeciding('access-delete-ok')
+    await waitFor(`document.querySelector('[data-testid=access-no-retired]')`)
+    await sleep(200)
+    ok((await rows()).length > 0 && !(await evaluate(`Boolean(document.querySelector('[data-testid=access-entry][data-retired]'))`)) && (await at()).endsWith('access-connect'), 'the last retired one gone: the list says so and keeps the others; the keyboard goes to the row beside', await at())
+    for (const [how, kept] of [['back', true], ['gone', false]]) {
+      await open(`view=kb&kbsel=web01&accessdelete=${how}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=access-delete-ask]')`)
+      await pressDeciding('access-delete-ok')
+      await waitFor(`document.querySelector('[data-testid=access-status][data-tone=danger]')`)
+      await sleep(200)
+      ok((await rows()).includes('ssh:old') === kept && !(await shown('access-delete-ask')) && (await at()) !== 'BODY', `${how === 'back' ? 'in use again' : 'deleted already'}: the list says so and shows it as it is`, await at())
+    }
+    await open(`view=kb&kbsel=web01&accessdelete=fail${extra}`)
+    await waitFor(`document.querySelector('[data-testid=access-delete-ask]')`)
+    await pressDeciding('access-delete-ok')
+    await waitFor(`document.querySelector('[data-testid=access-delete-problem]')`)
+    await sleep(100)
+    ok((await rows()).includes('ssh:old') && (await evaluate(`import('/src/selftest-seen.ts').then((m) => m.notSeen(document.querySelector('[data-testid=access-delete-ok]')))`)) === null, 'a deletion that failed keeps the question, with the reason in it and its buttons in view', 'not in view')
+
+    await open(`view=kb&targets=on&targetsel=prod-eu&webentries=1&accessdelete=ask${extra}`)
+    await waitFor(`document.querySelector('[data-testid=access-delete-ask]')`)
+    ok((await at()).endsWith('access-delete-keep'), "a cluster's retired panel is asked about the same way", await at())
+    await pressDeciding('access-delete-ok')
+    await waitFor(`document.querySelector('[data-testid=target-web-no-retired]')`)
+    await sleep(200)
+    ok((await call('kb_access_delete'))?.protocol === 'web' && (await shown('target-web-status')) && (await at()).endsWith('access-connect'), 'and deleted; the keyboard goes to the panel beside', await at())
 
     // What the probe found: added or put aside, its row goes too.
     await open(`view=kb&kbsel=bare${extra}`)

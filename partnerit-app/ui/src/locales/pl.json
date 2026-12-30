@@ -1374,6 +1374,7 @@
       "web_host_refused": "Przeglądarka lokalna: host odrzucony",
       "access_checked": "Sprawdzono sposób dostępu",
       "access_entry_confirmed": "Potwierdzono sposób dostępu",
+      "access_entry_deleted": "Usunięto sposób dostępu",
       "access_entry_retired": "Wycofano sposób dostępu",
       "access_entry_set": "Zapisano sposób dostępu",
       "access_probed": "Przetestowano sposoby dostępu",
@@ -2525,7 +2526,8 @@
       "kb_access_field_needed": "Ten wpis nie może istnieć bez tej wartości. Wpisz inną albo wycofaj wpis.",
       "kb_access_entry_exists": "Ten panel jest już zapisany: {url}. Edytuj tamten wpis.",
       "kb_access_secret": "To wygląda na hasło, klucz albo token. Droga dostępu nie przechowuje sekretów: okno zapyta o hasło przy łączeniu.",
-      "kb_access_unknown_entry": "Tej drogi dostępu już nie ma w zapisie: w międzyczasie ktoś ją wycofał albo zmienił.",
+      "kb_access_not_retired": "Ta droga dostępu jest znów w użyciu, więc nie została usunięta. Najpierw ją wycofaj.",
+      "kb_access_unknown_entry": "Tej drogi dostępu już nie ma w zapisie: w międzyczasie ktoś ją wycofał, usunął albo zmienił.",
       "kb_access_unknown_fact": "Ta wartość zmieniła się w międzyczasie. Obejrzyj wpis jeszcze raz i potwierdź go ponownie.",
       "access_check_unsupported": "Tego rodzaju wpisu nie da się sprawdzić; czy działa, pokaże połączenie.",
       "access_check_no_target": "Wpis nie ma adresu do sprawdzenia. Dodaj mu adres albo zapisz własny adres hosta.",
@@ -4784,13 +4786,14 @@
     },
     "list": {
       "title": "Drogi dostępu",
-      "none": "Dla tego hosta nie zapisano jeszcze żadnej drogi dostępu.",
+      "none": "Dla tego hosta nie zapisano żadnej drogi dostępu.",
       "account": "konto {account}",
       "via": "przez SSH {via}",
       "domain": "domena {domain}",
       "differs": "Inna wartość pola „{field}”: {value} ({source}, {date})",
       "confirmed": "Potwierdzono: {target}. Ten wpis jest teraz Twój.",
       "retired": "Wycofano: {target}. Zostaje w historii; „Pokaż wycofane” znów go wyświetli.",
+      "noRetired": "Nie ma tu wycofanych dróg dostępu.",
       "confirmLead": "Jeszcze niepotwierdzone. „Potwierdź” zapisze te wartości jako Twoje:"
     },
     "action": {
@@ -4805,7 +4808,17 @@
       "probe": "Sprawdź domyślne porty",
       "ask": "Poproś agenta o ustalenie",
       "showRetired": "Pokaż wycofane",
-      "hideRetired": "Ukryj wycofane"
+      "hideRetired": "Ukryj wycofane",
+      "delete": "Usuń…"
+    },
+    "delete": {
+      "ask": "Usunąć na stałe {way} ({name})?",
+      "goesServer": "Nie da się tego cofnąć. Zniknie też jej historia, również na serwerze; w dzienniku audytu zostanie ślad usunięcia.",
+      "goesLocal": "Nie da się tego cofnąć. Zniknie też jej historia; w dzienniku audytu zostanie ślad usunięcia.",
+      "again": "Jeśli późniejsze połączenie albo zbieranie danych znów wykryje tę drogę dostępu, zostanie zapisana jako nowa.",
+      "keep": "Zostaw",
+      "ok": "Usuń drogę dostępu",
+      "done": "Usunięto: {way}. Ślad został w dzienniku audytu."
     },
     "suggest": {
       "probing": "Sprawdzanie domyślnych portów przez rdzeń {core}…",
@@ -5153,10 +5166,10 @@
       "add": "Dodaj panel WWW…",
       "noRetired": "Nie ma tu wycofanych paneli WWW.",
       "none": {
-        "cluster": "W tym klastrze nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez kubectl port-forward.",
-        "account": "Na tym koncie nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez AWS Session Manager.",
-        "azure": "W tej subskrypcji nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez Azure Bastion.",
-        "gcp": "W tym projekcie nie zapisano jeszcze żadnego panelu WWW. Rdzeń łączy się z takim panelem przez Google Cloud IAP."
+        "cluster": "W tym klastrze nie zapisano żadnego panelu WWW. Rdzeń łączy się z takim panelem przez kubectl port-forward.",
+        "account": "Na tym koncie nie zapisano żadnego panelu WWW. Rdzeń łączy się z takim panelem przez AWS Session Manager.",
+        "azure": "W tej subskrypcji nie zapisano żadnego panelu WWW. Rdzeń łączy się z takim panelem przez Azure Bastion.",
+        "gcp": "W tym projekcie nie zapisano żadnego panelu WWW. Rdzeń łączy się z takim panelem przez Google Cloud IAP."
       }
     },
     "other": {

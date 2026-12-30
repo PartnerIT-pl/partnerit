@@ -222,6 +222,9 @@ export const accessApi = {
   confirm: (hostId: string, protocol: string, id: string, factIds: string[], core: string | null) =>
     invoke<AccessEntry>('kb_access_confirm', { hostId, protocol, id, factIds, ...on(core) }),
   retire: (hostId: string, protocol: string, id: string, core: string | null) => invoke<AccessEntry>('kb_access_retire', { hostId, protocol, id, ...on(core) }),
+  /** A retired entry, for good. */
+  remove: (hostId: string, protocol: string, id: string, core: string | null) =>
+    invoke<{ host_id: string; protocol: string; id: string; facts: number }>('kb_access_delete', { hostId, protocol, id, ...on(core) }),
   check: (hostId: string, protocol: string, id: string, core: string | null) => invoke<Checked>('access_check', { hostId, protocol, id, ...on(core) }),
   probe: (hostId: string, protocols: Protocol[] | null, auto: boolean, core: string | null) =>
     invoke<Probed>('access_probe_defaults', { hostId, ...(protocols ? { protocols } : {}), ...(auto ? { auto: true } : {}), ...on(core) }),

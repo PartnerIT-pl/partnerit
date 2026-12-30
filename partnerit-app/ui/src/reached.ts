@@ -11,7 +11,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { keepTop, measureSigns, signOf, startTop } from './scroll-ends'
 
 /** The card or dialog a button decides about; the inner ones first. A question of ssh has its heading outside its body. */
-const REGIONS = '.access-entry, .hold, .handover-card, .modal-body, .core-setup'
+const REGIONS = '.access-delete, .access-entry, .hold, .handover-card, .modal-body, .core-setup'
 /** Not what is decided: the controls' own words, the row of buttons, a clock, and what is for a screen reader alone. */
 const BESIDE = 'button, select, textarea, script, style, .actions, .hold-decision, .time-left, .visually-hidden, [hidden]'
 /** Rounding of the engines' boxes. */

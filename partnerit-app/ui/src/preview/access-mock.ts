@@ -43,6 +43,9 @@
 //                          a bad port, or refused for its tunnel; empty: Save pressed with nothing entered or the saved product cleared
 //   ask=<host>             "Ask an agent to find it" for the host; askto=new chooses "Start a new agent"; askempty=1
 //                          empties the task and presses Send; asksend=1 presses Send (the notifications that follow)
+//   accessdelete=ask       the retired ways in shown (of the host; with targets=on and webentries=1 of the record, whose first panel
+//                          is then retired) and Delete pressed on the first one; shown: no question. What the core answers to it:
+//                          fail, back (it is in use again), gone (deleted already), else done
 //   kbscroll=access        with view=kb: the host's ways in scrolled into view
 //   checkvia=1             with view=kb and cores=many: the other core chosen for the checks and the first entry checked
 //                          through it (shown, marked not stored)
@@ -235,7 +238,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   const store = new Map<string, AccessEntry[]>()
   const probed = new Set<string>()
   /** The web panels inside the clusters and cloud accounts of targets-mock.ts (webentries=1), whose list shows them. */
-  const inside = (hostId: string): AccessEntry[] => (q.get('webentries') === '1' ? panels()[hostId] ?? [] : [])
+  const inside = (hostId: string): AccessEntry[] => (q.get('webentries') === '1' ? (panels()[hostId] ?? []).map((e, i) => (i === 0 && q.get('accessdelete') ? { ...e, retired: true } : e)) : [])
   const entriesOf = (hostId: string) => {
     if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : mode === 'route' ? routes() : mode === 'console' ? consoleEntries(entry, src) : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : inside(hostId))
     return store.get(hostId)!
@@ -536,6 +539,18 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         recordChanged(hostId)
         return { value: e }
       }
+      case 'kb_access_delete': {
+        const how = q.get('accessdelete')
+        const list = entriesOf(hostId)
+        if (how === 'fail') fail('kb_error')
+        if (how === 'gone') store.set(hostId, list.filter((x) => x.protocol !== args.protocol || x.id !== args.id))
+        const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
+        if (how === 'back') e.retired = false
+        if (!e.retired) fail('kb_access_not_retired')
+        store.set(hostId, list.filter((x) => x !== e))
+        recordChanged(hostId)
+        return { value: { host_id: hostId, protocol: e.protocol, id: e.id, facts: e.sources.length } }
+      }
       case 'access_check': {
         const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
         if (e.protocol === 'vnc' && e.via) return { value: { host_id: hostId, protocol: e.protocol, entry: e.id, target: null, checked: false, last_check: null } }
@@ -749,6 +764,14 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         pressInRowMenu(el('[data-testid=access-entry]'), 'access-check-button')
         await until(() => el('[data-testid=access-check-unstored]'))
         scrollToTop(el('[data-testid=access]'))
+      }
+      const deleting = q.get('accessdelete')
+      if (deleting) {
+        await until(() => el('[data-testid=access-entry], [data-testid=target-web]'))
+        pressInRowMenu(el('.access > .kb-part-head'), 'access-retired-toggle')
+        await until(() => el('[data-testid=access-delete]'))
+        if (deleting !== 'shown') el('[data-testid=access-delete]')!.click()
+        else el('[data-testid=access-delete]')!.closest('li')!.scrollIntoView({ block: 'end' })
       }
       if (q.get('kbscroll') === 'access') {
         await until(() => el('[data-testid=access-entry], [data-testid=target-web]'))
