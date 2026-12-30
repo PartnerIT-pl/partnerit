@@ -151,7 +151,7 @@ pub(crate) struct Judged {
     pub text: String,
 }
 
-/// [`decide_typed`], and the entry of a menu on the screen that the input selects (`menu.rs`). Its words belong to what the
+/// [`decide_typed`], and the entry of a menu on the screen that the input selects (`partnerit_tool_common::menu`). Its words belong to what the
 /// approval is for: the same number in another menu needs another one.
 pub(crate) fn judge(ctx: &SessionCtx, kind: SendKind, typed: &TypedInput) -> Judged {
     let (mut block, before) = decide_typed(kind, typed);

@@ -495,9 +495,9 @@ fn page_lines(s: &Arc<SshSession>) -> Box<dyn Fn() -> Option<usize> + Send + Syn
 }
 
 /// For [`crate::audit::ScreenSource::menu`], asked later.
-fn menu_source(s: &Arc<SshSession>) -> Box<dyn Fn() -> Option<(Vec<String>, bool)> + Send + Sync> {
+fn menu_source(s: &Arc<SshSession>) -> Box<dyn Fn() -> Option<partnerit_tool_common::menu::Screen> + Send + Sync> {
     let s = Arc::downgrade(s);
-    Box::new(move || s.upgrade()?.menu_lines())
+    Box::new(move || s.upgrade()?.menu_screen())
 }
 
 /// The text a cut of the last lines is taken from: the screen and [`crate::shield::SCREEN_LEAD_LINES`] lines of the
@@ -526,6 +526,9 @@ pub struct SessionInfo {
     /// `READY`, `BLOCKED` (dirty), `BUSY` (not at a free prompt; also a login that ended in a program, whose `phase` is then
     /// [`Phase::Ready`]), `CONNECTING`, `CLOSED`.
     pub state: &'static str,
+    /// The login ended in a menu or another program of the server, and no shell has been found yet: the tools' state `NO_SHELL`.
+    /// `state` is `BUSY` then (or `BLOCKED`), and `phase` [`Phase::Ready`].
+    pub no_shell: bool,
     /// The conversation holding the lease, in full (the panel); `None` when free.
     pub holder: Option<ConversationId>,
     pub idle_secs: u64,
@@ -2455,6 +2458,7 @@ impl SshManager {
                     target: s.target.label(),
                     phase,
                     state,
+                    no_shell: !closed && s.without_shell(),
                     idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
                     holder: holder.map(|h| h.holder),
                     identity: s.identity(),

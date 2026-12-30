@@ -1019,7 +1019,16 @@ impl TermSession {
     /// also when it was there at the baseline, because it is what runs now; but not in a session with a person's earlier
     /// screen (see `person_tail`), where a page from before the baseline is the person's.
     pub fn view(&self, lead: usize, baseline: Option<Baseline>) -> Result<ScreenView, TermError> {
-        let person = self.is_person_origin();
+        self.view_for(lead, baseline, self.is_person_origin())
+    }
+
+    /// [`TermSession::view`] for a reader who must get nothing from before `baseline`, whoever drew it: a full-screen program's page
+    /// that was there then is hidden as a whole.
+    pub fn view_since(&self, lead: usize, baseline: Baseline) -> Result<ScreenView, TermError> {
+        self.view_for(lead, Some(baseline), true)
+    }
+
+    fn view_for(&self, lead: usize, baseline: Option<Baseline>, person: bool) -> Result<ScreenView, TermError> {
         self.with_model(|m| {
             match m.status() {
                 ModelStatus::Closed(r) => return Err(TermError::TerminalGone { reason: r.clone() }),

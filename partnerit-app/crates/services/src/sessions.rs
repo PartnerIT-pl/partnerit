@@ -449,6 +449,8 @@ pub struct SessionRow {
     /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP, VNC, web and consoles: `READY`, `PAUSED`,
     /// `ENDED`; a tunnel: `OPEN` or `CONNECTING`.
     pub state: &'static str,
+    /// SSH only: the login ended in a menu or another program of the server, and no shell has been found yet (`state` is `BUSY`).
+    pub no_shell: bool,
     pub holder: Option<HolderView>,
     /// Seconds until the holder's lease runs out when it stays idle; the page counts down from the moment of the event.
     pub lease_left_secs: Option<u64>,
@@ -572,6 +574,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                     partnerit_ssh::Phase::Closed => "closed",
                 },
                 state: i.state,
+                no_shell: i.no_shell,
                 holder: i.holder.as_ref().map(|c| holder_view(agents, c)),
                 lease_left_secs: i.holder.as_ref().map(|_| ttl.saturating_sub(i.idle_secs)),
                 paused: i.paused.as_ref().map(|p| PausedView { by: p.by.clone(), since_ms: p.since_ms }),
@@ -631,6 +634,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         console: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, true)),
+        no_shell: false,
         powershell: Some(crate::rdp_powershell::view(&i.powershell, holder)),
         workspaces: Vec::new(),
         name: i.name,
@@ -670,6 +674,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         console: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
+        no_shell: false,
         powershell: None,
         workspaces: Vec::new(),
         name: i.name,
@@ -751,6 +756,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         desktop: Some(DesktopView { width: i.view.0.min(u32::from(u16::MAX)) as u16, height: i.view.1.min(u32::from(u16::MAX)) as u16 }),
         vnc: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
+        no_shell: false,
         powershell: None,
         web: Some(WebPageView {
             tunnel_state: i.tunnel.as_ref().map(tunnel_state),
@@ -809,6 +815,7 @@ fn tunnel_row(f: ForwardInfo, opening: impl Fn(&str) -> bool) -> SessionRow {
         console: None,
         tunnel: Some(TunnelView { kind: "ssh", local: f.local, remote: f.remote, session_opening: opening(&f.name) }),
         person: None,
+        no_shell: false,
         powershell: None,
         workspaces: Vec::new(),
         name: f.name,
@@ -859,6 +866,7 @@ pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
             console: None,
             tunnel: Some(TunnelView { kind: t.kind, local: t.local, remote: t.remote, session_opening: state == "CONNECTING" }),
             person: None,
+            no_shell: false,
             powershell: None,
             workspaces: Vec::new(),
             name,
@@ -911,6 +919,7 @@ fn console_row(i: partnerit_console::SessionInfo, ttl: u64, holder: &impl Fn(&Co
         console: Some(ConsoleView { interface: i.interface, device: i.device, line: i.line, encrypted: i.encrypted }),
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
+        no_shell: false,
         powershell: None,
         workspaces: Vec::new(),
         name: i.name,
@@ -1391,6 +1400,7 @@ mod tests {
             console: None,
             tunnel: None,
             person: None,
+            no_shell: false,
             powershell: None,
             workspaces: vec![],
         }

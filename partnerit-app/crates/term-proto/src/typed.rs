@@ -79,6 +79,16 @@ pub struct Reading {
     pub before: Before,
 }
 
+/// A key as a program with a menu reads it ([`TypedInput::menu_keys`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKey {
+    Enter,
+    Space,
+    Text,
+    /// Every other key: an arrow, Tab, Escape, a control character.
+    Other,
+}
+
 /// One call of `keys` or `send-raw`, as the terminal receives it. Made by [`crate::TermSession::typed_keys`] and
 /// [`crate::TermSession::typed_raw`]; made again at the moment of typing, for the pre-send check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +106,19 @@ impl TypedInput {
     /// The input for people and records: the characters as typed, other keys by name (`<C-c>`, ` <Enter>`).
     pub fn shown(&self) -> &str {
         &self.shown
+    }
+
+    /// The keys one by one, for the entry of a menu that they activate.
+    pub fn menu_keys(&self) -> Vec<MenuKey> {
+        tokens(&self.bytes)
+            .iter()
+            .map(|t| match t {
+                Token::LineEnd => MenuKey::Enter,
+                Token::Text(' ') => MenuKey::Space,
+                Token::Text(_) => MenuKey::Text,
+                _ => MenuKey::Other,
+            })
+            .collect()
     }
 
     /// The unfinished line with this input, when earlier calls left one: `None` when the input stands alone.

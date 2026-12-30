@@ -2158,6 +2158,7 @@ mod tests {
             target: "tester@127.0.0.1:2222".into(),
             phase: partnerit_ssh::Phase::Ready,
             state: "READY",
+            no_shell: false,
             holder: None,
             idle_secs: 0,
             identity: None,

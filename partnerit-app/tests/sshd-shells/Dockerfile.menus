@@ -3,7 +3,7 @@
 # values, the same as in `tests/sshd`. Everything comes from Debian's own packages; `appliance-menu` and `table-page` are ours.
 FROM debian:stable-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        openssh-server bash dash tcsh less procps python3 whiptail dialog \
+        openssh-server bash dash tcsh less procps python3 whiptail dialog vim htop mc nano \
     && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
 COPY appliance-menu table-page /usr/local/bin/
 RUN chmod 755 /usr/local/bin/appliance-menu /usr/local/bin/table-page && echo /usr/local/bin/appliance-menu >> /etc/shells

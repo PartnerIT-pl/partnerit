@@ -24,9 +24,11 @@
 
 pub mod lease;
 pub mod limits;
+pub mod menu;
 pub mod attempt;
 pub mod command;
 pub mod person;
 pub mod recent;
+pub mod screenshot;
 pub mod shield;
 pub mod workspace;

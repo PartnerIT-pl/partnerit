@@ -5083,9 +5083,11 @@ name = "partnerit-tool-common"
 version = "0.3.4"
 dependencies = [
  "partnerit-audit",
+ "partnerit-classify",
  "partnerit-identity",
  "partnerit-lease",
  "partnerit-secrets",
+ "partnerit-term-proto",
  "regex",
  "serde_json",
  "tempfile",

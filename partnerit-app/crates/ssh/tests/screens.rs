@@ -161,7 +161,7 @@ async fn an_appliance_menu_a_csh_and_a_program_on_the_main_screen() {
     let v = connect(&fx, &script, &c, sshd.port, "tmenu", true).await;
     eprintln!("CONNECT: {v:#}");
     assert_eq!((v["state"].as_str(), v["showing"].as_str(), v["last_line"].as_str().map(str::trim_end)), (Some("NO_SHELL"), Some("question"), Some("Enter an option:")), "{v}");
-    assert_eq!(m.list()[0].phase, Phase::Ready, "the window shows an open session");
+    assert_eq!((m.list()[0].phase, m.list()[0].no_shell), (Phase::Ready, true), "the window shows an open session without a shell");
     let v = shot(&m, &c).await;
     eprintln!("MENU:\n{}", text(&v, "screen"));
     assert!(text(&v, "screen").contains(" 5) Reboot system                     14) Disable Secure Shell (sshd)") && v["cursor"]["column"] == 18 && v["still"] == true, "{v}");
@@ -201,6 +201,7 @@ async fn an_appliance_menu_a_csh_and_a_program_on_the_main_screen() {
     let (out, rc, v) = run(&m, &c, "f() { echo \"$1\"; return 7; }; cd /usr && f one").await;
     assert_eq!((out.as_str(), rc), ("one\n", 7), "{v}");
     assert!(v["notes"].to_string().contains("tcsh") && text(&v, "identity").contains("tmenu@"), "{v}");
+    assert!(!m.list()[0].no_shell);
     let v = m.status(&c, None).await.unwrap();
     assert!(v["state"] == "READY" && v["notes"].to_string().contains("`exit`"), "{v}");
     // Out of the inner shell, a change of directory in tcsh, a command again.
@@ -284,6 +285,85 @@ async fn the_screenshot_of_a_dialog_shows_the_selection_and_no_secret() {
     m.disconnect(&c, None).await.unwrap();
     drop(m);
     fx.finish_checked(&[USER_PASSWORD, &token]).await;
+}
+
+/// Enter on a highlighted entry (job-jbr1), with real programs: what they draw decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_chosen_with_the_arrows_is_held_by_its_words() {
+    let Some(sshd) = Sshd::start_shells("arrow_menus", "menus") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let panel = gate(&fx);
+    let c = conv(85);
+    connect(&fx, &script, &c, sshd.port, "tbash", true).await;
+    let press = |k: &'static [&'static str], id: Option<String>| {
+        let (m, c) = (m.clone(), c.clone());
+        async move { m.keys(&c, None, &keys(k), id.as_deref()).await }
+    };
+    let told = |words: &str| panel.pending().iter().any(|p| format!("{:?}", p.report).contains(words));
+    let id_of = |f: partnerit_ssh::Fail| f.data["approval"].as_str().unwrap().to_string();
+
+    // Scripts, because the guard also reads the words of a typed line.
+    let menu = "--title Appliance --menu 'Pick one' 14 50 4 status 'Show the state' reboot 'Reboot system' reset 'Factory defaults' quit Leave 2>/tmp/choice";
+    for program in ["whiptail", "dialog"] {
+        sshd.exec(&format!("printf '%s\\n' \"{program} {menu}\" > /usr/local/bin/{program}-menu; printf '%s\\n' \"{program} --yesno 'Reboot the system now?' 10 50\" > /usr/local/bin/{program}-yes; chmod 755 /usr/local/bin/*"));
+        m.send_raw(&c, None, &format!("{program}-menu"), None).await.unwrap();
+        // Two keys in one call: nobody has seen where Enter lands.
+        err_of(press(&["Down", "Enter"], None).await, "held_for_approval");
+        press(&["Down"], None).await.unwrap();
+        let first = id_of(err_of(press(&["Enter"], None).await, "held_for_approval"));
+        assert!(told("Reboot system"), "{program}");
+        err_of(press(&["Space"], None).await, "held_for_approval");
+        err_of(m.send_raw(&c, None, "", None).await, "held_for_approval");
+        // The approval is for the entry that was highlighted, not for the one it has moved to.
+        panel.decide(&ApprovalId::from(first.as_str()), PanelDecision::Approve).unwrap();
+        press(&["Down"], None).await.unwrap();
+        err_of(press(&["Enter"], Some(first)).await, "approval_not_valid");
+        let second = id_of(err_of(press(&["Enter"], None).await, "held_for_approval"));
+        assert!(told("Factory defaults"), "{program}");
+        panel.decide(&ApprovalId::from(second.as_str()), PanelDecision::Approve).unwrap();
+        press(&["Enter"], Some(second)).await.unwrap_or_else(|f| panic!("{program}: {}", f.message));
+        assert_eq!(run(&m, &c, "cat /tmp/choice; echo").await.0, "reset\n", "{program}");
+        // Cancel leaves the box, whatever entry is marked.
+        m.send_raw(&c, None, &format!("{program}-menu"), None).await.unwrap();
+        press(&["Down"], None).await.unwrap();
+        press(&["Tab"], None).await.unwrap();
+        if program == "whiptail" {
+            press(&["Tab"], None).await.unwrap();
+        }
+        let v = press(&["Enter"], None).await.unwrap_or_else(|f| panic!("{program}: {}", f.message));
+        assert_eq!(v["full_screen"], false, "{v}");
+        // A yes to the box's question.
+        m.send_raw(&c, None, &format!("{program}-yes"), None).await.unwrap();
+        err_of(press(&["Enter"], None).await, "held_for_approval");
+        press(&["Tab"], None).await.unwrap();
+        press(&["Enter"], None).await.unwrap_or_else(|f| panic!("{program}: {}", f.message));
+        run(&m, &c, "true").await;
+    }
+
+    sshd.exec("mkdir -p /srv/files && cd /srv/files && touch install reset.sh restore && printf 'Welcome\\nReboot the server\\nReset the switch\\nStop it\\n' > notes.txt && chown -R tbash /srv/files");
+    // Programs with highlights of their own: ordinary work goes on.
+    let work: &[(&str, &[&[&str]])] = &[
+        ("less notes.txt", &[&["/Reboot the server", "Enter"], &["Enter"], &["Space"], &["q"]]),
+        ("vim -c 'set hlsearch laststatus=2' notes.txt", &[&["/Reboot the server", "Enter"], &["Enter"], &["o"], &["restart it now", "Enter"], &["Escape"], &[":q!", "Enter"]]),
+        ("htop", &[&["Down"], &["Enter"], &["Space"], &["q"]]),
+        ("mc /srv/files /srv/files", &[&["Down"], &["Down"], &["Down"], &["Space"], &["F10"]]),
+        ("mc /srv/files /srv/files", &[&["End"], &["Enter"], &["F10"]]),
+    ];
+    for (program, steps) in work {
+        m.send_raw(&c, None, &format!("cd /srv/files; {program}"), None).await.unwrap();
+        m.look(&c, None, 50, true, Duration::from_secs(4)).await.unwrap();
+        for step in *steps {
+            let step: Vec<String> = step.iter().map(|k| k.to_string()).collect();
+            m.keys(&c, None, &step, None).await.unwrap_or_else(|f| panic!("{program} {step:?}: {}", f.message));
+        }
+        m.look(&c, None, 50, true, Duration::from_secs(4)).await.unwrap();
+        assert_eq!(run(&m, &c, "echo back").await.0, "back\n", "{program}");
+    }
+    m.disconnect(&c, None).await.unwrap();
+    drop(m);
+    fx.finish().await;
 }
 
 /// The project's own pfSense test machine. Not run by default: `PARTNERIT_PFSENSE_ADDRESS=<address> cargo test -p partnerit-ssh

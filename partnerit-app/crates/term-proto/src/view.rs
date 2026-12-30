@@ -53,6 +53,8 @@ pub struct ScreenView {
     /// to, so that a secret is looked for in whole lines and in their context.
     pub text: String,
     pub screen: Vec<ScreenRow>,
+    /// The rows by columns: one character per cell, the first of a cell with several, a blank for the second half of a wide one.
+    pub cells: Vec<Vec<char>>,
     pub highlights: Vec<Highlight>,
     /// Highlights left out because of [`MAX_HIGHLIGHTS`].
     pub more_highlights: usize,
@@ -152,6 +154,7 @@ impl ScreenModel {
             full_screen: self.full_screen(),
             text: lines.join("\n"),
             screen,
+            cells: (0..rows).map(|r| (0..cols).map(|c| self.emulator().cell(r, c).and_then(|c| c.contents().chars().next()).filter(|c| !c.is_whitespace()).unwrap_or(' ')).collect()).collect(),
             highlights,
             more_highlights,
         }
@@ -175,6 +178,14 @@ impl ScreenModel {
                 }
                 let mut text = String::new();
                 let (mut first, mut last) = (None, 0);
+                // A check box that has the focus: `whiptail` colours only the place of its mark, which may be blank.
+                let sign = |c: Option<usize>| c.and_then(|c| self.emulator().cell(r, c as u16)).map(|c| c.contents().to_string()).unwrap_or_default();
+                if run.len() == 1 && matches!((sign(run.start.checked_sub(1)).as_str(), sign(Some(run.end)).as_str()), ("[", "]") | ("(", ")")) {
+                    let mark = Some(sign(Some(run.start))).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| " ".into());
+                    let text = format!("{}{mark}{}", sign(Some(run.start - 1)), sign(Some(run.end)));
+                    all.push(Highlight { row: r + 1, from: run.start as u16, to: run.end as u16 + 1, how: describe(b), text });
+                    continue;
+                }
                 for c in run {
                     let Some(cell) = self.emulator().cell(r, c as u16) else { continue };
                     if cell.is_wide_continuation() {
@@ -255,6 +266,14 @@ mod tests {
     fn plain_text_and_blank_bars_have_no_highlight() {
         assert!(marks(&model(20, 4, b"one\r\ntwo\r\n\x1b[41m      \x1b[0m\r\nend")).is_empty());
         assert_eq!(marks(&model(20, 4, "a \x1b[7m界 x\x1b[0m".as_bytes())), [(1, 3, 6, "reverse video".into(), "界 x".into())]);
+    }
+
+    #[test]
+    fn a_check_box_with_the_focus_is_told_by_the_place_of_its_mark() {
+        let m = model(30, 4, b"\x1b[?1049h\x1b[H [*] ssh\r\n [\x1b[41m \x1b[m] wipe\r\n (\x1b[41mx\x1b[m) one\r\n \x1b[41m \x1b[m");
+        let red = || "red background".to_string();
+        assert_eq!(marks(&m), [(2, 2, 4, red(), "[ ]".into()), (3, 2, 4, red(), "(x)".into())]);
+        assert_eq!(m.view(0).cells[1][1..8].iter().collect::<String>(), "[ ] wip");
     }
 
     #[test]

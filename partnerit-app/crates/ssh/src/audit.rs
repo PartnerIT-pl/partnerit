@@ -33,6 +33,7 @@ use crate::guard::GUARD_PREFIX;
 use partnerit_audit::{Context, Event, Writer};
 use partnerit_classify::{secret_output, Dialect, SecretOutput};
 use partnerit_identity::ConversationId;
+use partnerit_tool_common::menu::{self, Screen, Selected};
 use partnerit_tool_common::recent::Recent;
 use partnerit_term_proto::{Observer, SendKind, SessionEvent, TypedInput};
 use serde_json::{json, Value};
@@ -126,8 +127,8 @@ pub struct SessionCtx {
 pub(crate) struct ScreenSource {
     pub(crate) read: Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>,
     pub(crate) sink: Arc<crate::shield::SinkSlot>,
-    /// The lines of a menu that may be on the screen ([`crate::manager::SshSession`]'s `menu_lines`).
-    pub(crate) menu: Box<dyn Fn() -> Option<(Vec<String>, bool)> + Send + Sync>,
+    /// The screen on which a menu may be ([`crate::manager::SshSession`]'s `menu_screen`).
+    pub(crate) menu: Box<dyn Fn() -> Option<Screen> + Send + Sync>,
     /// While a full-screen program shows (a pager, `watch`): how many lines its page has, without empty ones at the end.
     pub(crate) page: Box<dyn Fn() -> Option<usize> + Send + Sync>,
     pub(crate) jobs: Arc<JobOutputs>,
@@ -250,10 +251,9 @@ impl SessionCtx {
         Some(crate::shield::cut_tail(self, &source.sink, field, &lines, n))
     }
 
-    /// The risky entry that `typed` selects in the menu on the screen (`menu.rs`).
-    pub(crate) fn selects(&self, typed: &TypedInput) -> Option<crate::menu::Selected> {
-        let (lines, full_screen) = (self.screen.get()?.menu)()?;
-        crate::menu::selects(&lines, full_screen, typed)
+    /// The risky entry that `typed` selects in the menu on the screen (`partnerit_tool_common::menu`).
+    pub(crate) fn selects(&self, typed: &TypedInput) -> Option<Selected> {
+        menu::selects(&(self.screen.get()?.menu)()?, typed)
     }
 
     /// `true` the first time this session reports this secret, by any path; `false` after.

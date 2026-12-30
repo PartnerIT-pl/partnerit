@@ -1,0 +1,49 @@
+[?1049h[22;0;0t[30;1H[?1h=Welcome
+Reboot the server
+Reset the switch
+restart = always
+Stop it
+[7m/w/notes.txt (END)[27m[K[K/[KRR[Kee[K...skipping...
+Welcome
+[7mRe[27mboot the server
+[7mRe[27mset the switch
+restart = always
+Stop it
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1m~[0m
+[1;1H[KWelcome
+[2;1H[KReboot the server
+[3;1H[KReset the switch
+[4;1H[Krestart = always
+[5;1H[KStop it
+[6;1H[K[1m~[0m
+[30;1H[1;1H[KWelcome
+[2;1H[K[7mRe[27mboot the server
+[3;1H[K[7mRe[27mset the switch
+[4;1H[Krestart = always
+[5;1H[KStop it
+[6;1H[K[1m~[0m
+[30;1H[1m~[0m
+[7m(END)[27m[K

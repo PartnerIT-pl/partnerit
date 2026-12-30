@@ -16,8 +16,10 @@
 
 use super::*;
 use crate::shield::SCREEN_LEAD_LINES;
-use partnerit_term_proto::{reads_like_a_question, Highlight, ScreenModel, ScreenView};
+use partnerit_term_proto::{reads_like_a_question, ScreenModel};
 use partnerit_tool_common::command::asks_for_password;
+use partnerit_tool_common::menu::Screen;
+use partnerit_tool_common::screenshot;
 
 /// Longest `wait_s` of `tmux_ssh_capture`.
 pub(crate) const MAX_STILL_WAIT: Duration = Duration::from_secs(30);
@@ -110,15 +112,23 @@ impl SshSession {
         self.phase() == Phase::Connecting && self.no_shell.load(Ordering::SeqCst)
     }
 
-    /// The lines on which a program's menu may stand, while the terminal is not at a free prompt, and whether a full-screen
-    /// program drew them. Of a session with the person's earlier screen only the lines after the baseline.
-    pub(super) fn menu_lines(&self) -> Option<(Vec<String>, bool)> {
-        let (free, full, rows) = self.term.with_model(|m| (self.term.is_free_now(m), m.full_screen(), usize::from(m.size().1)));
+    /// The screen on which a program's menu may stand, while the terminal is not at a free prompt. Of a session with the person's
+    /// earlier screen only the lines after the baseline are told, and the other rows are marked.
+    pub(super) fn menu_screen(&self) -> Option<Screen> {
+        let (free, view, lines) = self.term.with_model(|m| (self.term.is_free_now(m), m.view(0), m.visible_lines()));
         if free {
             return None;
         }
-        let lines = if self.person.is_some() || self.term.is_person_origin() { self.person_lines() } else { self.term.with_model(|m| m.visible_lines()) };
-        Some((lines[lines.len().saturating_sub(rows)..].to_vec(), full))
+        let mut screen = Screen { lines, view };
+        if self.person.is_some() || self.term.is_person_origin() {
+            screen.lines = self.person_lines();
+            let baseline = self.baseline.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|(_, b)| *b);
+            let seen = self.term.view(0, baseline).ok();
+            screen.view.screen.iter_mut().enumerate().for_each(|(i, r)| r.hidden = seen.as_ref().and_then(|s| s.screen.get(i)).is_none_or(|s| s.hidden));
+        }
+        let rows = usize::from(screen.view.rows);
+        screen.lines.drain(..screen.lines.len().saturating_sub(rows));
+        Some(screen)
     }
 
     /// Whether the login's screen shows something that waits, unchanged for `for_`: a line at the cursor or a full-screen program
@@ -244,27 +254,12 @@ impl SshManager {
     }
 
     /// The fields of a screenshot (see [`SshManager::capture`]).
-    ///
-    /// The search for secrets reads the whole text with the history above it, as for the tail. Its hits are then put on the rows, so
-    /// that a row without one is exactly the row on the screen and the cursor and the highlights stay true. When the two do not
-    /// give the same text, the redacted text is shown without them.
     pub(super) fn picture(&self, s: &SshSession, who: &ConversationId, sh: &mut Shield) -> Result<Value, TermError> {
         let v = s.term.view(SCREEN_LEAD_LINES, s.baseline_for(who))?;
         let red = s.ctx.redact_screen(&v.text);
-        let (rows, highlights, hits) = place(&v, &red);
-        let screen = sh.redacted("screen", partnerit_secrets::Redaction { text: rows.join("\n"), hits });
-        let mut out = json!({
-            "session": s.name(), "screen": screen, "size": {"columns": v.cols, "rows": v.rows},
-            "cursor": {"row": v.cursor.0, "column": v.cursor.1, "visible": v.cursor_visible},
-            "full_screen": v.full_screen, "alternate_screen": v.alternate_screen,
-            "highlighted": highlights.iter().map(|h| match &h.text {
-                Some(t) => json!({"row": h.row, "columns": format!("{}-{}", h.from, h.to), "text": t, "shown_as": h.how}),
-                None => json!({"row": h.row, "shown_as": h.how}),
-            }).collect::<Vec<_>>(),
-        });
-        if v.more_highlights > 0 {
-            out["more_highlighted"] = json!(v.more_highlights);
-        }
+        let (mut out, red) = screenshot::fields(&v, &red);
+        out["screen"] = json!(sh.redacted("screen", red));
+        out["session"] = json!(s.name());
         Ok(out)
     }
 
@@ -359,115 +354,9 @@ impl SshManager {
     }
 }
 
-/// A highlight as it is shown: without its text and place where the row has a secret.
-struct Shown {
-    row: u16,
-    from: u16,
-    to: u16,
-    how: String,
-    text: Option<String>,
-}
-
-const HIDDEN: &str = "(rows from before this conversation had the session are not shown)";
-
-/// The rows of `v` with the markers of `red` in place of the secrets, the highlights, and the hits that are on the shown rows.
-fn place(v: &ScreenView, red: &partnerit_secrets::Redaction) -> (Vec<String>, Vec<Shown>, Vec<partnerit_secrets::RedactedHit>) {
-    let mut hits: Vec<_> = red.hits.iter().filter(|h| h.original.start <= h.original.end && h.original.end <= v.text.len()).collect();
-    hits.sort_by_key(|h| h.original.start);
-    let mut rebuilt = String::new();
-    let mut at = 0;
-    let whole = hits.len() == red.hits.len()
-        && hits.iter().all(|h| {
-            let ok = h.original.start >= at && v.text.is_char_boundary(h.original.start) && v.text.is_char_boundary(h.original.end);
-            if ok {
-                rebuilt.push_str(&v.text[at..h.original.start]);
-                rebuilt.push_str(&h.marker());
-                at = h.original.end;
-            }
-            ok
-        });
-    if whole {
-        rebuilt.push_str(&v.text[at..]);
-    }
-    if !whole || rebuilt != red.text {
-        if v.screen.iter().any(|r| r.hidden) {
-            return (vec![HIDDEN.into()], Vec::new(), Vec::new());
-        }
-        let lines: Vec<&str> = red.text.lines().collect();
-        return (lines[lines.len().saturating_sub(v.screen.len())..].iter().map(|l| l.to_string()).collect(), Vec::new(), red.hits.clone());
-    }
-    let (mut rows, mut touched) = (Vec::new(), Vec::new());
-    let mut used = vec![false; hits.len()];
-    for r in &v.screen {
-        if r.hidden {
-            let told = rows.iter().any(|r| r == HIDDEN);
-            rows.push(if !told && !v.text[r.range.clone()].trim().is_empty() { HIDDEN.to_string() } else { String::new() });
-            touched.push(false);
-            continue;
-        }
-        let (mut out, mut at, mut any) = (String::new(), r.range.start, false);
-        for (i, h) in hits.iter().enumerate().filter(|(_, h)| h.original.start < r.range.end && h.original.end > r.range.start) {
-            any = true;
-            out.push_str(&v.text[at..h.original.start.max(at)]);
-            // On its first shown row; the others have only lost their part.
-            if !std::mem::replace(&mut used[i], true) {
-                out.push_str(&h.marker());
-            }
-            at = h.original.end.min(r.range.end);
-        }
-        out.push_str(&v.text[at..r.range.end]);
-        rows.push(out);
-        touched.push(any);
-    }
-    while rows.last().is_some_and(|r| r.trim().is_empty()) {
-        rows.pop();
-    }
-    let show = |h: &Highlight| {
-        let clean = !touched[usize::from(h.row) - 1];
-        Shown { row: h.row, from: h.from, to: h.to, how: h.how.clone(), text: clean.then(|| h.text.clone()) }
-    };
-    let highlights = v.highlights.iter().map(show).collect();
-    let hits = hits.into_iter().zip(used).filter(|(_, u)| *u).map(|(h, _)| h.clone()).collect();
-    (rows, highlights, hits)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use partnerit_term_proto::ScreenOptions;
-
-    fn view(cols: u16, rows: u16, bytes: &[u8]) -> ScreenView {
-        let mut m = ScreenModel::new(cols, rows, ScreenOptions::default());
-        m.repaint(b"");
-        m.feed(bytes);
-        m.view(100)
-    }
-
-    /// A visibly fake token, built from parts so that the source holds no secret-shaped literal.
-    fn fake_token() -> String {
-        ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat()
-    }
-
-    #[test]
-    fn a_secret_leaves_neither_its_row_nor_its_highlight() {
-        let t = fake_token();
-        // The first is wrapped over two rows, the second is highlighted.
-        let v = view(30, 8, format!("\x1b[?1049h\x1b[2;1Htoken {t}\x1b[5;1Hplain\x1b[6;1H\x1b[7mk {}\x1b[m", &t[..]).as_bytes());
-        let red = partnerit_secrets::RedactionContext::new().redact(&v.text);
-        let (rows, high, hits) = place(&v, &red);
-        let all = rows.join("\n");
-        assert!(rows[1].starts_with("token [REDACTED:github-token:1]") && rows[4] == "plain" && rows[5].starts_with("k ghp_[REDACTED:github-token:"), "{rows:?}");
-        for part in [&t[4..14], &t[20..30], &t[30..]] {
-            assert!(!all.contains(part) && high.iter().all(|h| h.text.as_deref().is_none_or(|t| !t.contains(part))), "{rows:?}");
-        }
-        assert_eq!((hits.len(), high.first().map(|h| h.text.is_none())), (2, Some(true)));
-        // Hidden rows give neither text nor a finding.
-        let mut v = v;
-        v.screen[1].hidden = true;
-        v.screen[2].hidden = true;
-        let (rows, _, hits) = place(&v, &red);
-        assert!(!rows.join("\n").contains("token [") && hits.len() == 1, "{rows:?}");
-    }
 
     #[test]
     fn the_login_line_is_sshs_own() {
