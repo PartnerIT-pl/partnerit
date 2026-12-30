@@ -128,6 +128,8 @@ export const AUDIT_KINDS = [
   'host_question_answered',
   'hosts_moved',
   'host_address_split',
+  'host_address_accepted',
+  'host_address_removed',
   'host_deleted',
   'tools_start_failed',
   // The kinds below were named in job-7qhx.20; `check:i18n` reads the kinds the application writes from its sources.
@@ -235,6 +237,7 @@ export const AUDIT_KINDS = [
   'ssh_session_resumed',
   'ssh_shell',
   'ssh_su',
+  'ssh_prompt_proven',
   'ssh_terminal_clean',
   'ssh_terminal_dirty',
   // vnc
