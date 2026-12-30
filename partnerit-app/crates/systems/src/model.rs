@@ -126,11 +126,17 @@ pub struct AddressRecord {
     /// it and asks again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirmed: bool,
+    /// Only an agent's word says that this machine is at the address: it came with a record that an agent merged into this one
+    /// ([`crate::Registry::merge_claimed_hosts`]). Until the person vouches for it ([`crate::Registry::vouch_address`]) or the
+    /// machine's own key is seen there, it is shown and nothing more: no session is taken for this host by it, and it is
+    /// nobody's default to connect to. Absent when false; an older build drops it at its next write.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claimed: bool,
 }
 
 impl AddressRecord {
     pub(crate) fn seen(address: &str, at: &str) -> AddressRecord {
-        AddressRecord { address: address.to_string(), first_seen: at.to_string(), last_seen: at.to_string(), confirmed: false }
+        AddressRecord { address: address.to_string(), first_seen: at.to_string(), last_seen: at.to_string(), confirmed: false, claimed: false }
     }
 }
 
@@ -277,7 +283,7 @@ impl Host {
         }
         // Another key of the same kind at a known address is another machine now.
         let comparable = self.fingerprints.iter().any(|f| ev.fingerprints.iter().any(|e| e.kind == f.kind));
-        !comparable && self.has_address(&ev.address)
+        !comparable && self.known_at(&ev.address)
     }
 
     /// The scope of the placement in `system`; empty (the whole record) when none was set.
@@ -294,6 +300,22 @@ impl Host {
 
     pub fn has_address(&self, address: &str) -> bool {
         self.addresses.iter().any(|a| a.address == address)
+    }
+
+    /// The addresses by which the host is recognised and reached: without those that rest on an agent's word alone
+    /// ([`AddressRecord::claimed`]).
+    pub fn known_addresses(&self) -> impl Iterator<Item = &AddressRecord> {
+        self.addresses.iter().filter(|a| !a.claimed)
+    }
+
+    /// Whether `address` is one of [`Host::known_addresses`].
+    pub fn known_at(&self, address: &str) -> bool {
+        self.known_addresses().any(|a| a.address == address)
+    }
+
+    /// The known address that was seen last: the default to connect to.
+    pub fn newest_address(&self) -> Option<&AddressRecord> {
+        self.known_addresses().max_by(|a, b| a.last_seen.cmp(&b.last_seen))
     }
 }
 

@@ -261,7 +261,7 @@ fn destination(a: &UserConsoleOpen, host: Option<&Host>, entry: Option<&AccessEn
                 .or_else(|| entry.and_then(|e| e.address.clone()))
                 .or_else(|| {
                     // The recorded port is SSH's.
-                    let newest = host?.addresses.iter().max_by(|x, y| x.last_seen.cmp(&y.last_seen))?;
+                    let newest = host?.newest_address()?;
                     partnerit_kb_tools::sources::host_part(&newest.address)
                 })
                 .ok_or_else(|| refused("no_address", "No address: name one, or choose an access entry that has one."))?;

@@ -105,7 +105,7 @@ impl From<&partnerit_feed::partnerit_kb::AccessEntry> for EntryTarget {
 fn resolve(a: &UserSshOpen, host: Option<&Host>, entry: Option<&EntryTarget>) -> Result<(Target, Vec<String>, Option<String>), ApiError> {
     // The registry records an address as the agents reached it, `host:port` (`[v6]:port`): its host, and its port as
     // the last default before 22.
-    let recorded = host.and_then(|h| h.addresses.iter().max_by(|x, y| x.last_seen.cmp(&y.last_seen))).map(|r| {
+    let recorded = host.and_then(Host::newest_address).map(|r| {
         let port = r.address.rsplit_once(':').filter(|(h, _)| !h.contains(':') || h.ends_with(']')).and_then(|(_, p)| p.parse::<i64>().ok());
         (partnerit_kb_tools::sources::host_part(&r.address).unwrap_or_else(|| r.address.clone()), port)
     });

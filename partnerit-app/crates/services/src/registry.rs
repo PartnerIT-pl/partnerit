@@ -214,7 +214,7 @@ fn view_of(host: &Host, lookup: Lookup) -> LookupView {
         host_id: host.id.clone(),
         kind: host.kind,
         machine_name: host.machine_name.clone(),
-        address: host.addresses.last().map(|a| a.address.clone()),
+        address: host.known_addresses().last().map(|a| a.address.clone()),
         // Nobody connects to a cluster: the check that links it is not a connection. `false` makes the page show that an
         // agent added it.
         connected: host.is_host() && !host.not_connected_yet(),
@@ -504,7 +504,7 @@ pub fn head_of(s: &System, places: &Places) -> SystemHead {
 
 /// `places` says the workspaces; `Places::default()` where the row's workspaces are not used.
 pub fn host_row(h: &Host, clones: &Clones, places: &Places) -> HostRow {
-    let newest = h.addresses.iter().max_by(|a, b| a.last_seen.cmp(&b.last_seen));
+    let newest = h.newest_address();
     HostRow {
         host_id: h.id.clone(),
         short_id: h.short_id(),

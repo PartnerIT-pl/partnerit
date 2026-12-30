@@ -709,7 +709,7 @@ fn address_of(entry: &AccessEntry, host: &Host) -> Option<String> {
     if let Some(a) = entry.address.as_deref().and_then(host_part) {
         return Some(a);
     }
-    host.addresses.iter().max_by(|a, b| a.last_seen.cmp(&b.last_seen)).and_then(|a| host_part(&a.address))
+    host.newest_address().and_then(|a| host_part(&a.address))
 }
 
 fn port_of(value: Option<i64>) -> Result<Option<u16>, ApiError> {
@@ -943,7 +943,7 @@ fn suggestions_for(results: &[PortResult], existing: &[AccessEntry], own: &[Stri
 
 /// The addresses of a host to probe: host parts, newest first, without repeats.
 fn probe_addresses(host: &Host) -> Vec<String> {
-    let mut records: Vec<_> = host.addresses.iter().collect();
+    let mut records: Vec<_> = host.known_addresses().collect();
     records.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
     let mut seen = HashSet::new();
     records.into_iter().filter_map(|a| host_part(&a.address)).filter(|a| seen.insert(a.clone())).take(MAX_ADDRESSES).collect()

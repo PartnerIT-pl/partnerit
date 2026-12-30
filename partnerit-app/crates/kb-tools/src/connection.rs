@@ -85,6 +85,12 @@ impl KnowledgeLayer {
         if by_agent {
             self.kb.record_agent_connection(&host.id, &input, None)
         } else {
+            // The person went to this address for this host, so an address that only an agent's merge brought counts now.
+            for at in input.url.iter().chain(&input.address) {
+                if let Err(e) = self.systems.person().vouch_address(&host.id, at) {
+                    eprintln!("[PartnerIT] the address of host {} could not be marked as the person's: {e}", host.short_id());
+                }
+            }
             self.kb.record_connection(&host.id, &input, None)
         }
     }

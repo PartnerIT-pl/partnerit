@@ -1,6 +1,6 @@
 //! What the registry remembers of a merge, and when an agent's word is enough for one (job-92xi).
 
-use partnerit_systems::{AgentRegistry, Claim, Error, Evidence, Fingerprint, FingerprintKind, Host, HostAddition, Registry, Standing};
+use partnerit_systems::{AgentRegistry, Claim, CoreRef, Error, Evidence, Fingerprint, FingerprintKind, Host, HostAddition, Lookup, Observation, PersonHostAddition, Registry, Standing};
 use std::sync::Arc;
 
 const AGENT: &str = "claude:conv-test";
@@ -27,15 +27,15 @@ fn an_agents_word_joins_only_a_record_without_a_key_and_never_two_names() {
     let named = waiting(&r, "192.0.2.4", Some("db01"));
     let same = waiting(&r, "192.0.2.5", Some("web01.example.test"));
     let before = r.last_change();
-    let judge = |k: &Host, a: &Host| r.judge_claim(&k.id, &a.id).unwrap();
+    let judge = |k: &Host, a: &Host| r.judge_claim(&k.id, &a.id, &|_| false).unwrap();
     assert_eq!(judge(&known, &bare), Claim::Join { swapped: false });
     assert_eq!(judge(&bare, &known), Claim::Join { swapped: true }, "the record without a key goes, whichever was named");
     assert_eq!(judge(&bare2, &bare), Claim::Join { swapped: false }, "neither was connected: the one asked for stays");
     assert_eq!(judge(&known, &same), Claim::Join { swapped: false }, "a short and a qualified name are one");
     assert_eq!(judge(&known, &other), Claim::BothIdentified);
     assert_eq!((judge(&known, &named), judge(&named, &known)), (Claim::NamesDiffer, Claim::NamesDiffer));
-    assert!(matches!(r.judge_claim(&known.id, &known.id), Err(Error::Invalid { .. })));
-    assert!(matches!(r.judge_claim(&known.id, "no-such"), Err(Error::UnknownHost(_))));
+    assert!(matches!(r.judge_claim(&known.id, &known.id, &|_| false), Err(Error::Invalid { .. })));
+    assert!(matches!(r.judge_claim(&known.id, "no-such", &|_| false), Err(Error::UnknownHost(_))));
     assert_eq!(r.last_change(), before, "nothing was changed");
 }
 
@@ -85,4 +85,104 @@ fn a_permission_follows_a_proven_merge_and_not_an_agents_word_and_a_view_names_o
     let own = agents.view(Some(&theirs), &[]);
     assert_eq!(own.merged_into(&hosts[2].short_id()).unwrap().id, hosts[3].id);
     assert!(own.find_host(&hosts[2].id).is_none(), "an agent that names the old identifier is told, not led on");
+}
+
+fn agents_own(r: &Registry, evil: &str) -> Host {
+    let h = waiting(r, evil, None);
+    r.record_reach(&h.id, &CoreRef { instance: "core-aaaa".into(), host: "jump-example".into(), account: "alice".into() }).unwrap();
+    r.host(&h.id).unwrap()
+}
+
+fn key(v: &str) -> Fingerprint {
+    Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:fake{v}")).unwrap()
+}
+
+/// The address an agent brings by its own word is shown on the kept host and serves nothing, until the person or the machine's key says so.
+#[test]
+fn an_address_that_an_agents_merge_brought_identifies_nothing_until_it_is_vouched_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Arc::new(Registry::open(dir.path()).unwrap());
+    let known = connected(&r, "db.example.test", Some("db"), "Db");
+    let evil = agents_own(&r, "evil.example.test");
+    let h = r.merge_claimed_hosts(&known.id, &evil.id).unwrap();
+    assert!(h.has_address("evil.example.test:22") && !h.known_at("evil.example.test:22") && h.known_at("db.example.test:22"));
+    assert!(h.reachable_from.is_empty(), "the core reached the absorbed record, not this host");
+    assert_eq!(h.newest_address().unwrap().address, "db.example.test:22", "the default to connect to is the known one");
+    // The machine there is another one, also with the same name.
+    let there = |n: Option<&str>, k: &str| Evidence::new("evil.example.test", 22, n, vec![key(k)]);
+    assert!(!h.may_be(&there(None, "Evil")));
+    assert_eq!(r.lookup(&there(Some("db"), "Evil")), Lookup::Unknown, "not a changed key of the known host");
+    assert!(r.merge_was_claimed(&evil.id) && !r.merge_was_claimed(&known.id));
+    // A restart keeps the mark; a merge the person makes later does not lift it.
+    drop(r);
+    let r = Arc::new(Registry::open(dir.path()).unwrap());
+    let other = connected(&r, "192.0.2.9", None, "Other");
+    let h = r.merge_hosts(&known.id, &other.id).unwrap();
+    assert!(!h.known_at("evil.example.test:22") && h.known_at("192.0.2.9:22"));
+    // The person vouches for the address, whatever its port.
+    assert!(r.vouch_address(&known.id, "https://evil.example.test/login").unwrap() && !r.vouch_address(&known.id, "evil.example.test").unwrap());
+    assert!(r.host(&known.id).unwrap().known_at("evil.example.test:22"));
+
+    // The machine's own key seen there is proof.
+    let more = agents_own(&r, "db2.example.test");
+    r.merge_claimed_hosts(&known.id, &more.id).unwrap();
+    r.observe(&Evidence::new("db2.example.test", 22, Some("db"), vec![key("Db")])).unwrap();
+    assert!(r.host(&known.id).unwrap().known_at("db2.example.test:22"));
+}
+
+/// A host the person knows by its address only does not take the key of the machine at an address an agent merged into it, and a
+/// proven or a person's merge of that machine does not follow from it.
+#[test]
+fn a_host_without_a_key_takes_none_from_an_address_an_agent_merged_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(dir.path()).unwrap();
+    let known = waiting(&r, "sw01.example.test", None);
+    let evil = agents_own(&r, "evil.example.test");
+    r.merge_claimed_hosts(&known.id, &evil.id).unwrap();
+    let ev = Evidence::new("evil.example.test", 22, None, vec![key("Evil")]);
+    assert!(r.observe_added(&ev).unwrap().is_none());
+    let Observation::New { host } = r.observe(&ev).unwrap() else { panic!("the machine there is a record of its own") };
+    assert!(r.host(&known.id).unwrap().awaits_identity() && r.added_duplicates(&host.id, "evil.example.test:22").is_empty());
+}
+
+#[test]
+fn an_agents_word_never_puts_another_machine_in_the_place_of_a_known_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(dir.path()).unwrap();
+    let judge = |k: &Host, a: &Host, persons: &str| r.judge_claim(&k.id, &a.id, &|h| h == persons).unwrap();
+    // A switch: no key. It was used, or the person knows it.
+    let used = agents_own(&r, "sw01.example.test");
+    let PersonHostAddition::Created(persons) = r.add_host_by_person("sw02.example.test", 22, None, None, None, "alice.example", true).unwrap() else { panic!() };
+    let evil = connected(&r, "evil.example.test", None, "Evil");
+    for known in [&used, &persons] {
+        assert_eq!((judge(&evil, known, ""), judge(known, &evil, "")), (Claim::Established, Claim::Established), "whichever is named");
+    }
+    // The other way round it is the usual case: a second record of a machine that is known by its key.
+    let second = agents_own(&r, "192.0.2.8");
+    assert_eq!((judge(&evil, &second, ""), judge(&second, &evil, "")), (Claim::Join { swapped: false }, Claim::Join { swapped: true }));
+    // Neither has a key: the person's stays, then the one that was used, then the older one.
+    let fresh = waiting(&r, "192.0.2.9", None);
+    assert_eq!((judge(&second, &persons, ""), judge(&persons, &second, "")), (Claim::Join { swapped: true }, Claim::Join { swapped: false }));
+    assert_eq!((judge(&fresh, &second, ""), judge(&second, &used, "")), (Claim::Join { swapped: true }, Claim::Join { swapped: true }));
+    // What the person confirmed about the record that goes is said of that one only.
+    assert_eq!(judge(&evil, &second, &second.id), Claim::Established);
+}
+
+/// Two networks may use one address: an agent's merge does not make another workspace's host one that needs no question.
+#[test]
+fn a_merged_address_does_not_answer_the_question_about_another_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Arc::new(Registry::open(dir.path()).unwrap());
+    let ws = |n: &str| r.create_workspace(n, None, "alice.example").unwrap().id;
+    let (mine, theirs) = (ws("Mine"), ws("Theirs"));
+    let known = connected(&r, "db.example.test", None, "Db");
+    let claim = waiting(&r, "192.0.2.77", None);
+    let foreign = connected(&r, "192.0.2.77", None, "Foreign");
+    for (h, w) in [(&known, &mine), (&foreign, &theirs), (&claim, &mine)] {
+        r.set_host_workspace(&h.id, Some(w)).unwrap();
+    }
+    let v = AgentRegistry::new(r.clone()).view(Some(&mine), &[]);
+    assert_eq!(v.outside("192.0.2.77").len(), 1);
+    r.merge_claimed_hosts(&known.id, &claim.id).unwrap();
+    assert_eq!(v.outside("192.0.2.77").len(), 1, "it is still asked about");
 }

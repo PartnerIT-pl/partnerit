@@ -211,7 +211,7 @@ pub struct Expected {
 }
 
 fn host_name(h: &Host) -> String {
-    let name = h.shown_name().map(str::to_string).or_else(|| h.addresses.last().map(|a| a.address.clone())).unwrap_or_else(|| h.short_id());
+    let name = h.shown_name().map(str::to_string).or_else(|| h.known_addresses().last().map(|a| a.address.clone())).unwrap_or_else(|| h.short_id());
     shown(&name)
 }
 

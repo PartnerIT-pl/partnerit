@@ -32,7 +32,7 @@ pub(crate) fn host_at(systems: &Registry, address: &str, by: &str) -> Option<Rea
     if is_loopback(&part) {
         return None;
     }
-    let mut there = systems.hosts().into_iter().filter(|h| h.is_host() && h.addresses.iter().any(|a| host_part(&a.address).as_deref() == Some(&part)));
+    let mut there = systems.hosts().into_iter().filter(|h| h.is_host() && h.known_addresses().any(|a| host_part(&a.address).as_deref() == Some(&part)));
     match (there.next(), there.next()) {
         (Some(one), None) => return Some(Reached::Known(one)),
         (Some(_), Some(_)) => return None,

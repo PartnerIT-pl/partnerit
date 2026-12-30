@@ -15,6 +15,12 @@
 //!   nor one that was deleted there. The deletions of the absorbed record are carried over with their identifiers, so that
 //!   an import does not bring those notes back.
 //!
+//! [`Kb::merge_claimed_host`] is the same for two records that only an agent said are one. The ways in of the absorbed record may
+//! then be of a machine of the agent's choice, and the person's password goes where a confirmed way in leads. So they arrive as
+//! facts to confirm, except where the kept host has the same way in confirmed; they never take the place of what was read for
+//! the kept host (an entry that connections made under the same id gets the id of its address, one with a name of its own is left
+//! out), and the host keys that the absorbed record reported about itself stay behind, because they are evidence.
+//!
 //! What this core wrote gets a new identifier (the server keeps the absorbed record's rows under the old identifiers, hidden
 //! because the registry takes its placements away) and is recorded as the ordinary change of its kind, so the
 //! synchronisation needs no new item. The new identifier of a note follows from the old one, so that the other cores that hold
@@ -28,11 +34,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::access::{parse_access_key, AccessKey};
+use crate::access::{default_id, is_binding_protocol, parse_access_key, same_way, AccessEntry, AccessKey};
+use crate::access_store::entries_in;
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::Result;
-use crate::kb::{host_dir, line, new_uuid, placement_dir, Kb};
-use crate::model::{check_uuid, is_connection_collector, AgentFact, Fact, Gone, Note, Record, MAX_CURRENT_FACTS_PER_HOST};
+use crate::kb::{host_dir, line, new_uuid, placement_dir, Inner, Kb};
+use crate::model::{check_uuid, is_connection_collector, AgentFact, Confidence, Fact, Gone, Note, Record, MAX_CURRENT_FACTS_PER_HOST};
 use crate::store::{self, AGENT_FACTS, DOCUMENT, FACTS, NOTES};
 
 /// What [`Kb::merge_host`] carried over.
@@ -50,9 +57,60 @@ fn connected_by(key: &str, current: &BTreeMap<String, Fact>) -> bool {
     current.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).any(|(_, f)| f.origin.is_none() && is_connection_collector(&f.collector))
 }
 
+/// The entries of a host in every place, the retired ones too.
+fn all_entries(inner: &Inner, host: &str) -> Vec<AccessEntry> {
+    let places: Vec<String> = inner.agent_facts.keys().filter(|(h, _)| h == host).filter_map(|(_, s)| s.clone()).collect();
+    entries_in(inner, host, &places, true)
+}
+
+/// Where the collected facts of the absorbed record's ways in go when only an agent said that the two are one.
+struct ClaimedWays {
+    kept: Vec<AccessEntry>,
+    absorbed: Vec<AccessEntry>,
+}
+
+impl ClaimedWays {
+    /// The key and the confidence of `f` on the kept host; `None`: it is left out.
+    fn arrive(&self, f: &Fact) -> Option<(String, Confidence)> {
+        if f.key == crate::SSH_HOST_KEYS_KEY {
+            return None;
+        }
+        let Ok(Some(k)) = parse_access_key(&f.key) else { return Some((f.key.clone(), f.confidence)) };
+        // The contexts and profiles of a cluster or an account: no agent merges those.
+        if is_binding_protocol(&k.protocol) {
+            return Some((f.key.clone(), Confidence::ToConfirm));
+        }
+        let e = self.absorbed.iter().find(|e| e.protocol == k.protocol && e.id == k.id)?;
+        let confirmed = self.kept.iter().any(|x| same_way(x, e) && !x.needs_confirmation && !x.retired);
+        let confidence = if confirmed { f.confidence } else { Confidence::ToConfirm };
+        let taken = |id: &str| self.kept.iter().find(|x| x.protocol == k.protocol && x.id == id);
+        if taken(&k.id).is_none_or(|x| same_way(x, e)) {
+            return Some((f.key.clone(), confidence));
+        }
+        let id = default_id(&k.protocol, e.address.as_deref(), e.port, e.display, e.url.as_deref(), &[]).filter(|_| e.unnamed())?;
+        taken(&id).is_none_or(|x| same_way(x, e)).then(|| (AccessKey::key(&k.protocol, &id, &k.field), confidence))
+    }
+}
+
 impl Kb {
     /// Moves the knowledge of host `absorb` onto host `keep` (see the module). Returns what was copied.
     pub fn merge_host(&self, keep: &str, absorb: &str) -> Result<HostMerge> {
+        self.merge(keep, absorb, false)
+    }
+
+    /// [`Kb::merge_host`] when only an agent said that the two are one machine: the ways in it brings wait for the person (see
+    /// the module).
+    pub fn merge_claimed_host(&self, keep: &str, absorb: &str) -> Result<HostMerge> {
+        self.merge(keep, absorb, true)
+    }
+
+    /// Whether a person recorded something about the host in any place of it: also that they confirmed a way in.
+    pub fn has_persons_facts(&self, host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        self.lock().agent_facts.iter().any(|((h, _), facts)| *h == host && facts.values().any(AgentFact::is_person))
+    }
+
+    fn merge(&self, keep: &str, absorb: &str, claimed: bool) -> Result<HostMerge> {
         let keep = check_uuid("host identifier", keep)?;
         let absorb = check_uuid("host identifier", absorb)?;
         let mut out = HostMerge::default();
@@ -69,8 +127,19 @@ impl Kb {
             let mut lines = Vec::new();
             let mut new_facts: Vec<Fact> = Vec::new();
             let mut room = MAX_CURRENT_FACTS_PER_HOST.saturating_sub(into.current.len());
-            for (key, f) in &from.current {
+            let ways = claimed.then(|| ClaimedWays { kept: all_entries(&inner, &keep), absorbed: all_entries(&inner, &absorb) });
+            for f in from.current.values() {
+                let (key, confidence) = match &ways {
+                    Some(w) => match w.arrive(f) {
+                        Some(to) => to,
+                        None => continue,
+                    },
+                    None => (f.key.clone(), f.confidence),
+                };
+                let key = &key;
                 let supersedes = match into.current.get(key) {
+                    // Another reading that waits does not take the place of what was read.
+                    Some(cur) if cur.confidence == Confidence::Read && confidence == Confidence::ToConfirm => continue,
                     Some(cur) if !crate::access::replaces(key, cur, &f.collected_at, f.origin.is_some()) => continue,
                     Some(cur) => Some(cur.id.clone()),
                     // The kept host's last word is that the key is gone: only a value read after that counts. The server
@@ -82,7 +151,7 @@ impl Kb {
                         None
                     }
                 };
-                new_facts.push(Fact { id: if f.origin.is_some() { f.id.clone() } else { new_uuid() }, host_id: keep.clone(), supersedes, ..f.clone() });
+                new_facts.push(Fact { id: if f.origin.is_some() { f.id.clone() } else { new_uuid() }, host_id: keep.clone(), key: key.clone(), confidence, supersedes, ..f.clone() });
             }
             lines.extend(new_facts.iter().cloned().map(Record::Fact).map(|r| line(&r)));
             // The other way round: the absorbed record's last word is that the key is gone. It counts for a value of the same

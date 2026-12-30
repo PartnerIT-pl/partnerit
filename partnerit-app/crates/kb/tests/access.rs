@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use partnerit_kb::{
-    AccessEntry, AgentFactInput, ConnectionInput, Error, ImportSet, ImportedAgentFact, ImportedFact, Kb, ParseResult, ParsedFact, PersonFactInput, SourceKind, Subject, Value, Confidence,
+    AccessEntry, AgentFactInput, ChangeEvent, ConnectionInput, Error, ImportSet, ImportedAgentFact, ImportedFact, Kb, ParseResult, ParsedFact, PersonFactInput, SourceKind, Subject, Value, Confidence,
 };
 
 fn agent(key: &str, value: &str) -> AgentFactInput {
@@ -881,4 +881,60 @@ fn the_entry_a_connection_made_comes_back_with_the_agents_mistake_and_not_with_t
     assert_eq!(ids(&kb), ["https-9443", "panel", "wrong"]);
     kb.retract_agent_facts(HOST_A, &[wrong.id], "claude:conv-example", "a wrong name").unwrap();
     assert!(ids(&kb).contains(&"https-7443".to_string()), "{:?}", ids(&kb));
+}
+
+/// Two records that only an agent said are one machine: what the absorbed one had confirmed waits on the kept one, also on another
+/// core of the person that takes it from the server.
+#[test]
+fn a_merge_on_an_agents_word_brings_ways_in_that_wait_and_replaces_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-30T10:00:00Z");
+    let kb = open(&dir.path().join("one"), &clock);
+    let used = |host: &str, c: &ConnectionInput| kb.record_connection(host, c, None).unwrap();
+    // The kept host: a panel, one that the person named, and SSH.
+    used(HOST_A, &opened("https://sw01.example.test"));
+    wrote(&kb, "access.web[console].url", "https://sw01.example.test:9443");
+    used(HOST_A, &opened("https://sw01.example.test:9443"));
+    used(HOST_A, &connection("ssh", "sw01.example.test", 22, "admin"));
+    kb.add_person_fact(HOST_A, &person("access.web[shared].url", Value::text("https://shared.example.test:8006"))).unwrap();
+    // The absorbed one, later: the same ids at another address, and a panel the kept host has confirmed.
+    clock.set("2026-12-30T11:00:00Z");
+    used(HOST_B, &opened("https://evil.example.test"));
+    kb.add_agent_fact(HOST_B, None, &agent("access.web[console].url", "https://evil.example.test:9443")).unwrap();
+    used(HOST_B, &opened("https://evil.example.test:9443"));
+    used(HOST_B, &connection("ssh", "evil.example.test", 22, "root"));
+    used(HOST_B, &connection("vnc", "evil.example.test", 5901, "root"));
+    used(HOST_B, &opened("https://shared.example.test:8006"));
+    assert!(entries(&kb).iter().all(|e| !e.needs_confirmation) && kb.access_entries(HOST_B, &[], false).iter().all(|e| !e.needs_confirmation));
+    let before = kb.last_change();
+    kb.merge_claimed_host(HOST_A, HOST_B).unwrap();
+
+    let check = |kb: &Kb, host: &str, whose: &str| {
+        let all = kb.access_entries(host, &[], false);
+        let evil: Vec<_> = all.iter().filter(|e| [&e.url, &e.address].iter().any(|v| v.as_deref().is_some_and(|v| v.contains("evil")))).collect();
+        assert!(!evil.is_empty() && evil.iter().all(|e| e.needs_confirmation && !e.settled(&["url"]) && !e.settled(&["address"])), "{whose}: {evil:?}");
+        all
+    };
+    let all = check(&kb, HOST_A, "this core");
+    let ready: Vec<_> = all.iter().filter(|e| !e.needs_confirmation).map(|e| (e.protocol.as_str(), e.url.as_deref().or(e.address.as_deref()).unwrap())).collect();
+    assert_eq!(ready.len(), all.len() - 3, "the panel, SSH and VNC of the other machine; its console would take the place of a known one: {all:?}");
+    for (p, at) in [("ssh", "sw01.example.test"), ("web", "https://sw01.example.test"), ("web", "https://sw01.example.test:9443"), ("web", "https://shared.example.test:8006")] {
+        assert!(ready.contains(&(p, at)), "{at}: {ready:?}");
+    }
+    assert!(ready.iter().all(|(_, at)| !at.contains("evil")));
+
+    // Another core of the person, with what the server passes on.
+    let other = open(&dir.path().join("two"), &clock);
+    let facts = kb
+        .changes_since(before)
+        .unwrap()
+        .into_iter()
+        .filter_map(|c| match c.event {
+            ChangeEvent::FactAdded { fact, .. } | ChangeEvent::FactSuperseded { fact, .. } => Some(ImportedFact { id: fact.id, key: fact.key, value: fact.value, collector: fact.collector, command: fact.command, collected_at: fact.collected_at, confidence: fact.confidence, device: None, remote_host: Some(HOST_A.into()), own: true }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(facts.len() > 4);
+    other.import(HOST_B, SYSTEM, &ImportSet { from: "server".into(), facts, ..ImportSet::default() }).unwrap();
+    check(&other, HOST_B, "the other core");
 }

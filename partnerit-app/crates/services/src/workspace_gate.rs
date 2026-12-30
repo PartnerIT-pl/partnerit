@@ -486,7 +486,7 @@ impl WindowGate {
             // As in `View::outside`: a record that an agent added and no connection confirmed says only what the agent thinks
             // is there, so it makes nobody's session the business of the workspace.
             let confirmed = |h: &Host| h.added_by_agent.is_none() || !h.awaits_identity();
-            let known = view.hosts().iter().any(|h| h.is_host() && confirmed(h) && h.addresses.iter().any(|a| wanted.is_some() && partnerit_systems::host_part(&a.address) == wanted));
+            let known = view.hosts().iter().any(|h| h.is_host() && confirmed(h) && h.known_addresses().any(|a| wanted.is_some() && partnerit_systems::host_part(&a.address) == wanted));
             known.then_some(true)
         };
         // Whether the machine is one of the agent's; `None`: nobody knows it.

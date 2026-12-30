@@ -320,7 +320,7 @@ impl View {
         let Some(wanted) = host_part(address) else { return Vec::new() };
         self.read(|st, sight| {
             // A cluster is never the far end of a session: its record has the address of its API server.
-            let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.addresses.iter().any(|a| host_part(&a.address).as_deref() == Some(wanted.as_str()))).collect();
+            let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.known_addresses().any(|a| host_part(&a.address).as_deref() == Some(wanted.as_str()))).collect();
             let (seen, outside): (Vec<&Host>, Vec<&Host>) = there.into_iter().partition(|h| sight.standing(st, h).is_some());
             if seen.iter().any(|h| h.added_by_agent.is_none() || !h.awaits_identity()) {
                 return Vec::new();
@@ -335,7 +335,7 @@ impl View {
     pub fn allowed_at(&self, address: &str) -> Option<String> {
         let wanted = host_part(address)?;
         self.read(|st, sight| {
-            let there = || st.hosts.iter().filter(|h| h.is_host() && h.addresses.iter().any(|a| host_part(&a.address).as_deref() == Some(wanted.as_str())));
+            let there = || st.hosts.iter().filter(|h| h.is_host() && h.known_addresses().any(|a| host_part(&a.address).as_deref() == Some(wanted.as_str())));
             if there().any(|h| sight.standing(st, h) == Some(Standing::InScope) && (h.added_by_agent.is_none() || !h.awaits_identity())) {
                 return None;
             }

@@ -493,7 +493,7 @@ impl KnowledgeLayer {
                     .hosts()
                     .into_iter()
                     // A cluster is never the far end of a session: its record holds the address of its API server.
-                    .filter(|h| h.is_host() && h.addresses.iter().any(|a| crate::sources::host_part(&a.address).as_deref() == Some(host.as_str())))
+                    .filter(|h| h.is_host() && h.known_addresses().any(|a| crate::sources::host_part(&a.address).as_deref() == Some(host.as_str())))
                     .collect();
                 match matched.as_slice() {
                     [] if !view.outside(&host).is_empty() => outside_host(&format!("the {} session '{session}'", s.protocol)),

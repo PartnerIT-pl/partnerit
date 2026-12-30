@@ -11,6 +11,12 @@
 //! and names the person's action in the window (`host_merge` of `partnerit-services`). For an agent in a workspace both records
 //! must be in it, as for an automatic join.
 //!
+//! An agent's word does not make an address a way into a host the person knows: their password may go there. So the record the
+//! person knows is never the one that goes ([`Claim::Established`]); the addresses of the absorbed one count only after the
+//! person vouched for them ([`partnerit_systems::AddressRecord::claimed`]), its ways in wait for the person
+//! ([`Kb::merge_claimed_host`]), and a session to such an address is not taken for the kept host. The two become usual when the
+//! person confirms or uses such a way in, or the machine shows its own key there.
+//!
 //! # What a join does ([`join`])
 //!
 //! In this order: the switches of the collection, the knowledge base (both can be repeated after a crash), the registry,
@@ -81,7 +87,8 @@ pub fn join(s: &JoinStores<'_>, _held: &Joining, keep: &str, absorb: &str, claim
     let absorbed = s.registry.host(absorb).ok_or("the record is gone")?;
     // Before the knowledge base, whose merge can be repeated after a crash; the registry's removes the record.
     s.settings.join_hosts(keep, absorb).map_err(|e| format!("the switches of the collection could not be written: {e}"))?;
-    let moved = s.kb.merge_host(keep, absorb).map_err(|e| e.to_string())?;
+    let moved = if claimed { s.kb.merge_claimed_host(keep, absorb) } else { s.kb.merge_host(keep, absorb) };
+    let moved = moved.map_err(|e| e.to_string())?;
     let merged = if claimed { s.registry.merge_claimed_hosts(keep, absorb) } else { s.registry.merge_hosts(keep, absorb) };
     let kept = merged.map_err(|e| e.to_string())?;
     let mut problems = Vec::new();
@@ -236,13 +243,19 @@ impl KnowledgeLayer {
         let agent = author_of(ctx);
         let held = joining();
         let pair = format!("{} [{}] and {} [{}]", host_label(keep), keep.id, host_label(absorb), absorb.id);
-        let (kept_id, gone_id, evidence) = match registry.judge_claim(&keep.id, &absorb.id).map_err(|e| fail("registry_error", registry_failure(&e)))? {
+        let (kept_id, gone_id, evidence) = match registry.judge_claim(&keep.id, &absorb.id, &|h| self.kb.has_persons_facts(h)).map_err(|e| fail("registry_error", registry_failure(&e)))? {
             Claim::Join { swapped: false } => (keep.id.clone(), absorb.id.clone(), "agent-claim"),
             Claim::Join { swapped: true } => (absorb.id.clone(), keep.id.clone(), "agent-claim"),
             Claim::NamesDiffer => {
                 return Err(fail(
                     "machine_names_differ",
                     format!("The two records have different machine names: {pair}. They may be two machines, or one that was renamed. Nothing was changed, and you cannot merge them. Tell the user what you found and why you think that it is one machine: {PERSONS_MERGE}."),
+                ))
+            }
+            Claim::Established => {
+                return Err(fail(
+                    "needs_person",
+                    format!("The merge would replace a record the user knows or that was used before, or take over what the user confirmed about it, on your word alone: {pair}. Nothing was changed. Ask the user, with your reason: {PERSONS_MERGE}."),
                 ))
             }
             Claim::BothIdentified => match proven(registry, &self.kb, &keep.id, &absorb.id) {
@@ -295,11 +308,16 @@ impl KnowledgeLayer {
             host.short_id()
         );
         if kept_id != keep.id {
-            message.push_str(if evidence == "agent-claim" {
+            message.push_str(if evidence == "agent-claim" && !joined.kept.awaits_identity() {
                 " The record you asked to keep has no key or certificate, so the other one, which has the machine's, was kept instead."
+            } else if evidence == "agent-claim" {
+                " The other record is the one the user knows, or that was used first, so it was kept instead."
             } else {
                 " The older record was kept, not the one you named."
             });
+        }
+        if host.addresses.iter().any(|a| a.claimed) {
+            message.push_str(" The addresses and ways in of the absorbed record wait until the user confirms them in the window: until then a session to such an address is not taken for this host.");
         }
         if !issues.as_ref().is_some_and(|i| i.done) {
             message.push_str(" Not every issue has the label of the kept host yet: PartnerIT goes on by itself, and until then the old label is read as this host.");

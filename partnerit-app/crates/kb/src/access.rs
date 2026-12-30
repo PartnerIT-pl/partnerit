@@ -979,6 +979,17 @@ impl Used<'_> {
     }
 }
 
+/// Whether two entries of one host are the same way in: one address and port, or one URL, over one route.
+pub(crate) fn same_way(a: &AccessEntry, b: &AccessEntry) -> bool {
+    let target = if a.protocol == "web" {
+        matches!((a.url.as_deref().and_then(url_parts), b.url.as_deref().and_then(url_parts)), (Some(x), Some(y)) if x == y)
+    } else {
+        let at = |e: &AccessEntry| e.address.as_deref().map(|x| x.trim_end_matches('.').to_ascii_lowercase());
+        at(a) == at(b) && port_of(&a.protocol, a.port, a.display) == port_of(&b.protocol, b.port, b.display)
+    };
+    a.protocol == b.protocol && target && a.route() == b.route()
+}
+
 impl AccessEntry {
     /// In the order of [`ROUTE_FIELDS`].
     fn route(&self) -> [Option<&str>; 5] {

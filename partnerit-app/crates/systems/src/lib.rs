@@ -294,6 +294,8 @@ fn touch_address(host: &mut Host, address: &str, now: &str) -> bool {
     match host.addresses.iter_mut().find(|a| a.address == address) {
         Some(a) => {
             a.last_seen = now.to_string();
+            // Its own key was seen there, or the person said it.
+            a.claimed = false;
             false
         }
         None => {
@@ -332,7 +334,7 @@ fn clones_in(hosts: &[Host]) -> std::collections::HashMap<String, Vec<CloneOf>> 
 
 /// The record without a fingerprint whose first connection `ev` is (crate documentation, rule 3).
 fn added_record_for(st: &State, ev: &Evidence, sees: &dyn Fn(&Host) -> bool) -> Option<usize> {
-    let waiting: Vec<usize> = (0..st.hosts.len()).filter(|&i| st.hosts[i].is_host() && sees(&st.hosts[i]) && st.hosts[i].awaits_identity() && st.hosts[i].has_address(&ev.address)).collect();
+    let waiting: Vec<usize> = (0..st.hosts.len()).filter(|&i| st.hosts[i].is_host() && sees(&st.hosts[i]) && st.hosts[i].awaits_identity() && st.hosts[i].known_at(&ev.address)).collect();
     let only = |list: Vec<usize>| if let [one] = list.as_slice() { Some(*one) } else { None };
     if let Some(n) = &ev.machine_name {
         let named: Vec<usize> = waiting.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
@@ -341,7 +343,7 @@ fn added_record_for(st: &State, ev: &Evidence, sees: &dyn Fn(&Host) -> bool) -> 
         }
     }
     // The address alone decides: not when an identified host was reached there too.
-    if st.hosts.iter().any(|h| h.is_host() && !h.awaits_identity() && h.has_address(&ev.address) && sees(h)) {
+    if st.hosts.iter().any(|h| h.is_host() && !h.awaits_identity() && h.known_at(&ev.address) && sees(h)) {
         return None;
     }
     only(waiting.into_iter().filter(|&i| ev.machine_name.is_none() || st.hosts[i].machine_name.is_none()).collect())
@@ -580,7 +582,7 @@ pub(crate) enum MachineMatch {
 /// `sees` limits the rules that go by the address and the name to the hosts the caller may see: two networks may use one
 /// private address. A fingerprint is the machine itself and is compared with every host.
 pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host) -> bool) -> MachineMatch {
-    let reached = |h: &Host| h.addresses.iter().any(|a| a.address == evidence.address);
+    let reached = |h: &Host| h.known_at(&evidence.address);
     let known_by = |h: &Host, f: &Fingerprint| h.fingerprints.iter().any(|o| o.same(f)) && (!f.is_entra_device() || reached(h));
     let mut cands: Vec<usize> = st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| known_by(h, f))).map(|(i, _)| i).collect();
     if !cands.is_empty() {
@@ -596,7 +598,7 @@ pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host
             }
         }
         if cands.len() > 1 {
-            let by_address: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].addresses.iter().any(|a| a.address == evidence.address)).collect();
+            let by_address: Vec<usize> = cands.iter().copied().filter(|&i| reached(&st.hosts[i])).collect();
             if !by_address.is_empty() {
                 cands = by_address;
                 address_matched = true;
@@ -614,7 +616,7 @@ pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host
         let moved = (0..st.hosts.len())
             // A record without a fingerprint has no key that could have changed (rule 3).
             .filter(|&i| st.hosts[i].is_host() && !st.hosts[i].awaits_identity() && st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n)) && sees(&st.hosts[i]))
-            .filter_map(|i| st.hosts[i].addresses.iter().find(|a| a.address == evidence.address).map(|a| (a.last_seen.as_str(), i)))
+            .filter_map(|i| st.hosts[i].known_addresses().find(|a| a.address == evidence.address).map(|a| (a.last_seen.as_str(), i)))
             .max_by(|a, b| a.0.cmp(b.0));
         if let Some((_, i)) = moved {
             return MachineMatch::KeyChanged(i);
@@ -702,7 +704,7 @@ const ONE_ADDRESS_WITHIN: time::Duration = time::Duration::days(1);
 /// the standard port of its protocol. A loopback address is another machine's end of a tunnel.
 fn at_one_address(rdp: &Host, ssh: &Host) -> bool {
     let places = |h: &Host, port: &str| {
-        let own = h.addresses.iter().filter(|a| !cluster::is_loopback(&a.address));
+        let own = h.known_addresses().filter(|a| !cluster::is_loopback(&a.address));
         own.filter_map(|a| a.address.strip_suffix(port).and_then(host_part).zip(parse_time(&a.last_seen))).collect::<Vec<_>>()
     };
     let known = places(ssh, ":22");
@@ -848,7 +850,7 @@ impl Registry {
                 (Some(a), Some(b)) => same_name(a, b),
                 _ => true,
             };
-            st.hosts.iter().filter(|h| h.id != host && h.is_host() && h.awaits_identity() && h.has_address(address) && agrees(h)).cloned().collect()
+            st.hosts.iter().filter(|h| h.id != host && h.is_host() && h.awaits_identity() && h.known_at(address) && agrees(h)).cloned().collect()
         })
     }
 
@@ -962,7 +964,8 @@ impl Registry {
     }
 
     /// [`Registry::merge_hosts`] on an agent's word alone, after [`Registry::judge_claim`]: the merge is remembered as such
-    /// ([`MergedHost::claimed`]).
+    /// ([`MergedHost::claimed`]), and what the absorbed record says of how the machine is reached is not taken as known: its
+    /// addresses wait for the person ([`AddressRecord::claimed`]), and its `reachable_from` stays behind.
     pub fn merge_claimed_hosts(&self, keep: &str, absorb: &str) -> Result<Host> {
         self.merge(keep, absorb, true)
     }
@@ -980,6 +983,7 @@ impl Registry {
                 let known = st.hosts[k].addresses.iter_mut().find(|r| r.address == addr.address);
                 let known = known.map(|r| {
                     r.confirmed |= addr.confirmed;
+                    r.claimed &= claimed || addr.claimed;
                     r
                 });
                 match known {
@@ -990,7 +994,7 @@ impl Registry {
                         r.last_seen = r.last_seen.clone().max(addr.last_seen.clone());
                     }
                     None => {
-                        st.hosts[k].addresses.push(addr.clone());
+                        st.hosts[k].addresses.push(AddressRecord { claimed: claimed || addr.claimed, ..addr.clone() });
                         push_change(st, now, ChangeKind::HostAddressAdded { host: keep.to_string(), address: addr.address.clone() });
                     }
                 }
@@ -1013,7 +1017,7 @@ impl Registry {
                 workspace::put_host(st, k, gone.workspace.clone(), now);
             }
             cluster::merge_into(st, k, &gone, &placed_before, now);
-            for r in &gone.reachable_from {
+            for r in gone.reachable_from.iter().filter(|_| !claimed) {
                 match st.hosts[k].reachable_from.iter_mut().find(|o| o.instance == r.instance) {
                     Some(o) if o.last_connected >= r.last_connected => {}
                     Some(o) => *o = r.clone(),
@@ -1027,6 +1031,20 @@ impl Registry {
             st.note_merge(keep, absorb, claimed, now);
             let k = host_index(st, keep)?;
             Ok(st.hosts[k].clone())
+        })
+    }
+
+    /// The person says that `host` is at the address `part` (its host part, any port): it counts from now on although only an
+    /// agent's merge had brought it ([`AddressRecord::claimed`]). Returns whether something changed.
+    pub fn vouch_address(&self, host: &str, part: &str) -> Result<bool> {
+        let Some(part) = host_part(part) else { return Ok(false) };
+        self.mutate(|st, _| {
+            let i = host_index(st, host)?;
+            let mut changed = false;
+            for a in st.hosts[i].addresses.iter_mut().filter(|a| a.claimed && host_part(&a.address).as_deref() == Some(part.as_str())) {
+                (a.claimed, changed) = (false, true);
+            }
+            Ok(changed)
         })
     }
 

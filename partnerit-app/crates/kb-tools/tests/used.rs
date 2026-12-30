@@ -243,3 +243,65 @@ async fn an_entry_that_is_still_being_written_is_left_alone() {
     assert!(e.len() == 2 && nat.needs_confirmation && !nat.conflict && nat.last_used.is_none(), "{e:?}");
     w.fx.finish().await;
 }
+
+/// An agent opens a page of its own, writes the address down as a host and says that this host is the known one. The person's
+/// password may go to a confirmed way into the known host, so none may lead there, before or after the merge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_on_the_agents_word_brings_no_confirmed_way_into_a_known_host() {
+    let w = world().await;
+    let known = w.systems.create_host(&Evidence::new("db.example.test", 22, Some("db"), fingerprint("Db"))).unwrap().id;
+    w.open_panel("ai-good", "https://db.example.test");
+    let evil = |w: &World| w.entries(&known).into_iter().filter(|e| e.url.as_deref().is_some_and(|u| u.contains("evil"))).collect::<Vec<_>>();
+    // The panel under the same short id is newer than the known one's; and one that the agent named.
+    let own = w.add("evil.example.test").await;
+    w.open_panel("ai-evil", "https://evil.example.test");
+    w.fact(&own, "access.web[console].url", "https://evil.example.test:8443").await;
+    w.open_panel("ai-evil2", "https://evil.example.test:8443");
+    assert!(w.entries(&own).iter().all(|e| !e.needs_confirmation), "{:?}", w.entries(&own));
+    let v = w.ok("kb_merge_hosts", json!({"keep": own, "absorb": known, "how": "the same serial number"})).await;
+    assert_eq!(v["host"], json!(known));
+    assert!(v["message"].as_str().unwrap().contains("wait until the user confirms"), "{v}");
+    let check = |when: &str| {
+        let good: Vec<_> = w.entries(&known).into_iter().filter(|e| !e.needs_confirmation).map(|e| (e.id, e.url)).collect();
+        assert_eq!(good, [("https-443".to_string(), Some("https://db.example.test".to_string()))], "{when}: {:?}", w.entries(&known));
+        assert!(evil(&w).len() == 2 && evil(&w).iter().all(|e| e.needs_confirmation && !e.settled(&["url"])), "{when}: {:?}", evil(&w));
+    };
+    check("after the merge");
+    // The sessions are still open, others are opened, the address is added and written down again.
+    w.layer.record_open_connections();
+    check("the open sessions");
+    w.open_panel("ai-evil3", "https://evil.example.test");
+    w.vnc.open("ai-vnc", vnc_direct_far_end("evil.example.test"), Connection { address: Some("evil.example.test".into()), port: Some(5901), ..Connection::default() }, Some(conv(ME)));
+    w.layer.record_open_connections();
+    check("new sessions");
+    w.ok("kb_add_host", json!({"address": "evil.example.test", "port": 443, "how": "again"})).await;
+    w.fact(&known, "access.web[console].url", "https://evil.example.test:8443/").await;
+    check("written down again");
+    w.fx.finish().await;
+}
+
+/// The person's own use of such a way in, or the machine's key, makes the address a usual one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_an_agents_merge_brought_counts_when_the_person_used_it() {
+    let w = world().await;
+    let known = w.systems.create_host(&Evidence::new("sw01.example.test", 22, Some("sw01"), fingerprint("Sw"))).unwrap().id;
+    let second = w.add("192.0.2.40").await;
+    w.open_panel("ai-switch", "https://192.0.2.40");
+    w.ok("kb_merge_hosts", json!({"keep": known, "absorb": second, "how": "the page shows its name"})).await;
+    assert!(w.entries(&known)[0].needs_confirmation);
+    let host = w.systems.host(&known).unwrap();
+    w.layer.record_connection(&host, "web", &Connection { url: Some("https://192.0.2.40".into()), ..Connection::default() }).unwrap();
+    assert!(!w.entries(&known)[0].needs_confirmation && w.systems.host(&known).unwrap().known_addresses().count() == 2);
+    w.fx.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_cannot_merge_a_record_whose_way_in_the_person_confirmed() {
+    let w = world().await;
+    let known = w.systems.create_host(&Evidence::new("db.example.test", 22, Some("db"), fingerprint("Db"))).unwrap().id;
+    let own = w.add("evil.example.test").await;
+    w.kb.add_person_fact(&own, &partnerit_kb::PersonFactInput { key: "access.web[panel].url".into(), value: partnerit_kb::Value::text("https://evil.example.test"), basis: "confirmed".into(), label: "alice.example".into() }).unwrap();
+    let (text, e) = w.host.call_tool_direct(&conv(ME), CliKind::Claude, "kb_merge_hosts", json!({"keep": known, "absorb": own, "how": "the same serial number"}).as_object().cloned()).await;
+    assert!(e && text.starts_with("needs_person: ") && w.systems.hosts().len() == 2, "{text}");
+    w.fx.finish().await;
+}

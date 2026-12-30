@@ -387,7 +387,7 @@ fn as_the_entry_says(mut fields: Vec<(&'static str, Value)>, e: &AccessEntry, po
 }
 
 /// [`Kb::access_entries`] under a lock that is held already.
-fn entries_in(inner: &Inner, host: &str, systems: &[String], include_retired: bool) -> Vec<AccessEntry> {
+pub(crate) fn entries_in(inner: &Inner, host: &str, systems: &[String], include_retired: bool) -> Vec<AccessEntry> {
     let host = host.to_ascii_lowercase();
     let systems: Vec<String> = systems.iter().map(|s| s.to_ascii_lowercase()).collect();
     let (collected, gone): (Vec<&Fact>, Vec<GoneFact>) = match inner.hosts.get(&host) {

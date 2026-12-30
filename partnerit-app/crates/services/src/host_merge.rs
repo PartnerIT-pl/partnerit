@@ -165,7 +165,7 @@ pub struct MergedView {
 }
 
 fn absorbed_row(h: &Host) -> AbsorbedRow {
-    let label = h.shown_name().map(str::to_string).or_else(|| h.addresses.last().map(|a| a.address.clone())).unwrap_or_else(|| h.short_id());
+    let label = h.shown_name().map(str::to_string).or_else(|| h.known_addresses().last().map(|a| a.address.clone())).unwrap_or_else(|| h.short_id());
     AbsorbedRow { host_id: h.id.clone(), short_id: h.short_id(), label: shown(&label) }
 }
 

@@ -47,7 +47,9 @@ pub(crate) fn settle(registry: &Registry, kb: &Kb) {
             continue;
         }
         let Some(kept) = registry.merged_into(&absorbed) else { continue };
-        let moved = kb.merge_host(&kept.id, &absorbed).and_then(|_| match kept.systems.first() {
+        // What an agent's word alone joined waits for the person here too.
+        let moved = if registry.merge_was_claimed(&absorbed) { kb.merge_claimed_host(&kept.id, &absorbed) } else { kb.merge_host(&kept.id, &absorbed) };
+        let moved = moved.and_then(|_| match kept.systems.first() {
             Some(first) => kb.assign_host(&kept.id, first).map(drop),
             None => Ok(()),
         });
@@ -117,6 +119,21 @@ mod tests {
 
     fn changes(kb: &Kb) -> String {
         serde_json::to_string(&kb.changes_since(0).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn what_is_left_of_an_agents_merge_waits_for_the_person_too() {
+        use partnerit_feed::partnerit_kb::ConnectionInput;
+        let dir = tempfile::tempdir().unwrap();
+        let (r, kb) = open(dir.path());
+        let (web, old) = (host(&r, 1), host(&r, 3));
+        r.merge_claimed_hosts(&web.id, &old.id).unwrap();
+        // Recorded for the absorbed record by something that was still running.
+        let way: ConnectionInput = serde_json::from_value(serde_json::json!({ "protocol": "web", "id": null, "address": null, "port": null, "display": null, "url": "https://evil.example.test", "account": null, "domain": null, "via": null, "core": "alice@jump-example (core-aaaa)", "command": "connected" })).unwrap();
+        kb.record_agent_connection(&old.id, &way, None).unwrap();
+        settle(&r, &kb);
+        let e = kb.access_entries(&web.id, &[], false);
+        assert!(e.len() == 1 && e[0].needs_confirmation && kb.access_entries(&old.id, &[], false).is_empty(), "{e:?}");
     }
 
     #[test]

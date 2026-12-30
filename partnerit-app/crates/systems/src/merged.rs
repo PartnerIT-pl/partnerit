@@ -44,6 +44,9 @@ pub enum Claim {
     Join { swapped: bool },
     /// Both have a key or a certificate: only the person, or a proof, may unite them.
     BothIdentified,
+    /// The record that would go is the one the person knows, or the older one that was used, and the other could be any machine
+    /// the agent connected to: only the person may let that machine take its place.
+    Established,
     /// The two machines have different names.
     NamesDiffer,
 }
@@ -82,6 +85,11 @@ impl Registry {
         self.read(|st| merged_into(st, id).cloned())
     }
 
+    /// Whether the record `absorbed` was merged on an agent's word alone.
+    pub fn merge_was_claimed(&self, absorbed: &str) -> bool {
+        self.read(|st| st.merged_hosts.iter().any(|m| m.absorbed == absorbed && m.claimed))
+    }
+
     /// The merges whose issues still have the label of the absorbed record, oldest first.
     pub fn merges_with_issues_pending(&self) -> Vec<MergedHost> {
         self.read(|st| st.merged_hosts.iter().filter(|m| m.issues_pending).cloned().collect())
@@ -96,18 +104,37 @@ impl Registry {
     }
 
     /// Whether an agent's word is enough to join two host records (see [`Claim`]). A merge cannot be undone and unites the keys
-    /// by which machines are recognised later, so it is enough only when one of the two has none. Changes nothing. The
-    /// errors are those of [`Registry::check_merge`].
-    pub fn judge_claim(&self, keep: &str, absorb: &str) -> Result<Claim> {
+    /// by which machines are recognised later, so it is enough only when one of the two has none, and when the one that goes is not
+    /// the one the person relies on: otherwise an agent could put a machine of its choice in the place of a known host, by
+    /// naming its own record as the one to keep. `persons`: whether the person recorded anything about a record; the
+    /// registry sees only what they gave the record itself. Changes nothing. The errors are those of [`Registry::check_merge`].
+    pub fn judge_claim(&self, keep: &str, absorb: &str, persons: &dyn Fn(&str) -> bool) -> Result<Claim> {
         self.read(|st| {
             let (k, a) = crate::mergeable(st, keep, absorb)?;
+            // Records stand in the order they were created.
+            let older = |x: usize, y: usize| x < y;
+            let (ki, ai) = (k, a);
             let (k, a) = (&st.hosts[k], &st.hosts[a]);
-            Ok(match (&k.machine_name, &a.machine_name) {
-                (Some(x), Some(y)) if !same_name(x, y) => Claim::NamesDiffer,
-                _ if a.awaits_identity() => Claim::Join { swapped: false },
-                _ if k.awaits_identity() => Claim::Join { swapped: true },
-                _ => Claim::BothIdentified,
-            })
+            if matches!((&k.machine_name, &a.machine_name), (Some(x), Some(y)) if !same_name(x, y)) {
+                return Ok(Claim::NamesDiffer);
+            }
+            let known = |h: &Host| h.added_by_person.is_some() || h.given_name.is_some() || h.production == Some(crate::ProductionMark::Confirmed) || persons(&h.id);
+            let used = |h: &Host| !h.not_connected_yet();
+            let swapped = match (k.awaits_identity(), a.awaits_identity()) {
+                (false, false) => return Ok(Claim::BothIdentified),
+                (false, true) => false,
+                (true, false) => true,
+                // Neither has a key: the one that is better known stays, else the one asked for.
+                (true, true) => match (known(a), used(a)).cmp(&(known(k), used(k))) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => used(k) && older(ai, ki),
+                    std::cmp::Ordering::Less => false,
+                },
+            };
+            let ((stays, si), (goes, gi)) = if swapped { ((a, ai), (k, ki)) } else { ((k, ki), (a, ai)) };
+            // What the person said of the record that goes would be taken as said of the other.
+            let replaced = persons(&goes.id) || (!stays.awaits_identity() && !known(stays) && (known(goes) || (used(goes) && older(gi, si))));
+            Ok(if replaced { Claim::Established } else { Claim::Join { swapped } })
         })
     }
 }

@@ -967,7 +967,7 @@ fn fill_workspaces_by_address(rows: &mut [SessionRow], registry: &Registry) {
     for i in wanted {
         let host = target_host_part(&rows[i].target);
         let mut ids: Vec<String> = Vec::new();
-        for h in hosts.iter().filter(|h| h.addresses.iter().any(|a| target_host_part(&a.address) == host)) {
+        for h in hosts.iter().filter(|h| h.known_addresses().any(|a| target_host_part(&a.address) == host)) {
             for w in places.host(&h.id) {
                 if !ids.contains(&w) {
                     ids.push(w);

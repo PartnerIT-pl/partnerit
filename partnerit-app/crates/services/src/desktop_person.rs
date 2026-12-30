@@ -161,7 +161,7 @@ struct EntryTarget {
 
 /// The host's newest recorded address (the registry keeps them as `host:port` of SSH connects: only the host part).
 fn recorded_address(host: Option<&Host>) -> Option<String> {
-    let r = host?.addresses.iter().max_by(|x, y| x.last_seen.cmp(&y.last_seen))?;
+    let r = host?.newest_address()?;
     Some(partnerit_kb_tools::sources::host_part(&r.address).unwrap_or_else(|| r.address.clone()))
 }
 

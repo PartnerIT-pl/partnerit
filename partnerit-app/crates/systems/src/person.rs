@@ -252,7 +252,7 @@ impl Registry {
                 None => None,
             };
             // Equal to one it has: nothing to correct, also for an identified host (a form sends every field back).
-            let address = address.filter(|a| !before.has_address(a));
+            let address = address.filter(|a| !before.known_at(a));
             if machine_name != before.machine_name || address.is_some() {
                 if !before.awaits_identity() {
                     return Err(Error::Identified { host: host.to_string(), what: if address.is_some() { "address" } else { "machine name" } });

@@ -420,7 +420,19 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
     }
     refresh_documents(registry, kb, &host);
     let entry = find(kb, &host, &protocol, &id).ok_or_else(|| detail("kb_invalid", "the entry has no fact yet: give at least one field"))?;
+    vouch(registry, &host, &entry)?;
     Ok(Written { entry, fields: written, created: before.is_none(), facts: Vec::new() })
+}
+
+/// The person said that the host is reached at the address of this entry: one that only an agent's merge had brought counts now.
+fn vouch(registry: &Registry, host: &Host, e: &AccessEntry) -> Result<(), ApiError> {
+    let theirs = |field: &str| e.sources.iter().find(|s| s.field == field).is_some_and(|s| s.kind == partnerit_feed::partnerit_kb::SourceKind::Person);
+    for (_, at) in [("url", &e.url), ("address", &e.address)].into_iter().filter(|(f, _)| theirs(f)) {
+        if let Some(at) = at {
+            registry.vouch_address(&host.id, at).map_err(|e| detail("kb_error", format!("the address could not be marked as confirmed: {e}")))?;
+        }
+    }
+    Ok(())
 }
 
 /// The person confirms facts of an entry: a person fact with the same value for each. A fact that is not the one its field
@@ -458,6 +470,7 @@ pub fn confirm(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protoco
     }
     refresh_documents(registry, kb, &host);
     let entry = find(kb, &host, protocol, id).ok_or_else(|| ApiError::new("kb_access_unknown_entry"))?;
+    vouch(registry, &host, &entry)?;
     Ok(Written { entry, fields: written, created: false, facts })
 }
 
@@ -733,6 +746,24 @@ mod tests {
         assert_eq!(retire(&f.registry, &f.kb, BY, &host.id, "rdp", "nope").unwrap_err().code, "kb_access_unknown_entry");
         assert_eq!(confirm(&f.registry, &f.kb, BY, &host.id, "web", "cockpit", &["00000000-0000-4000-8000-000000000000".into()]).unwrap_err().code, "kb_access_unknown_fact");
         assert_eq!(host_access(&f.registry, &f.kb, "nope", false).unwrap_err().code, "kb_unknown_host");
+    }
+
+    /// An agent merged a record of its own into the host. The window's default to connect to stays the known address; what the
+    /// person confirms counts from then on.
+    #[test]
+    fn an_address_an_agent_merged_in_counts_when_the_person_confirms_the_way_in() {
+        use partnerit_feed::partnerit_systems::HostAddition;
+        let (f, host) = fixture();
+        let HostAddition::Created(second) = f.registry.add_host_by_agent("192.0.2.40", 443, None, "claude:conv-example", "the switch", true).unwrap() else { panic!() };
+        let panel = ConnectionInput { protocol: "web".into(), address: None, port: None, account: None, url: Some("https://192.0.2.40".into()), ..connection(443) };
+        f.kb.record_agent_connection(&second.id, &panel, None).unwrap();
+        f.kb.merge_claimed_host(&host.id, &second.id).unwrap();
+        let kept = f.registry.merge_claimed_hosts(&host.id, &second.id).unwrap();
+        assert!(kept.newest_address().is_some_and(|a| !a.address.starts_with("192.0.2.40")), "{kept:?}");
+        let e = find(&f.kb, &kept, "web", "https-443").unwrap();
+        assert!(e.needs_confirmation);
+        let w = confirm(&f.registry, &f.kb, BY, &host.id, "web", "https-443", &[e.sources.iter().find(|s| s.field == "url").unwrap().fact_id.clone()]).unwrap();
+        assert!(!w.entry.needs_confirmation && f.registry.host(&host.id).unwrap().known_at("192.0.2.40:443"));
     }
 
     #[test]
