@@ -149,7 +149,8 @@ computer the application's core runs on. The user sees the session. The tools ex
 1. Ask the user which device it is and how it is reached; `tmux_console_list` shows the serial ports, not what is behind
    them. When the device has SSH, `tmux_ssh_connect` is the better way: Telnet is not encrypted.
 2. A console is no shell: no exit code, and the end of an answer is recognised by the device's prompt or by silence. Look at
-   `ended_by` and `end_is_certain` before you go on; after an uncertain end call `tmux_console_read`.
+   `ended_by` and `end_is_certain` before you go on; after an uncertain end call `tmux_console_read`. In a menu that fills the
+   screen, press one key at a time and read `screen` and `highlighted` before the next one.
 3. Only commands known to be dangerous on such devices are held for the user's approval. A command that was not held may
    still cut you off or change the running configuration: read first, change with the user's agreement, and say what you
    saved and what you did not.

@@ -543,6 +543,146 @@ async fn hostile_and_dead_servers() {
     fx.m.end_all("core_stopped", "the test ends").await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_menu_is_seen_as_text_and_its_entries_are_judged() {
+    for serial in [false, true] {
+        let (to, seen) = if serial {
+            let (path, seen, _) = serial_switch();
+            (Destination::serial(path.to_str().unwrap(), &LineRequest::default()).unwrap(), seen)
+        } else {
+            let (port, seen) = telnet_switch(false, false);
+            (telnet(port), seen)
+        };
+        let fx = fx().await;
+        fx.open(to).await;
+        let v = fx.send("menu").await;
+        let row = |v: &Value, n: usize| v["screen"].as_str().unwrap().lines().nth(n - 1).unwrap_or("").to_string();
+        assert_eq!((v["ended_by"].as_str(), v["full_screen"].as_bool(), out(&v)), (Some("full_screen_program"), Some(true), ""), "{v:#}");
+        assert_eq!((row(&v, 2).trim(), row(&v, 6).as_str()), ("Fake Switch Menu", "     Reboot Switch"), "{v:#}");
+        assert_eq!((v["highlighted"][0]["row"].as_u64(), v["highlighted"][0]["text"].as_str()), (Some(4), Some("Status and Counters")), "{v:#}");
+        assert!(!v.to_string().contains("FakeFake") && row(&v, 5).contains("Show the key ghp_[REDACTED"), "{v:#}");
+
+        // A harmless entry, and one with a secret in its words.
+        assert!(row(&ok(fx.keys(&["Enter"]).await), 20).contains("chosen: Status"));
+        let v = ok(fx.keys(&["Down"]).await);
+        assert!(v["highlighted"][0]["row"] == 5 && v["highlighted"][0]["text"].is_null() && row(&v, 5).contains("ghp_[REDACTED") && !v.to_string().contains("FakeFake"), "{v:#}");
+        // Two keys at once: nobody has seen where Enter lands.
+        fx.held(fx.keys(&["Down", "Enter"]).await);
+        ok(fx.keys(&["Down"]).await);
+        for keys in [&["Enter"][..], &["C-m"], &["Space"]] {
+            fx.held(fx.keys(keys).await);
+        }
+        fx.held(fx.m.send(&fx.who, None, "", None, Wanted::default()).await);
+        let id = fx.held(fx.keys(&["Enter"]).await);
+        assert!(fx.panel.pending().iter().any(|p| format!("{:?}", p.report).contains("Reboot Switch")));
+        fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+        // The approval is for this entry: not for the one that the highlight has moved to.
+        ok(fx.keys(&["Up"]).await);
+        let f = fx.m.keys(&fx.who, None, &["Enter".to_string()], Some(&id), Wanted::default()).await.unwrap_err();
+        assert_eq!(f.kind, "approval_not_valid", "{}", f.message);
+        assert!(!seen.has("chosen: Reboot Switch"));
+        ok(fx.keys(&["Down"]).await);
+        let id = fx.held(fx.keys(&["Enter"]).await);
+        fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+        let v = ok(fx.m.keys(&fx.who, None, &["Enter".to_string()], Some(&id), Wanted::default()).await);
+        assert!(seen.has("chosen: Reboot Switch") && row(&v, 20).contains("chosen: Reboot"), "{v:#}");
+
+        let v = ok(fx.keys(&["q"]).await);
+        assert!(v["ended_by"] == "prompt" && v.get("screen").is_none() && v["current_line"] == "sw-fake#", "{v:#}");
+        let v = ok(fx.m.read(&fx.who, None, Wanted { as_shown: true, ..Default::default() }).await);
+        assert!(v["full_screen"] == false && v["screen"].as_str().unwrap().contains("sw-fake#"), "{v:#}");
+        assert!(!fx.audit().contains("FakeFake"));
+        fx.m.end_all("core_stopped", "the test ends").await;
+    }
+}
+
+/// The menu stands where the password question was, and what the device echoed of the password is nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_menu_behind_a_password_question_is_whole() {
+    for program in ["menu login", "menu alt login"] {
+        let (port, seen) = telnet_switch(false, true);
+        let fx = fx().await;
+        fx.open(telnet(port)).await;
+        fx.person.answers.lock().unwrap().push(FAKE_PASSWORD);
+        let v = fx.send(program).await;
+        let screen = v["screen"].as_str().unwrap_or_default();
+        assert!(seen.has("menu login ok") && v["password"] == "provided", "{program}: {v:#}");
+        assert!(["Fake Switch Menu", "Status and Counters", "Reboot Switch", "Logout"].iter().all(|w| screen.contains(w)), "{program}: {v:#}");
+        ok(fx.keys(&["Down"]).await);
+        ok(fx.keys(&["Down"]).await);
+        fx.held(fx.keys(&["Enter"]).await);
+        ok(fx.keys(&["q"]).await);
+        let v = ok(fx.m.read(&fx.who, None, Wanted { lines: Some(200), as_shown: true, ..Default::default() }).await);
+        assert!(!v.to_string().contains(FAKE_PASSWORD) && v["screen"].as_str().unwrap().contains("sw-fake#"), "{program}: {v:#}");
+        assert!(!fx.audit().contains(FAKE_PASSWORD));
+        fx.m.end_all("core_stopped", "the test ends").await;
+    }
+}
+
+/// A page has no lines whose number says when they were written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_from_before_a_conversation_got_the_console_is_withheld() {
+    for program in ["menu", "menu alt"] {
+        let (port, seen) = telnet_switch(false, false);
+        let fx = fx().await;
+        let name = fx.open(telnet(port)).await["session"].as_str().unwrap().to_string();
+        fx.send("show version").await;
+        assert!(fx.send(program).await["screen"].as_str().unwrap().contains("Reboot Switch"));
+        ok(fx.keys(&["Down"]).await);
+        ok(fx.keys(&["Down"]).await);
+        fx.m.release(&fx.who, None).unwrap_or_else(|f| panic!("{}", f.message));
+
+        let other = ConversationId::external("conversation-other").unwrap();
+        let secret = |v: &Value| ["Reboot", "Status", "Fake Switch", "uptime"].iter().any(|w| v.to_string().contains(w));
+        let key = |k: &str| {
+            let (m, other, name, k) = (&fx.m, &other, &name, [k.to_string()]);
+            async move { m.keys(other, Some(name), &k, None, Wanted::default()).await }
+        };
+        for as_shown in [false, true] {
+            let v = ok(fx.m.read(&other, Some(&name), Wanted { lines: Some(200), as_shown, ..Default::default() }).await);
+            assert!(v["screen_withheld"] == true && v["full_screen"] == true && !secret(&v) && v["notes"].to_string().contains("before this conversation"), "{program}: {v:#}");
+        }
+        // The highlighted entry is risky: held, and its words are the person's only.
+        let f = key("Enter").await.unwrap_err();
+        assert!(f.kind == "held_for_approval" && !f.message.contains("Reboot") && !serde_json::to_string(&f.data).unwrap().contains("Reboot"), "{program}: {}", f.message);
+        assert!(!seen.has("chosen: Reboot Switch"));
+        // A key that redraws the old page does not make it theirs.
+        let v = ok(key("Up").await);
+        assert!(v["screen_withheld"] == true && !secret(&v), "{program}: {v:#}");
+        // The program has left. What stood on the screen stays hidden, what follows is theirs, also a page.
+        let v = ok(key("q").await);
+        assert!(!secret(&v) && v["current_line"] == "sw-fake#", "{program}: {v:#}");
+        let v = ok(fx.m.read(&other, Some(&name), Wanted { lines: Some(200), as_shown: true, ..Default::default() }).await);
+        assert!(!secret(&v) && v["screen"].as_str().unwrap().contains("sw-fake#"), "{program}: {v:#}");
+        let v = ok(fx.m.send(&other, Some(&name), program, None, Wanted::default()).await);
+        assert!(v["screen"].as_str().unwrap().contains("Reboot Switch") && !v.to_string().contains("uptime"), "{program}: {v:#}");
+        ok(key("q").await);
+        let v = ok(fx.m.send(&other, Some(&name), "show version", None, Wanted::default()).await);
+        assert!(out(&v).contains("uptime"), "{program}: {v:#}");
+        fx.m.end_all("core_stopped", "the test ends").await;
+    }
+}
+
+/// What the person did before they handed the console over is theirs, with a full-screen program too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_of_the_person_is_withheld_after_the_hand_over() {
+    let (port, seen) = telnet_switch(false, false);
+    let fx = fx().await;
+    let o = fx.m.open_person(PersonOpen { to: telnet(port), account: None, by: "user-test".into(), host_id: None, label: Some("core-sw.example.test".into()), size: (100, 30), attempt: Default::default() }).await.unwrap_or_else(|f| panic!("{}", f.message));
+    until(&seen, "sub [31, 0, 100, 0, 30]").await;
+    fx.m.window_input(o.id, b"menu\r", 512).unwrap();
+    until(&seen, "menu").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    fx.m.request(&o.session, &fx.who).unwrap();
+    fx.m.hand_over(&o.session, &fx.who, 0).await.unwrap_or_else(|e| panic!("{e:?}"));
+    let v = ok(fx.m.read(&fx.who, None, Wanted { lines: Some(100), as_shown: true, ..Default::default() }).await);
+    assert!(v["screen_withheld"] == true && !v.to_string().contains("Reboot"), "{v:#}");
+    let v = ok(fx.keys(&["q"]).await);
+    assert!(!v.to_string().contains("Reboot") && v["current_line"] == "sw-fake#", "{v:#}");
+    assert!(fx.send("menu").await["screen"].as_str().unwrap().contains("Reboot Switch"));
+    fx.m.end_all("core_stopped", "the test ends").await;
+}
+
 /// Removes the container of the test, however it ends.
 struct Container(String);
 

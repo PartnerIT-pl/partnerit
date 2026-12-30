@@ -103,6 +103,36 @@ impl<R: Read, W: Write> Switch<R, W> {
         }
     }
 
+    /// The switch's menu: the arrows move, Enter takes the entry, `q` leaves. It draws on the main screen, as switches do, or on
+    /// the alternate one.
+    fn menu(&mut self, alternate: bool) -> Option<()> {
+        // Visibly fake, built from parts so that the source holds no secret-shaped literal.
+        let key = format!("Show the key {}_{}", "ghp", "Fake".repeat(9));
+        let entries = ["Status and Counters", key.as_str(), "Reboot Switch", "Logout"];
+        self.say(if alternate { "\x1b[?1049h\x1b[?25l" } else { "\x1b[?25l" })?;
+        let (mut at, mut last) = (0, String::new());
+        loop {
+            let mut page = String::from("\x1b[2J\x1b[2;10HFake Switch Menu");
+            for (i, e) in entries.iter().enumerate() {
+                page += &format!("\x1b[{};6H{}{e}\x1b[0m", 4 + i, if i == at { "\x1b[7m" } else { "" });
+            }
+            self.say(&format!("{page}\x1b[20;3H{last}"))?;
+            match self.key()? {
+                b'\x1b' => {
+                    // `ESC [ A` or `ESC [ B`.
+                    self.key()?;
+                    at = if self.key()? == b'B' { (at + 1).min(entries.len() - 1) } else { at.saturating_sub(1) };
+                }
+                b'\r' => {
+                    last = format!("chosen: {}", entries[at]);
+                    self.seen.push(last.clone());
+                }
+                b'q' => return self.say(if alternate { "\x1b[?25h\x1b[?1049l" } else { "\x1b[?25h\x1b[24;1H\n" }),
+                _ => {}
+            }
+        }
+    }
+
     pub fn run(mut self) -> Option<()> {
         if self.login {
             self.say("\nUser Access Verification\n\nUsername: ")?;
@@ -196,6 +226,15 @@ impl<R: Read, W: Write> Switch<R, W> {
                 "configure terminal" => prompt = "sw-fake(config)#",
                 "end" => prompt = "sw-fake#",
                 "linux" => prompt = "root@board:~# ",
+                "menu" | "menu alt" => self.menu(l == "menu alt")?,
+                // The login of a switch whose console is a menu: a page of its own, and the menu in its place.
+                "menu login" | "menu alt login" => {
+                    self.say("\x1b[?25l\x1b[2J\x1b[2;10HFake Switch Login\x1b[12;3HPassword: ")?;
+                    let echo = self.echoes_password;
+                    let ok = self.line(echo)? == FAKE_PASSWORD;
+                    self.seen.push(if ok { "menu login ok" } else { "menu login wrong" });
+                    self.menu(l == "menu alt login")?;
+                }
                 "exit" => return self.say("Bye\n"),
                 _ => {}
             }

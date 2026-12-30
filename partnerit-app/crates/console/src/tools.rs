@@ -28,7 +28,7 @@ where
 }
 
 fn wanted(a: &Map<String, Value>) -> Wanted {
-    Wanted { wait: int_arg(a, "wait_seconds"), pages: int_arg(a, "pages"), lines: int_arg(a, "lines") }
+    Wanted { wait: int_arg(a, "wait_seconds"), pages: int_arg(a, "pages"), lines: int_arg(a, "lines"), as_shown: a.get("as_shown").and_then(Value::as_bool).unwrap_or(false) }
 }
 
 /// The destination of `connect`.
@@ -115,7 +115,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<ConsoleManager>) -> Result<
     reg(
         "tmux_console_keys",
         Reach::Session,
-        "Press keys on a device's console: Enter, Tab, C-c, C-z, C-u, C-^, Up, Down, Space, Escape, ..., or characters as they are ([\"y\"], [\"show ip ?\"]). For single-key answers, help, completion and to leave something. [\"Break\"] alone sends the BREAK signal (held for the user's approval: it stops the running system of many devices). After a key that edits the line (Tab, arrows) send Enter in a call of its own.",
+        "Press keys on a device's console: Enter, Tab, C-c, C-z, C-u, C-^, Up, Down, Space, Escape, ..., or characters as they are ([\"y\"], [\"show ip ?\"]). For single-key answers, help, completion and to leave something. [\"Break\"] alone sends the BREAK signal (held for the user's approval: it stops the running system of many devices). After a key that edits the line (Tab, arrows) send Enter in a call of its own. In a full-screen menu press one key at a time and look at the returned `screen` and `highlighted` before the next one: Enter, Space or a number that chooses an entry which reboots, resets, stops or changes something is held for the user's approval, and so is a call that moves the selection and presses Enter in a menu with such an entry.",
         schema(json!({"keys": {"type": "array", "items": {"type": "string"}}, "session": session(), "wait_seconds": wait(15), "pages": pages(), "approval": approval()}), &["keys"]),
         handler(mgr, |m, c, a| async move {
             let keys: Vec<String> = a.get("keys").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
@@ -126,8 +126,8 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<ConsoleManager>) -> Result<
     reg(
         "tmux_console_read",
         Reach::Session,
-        "Read what a device wrote since your last call, waiting for its prompt or for silence; with `lines` the last lines again. Types nothing, except Space for `pages` of --More--. When the device waits for a password, the user is asked for it.",
-        schema(json!({"session": session(), "wait_seconds": wait(5), "pages": pages(), "lines": {"type": "integer", "description": format!("The last 1-{MAX_LINES} lines, also ones read before")}}), &[]),
+        "Read what a device wrote since your last call, waiting for its prompt or for silence; with `lines` the last lines again. Types nothing, except Space for `pages` of --More--. While a full-screen program or menu has the console, every console tool returns a screenshot as text instead of output: `screen` with the rows exactly as displayed, `size`, `cursor`, `highlighted` (usually the selected entry; rows and columns count from 1). When the device waits for a password, the user is asked for it.",
+        schema(json!({"session": session(), "wait_seconds": wait(5), "pages": pages(), "lines": {"type": "integer", "description": format!("The last 1-{MAX_LINES} lines, also ones read before")}, "as_shown": {"type": "boolean", "description": "Always add the screenshot"}}), &[]),
         handler(mgr, |m, c, a| async move { m.read(&c.conversation, str_arg(&a, "session"), wanted(&a)).await }),
     )?;
 

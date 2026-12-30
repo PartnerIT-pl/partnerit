@@ -182,7 +182,19 @@ pub fn selects(screen: &Screen, typed: &TypedInput) -> Option<Selected> {
     match typed_entry(&screen.lines, &answers) {
         Typed::Risky(s) => Some(s),
         Typed::Harmless => None,
-        Typed::Nothing => highlighted(&screen.view, &typed.menu_keys()),
+        Typed::Nothing => hidden_entry(&screen.view, &answers).or_else(|| highlighted(&screen.view, &typed.menu_keys())),
+    }
+}
+
+/// An answer to a menu whose rows the caller of the tool may not see. The person can.
+fn hidden_entry(v: &ScreenView, answers: &[String]) -> Option<Selected> {
+    if !v.screen.iter().any(|r| r.hidden) {
+        return None;
+    }
+    match typed_entry(&v.screen.iter().map(|r| r.text.clone()).collect::<Vec<_>>(), answers) {
+        Typed::Risky(s) if s.read => Some(Selected { read: false, says: "an entry of a menu that this conversation may not see (it is older than its access to the session); the entry's words are risky: read them in the terminal".into() }),
+        Typed::Risky(s) => Some(s),
+        _ => None,
     }
 }
 
@@ -661,5 +673,9 @@ Enter an option: ";
         v.screen.iter_mut().for_each(|r| r.hidden = true);
         let s = highlighted(&v, ENTER).unwrap();
         assert!(!s.read && !s.says.contains("Reboot") && s.says.contains("may not see"), "{s:?}");
+        let mut v = drawn(60, 12, b"1) Show the state\r\n5) Reboot system\r\n\r\nEnter an option: ");
+        v.screen.iter_mut().for_each(|r| r.hidden = true);
+        let typed = |t: &str| hidden_entry(&v, &[t.to_string()]).map(|s| s.says);
+        assert!(typed("5").is_some_and(|s| !s.contains("Reboot")) && typed("1").is_none());
     }
 }

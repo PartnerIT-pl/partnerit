@@ -10,6 +10,11 @@
 //! - A password question of the device goes to the person ([`ConsoleResponder`]) and the answer goes to the wire, while every
 //!   input of an agent is refused.
 //! - Long answers are paged through with Space.
+//! - A full-screen program (a switch's menu, a boot manager, `top` behind a serial port) has no last line that ends an answer: the
+//!   call waits until the screen is still and returns it as a text screenshot, as the SSH tools do
+//!   (`partnerit_tool_common::screenshot`). Its page says nothing of who may read it, so a conversation gets only a page that
+//!   began after it got the console ([`Reader::since`]).
+//! - An entry of a menu is judged by its words, typed or highlighted (`partnerit_tool_common::menu`).
 
 use crate::guard::{self, At};
 use crate::prompt::{self, PromptKind, Waits};
@@ -33,14 +38,16 @@ use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
 use partnerit_pty::server::Core;
 use partnerit_secrets::IncidentSink;
-use partnerit_term_proto::{Baseline, Before, ModelStatus, ScreenModel, PreSendCheck, SendRequest, SessionConfig, TermError, TermSession};
+use partnerit_term_proto::{Baseline, Before, ModelStatus, PreSendCheck, ScreenModel, ScreenView, SendRequest, SessionConfig, TermError, TermSession, TypedInput};
 use partnerit_tool_common::attempt::Attempt;
 use partnerit_tool_common::limits::{missing, out_of_range};
+use partnerit_tool_common::menu::{self, Selected};
+use partnerit_tool_common::screenshot;
 use partnerit_tool_common::workspace::{Address, GateSlot, Passage, SessionStanding, Unanswered, WorkspaceGate, ANSWER_LIMIT};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
@@ -66,6 +73,12 @@ const DEFAULT_PAGES: i64 = 10;
 /// a device draws them in pieces.
 const KNOWN_QUIET: Duration = Duration::from_millis(150);
 const NEW_QUIET: Duration = Duration::from_millis(500);
+/// A full-screen program's page that never rests (a clock, a counter) is shown after this long. Over a serial line a page takes
+/// long: 50 rows of 160 characters at 9600 baud about eight seconds.
+const SETTLE: Duration = Duration::from_secs(2);
+const SETTLE_SERIAL: Duration = Duration::from_secs(10);
+/// The lines above the screen in which a secret that goes on on it is found, as for the SSH tools.
+const LEAD_LINES: usize = 1000;
 /// How often a password is asked for in one call: the device asks again after a wrong one.
 const PASSWORD_ROUNDS: usize = 3;
 
@@ -271,11 +284,30 @@ struct Reader {
     next: u64,
     /// The first line that is theirs: what stands above it was there before they got the console.
     first: u64,
+    /// The terminal when they got it. `None`: they opened the console, and everything on it is theirs.
+    since: Option<Baseline>,
 }
 
 impl Reader {
-    fn from(who: &ConversationId, line: u64) -> Reader {
-        Reader { who: who.clone(), next: line, first: line }
+    fn opened(who: &ConversationId) -> Reader {
+        Reader { who: who.clone(), next: 0, first: 0, since: None }
+    }
+
+    fn since(who: &ConversationId, b: Baseline) -> Reader {
+        Reader { who: who.clone(), next: b.line, first: b.line, since: Some(b) }
+    }
+
+    /// The first line of theirs from `from` on, as the terminal is now. Line numbers count from another place after a full-screen
+    /// program that was on the screen when they got the console has left, or after a repaint: then what can be told to be
+    /// theirs begins at the cursor's line.
+    fn readable(&mut self, from: u64, m: &ScreenModel) -> u64 {
+        if let Some(b) = self.since {
+            if b.generation != m.generation() || b.page.is_some() && b.page != m.page() {
+                let line = m.first_line_after_repaint().filter(|_| b.generation != m.generation()).unwrap_or(m.line_now());
+                *self = Reader::since(&self.who, Baseline { generation: m.generation(), line, page: m.page().filter(|_| b.generation != m.generation()) });
+            }
+        }
+        from.max(self.first)
     }
 }
 
@@ -293,7 +325,13 @@ struct Judge {
     permit: AtomicBool,
     /// The running call types a key that runs the line without being Enter.
     ends: AtomicBool,
+    /// What the input selects in the menu on the screen ([`ConsoleSession::selects`]). Set once, when the session is there.
+    menu: OnceLock<MenuCheck>,
+    /// The menu entry that the running call was judged with.
+    entry: Mutex<Option<String>>,
 }
+
+type MenuCheck = Box<dyn Fn(&TypedInput) -> Option<Selected> + Send + Sync>;
 
 impl Judge {
     /// `who`: who types. The check right before the typing asks only about the line, and names nobody.
@@ -323,6 +361,12 @@ struct LastCheck(Arc<Judge>);
 
 impl PreSendCheck for LastCheck {
     fn check(&self, req: &SendRequest<'_>) -> Result<(), String> {
+        // Also with an approval: it is for the entry that was highlighted then.
+        if let Some(now) = req.typed.and_then(|t| self.0.menu.get()?(t)) {
+            if lock(&self.0.entry).as_ref() != Some(&now.says) {
+                return Err("the menu on the device's console changed while the call was being prepared, and what the keys would choose now needs the user's approval. Nothing was sent. Read the console and call again.".into());
+            }
+        }
         if self.0.permit.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -377,6 +421,9 @@ impl ConsoleSession {
             return Waits::Unknown;
         }
         match prompt::read(&before) {
+            // The last row of a page that a program draws on the main screen. Its questions stay questions: many a device asks for
+            // the login and the password on a page of its own.
+            Waits::Prompt(_) | Waits::Pager if m.full_screen() => Waits::Unknown,
             // `All data will be erased. Press any key to continue` is no page to turn.
             Waits::Pager if prompt::asks_for_a_key(&before) && rules::dangerous_question(&self.around(m)) => Waits::Question,
             w => w,
@@ -416,6 +463,38 @@ impl ConsoleSession {
     fn line_now(&self) -> u64 {
         self.term.with_model(|m| m.line_now())
     }
+
+    fn full_screen(&self) -> bool {
+        self.term.with_model(|m| m.full_screen())
+    }
+
+    /// The screen with the rows marked that the reader may not see.
+    fn seen(&self, lead: usize) -> Result<ScreenView, TermError> {
+        let since = {
+            let mut r = lock(&self.reader);
+            let r = r.as_mut().ok_or(TermError::ScreenUnknown)?;
+            self.term.with_model(|m| r.readable(0, m));
+            r.since
+        };
+        match since {
+            None => self.term.view(lead, None),
+            Some(b) => self.term.view_since(lead, b),
+        }
+    }
+
+    /// The risky entry that `typed` selects in the menu on the screen. At a prompt there is no menu.
+    fn selects(&self, typed: &TypedInput) -> Option<Selected> {
+        if matches!(self.waits(), Waits::Prompt(_)) {
+            return None;
+        }
+        let mut view = self.term.with_model(|m| m.view(0));
+        let seen = self.seen(0).ok();
+        for (i, r) in view.screen.iter_mut().enumerate() {
+            r.hidden = seen.as_ref().and_then(|s| s.screen.get(i)).is_none_or(|s| s.hidden);
+        }
+        let lines = view.screen.iter().map(|r| if r.hidden { String::new() } else { r.text.clone() }).collect();
+        menu::selects(&menu::Screen { lines, view }, typed)
+    }
 }
 
 /// What the screen shows, to tell a change.
@@ -425,13 +504,15 @@ fn sight(m: &ScreenModel) -> Sight {
     let (before, after) = m.cursor_line();
     // A device that writes a line without end changes its end.
     let cut = before.char_indices().rev().nth(300).map_or(0, |(i, _)| i);
+    // A page changes anywhere, and a menu maybe only in its colours.
+    let after = if m.full_screen() { Some(m.view(0)).map(|v| format!("{} {:?}", v.text, v.highlights)).unwrap_or_default() } else { after };
     (m.generation(), m.line_now(), format!("{}:{}", before.len(), &before[cut..]), after)
 }
 
 /// How the wait for an answer ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ended {
-    /// `prompt`, `pager`, `question`, `login`, `password`, `silence`, `timeout`, `closed`.
+    /// `prompt`, `pager`, `question`, `login`, `password`, `full_screen_program`, `silence`, `timeout`, `closed`.
     how: &'static str,
     /// Whether the device certainly finished: its known prompt came, or a line that waits for an answer.
     certain: bool,
@@ -511,6 +592,8 @@ pub struct Wanted {
     pub pages: Option<i64>,
     /// Lines of output.
     pub lines: Option<i64>,
+    /// The text screenshot, also when no full-screen program runs.
+    pub as_shown: bool,
 }
 
 impl Wanted {
@@ -764,11 +847,15 @@ impl ConsoleManager {
 
     /// Opens a console for an agent. The person answers the device's password question in the window.
     pub async fn connect(&self, who: &ConversationId, to: Destination, account: Option<&str>, name: Option<&str>, wanted: Wanted) -> Result<Value, Fail> {
-        let r = self.connect_raw(who, &to, account, name, wanted).await;
+        let mut own = None;
+        let r = self.connect_raw(who, &to, account, name, wanted, &mut own).await;
         let named = match &r {
             Ok(v) => v["session"].as_str().map(str::to_string),
             Err(f) => f.data["session"].as_str().map(str::to_string),
         };
+        if let Some(sh) = own {
+            return self.done(sh, r);
+        }
         let sh = match named.and_then(|n| self.by_name(&n)) {
             Some(s) => self.shield(&s, who, "tmux_console_connect"),
             None => Shield::new(
@@ -791,7 +878,7 @@ impl ConsoleManager {
         }
     }
 
-    async fn connect_raw(&self, who: &ConversationId, to: &Destination, account: Option<&str>, name: Option<&str>, wanted: Wanted) -> Result<Value, Fail> {
+    async fn connect_raw(&self, who: &ConversationId, to: &Destination, account: Option<&str>, name: Option<&str>, wanted: Wanted, sh: &mut Option<Shield>) -> Result<Value, Fail> {
         let account = Self::checked_account(account)?;
         let max = wanted.lines()?;
         // Checked before anything is done; counted from the moment the console is open.
@@ -831,11 +918,12 @@ impl ConsoleManager {
         }
         let follow = wanted.follow(30)?;
         let t = self.lease(&s, who, follow_time(&follow))?;
-        *lock(&s.reader) = Some(Reader::from(who, 0));
+        *lock(&s.reader) = Some(Reader::opened(who));
         let _g = self.action(&s).await?;
         let turn = s.term.turn();
         let f = s.term.in_turn(turn, self.follow(&s, follow, 0, None)).await?;
-        let mut v = self.answer(&s, f, max, t.notes.clone());
+        let sh = sh.insert(self.shield(&s, who, "tmux_console_connect"));
+        let mut v = self.answer(&s, f, max, t.notes.clone(), sh, false);
         v["target"] = json!(s.to.label());
         v["interface"] = json!(s.interface().as_str());
         v["encrypted"] = json!(!s.interface().over_network());
@@ -940,6 +1028,8 @@ impl ConsoleManager {
             person: person.map(|p| p.0),
             passage,
         });
+        let of = Arc::downgrade(&s);
+        let _ = s.judge.menu.set(Box::new(move |t| of.upgrade()?.selects(t)));
         if let Some(p) = &s.person {
             if let Some(h) = &p.host_id {
                 s.ctx.set_host_id(h);
@@ -1124,6 +1214,17 @@ impl ConsoleManager {
                     return Ended { how: w.as_str(), certain: same || !matches!(w, Waits::Prompt(_)) };
                 }
             }
+            if s.full_screen() && (changed || quiet >= self.settings.silence) {
+                // The cursor's line says nothing of a page: the whole screen has to rest.
+                let settle = if s.interface().over_network() { SETTLE } else { SETTLE_SERIAL };
+                let left = f.deadline.saturating_duration_since(Instant::now());
+                let still = left.is_zero() || s.term.still(NEW_QUIET, settle.min(left)).await;
+                if s.full_screen() && s.waits() == Waits::Unknown {
+                    s.note_prompt(&Waits::Unknown);
+                    return Ended { how: "full_screen_program", certain: still && !left.is_zero() };
+                }
+                continue;
+            }
             if quiet >= self.settings.silence {
                 return Ended { how: "silence", certain: false };
             }
@@ -1159,6 +1260,7 @@ impl ConsoleManager {
                 "password" if rounds < PASSWORD_ROUNDS && *lock(&s.declined) != Some(s.line_now()) => {
                     rounds += 1;
                     let line = s.line_now();
+                    let asked = s.term.with_model(|m| m.cursor_line().0);
                     output.extend(self.lines(s, from));
                     let outcome = self.ask_password(s).await?;
                     password = Some(outcome);
@@ -1172,7 +1274,18 @@ impl ConsoleManager {
                     f.deadline = f.deadline.max(Instant::now() + Duration::from_secs(20));
                     // Whatever a device echoes of a password stays on the question's line, and nobody reads that line again.
                     let next = self.ended(s, &before, &f).await;
-                    from = s.term.forget_before(Baseline { line: line + 1, ..s.term.baseline() }).line;
+                    let now = s.term.baseline();
+                    // The menu of a device may stand where the question was. Then the echo is gone from the screen with the question,
+                    // and only what is above the screen can hold it: blank rows in the menu would hide its entries from the guard.
+                    let redrawn = s.term.with_model(|m| (m.full_screen() && !m.visible_lines().iter().any(|l| l.contains(asked.trim()))).then(|| m.log_total()));
+                    let after = s.term.forget_before(Baseline { line: redrawn.unwrap_or(line + 1), ..now });
+                    from = after.line;
+                    if let Some(r) = lock(&s.reader).as_mut() {
+                        // A repaint of the terminal brings the line back; the reader begins below it. A page that was theirs stays so.
+                        let first = s.term.with_model(|m| r.readable(from, m));
+                        let page = after.page.filter(|p| r.since.is_some_and(|b| b.page == Some(*p)));
+                        *r = Reader::since(&r.who, Baseline { line: first, page, ..after });
+                    }
                     if next.how == "password" {
                         notes.push("The device asked for the password again: it did not accept the first answer.".into());
                     }
@@ -1182,14 +1295,25 @@ impl ConsoleManager {
             }
         };
         output.extend(self.lines(s, from));
-        if let Some(r) = lock(&s.reader).as_mut() {
-            r.next = s.line_now();
+        // Under a full-screen program nothing of the lines was given.
+        if !s.full_screen() {
+            if let Some(r) = lock(&s.reader).as_mut() {
+                r.next = s.line_now();
+            }
         }
         Ok(Followed { ended, output, notes, password })
     }
 
-    /// The lines from `from` to the cursor's, without what a pager left.
+    /// The lines from `from` to the cursor's, without what a pager left and what the reader may not see. A full-screen program's
+    /// rows are no output: the screenshot has them.
     fn lines(&self, s: &ConsoleSession, from: u64) -> Vec<String> {
+        if s.full_screen() {
+            return Vec::new();
+        }
+        let from = {
+            let mut r = lock(&s.reader);
+            r.as_mut().map_or(from, |r| s.term.with_model(|m| r.readable(from, m)))
+        };
         let mut l = s.term.with_model(|m| {
             let (l, first) = m.lines_from(from);
             let upto = (m.line_now() + 1).saturating_sub(first) as usize;
@@ -1252,14 +1376,18 @@ impl ConsoleManager {
         done("provided")
     }
 
-    /// The result of a call that followed the device.
-    fn answer(&self, s: &ConsoleSession, f: Followed, max: usize, mut notes: Vec<String>) -> Value {
+    /// The result of a call that followed the device. `as_shown`: with the screenshot, whatever is on the screen.
+    fn answer(&self, s: &ConsoleSession, f: Followed, max: usize, mut notes: Vec<String>, sh: &mut Shield, as_shown: bool) -> Value {
         let mut out = f.output;
         while out.last().is_some_and(|l| l.trim().is_empty()) {
             out.pop();
         }
         let left_out = out.len().saturating_sub(max);
-        let current = s.term.with_model(|m| m.cursor_line().0);
+        let page = s.full_screen();
+        let shot = (page || as_shown).then(|| s.seen(LEAD_LINES));
+        // The cursor's row of a page that is not theirs is not theirs either.
+        let hidden = page && shot.as_ref().is_some_and(|v| v.as_ref().is_ok_and(|v| v.screen.iter().all(|r| r.hidden)));
+        let current = if hidden { String::new() } else { s.term.with_model(|m| m.cursor_line().0) };
         let mut v = json!({
             "session": s.name(),
             "output": out[left_out..].join("\n"),
@@ -1268,6 +1396,22 @@ impl ConsoleManager {
             "end_is_certain": f.ended.certain,
             "exit_code": Value::Null,
         });
+        match shot {
+            None => {}
+            Some(_) if hidden => {
+                v["full_screen"] = json!(true);
+                v["screen_withheld"] = json!(true);
+                notes.push("A full-screen program has the console, and its page was there before this conversation got the console (or the terminal was drawn again since), so it is not shown: its rows cannot be told from what others saw. Ask the user to look and to leave the program, or leave it with its own key when the user names one; what comes after it is shown.".into());
+            }
+            Some(Err(_)) => notes.push("The terminal's screen is not known at the moment: call tmux_console_read again.".into()),
+            Some(Ok(view)) => {
+                let (fields, red) = screenshot::fields(&view, &s.ctx.redact(&view.text));
+                if let (Some(to), Value::Object(fields)) = (v.as_object_mut(), fields) {
+                    to.extend(fields);
+                }
+                v["screen"] = json!(sh.redacted("screen", red));
+            }
+        }
         if left_out > 0 {
             v["lines_left_out"] = json!(left_out);
             notes.push(format!("The first {left_out} lines of the output are left out; tmux_console_read with `lines` shows more."));
@@ -1284,6 +1428,8 @@ impl ConsoleManager {
             "question" => Some("The device waits for an answer to its own question (current_line): answer with tmux_console_keys (one key, or [\"Enter\"]) or tmux_console_send, or refuse."),
             "login" => Some("The device asks for an account name: send it with tmux_console_send. The user types the password in the application's window when the device asks for it."),
             "password" => Some("The device waits for a password and the user did not give it. Do not send one. Leave the question with tmux_console_keys [\"C-c\"], or ask the user to take control and type it."),
+            "full_screen_program" if hidden => None,
+            "full_screen_program" => Some("A full-screen program has the console: `screen` is the page as displayed, and `highlighted` its selected entry. Press one key at a time with tmux_console_keys and look at the new screen before the next one."),
             "closed" => Some("The session has ended; this is what it showed last."),
             _ => None,
         };
@@ -1304,9 +1450,9 @@ impl ConsoleManager {
         match r.as_ref() {
             Some(r) if r.who == *who => r.next,
             _ => {
-                let line = s.line_now();
-                *r = Some(Reader::from(who, line));
-                line
+                let b = s.term.baseline();
+                *r = Some(Reader::since(who, b));
+                b.line
             }
         }
     }
@@ -1379,6 +1525,7 @@ impl ConsoleManager {
             let help = lines.len() == 1 && text.ends_with('?') && !matches!(lock(&s.judge.prompt).as_ref().map(|p| p.0), Some(PromptKind::Posix | PromptKind::PowerShell)) && waits != Waits::Question;
             let at = s.judge.at(s.question(), Some(who));
             let first = s.term.typed_raw(lines[0]);
+            let entry = if help { None } else { s.selects(&first) };
             // A question takes an answer, everything else a command.
             let block = bare_secret(text, ANY_SHELL).or_else(|| if help { None } else { guard::answer(lines[0], &at).or_else(|| guard::typed(&first, true, &at)).or_else(|| guard::lines(&lines[1..].join("\n"), &at)) });
             let judged = match first.continued() {
@@ -1389,9 +1536,11 @@ impl ConsoleManager {
                     _ => text.to_string(),
                 },
             };
+            let (block, judged) = with_entry(&s, block, judged, &entry);
             let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "send", field: "text", text: &judged, sent: Some(text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref() };
             let approved = self.judge(&s, &call, block, &mut sh).await?;
             s.judge.before_typing(approved, &waits, false);
+            *lock(&s.judge.entry) = entry.map(|e| e.says);
             let mut notes = t.notes.clone();
             if s.interface().over_network() && lines.iter().any(|l| rules::may_cut_the_path(l)) {
                 notes.push("This line can take an interface or an address down. The console runs over the network: if it uses that path, the session ends here.".into());
@@ -1404,7 +1553,7 @@ impl ConsoleManager {
             let sent = s.term.in_turn(turn, self.type_lines(&s, &lines, help, approved.then_some(who), from, follow)).await;
             let (f, unsent) = sent?;
             record(&self.audit, &s.ctx, "console_send", json!({"interface": s.interface().as_str(), "text": written(text, ANY_SHELL), "lines": lines.len() - unsent.len(), "ended_by": f.ended.how, "approval": approval}));
-            let mut v = self.answer(&s, f, max, notes);
+            let mut v = self.answer(&s, f, max, notes, &mut sh, false);
             if !unsent.is_empty() {
                 v["lines_not_sent"] = json!(unsent.len());
                 note(&mut v, "The rest of the lines was not sent, because the device did not come back to its prompt after the line before them. Look at current_line first.");
@@ -1497,6 +1646,7 @@ impl ConsoleManager {
             let runs = ctrl_z(&sent);
             let as_enter: Vec<String> = names.iter().map(|k| if k.contains('\u{1a}') { k.replace('\u{1a}', "\r") } else if ctrl_z(&bytes(k)) { "Enter".into() } else { k.clone() }).collect();
             let typed = s.term.typed_keys(&as_enter);
+            let entry = if brk { None } else { s.selects(&s.term.typed_keys(names)) };
             let literal: String = names.iter().filter(|k| *k != "Enter").map(String::as_str).collect();
             let block = if brk { guard::break_signal() } else { bare_secret(&literal, ANY_SHELL).or_else(|| guard::answer(&String::from_utf8_lossy(&sent), &at)).or_else(|| guard::typed(&typed, runs, &at)) };
             let judged = match (brk, &at.question) {
@@ -1507,9 +1657,11 @@ impl ConsoleManager {
                     _ => typed.shown().to_string(),
                 }),
             };
+            let (block, judged) = with_entry(&s, block, judged, &entry);
             let call = GateCall { transport: Transport::Console, ctx: &s.ctx, who, tool: "keys", field: "keys", text: &judged, sent: Some(&text), approval, what: "sent", shells: ANY_SHELL, secret: secret.as_ref() };
             let approved = self.judge(&s, &call, block, &mut sh).await?;
             s.judge.before_typing(approved, &waits, sent.len() == 1);
+            *lock(&s.judge.entry) = entry.map(|e| e.says);
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();
@@ -1535,7 +1687,7 @@ impl ConsoleManager {
                 })
                 .await?;
             record(&self.audit, &s.ctx, "console_keys", json!({"interface": s.interface().as_str(), "keys": written(&text, ANY_SHELL), "ended_by": f.ended.how, "approval": approval}));
-            let mut v = self.answer(&s, f, max, t.notes.clone());
+            let mut v = self.answer(&s, f, max, t.notes.clone(), &mut sh, false);
             if let Some(id) = approval {
                 v["approval"] = json!(id);
             }
@@ -1550,7 +1702,7 @@ impl ConsoleManager {
     /// of the last lines the conversation may see.
     pub async fn read(&self, who: &ConversationId, name: Option<&str>, wanted: Wanted) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
-        let sh = self.shield(&s, who, "tmux_console_read");
+        let mut sh = self.shield(&s, who, "tmux_console_read");
         let r = async {
             let (follow, max) = (wanted.follow(5)?, wanted.lines()?);
             let t = self.lease(&s, who, follow_time(&follow))?;
@@ -1565,7 +1717,7 @@ impl ConsoleManager {
                 let _g = s.action.try_lock().map_err(|_| password_open(&s))?;
                 let from = self.read_from(&s, who);
                 let f = Followed { ended: Ended { how: "not_waited", certain: false }, output: self.lines(&s, from), notes: Vec::new(), password: None };
-                let mut v = self.answer(&s, f, max, t.notes.clone());
+                let mut v = self.answer(&s, f, max, t.notes.clone(), &mut sh, wanted.as_shown);
                 v["control"] = json!("user");
                 return Ok(v);
             }
@@ -1578,7 +1730,10 @@ impl ConsoleManager {
                 from = from.min(s.line_now().saturating_sub(max as u64)).max(first);
             }
             let f = s.term.in_turn(turn, self.follow(&s, follow, from, None)).await?;
-            Ok(self.answer(&s, f, max, t.notes.clone()))
+            if wanted.as_shown {
+                s.term.still(NEW_QUIET, SETTLE).await;
+            }
+            Ok(self.answer(&s, f, max, t.notes.clone(), &mut sh, wanted.as_shown))
         }
         .await;
         self.done(sh, r)
@@ -1767,6 +1922,24 @@ fn follow_time(f: &Follow) -> Duration {
 
 fn cancelled(to: &Destination) -> Fail {
     Fail::new(code::BUSY, "cancelled", format!("The connection to {} was cancelled.", to.label()))
+}
+
+/// The judgement with the menu entry that the input selects. The entry's words go into the text that the approval is for, so an
+/// approval of `Enter` on one entry is none for another. An answer that belongs to an approved command is judged too: the
+/// command did not say which entry of its menu would be chosen.
+fn with_entry(s: &ConsoleSession, block: Option<Block>, judged: String, entry: &Option<Selected>) -> (Option<Block>, String) {
+    let Some(entry) = entry else { return (block, judged) };
+    let says = s.ctx.redact(&entry.says).text;
+    let judged = format!("{judged} ({says})");
+    let block = match block {
+        Some(Block::NeedsApproval { rule, mut risks }) => {
+            risks.push(says);
+            Block::NeedsApproval { rule, risks }
+        }
+        Some(secret) => secret,
+        None => Block::NeedsApproval { rule: None, risks: vec![says] },
+    };
+    (Some(block), judged)
 }
 
 fn password_open(s: &ConsoleSession) -> Fail {

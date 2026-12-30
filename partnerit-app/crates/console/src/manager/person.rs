@@ -311,12 +311,13 @@ impl ConsoleManager {
         }
         s.note_prompt(&waits);
         let now = s.term.baseline();
-        let from = s.term.forget_before(Baseline { line: now.line.saturating_sub(u64::from(share_lines)), ..now }).line;
+        let since = s.term.forget_before(Baseline { line: now.line.saturating_sub(u64::from(share_lines)), ..now });
+        let from = since.line;
         self.book.leases().hand_over(&s.id(), who, s.ctx.sends()).map_err(HandOverError::Custody)?;
         s.ctx.set_actor(who);
         s.ctx.note_send();
         s.judge.end_approval();
-        *lock(&s.reader) = Some(Reader::from(who, from));
+        *lock(&s.reader) = Some(Reader::since(who, since));
         record(&self.audit, &s.ctx, "session_handed_over", json!({"to": who.as_str(), "how": "request", "share_lines": share_lines, "baseline_line": from}));
         let mut notes = vec![format!(
             "The person handed you console '{}' ({}). The device is as the person left it, maybe logged in with their rights or in a configuration mode: read the console first. Give it back with tmux_console_release when you are done; an agent never disconnects it.",
