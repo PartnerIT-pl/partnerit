@@ -160,6 +160,9 @@ pub struct Origin {
     /// there needs no confirmation here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
+    /// A note: the account that uploaded it, as the server names it. `None` from a server that does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// A key that a later complete run of its collector no longer reported.

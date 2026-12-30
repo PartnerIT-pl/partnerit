@@ -194,10 +194,15 @@ pub fn valid_serial_line(s: &str) -> bool {
     baud && shape && matches!((words.next(), words.next()), (None | Some("rtscts" | "xonxoff"), None))
 }
 
+/// The instance in the name of a core, `<account>@<computer> (<instance>)`: it stays when the account or the computer is renamed.
+fn core_instance(core: &str) -> &str {
+    core.rsplit_once(" (").map_or(core, |(_, i)| i.trim_end_matches(')')).trim()
+}
+
 /// The id of the entry of one serial port of one core: the end of the port's name (there a name under `by-id` tells one adapter
 /// from another) and a hash of the core and the name. `ttyUSB0` of two computers are two ways in.
 pub fn serial_id(core: &str, port: &str) -> String {
-    let instance = core.rsplit_once(" (").map_or(core, |(_, i)| i.trim_end_matches(')')).trim();
+    let instance = core_instance(core);
     let name = slug(port.rsplit('/').next().unwrap_or(port), usize::MAX);
     let tail: String = name.chars().skip(name.chars().count().saturating_sub(23)).collect();
     let hash = &crate::kb::sha256_hex(format!("{instance}\0{port}").as_bytes())[..8];
@@ -221,7 +226,7 @@ pub fn access_fields(protocol: &str) -> &'static [&'static str] {
 /// `<account>@<computer> (<instance>)`. The start is readable, the core and the hash of the rest make it unique: a context
 /// name can be long and can differ from another only in characters that an id cannot hold.
 pub fn binding_id(core: &str, config: &str, name: &str) -> String {
-    let instance = core.rsplit_once(" (").map_or(core, |(_, i)| i.trim_end_matches(')')).trim();
+    let instance = core_instance(core);
     let hash = |t: &str| crate::kb::sha256_hex(t.as_bytes())[..8].to_string();
     let short: String = instance.strip_prefix("core-").unwrap_or("").chars().take(8).collect();
     let short = if short.len() == 8 && short.bytes().all(|b| b.is_ascii_hexdigit()) { short.to_ascii_lowercase() } else { hash(instance) };
@@ -995,10 +1000,14 @@ pub(crate) fn at_origin(entries: &[AccessEntry], url: &str, route: &[Option<Stri
     origin.is_some() && entries.iter().any(|e| e.protocol == "web" && e.route() == route.each_ref().map(Option::as_deref) && e.url.as_deref().and_then(url_parts).map(|(o, _)| o) == origin)
 }
 
-/// Whether two entries of one host are the same way in: one address and port, or one URL, over one route.
+/// Whether two entries of one host are the same way in: one address and port, one URL, or one serial port of one core's computer, over
+/// one route.
 pub(crate) fn same_way(a: &AccessEntry, b: &AccessEntry) -> bool {
     let target = if a.protocol == "web" {
         matches!((a.url.as_deref().and_then(url_parts), b.url.as_deref().and_then(url_parts)), (Some(x), Some(y)) if x == y)
+    } else if a.protocol == "serial" {
+        let at = |e: &AccessEntry| Some((e.serial_port.clone()?, core_instance(e.core.as_deref()?).to_string()));
+        at(a).is_some() && at(a) == at(b)
     } else {
         let at = |e: &AccessEntry| e.address.as_deref().map(|x| x.trim_end_matches('.').to_ascii_lowercase());
         at(a) == at(b) && port_of(&a.protocol, a.port, a.display) == port_of(&b.protocol, b.port, b.display)

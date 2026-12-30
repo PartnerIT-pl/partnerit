@@ -41,6 +41,8 @@ fn note(id: &str, document: NoteDocument, text: &str) -> ImportedNote {
         edited_at: None,
         deleted_at: None,
         device: Some("device-a".into()),
+        account: None,
+        own: false,
     }
 }
 

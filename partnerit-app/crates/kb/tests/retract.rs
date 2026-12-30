@@ -237,7 +237,7 @@ fn an_agents_note_is_taken_back_and_a_persons_is_not() {
     // not after a reopen, and not on the record the host is merged into.
     let back = ImportedNote {
         id: note.id.clone(), document: NoteDocument::Host, kind: note.kind, text: note.text.clone(), basis: note.basis.clone(), author: note.author.clone(), created_at: note.created_at.clone(), refs: vec![], revision: 0, edited_at: None,
-        deleted_at: None, device: None,
+        deleted_at: None, device: None, account: None, own: false,
     };
     let set = ImportSet { from: "server".into(), notes: vec![back.clone()], ..ImportSet::default() };
     drop(kb);

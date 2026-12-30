@@ -29,6 +29,10 @@
 //! merged into another ([`Kb::merge_host`]). That identifier follows from the old one ([`copies_of`]). A core that holds the
 //! note under the old one so knows the copy as the same note, without a word more from the server: the copy takes its place
 //! there, with its later changes and its deletion, and a note deleted there does not come back as its copy.
+//!
+//! Anybody can compute that identifier, and everybody who may add notes to the system can upload one under it, with the author of
+//! the agent. So a copy counts as the note only when the server says that one account uploaded both (`Origin::account`,
+//! `ImportedNote::own`). A server that does not say it leaves both notes standing.
 
 use std::collections::{HashMap, HashSet};
 
@@ -122,6 +126,11 @@ pub(crate) fn copies_of(id: &str) -> impl Iterator<Item = String> {
         Some(format!("{}-{}-8{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]))
     };
     std::iter::successors(Some(id.to_string()), next).skip(1).take(COPIES)
+}
+
+/// Whether `id` is one of those a merge gives ([`copies_of`]): no other identifier here has version 8.
+pub(crate) fn is_copy(id: &str) -> bool {
+    id.as_bytes().get(14) == Some(&b'8')
 }
 
 /// What tells one version of a note from another: the id, the revision and whether it is the deletion.

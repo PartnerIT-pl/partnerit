@@ -21,7 +21,7 @@
 //!                "reachable_from":[{"instance","host","account","last_connected_at"}]}],
 //!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
 //!                         "supersedes","device":{"id","name"},"own"}],"page","limit","total"},
-//!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs","revision","edited_at","deleted_at"}],
+//!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs","revision","edited_at","deleted_at","account","own"}],
 //!      "notes_page","notes_limit","notes_total",
 //!      "agent_facts":[{"fact_id","host_id","system_id" (null: the host in every system),"key","value","subject","basis",
 //!                      "channel","session","author","recorded_at","device":{"id","name"},"own","retracted" (then "value" and "basis" are null)}],
@@ -307,6 +307,11 @@ pub struct RemoteNote {
     pub edited_at: Option<String>,
     #[serde(default)]
     pub deleted_at: Option<String>,
+    /// The account that uploaded it, and whether it is the one this device is signed in with. An older server sends neither.
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// One page of a system's description (the hosts come with every page; the facts, the notes and the agents' facts are

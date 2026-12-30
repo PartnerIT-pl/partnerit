@@ -17,6 +17,8 @@ const HOST_C: &str = "55555555-5555-4555-8555-555555555555";
 const REMOTE: &str = "99999999-9999-4999-8999-999999999999";
 const BY: &str = "claude:conv-later";
 const LABEL: &str = "alice.example";
+/// The account of the cores of one person, as the server names it.
+const ALICE: &str = "account-alice";
 
 fn host(id: &str) -> Target {
     Target::host(id).unwrap()
@@ -77,6 +79,8 @@ fn sent(n: &Note) -> ImportedNote {
         edited_at: n.edited_at.clone(),
         deleted_at: n.deleted_at.clone(),
         device: None,
+        account: Some(ALICE.into()),
+        own: true,
     }
 }
 
@@ -241,6 +245,45 @@ fn what_came_from_another_core_does_not_come_back_doubled_after_a_merge_here() {
     assert_eq!(one.import(HOST_A, SYSTEM, &set()).unwrap().notes_updated, 1);
     drop(one);
     assert_eq!(texts(&open(d1.path(), &clock), HOST_A), ["Seen here."]);
+}
+
+/// The identifier of a note's copy can be computed by anybody, and another account that may add notes to the system can upload one under
+/// it with the author of the same agent.
+#[test]
+fn a_note_of_another_account_under_the_identifier_of_a_copy_takes_nothing_away() {
+    let clock = TestClock::at("2026-12-30T10:00:00Z");
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let one = open(dirs[0].path(), &clock);
+    let note = agent_note(&one, HOST_B, Some(SYSTEM), "Backups run at night.");
+    let before = server_notes(&one, &[HOST_B]);
+    one.merge_host(HOST_A, HOST_B).unwrap();
+    let copy = server_notes(&one, &[HOST_A]).remove(0);
+    assert_ne!(copy.id, note.id);
+    let theirs = |n: ImportedNote| ImportedNote { account: Some("account-mallory".into()), own: false, ..n };
+    let deleted = ImportedNote { text: String::new(), basis: String::new(), deleted_at: Some("2026-12-30T11:00:00Z".into()), ..copy.clone() };
+    let changed = ImportedNote { text: "Backups do not run.".into(), revision: 7, ..copy.clone() };
+    // An older server says of nobody who uploaded what: then nothing is touched either.
+    let unsaid = |n: ImportedNote| ImportedNote { account: None, own: false, ..n };
+
+    for (i, (original, gone, other)) in [(before[0].clone(), theirs(deleted.clone()), theirs(changed.clone())), (unsaid(before[0].clone()), unsaid(deleted.clone()), unsaid(changed.clone()))].into_iter().enumerate() {
+        let two = open(dirs[1 + i].path(), &clock);
+        // Both at once on a core that has neither: the deleted note of the other account does not keep the original away.
+        import(&two, HOST_C, vec![original, gone.clone()], vec![]);
+        assert_eq!(texts(&two, HOST_C), ["Backups run at night."], "{i}: with the original");
+        assert_eq!(import(&two, HOST_C, vec![gone], vec![]).notes_updated, 0);
+        assert_eq!(texts(&two, HOST_C), ["Backups run at night."], "{i}: after a deletion");
+        import(&two, HOST_C, vec![other], vec![]);
+        assert_eq!(texts(&two, HOST_C), ["Backups do not run.", "Backups run at night."], "{i}: a note of its own beside it");
+    }
+
+    // The core that made the copy holds it as its own.
+    for n in [theirs(deleted.clone()), theirs(changed.clone()), unsaid(deleted.clone()), unsaid(changed.clone())] {
+        assert_eq!(import(&one, HOST_A, vec![n], vec![]).notes_known, 1);
+        assert_eq!(texts(&one, HOST_A), ["Backups run at night."]);
+    }
+    // The person's own other core took it back.
+    assert_eq!(import(&one, HOST_A, vec![deleted], vec![]).notes_updated, 1);
+    assert!(texts(&one, HOST_A).is_empty());
 }
 
 // ---- 2: a move of a host's notes

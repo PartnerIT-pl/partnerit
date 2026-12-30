@@ -22,7 +22,8 @@
 //!   core wrote;
 //! - a note that another core copied when it merged two records of this machine is known by its identifier as the note held here
 //!   ([`crate::notes`]): the copy takes the held one's place, unless the held one is a later version, was deleted here, or was
-//!   written here. When both come in one download, only the copy is taken;
+//!   written here. When both come in one download, only the copy is taken. All this only when one account uploaded the note and
+//!   the copy; otherwise the copy is a note of its own, and the held one stays;
 //! - a way in that the person deleted on another core of theirs is deleted here first, and what is not later than its deletion
 //!   is not taken from anywhere (see [`crate::access_deletion`]);
 //! - nothing is added to the change list (but the deletion of a way in that the server knows under another identifier of the
@@ -125,6 +126,12 @@ pub struct ImportedNote {
     #[serde(default)]
     pub deleted_at: Option<String>,
     pub device: Option<String>,
+    /// The account that uploaded it, as the server says ([`Origin::account`]).
+    #[serde(default)]
+    pub account: Option<String>,
+    /// The server said that this account is the person's own.
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// A way into the host that the person deleted on another core of theirs ([`crate::ChangeEvent::AccessEntryDeleted`]).
@@ -255,6 +262,7 @@ impl Kb {
             remote_host,
             imported_at: now.clone(),
             own,
+            account: None,
         };
 
         // ---- deleted ways in, before the facts that would bring them back
@@ -542,7 +550,8 @@ impl Kb {
             let deleted = inner.deleted_notes.values().filter(|n| n.document_id == host_document);
             deleted.chain(inner.notes.iter().filter(|((d, _), _)| *d == host_document).flat_map(|(_, v)| v)).map(|n| (n.id.clone(), n.clone())).collect()
         };
-        let arriving: BTreeMap<String, &str> = set.notes.iter().filter(|n| n.document == NoteDocument::Host).map(|n| (n.id.to_ascii_lowercase(), n.author.trim())).collect();
+        let account = |n: &ImportedNote| n.account.as_deref().and_then(label);
+        let arriving: BTreeMap<String, (&str, Option<String>)> = set.notes.iter().filter(|n| n.document == NoteDocument::Host).map(|n| (n.id.to_ascii_lowercase(), (n.author.trim(), account(n)))).collect();
         let mut copies: BTreeMap<String, &Note> = BTreeMap::new();
         if arriving.keys().any(|id| !held_ids.contains_key(id)) {
             for live in [false, true] {
@@ -571,18 +580,30 @@ impl Kb {
                 continue;
             }
             let author = n.author.trim();
+            // The copy that a merge here made has an identifier that another account may have taken on the server first.
+            if held.as_ref().is_some_and(|h| h.origin.is_none()) && crate::notes::is_copy(&id) && !n.own {
+                report.notes_known += 1;
+                continue;
+            }
+            // One account uploaded this note and the other one.
+            let uploaded_by = account(n);
+            let same_account = |other: Option<&String>| uploaded_by.is_some() && other == uploaded_by.as_ref();
             // The copy of a held note, or a note whose copy is held or arrives too (see the module).
             let mut original: Option<&Note> = None;
             if n.document == NoteDocument::Host && held.is_none() {
-                if crate::notes::copies_of(&id).any(|c| held_ids.get(&c).is_some_and(|h| h.author == author) || arriving.get(&c).is_some_and(|a| *a == author)) {
+                // A copy that is held as this core's own was made here from this note: that needs no word of the server.
+                let is_held = |h: &Note| h.author == author && h.origin.as_ref().is_none_or(|o| same_account(o.account.as_ref()));
+                if crate::notes::copies_of(&id).any(|c| held_ids.get(&c).is_some_and(is_held) || arriving.get(&c).is_some_and(|(a, acc)| *a == author && same_account(acc.as_ref()))) {
                     report.notes_known += 1;
                     continue;
                 }
                 original = copies.get(&id).copied().filter(|h| h.author == author);
+                // Whoever uploaded it: the original is not touched, and a deleted note does not come back.
                 if original.is_some_and(|h| h.deleted_at.is_some() || h.origin.is_none()) {
                     report.notes_known += 1;
                     continue;
                 }
+                original = original.filter(|h| same_account(h.origin.as_ref().and_then(|o| o.account.as_ref())));
             }
             let (edited_at, deleted_at) = (n.edited_at.as_deref().and_then(normalize_time), n.deleted_at.as_deref().and_then(normalize_time));
             if let Some(at) = deleted_at {
@@ -636,7 +657,7 @@ impl Kb {
                 author: author.to_string(),
                 created_at,
                 refs,
-                origin: Some(origin(&n.device, None, false)),
+                origin: Some(Origin { account: uploaded_by, ..origin(&n.device, None, false) }),
                 revision: n.revision,
                 edited_at,
                 deleted_at: None,

@@ -51,7 +51,7 @@ const agentFact = (id: string, author: string, key: string) => ({
 check(authorOf(`user:${ALICE}`, ALICE) === `user:${ALICE}` && authorOf('claude:conv-1', ALICE) === 'claude:conv-1' && authorOf(null, ALICE) === null, 'the sender\'s own author and an agent\'s author are kept')
 check(authorOf(`user:${BOB}`, ALICE) === `relayed-by:${ALICE}` && authorOf('user:', ALICE) === `relayed-by:${ALICE}` && authorOf(`relayed-by:${BOB}`, ALICE) === `relayed-by:${ALICE}`, 'an author that names another account, or says it relayed for one, is the sender\'s relay')
 
-const seen = { notes: {} as Record<string, string | null>, facts: {} as Record<string, string | null>, described: {} as Record<string, string | null>, describedFacts: {} as Record<string, string | null>, rebuilt: {} as Record<string, string | null> }
+const seen = { notes: {} as Record<string, string | null>, facts: {} as Record<string, string | null>, described: {} as Record<string, string | null>, uploaded: {} as Record<string, [string, boolean]>, describedFacts: {} as Record<string, string | null>, rebuilt: {} as Record<string, string | null> }
 try {
   await db.transaction(async (tx) => {
     const items = [
@@ -74,6 +74,7 @@ try {
     for (const r of await tx.select().from(kbNote)) seen.notes[`${r.noteId}/${r.userId}`] = r.author
     for (const r of await tx.select().from(kbAgentFact)) seen.facts[`${r.key}`] = `${r.author}|${r.person}`
     const down = await describe(tx as never, { userId: 'user-of-reader', deviceId: 'reader-dev' }, SYS, {})
+    for (const x of (await describe(tx as never, { userId: BOB, deviceId: 'bob-dev' }, SYS, {})).notes) seen.uploaded[x.note_id] = [x.account, x.own]
     for (const x of down.notes) seen.described[`${x.note_id}`] = x.author
     for (const x of down.agent_facts) seen.describedFacts[x.key] = x.author
 
@@ -95,6 +96,7 @@ check(seen.notes[N(1, BOB)] === `relayed-by:${BOB}`, 'a note that claims the aut
 check(seen.notes[N(2, BOB)] === `user:${BOB}` && seen.notes[N(3, BOB)] === 'claude:conv-9', 'the sender\'s own author and an agent\'s author are kept', JSON.stringify(seen.notes))
 check(seen.facts['svc[nginx].role'] === `relayed-by:${BOB}|false` && seen.facts['svc[nginx].owner'] === `user:${BOB}|true` && seen.facts['svc[nginx].version'] === 'claude:conv-9|false', 'an agent\'s fact is stored with the same rule, and only the sender\'s own is the person\'s', JSON.stringify(seen.facts))
 check(seen.described[NOTES[0]!] === `user:${ALICE}` && seen.described[NOTES[1]!] === `relayed-by:${BOB}` && Object.keys(seen.describedFacts).length === 0, 'the download shows no note as the person\'s that another account brought, and none of the agents\' facts that another account stated about the host (they are not the first reporter\'s)', JSON.stringify([seen.described, seen.describedFacts]))
+check(JSON.stringify([0, 1, 3, 4].map((i) => seen.uploaded[NOTES[i]!])) === JSON.stringify([[ALICE, false], [BOB, true], [BOB, true], [ALICE, false]]), 'the download says which account uploaded each note, whatever author it names, and whether it is the reader\'s', JSON.stringify(seen.uploaded))
 const sorted = (o: Record<string, unknown>) => JSON.stringify(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)))
 check(sorted(seen.rebuilt) === sorted(seen.notes), 'the rebuild of the models of version 28 gives the rows the intake gives', JSON.stringify([seen.rebuilt, seen.notes]))
 await pool.end()

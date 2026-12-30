@@ -29,6 +29,8 @@ fn sent(n: &Note) -> ImportedNote {
         edited_at: n.edited_at.clone(),
         deleted_at: n.deleted_at.clone(),
         device: None,
+        account: None,
+        own: false,
     }
 }
 

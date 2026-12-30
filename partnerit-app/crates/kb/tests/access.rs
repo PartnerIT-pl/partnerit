@@ -976,3 +976,21 @@ fn a_merge_on_an_agents_word_brings_ways_in_that_wait_and_replaces_none() {
     other.import(HOST_B, SYSTEM, &ImportSet { from: "server".into(), facts, ..ImportSet::default() }).unwrap();
     check(&other, HOST_B, "the other core");
 }
+
+/// Two serial entries are one way in only for one port of one core's computer: another one arrives to be confirmed.
+#[test]
+fn a_serial_port_of_a_record_an_agent_merged_waits_unless_the_kept_host_has_that_port() {
+    let port = |name: &str| format!("/dev/serial/by-id/usb-example-{name}");
+    let serial = |core: &str, name: &str| ConnectionInput { address: None, port: None, account: None, serial_port: Some(port(name)), line: Some("9600 8N1".into()), core: core.into(), command: "opened".into(), ..connection("serial", "x", 1, "x") };
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-30T10:00:00Z"));
+    let (here, renamed, there) = ("alice@jump-example (core-aaaa)", "alice@jump-renamed (core-aaaa)", "bob@lab (core-bbbb)");
+    kb.record_connection(HOST_A, &serial(here, "one"), None).unwrap();
+    for c in [serial(renamed, "one"), serial(here, "two"), serial(there, "one")] {
+        kb.record_connection(HOST_B, &c, None).unwrap();
+    }
+    kb.merge_claimed_host(HOST_A, HOST_B).unwrap();
+    let mut waits: Vec<_> = kb.access_entries(HOST_A, &[], false).into_iter().map(|e| (e.serial_port.unwrap(), e.core.unwrap().contains("core-aaaa"), e.needs_confirmation)).collect();
+    waits.sort();
+    assert_eq!(waits, [(port("one"), false, true), (port("one"), true, false), (port("two"), true, true)]);
+}

@@ -98,7 +98,7 @@ fn description(name: &str) -> Value {
         ], "page": 1, "limit": 500, "total": 4},
         "notes": [
             {"note_id": "e0000000-0000-4000-8000-000000000001", "document_id": format!("system:{SYS}"), "kind": "observation", "text": "Invoices are printed at night",
-             "basis": "crontab", "author": "user-a", "created_at": "2026-12-01T12:07:00.000Z", "refs": []},
+             "basis": "crontab", "author": "user-a", "created_at": "2026-12-01T12:07:00.000Z", "refs": [], "account": "account-a", "own": false},
             {"note_id": "e0000000-0000-4000-8000-000000000002", "document_id": format!("host:{OTHER_HOST}"), "kind": "observation", "text": "Not this machine",
              "basis": "x", "author": "user-a", "created_at": "2026-12-01T12:07:00.000Z", "refs": []}
         ],
@@ -232,7 +232,8 @@ fn attach_adopts_imports_regenerates_and_twice_changes_nothing() {
     assert!(!again.created && again.import.is_empty() && !again.system_document.changed && !again.host_document.changed, "{again:?}");
     assert_eq!(again.import.agent_facts_known, 3);
     assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq), "the second attach changed nothing, and the agents' facts of other cores are not uploaded");
-    assert_eq!(kb.notes(&Target::system(SYS).unwrap()).len(), 1);
+    let notes = kb.notes(&Target::system(SYS).unwrap());
+    assert_eq!(notes.iter().map(|n| n.origin.as_ref().and_then(|o| o.account.as_deref())).collect::<Vec<_>>(), [Some("account-a")], "who uploaded it is kept");
 }
 
 #[test]

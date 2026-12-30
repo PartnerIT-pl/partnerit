@@ -579,6 +579,8 @@ fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d
                 edited_at: n.edited_at.clone(),
                 deleted_at: n.deleted_at.clone(),
                 device: None,
+                account: n.account.clone(),
+                own: n.own,
             })
         })
         .collect();

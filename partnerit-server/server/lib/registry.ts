@@ -584,6 +584,9 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
       refs: Array.isArray(n.refs) ? n.refs : [], revision: n.revision, edited_at: iso(n.editedAt), deleted_at: iso(n.deletedAt),
       // Any user may add a note to a system they attached: the device tells whose it is.
       device: names.device(n.deviceId),
+      // The account that uploaded it, from the token of its device. A core lets the copy of a note that a merge of two host records
+      // made take the note's place only when both came from one account: the copy's identifier can be computed by anybody.
+      account: n.userId, own: n.userId === who.userId,
     })),
     notes_page: notesPage,
     notes_limit: notesLimit,
