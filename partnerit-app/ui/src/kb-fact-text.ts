@@ -19,6 +19,14 @@ export interface ValuePart {
 }
 
 const MARKER = /(\[REDACTED:[^\]\s]*\])/g
+
+/** A text in parts, with the markers of detected secrets apart: a fact's value, a note (KbMarkedText.vue). */
+export const markedParts = (text: string): ValuePart[] =>
+  text
+    .split(MARKER)
+    .filter(Boolean)
+    .map((part) => ({ text: part, marker: part.startsWith('[REDACTED:') }))
+
 /** What the core puts at the end of a value it cut (`TRUNCATED_MARK` in crates/kb/src/model.rs). */
 const TRUNCATED = '…[truncated]'
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/
@@ -104,11 +112,7 @@ export function factText(t: T, te: Te) {
   }
 
   /** A value in parts, with the markers of detected secrets apart. */
-  const parts = (key: string, v: FactValue): ValuePart[] =>
-    value(key, v)
-      .split(MARKER)
-      .filter(Boolean)
-      .map((text) => ({ text, marker: text.startsWith('[REDACTED:') }))
+  const parts = (key: string, v: FactValue): ValuePart[] => markedParts(value(key, v))
 
   /** What a collector is called; a connection PartnerIT made is no collector, but its facts say what it used. */
   function sourceName(id: string): string {

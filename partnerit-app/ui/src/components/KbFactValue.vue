@@ -4,6 +4,7 @@
 import type { FactValue } from '../kb-api'
 import { isClearedAccess } from '../kb-text'
 import { useFacts } from './kb-facts-context'
+import KbMarkedText from './KbMarkedText.vue'
 
 // The fact as a whole, not its value: Vue turns an empty text into "true" for a property that may also be a yes or no.
 defineProps<{ fact: { key: string; value: FactValue } }>()
@@ -12,5 +13,5 @@ const facts = useFacts()
 
 <template>
   <span v-if="isClearedAccess(fact.key, fact.value)" class="muted" data-testid="kb-agent-fact-cleared">{{ facts.text.value(fact.key, fact.value) }}</span>
-  <template v-for="(p, i) in facts.text.parts(fact.key, fact.value)" v-else :key="i"><span v-if="p.marker" class="redacted">{{ p.text }}</span><template v-else>{{ p.text }}</template></template>
+  <KbMarkedText v-else :text="facts.text.value(fact.key, fact.value)" />
 </template>

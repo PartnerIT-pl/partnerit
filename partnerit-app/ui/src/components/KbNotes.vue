@@ -3,7 +3,7 @@
 // observation (what was seen, and how) is told apart from a conclusion (what was inferred, and from what) by a word and
 // an icon, not by colour alone. Each note says who wrote it (a person, or an agent as its CLI and a short conversation
 // id), when, what it refers to, and whether it came from another station through the server. A detected secret arrives
-// as its marker.
+// as its marker, set apart as in the facts (KbMarkedText.vue).
 //
 // A host's note belongs to one of its systems (or to none, when written while the host had none). Where the item has
 // notes of more than one place, or the host is in several systems, each note names its system. Notes of a system the
@@ -19,6 +19,7 @@ import { deleteNote, discardNote, hostRow, kb, otherDraft, sameTarget, selectTar
 import { authorText, kbErrorText, shortId, when } from '../kb-text'
 import { announce } from '../notify'
 import { hostName } from '../registry'
+import KbMarkedText from './KbMarkedText.vue'
 import KbNoteEditor from './KbNoteEditor.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -138,8 +139,8 @@ function goToDraft(): void {
             <span v-if="placed" class="muted" data-testid="kb-note-place">{{ placeText(n) }}</span>
             <RowMenu v-if="n.own && deleting !== n.id && !draft && !other" :of="t('kb.notes.yours', { time: when(n.created_at) })" :actions="actionsOf(n)" testid="kb-note-menu" />
           </div>
-          <p class="kb-note-text">{{ n.text }}</p>
-          <p v-if="n.basis" class="kb-note-basis"><span class="muted">{{ t(`kb.notes.basis.${n.kind}`) }}</span> {{ n.basis }}</p>
+          <p class="kb-note-text"><KbMarkedText :text="n.text" /></p>
+          <p v-if="n.basis" class="kb-note-basis"><span class="muted">{{ t(`kb.notes.basis.${n.kind}`) }}</span> <KbMarkedText :text="n.basis" /></p>
           <p v-if="n.refs.length" class="kb-note-refs"><span class="muted">{{ t('kb.notes.refs') }}</span> <code v-for="r in n.refs" :key="r">{{ r }}</code></p>
           <p v-if="n.origin" class="kb-note-origin muted" data-testid="kb-note-origin"><Icon name="cloud" />{{ origin(n) }}</p>
           <p v-if="n.redacted" class="kb-note-origin muted"><Icon name="key" />{{ t('kb.notes.redacted', { n: n.redacted }) }}</p>
