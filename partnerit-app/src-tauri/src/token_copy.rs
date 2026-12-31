@@ -148,16 +148,14 @@ impl TokenCopies {
 
     /// The copy of `core` for its device `device_id`.
     fn copy_for(&self, core: &str, device_id: &str) -> Option<Secret> {
+        // A read that failed ends here: taken for "no entry", an older version's copy would replace the one that is there.
         let read = |account: &str| {
-            self.store(account).load().unwrap_or_else(|e| {
-                window_log!("the copy of the core's refresh token could not be read: {e}");
-                None
-            })
+            self.store(account).load().inspect_err(|e| window_log!("the copy of the core's refresh token could not be read: {e}")).ok()
         };
-        if let Some(value) = read(&account(core)) {
+        if let Some(value) = read(&account(core))? {
             return unpacked(&value, device_id);
         }
-        let old = self.owns_old(core, device_id).then(|| read(&old_account(device_id))).flatten()?;
+        let old = self.owns_old(core, device_id).then(|| read(&old_account(device_id))).flatten().flatten()?;
         if let Err(e) = self.keep(core, device_id, &old) {
             window_log!("the copy of the core's refresh token could not be moved: {e}");
         }
@@ -302,6 +300,27 @@ mod tests {
         c.keep(B, "dev-new", &token("visibly-fake-new")).unwrap();
         assert_eq!(text(c.copy_for(B, "dev-new")).as_deref(), Some("visibly-fake-new"));
         assert!(c.copy_for(B, "dev-old").is_none(), "one copy per core");
+    }
+
+    /// A store whose entry `account(LOCAL)` cannot be read (a locked key store) and is not written.
+    #[test]
+    fn a_copy_that_cannot_be_read_is_not_replaced_by_an_older_one() {
+        struct Locked;
+        impl TokenStore for Locked {
+            fn load(&self) -> Result<Option<Secret>, partnerit_auth::AuthError> {
+                Err(partnerit_auth::AuthError::Storage("locked".into()))
+            }
+            fn save(&self, _: &Secret) -> Result<(), partnerit_auth::AuthError> {
+                panic!("the copy was replaced")
+            }
+            fn delete(&self) -> Result<(), partnerit_auth::AuthError> {
+                panic!("a copy was deleted")
+            }
+        }
+        let old = Arc::new(MemoryTokenStore::new());
+        old.save(&token("visibly-fake-old")).unwrap();
+        let c = TokenCopies::new(Place::Custom(Box::new(move |name| if name == account(LOCAL) { Box::new(Locked) } else { Box::new(Shared(old.clone())) })), BTreeMap::new());
+        assert!(c.copy_for(LOCAL, "dev-local").is_none());
     }
 
     #[test]

@@ -494,12 +494,22 @@ pub type OnChange = Arc<dyn Fn(&str, Change) + Send + Sync>;
 pub type OnWaiting = Arc<dyn Fn() + Send + Sync>;
 
 /// The window's key pair and the id made from it, or why there is none.
-type Identity = tokio::sync::SetOnce<Result<(WindowKeyPair, String), String>>;
+type Identity = tokio::sync::SetOnce<Result<(WindowKeyPair, String), NoKey>>;
+
+/// Why the window has no key: the code of the links that fail for it, and the error in English.
+struct NoKey {
+    code: &'static str,
+    detail: String,
+}
 
 /// How long the key store may take before the window says that it waits for it.
 const KEY_STORE_PATIENCE: Duration = Duration::from_secs(1);
-/// The code of a link that cannot be made because the key store holds something that is no window key.
+/// The code of a link that cannot be made because the window key's entry was read and is no key. Its text advises deleting
+/// the entry, so nothing else may get this code.
 pub const WINDOW_KEY_UNREADABLE: &str = "window_key_unreadable";
+/// The code of a link that cannot be made because the key store is locked, refused or did not work: the key in it, if
+/// any, is as good as it was.
+pub const WINDOW_KEY_STORE_UNUSABLE: &str = "window_key_store_unusable";
 
 /// What every link of the window shares.
 pub struct Shared {
@@ -650,25 +660,35 @@ fn desktop() -> Option<Box<RawValue>> {
     (!d.is_empty()).then(|| serde_json::value::to_raw_value(&Value::Object(d)).expect("serialises"))
 }
 
-/// The window's key pair: the workstation's key store for the installed window, memory otherwise (and when the key
-/// store cannot be used: the window then pairs again at its next start). It blocks for as long as the key store does: a
-/// Secret Service that asks the person to unlock it answers when they did, and one that hangs never (job-84xe).
+/// The window's key pair: the workstation's key store for the installed window, memory otherwise. It blocks for as long
+/// as the key store does: a Secret Service that asks the person to unlock it answers when they did, and one that hangs
+/// never (job-84xe).
 fn window_key(iso: Isolation) -> std::io::Result<WindowKeyPair> {
-    use partnerit_auth::{KeyringTokenStore, MemoryTokenStore, TokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};
+    use partnerit_auth::{KeyringTokenStore, MemoryTokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};
     if iso == Isolation::User {
-        let store = KeyringTokenStore::new(KEYRING_SERVICE, WINDOW_KEY_ACCOUNT);
-        match store.load() {
-            Ok(_) => return WindowKeyPair::load_or_create(&WindowKeyEntry(store)),
-            Err(e) => window_log!("the system key store is not usable ({e}); the window key is kept in memory and paired again at the next start"),
-        }
+        return stored_key(&WindowKeyEntry(KeyringTokenStore::new(KEYRING_SERVICE, WINDOW_KEY_ACCOUNT)));
     }
     WindowKeyPair::load_or_create(&WindowKeyEntry(MemoryTokenStore::new()))
 }
 
-fn identity(key: std::io::Result<WindowKeyPair>) -> Result<(WindowKeyPair, String), String> {
+/// The key of `store`. A desktop without any key store gets a key in memory, which its remote cores must pair with at
+/// every start: the window could not be used there otherwise. A store that is there and cannot be read (locked, refused)
+/// is an error and no reason for another key (job-6khl): with one, every paired core would refuse the window.
+fn stored_key(store: &dyn partnerit_link::WindowKeyStore) -> std::io::Result<WindowKeyPair> {
+    match WindowKeyPair::load_or_create(store) {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            window_log!("there is no system key store ({e}); the window key is kept in memory and paired again at the next start");
+            WindowKeyPair::load_or_create(&partnerit_auth::WindowKeyEntry(partnerit_auth::MemoryTokenStore::new()))
+        }
+        key => key,
+    }
+}
+
+fn identity(key: std::io::Result<WindowKeyPair>) -> Result<(WindowKeyPair, String), NoKey> {
     let key = key.map_err(|e| {
         window_log!("the window key could not be read or made: {e}");
-        e.to_string()
+        let code = if e.kind() == std::io::ErrorKind::InvalidData { WINDOW_KEY_UNREADABLE } else { WINDOW_KEY_STORE_UNUSABLE };
+        NoKey { code, detail: e.to_string() }
     })?;
     let id = format!("w-{}", &key.public().to_text()[..12]);
     Ok((key, id))
@@ -772,12 +792,12 @@ impl Shared {
         }
     }
 
-    /// Waits until the window key is there; `window_key_unreadable` when the key store holds something else. Everything
-    /// that opens a link waits here first; what runs on an open link has the key.
+    /// Waits until the window key is there; its reason ([`WINDOW_KEY_UNREADABLE`], [`WINDOW_KEY_STORE_UNUSABLE`]) when there
+    /// is none. Everything that opens a link waits here first; what runs on an open link has the key.
     pub async fn ready(&self) -> Result<(), PageError> {
         match self.identity.wait().await {
             Ok(_) => Ok(()),
-            Err(detail) => Err(PageError { code: WINDOW_KEY_UNREADABLE.into(), data: json!({ "detail": detail }) }),
+            Err(NoKey { code, detail }) => Err(PageError { code: (*code).into(), data: json!({ "detail": detail }) }),
         }
     }
 
@@ -2013,14 +2033,30 @@ mod tests {
         assert_eq!(dialled.load(std::sync::atomic::Ordering::SeqCst), 1, "the link was tried once the key was there");
     }
 
-    /// A stored value that is no key stops the links with its reason, not the whole window.
+    /// A window without a key stops the links with the reason, not the whole window: only an entry that was read and is no
+    /// key gets the code whose text advises deleting it, and only a desktop without a key store gets a key in memory.
     #[test]
-    fn a_key_store_that_holds_something_else_fails_the_link_with_its_own_code() {
-        let bad = identity(Err(std::io::Error::other("the stored window key is not a key")));
-        let shared = Shared::for_test_waiting(Arc::new(|_, _| {}), Arc::new(Identity::new_with(Some(bad))), cores::tcp_dialer());
-        let e = tauri::async_runtime::block_on(shared.ready()).unwrap_err();
-        assert_eq!((e.code.as_str(), &e.data["detail"]), (WINDOW_KEY_UNREADABLE, &json!("the stored window key is not a key")));
-        assert!(!retryable(WINDOW_KEY_UNREADABLE));
+    fn a_link_without_the_window_key_says_whether_the_entry_or_the_store_is_at_fault() {
+        use std::io::{Error, ErrorKind};
+        struct Script(fn() -> std::io::Result<Option<partnerit_link::Secret>>);
+        impl partnerit_link::WindowKeyStore for Script {
+            fn load(&self) -> std::io::Result<Option<partnerit_link::Secret>> {
+                (self.0)()
+            }
+            fn save(&self, _: &partnerit_link::Secret) -> std::io::Result<()> {
+                panic!("nothing is written to a store that gave no \"no entry\"")
+            }
+        }
+        let ready = |load| {
+            let key = Arc::new(Identity::new_with(Some(identity(stored_key(&Script(load))))));
+            let shared = Shared::for_test_waiting(Arc::new(|_, _| {}), key, cores::tcp_dialer());
+            tauri::async_runtime::block_on(shared.ready()).map_err(|e| (e.code, e.data["detail"].as_str().unwrap().to_string()))
+        };
+        let failed = |code: &str, detail: &str| Err((code.to_string(), detail.to_string()));
+        assert_eq!(ready(|| Ok(Some(partnerit_link::Secret::new("not-a-key".to_string())))), failed(WINDOW_KEY_UNREADABLE, "the stored window key is not a key"));
+        assert_eq!(ready(|| Err(Error::other("locked"))), failed(WINDOW_KEY_STORE_UNUSABLE, "locked"));
+        assert_eq!(ready(|| Err(Error::new(ErrorKind::Unsupported, "no key store"))), Ok(()));
+        assert!(!retryable(WINDOW_KEY_UNREADABLE) && !retryable(WINDOW_KEY_STORE_UNUSABLE));
     }
 
     #[test]

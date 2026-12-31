@@ -29,5 +29,10 @@ url = "2"
 # Key store: Secret Service on Linux, Credential Manager on Windows, Keychain on macOS (the default `v1` feature).
 keyring = "4"
 
+# Whether the Secret Service is locked, which `keyring` does not tell when it finds no entry (src/store.rs, `unlock`).
+# The same version `keyring` uses; its features come from there.
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5", default-features = false }
+
 [dev-dependencies]
 tempfile = "3"

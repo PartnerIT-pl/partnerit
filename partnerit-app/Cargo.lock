@@ -4432,6 +4432,7 @@ dependencies = [
  "pbkdf2",
  "reqwest",
  "rustls",
+ "secret-service",
  "serde",
  "serde_json",
  "sha2 0.11.3",

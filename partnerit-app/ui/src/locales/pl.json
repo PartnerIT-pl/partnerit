@@ -10,7 +10,7 @@
     "cancel": "Anuluj",
     "waiting": "Dokończ logowanie w oknie logowania.",
     "logout": "Wyloguj",
-    "storeMemory": "Brak systemowego magazynu kluczy. Logowanie jest trzymane tylko w pamięci, więc trzeba się logować przy każdym uruchomieniu aplikacji.",
+    "storeMemory": "Systemowego magazynu kluczy nie ma albo nie udało się go otworzyć. Logowanie jest trzymane tylko w pamięci, więc trzeba się logować przy każdym uruchomieniu aplikacji.",
     "notice": {
       "logout": "Wylogowano. Wszystko, co rdzeń PartnerIT uruchomił dla Ciebie, zostało zakończone.",
       "logout_incomplete": "Wylogowano z tego rdzenia, ale nie ze wszystkich: co najmniej jeden był nieosiągalny. Otwórz listę rdzeni, połącz te, przy których nadal widać logowanie, i wyloguj się ponownie.",
@@ -4009,6 +4009,7 @@
       "untrusted_certificate": "Certyfikat rdzenia nie jest tym, któremu ufa to okno. Jeśli certyfikat jumphosta został wymieniony, sparuj okno z rdzeniem ponownie.",
       "window_key_not_accepted": "Rdzeń nie przyjmuje już klucza tego okna.",
       "window_key_unreadable": "Wpis z kluczem tego okna w systemowym magazynie kluczy zawiera coś, co nie jest kluczem, więc okno nie może połączyć się z rdzeniem. Usuń tam wpis „window-key” usługi „partnerit” i uruchom PartnerIT ponownie: utworzy nowy klucz.",
+      "window_key_store_unusable": "Systemowy magazyn kluczy nie wydał klucza tego okna, więc okno nie może połączyć się z rdzeniem: magazyn jest zablokowany, odmawia dostępu albo nie działa. Odblokuj go i uruchom PartnerIT ponownie. Klucz w magazynie pozostaje bez zmian.",
       "link_lost": "Połączenie urwało się, zanim okno połączyło się z rdzeniem. Sprawdź, czy jumphost jest osiągalny.",
       "handshake_timeout": "Rdzeń nie odpowiedział na czas.",
       "version_mismatch": "Rdzeń i to okno nie mogą się połączyć: ich wersje PartnerIT za bardzo się różnią.",

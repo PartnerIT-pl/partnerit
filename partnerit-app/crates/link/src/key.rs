@@ -122,7 +122,11 @@ impl WindowKeyPair {
 /// Where a window keeps the secret half of its key: the workstation's key store in the product
 /// (`partnerit_auth::WindowKeyEntry`), memory in tests. The value is the 32 secret bytes in URL-safe base64 without
 /// padding.
+///
+/// The kinds of a store's errors: `InvalidData` for an entry that was read and cannot be a key, `Unsupported` where there
+/// is no key store at all, any other for a store that could not be read or written (locked, refused).
 pub trait WindowKeyStore: Send + Sync {
+    /// `None` only when it is certain that there is no entry: the caller then writes one.
     fn load(&self) -> io::Result<Option<Secret>>;
     /// Replaces the stored value.
     fn save(&self, secret: &Secret) -> io::Result<()>;
@@ -130,7 +134,8 @@ pub trait WindowKeyStore: Send + Sync {
 
 impl WindowKeyPair {
     /// The window's key pair from its store, made and stored at first use. A stored value that is not a key is an
-    /// error, never silently replaced: a new key would have to be paired again with every core.
+    /// error (`InvalidData`), never silently replaced: a new key would have to be paired again with every core. A store
+    /// that cannot be read is its own error, passed on; nothing is written then.
     pub fn load_or_create(store: &dyn WindowKeyStore) -> io::Result<WindowKeyPair> {
         if let Some(stored) = store.load()? {
             let secret: Zeroizing<[u8; 32]> = Zeroizing::new(decode(stored.expose()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the stored window key is not a key"))?);
