@@ -229,7 +229,7 @@ provideFacts(reactive({ text, system: isSystem, target, changed, showCollected, 
         <TransitionGroup tag="div" name="facts-group" class="facts-groups" data-testid="kb-facts-groups">
           <Fold v-for="g in groups" :id="`kb-facts-${g.id}`" :key="g.id" :title="t(`kb.fact.group.${g.id}`)" :open="isOpen(g.id)" :testid="`kb-facts-group-${g.id}`" :data-changed="hasChanged(g) || undefined" @toggle="toggle(g.id)">
             <template #meta>
-              <span v-if="!isOpen(g.id)" class="group-summary"><span v-for="(s, i) in summary(g)" :key="i">{{ s.name }}<template v-if="s.value.length">{{ ' ' }}<span class="group-summary-value"><span v-for="(p, j) in s.value" :key="j" :class="{ redacted: p.marker }">{{ p.text }}</span></span></template></span></span>
+              <span v-if="!isOpen(g.id)" class="group-summary"><span v-for="(s, i) in summary(g)" :key="i">{{ s.name }}<template v-if="s.value.length">{{ ': ' }}<span class="group-summary-value"><span v-for="(p, j) in s.value" :key="j" :class="{ redacted: p.marker }">{{ p.text }}</span></span></template></span></span>
               <span class="group-marks">
                 <span v-if="g.conflicts" class="fact-warning" data-testid="kb-group-conflicts"><Icon name="alert" /><span class="visually-hidden">{{ t('kb.facts.countConflicts', { n: g.conflicts }) }}</span><span aria-hidden="true">{{ g.conflicts }}</span></span>
                 <span v-if="g.byPeople" class="muted" data-testid="kb-group-people"><Icon name="user" /><span class="visually-hidden">{{ t('kb.facts.countPerson', { n: g.byPeople }) }}</span><span aria-hidden="true">{{ g.byPeople }}</span></span>
