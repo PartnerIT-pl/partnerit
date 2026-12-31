@@ -100,6 +100,11 @@ pub(crate) struct Tab {
     /// The address of the page the tab did not get because its certificate was not accepted
     /// ([`WebSession::page_without_certificate`]).
     refused_page: Option<String>,
+    /// The navigations the root frame began and that brought no document yet, the newest last, at most [`MAX_BEGUN`]: whose
+    /// a document request or a commit is ([`Tab::request_of`], [`Tab::committed`]).
+    begun: Vec<Begun>,
+    /// The origin of a navigation this library asked for and the browser has not begun yet.
+    asking_for: Option<String>,
     /// The tab's last top-level document request: its address without the fragment, and its method. (Its `networkId`, the
     /// loader of the document it brings, comes only with the `Network` domain on.)
     request: Option<(String, String)>,
@@ -121,6 +126,88 @@ impl Tab {
     fn repeats_of(&self, url: &str) -> u32 {
         self.repeated.as_ref().filter(|(u, _)| u == url).map_or(0, |(_, n)| *n)
     }
+
+    /// The root frame began a navigation (`Page.frameStartedNavigating`).
+    fn navigation_begun(&mut self, loader: &str, url: &str, within_document: bool) {
+        // By origin alone: the browser writes the address in its own way. A page's own navigation to the same origin in this
+        // moment counts as asked for, which can only show a notice, never hide one.
+        let asked = self.asking_for.is_some() && self.asking_for == origin_of(url);
+        if asked {
+            self.asking_for = None;
+        }
+        // It brings no document.
+        if within_document {
+            return;
+        }
+        if self.begun.len() >= MAX_BEGUN {
+            self.begun.remove(0);
+        }
+        self.begun.push(Begun { loader: loader.to_owned(), url: cut_address(without_fragment(url)), asked, requested: false, left: false });
+    }
+
+    /// Whose the top-level document request is that the browser holds now.
+    fn request_of(&mut self, url: &str, redirect: bool) -> RequestOf {
+        let url = cut_address(without_fragment(url));
+        let i = match redirect {
+            true => self.begun.iter().rposition(|b| b.requested),
+            false => self.begun.iter().rposition(|b| !b.requested && b.url == url).or_else(|| self.begun.iter().rposition(|b| !b.requested)),
+        };
+        // A browser that does not report the beginning, or a tab still being set up.
+        let Some(i) = i else { return RequestOf::Current };
+        self.begun[i].requested = true;
+        if self.begun[i + 1..].iter().any(|b| b.requested) {
+            RequestOf::Overtaken
+        } else if self.begun[i].left {
+            RequestOf::PageLeft
+        } else {
+            RequestOf::Current
+        }
+    }
+
+    /// The root frame has the document of `loader`: a notice about a page it did not get goes. Not the state of a navigation
+    /// that began later and was asked for: that one is still under way, and its certificate may be refused, or already was.
+    fn committed(&mut self, loader: &str) {
+        let known = self.begun.iter().position(|b| b.loader == loader);
+        if let Some(i) = known {
+            self.begun.drain(..=i);
+        }
+        for b in &mut self.begun {
+            b.left = !b.asked;
+        }
+        if known.is_none() || !self.begun.iter().rfind(|b| b.requested).is_some_and(|b| b.asked) {
+            self.awaited = false;
+            self.refused_page = None;
+        }
+        self.loader = loader.to_owned();
+    }
+}
+
+/// A navigation of a tab's root frame.
+struct Begun {
+    loader: String,
+    /// Without the fragment, as [`cut_address`] leaves it.
+    url: String,
+    /// This library was asked for it, not the page.
+    asked: bool,
+    /// Its document request was held.
+    requested: bool,
+    /// The page that began it is not the tab's page any more.
+    left: bool,
+}
+
+/// How many navigations are remembered until one brings a document: a page can begin them in a loop.
+const MAX_BEGUN: usize = 32;
+
+/// Whose a top-level document request is.
+#[derive(Debug, PartialEq)]
+enum RequestOf {
+    Current,
+    /// A navigation that the page before began just as the tab's page came (job-4x8t). Chromium 159 holds its request, and
+    /// reports its certificate error, after the commit of the new page. The tab got the page it was to get, so a refusal is no
+    /// news about it.
+    PageLeft,
+    /// One that a later navigation, already requested, has taken the place of.
+    Overtaken,
 }
 
 /// A load that failed: the loader of the error page, and whether the load was asked for again.
@@ -848,6 +935,7 @@ impl WebSession {
     fn mark_api_nav(&self, tab: &str, url: &str) {
         if let Some(t) = self.inner.st().tabs.get_mut(tab) {
             t.api_nav = Some((url.to_owned(), Instant::now(), Some("api".to_owned())));
+            t.asking_for = origin_of(url);
         }
     }
 
@@ -1416,9 +1504,7 @@ fn handle(ws: &WebSession, ev: Event) {
                     let url = str_of(frame, "url").to_owned();
                     let changed = t.ready && t.url != url;
                     t.url = url;
-                    t.loader = str_of(frame, "loaderId").to_owned();
-                    t.awaited = false;
-                    t.refused_page = None;
+                    t.committed(str_of(frame, "loaderId"));
                     let lost = str_of(frame, "unreachableUrl");
                     let may_repeat = t.request.as_ref().is_some_and(|(u, method)| *u == without_fragment(lost) && repeatable(method));
                     t.repeat = None;
@@ -1446,6 +1532,14 @@ fn handle(ws: &WebSession, ev: Event) {
                         inner.emit(SessionEvent::TabChanged { tab: tab.clone(), url: t.url.clone(), title: t.title.clone() });
                     }
                 }
+            }
+        }
+        "Page.frameStartedNavigating" => {
+            let Some(s) = from else { return };
+            let within = str_of(p, "navigationType").starts_with("sameDocument");
+            let frame = str_of(p, "frameId");
+            if let Some(t) = inner.st().tabs.get_mut(frame).filter(|t| t.session == s) {
+                t.navigation_begun(str_of(p, "loaderId"), str_of(p, "url"), within);
             }
         }
         "Page.loadEventFired" => {
@@ -1803,6 +1897,8 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         refused_certificate: None,
                         awaited: false,
                         refused_page: None,
+                        begun: Vec::new(),
+                        asking_for: None,
                         request: None,
                         navigating: 0,
                         reported: None,
@@ -1942,7 +2038,7 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
         };
         let top_level = frame_id == tab;
         let short = cut_address(&url);
-        let held = Held { session: s.to_owned(), request: rid.clone(), frame: frame_id.clone(), top: top_level.then(|| (tab.clone(), short.clone())) };
+        let mut held = Held { session: s.to_owned(), request: rid.clone(), frame: frame_id.clone(), top: top_level.then(|| (tab.clone(), short.clone())) };
         // The frame's request before this one waits for nothing any more: the browser gave it up for this one.
         for q in st.nav_questions.values_mut() {
             q.held.retain(|h| {
@@ -1956,9 +2052,19 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
         if top_level {
             let method = str_of(&p["request"], "method");
             if let Some(t) = st.tabs.get_mut(&tab) {
-                t.request = Some((without_fragment(str_of(&p["request"], "url")).to_owned(), method.to_owned()));
-                t.awaited = true;
-                t.refused_page = None;
+                let full = without_fragment(str_of(&p["request"], "url"));
+                let of = t.request_of(full, redirect);
+                if of == RequestOf::Overtaken {
+                    // Its refusal is none of the navigation under way.
+                    held.top = None;
+                } else {
+                    t.request = Some((full.to_owned(), method.to_owned()));
+                    // Of a page that was left: nothing is awaited, and a notice that came since stays.
+                    if of == RequestOf::Current {
+                        t.awaited = true;
+                        t.refused_page = None;
+                    }
+                }
                 // The repeated load would send again what a form sent: never, whatever the browser makes of the reload.
                 if t.repeat.as_ref().is_some_and(|r| r.sent) && !repeatable(method) {
                     tracing::warn!("a repeated load would send {method} again: refused");
@@ -2323,6 +2429,9 @@ fn finish_download(dir: &std::path::Path, guid: &str, suggested: &str) -> Option
         Err(_) => from.exists().then_some(from),
     }
 }
+
+#[cfg(test)]
+mod notice_tests;
 
 #[cfg(test)]
 mod tests {
