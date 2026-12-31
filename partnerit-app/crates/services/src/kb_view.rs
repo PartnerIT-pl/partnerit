@@ -100,7 +100,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use partnerit_audit::{Context, Event};
-use partnerit_feed::partnerit_kb::{collectors, person_author, AgentFact, Catalog, Change, ChangeEvent, Fact, Kb, Note, NoteKind, Target};
+use partnerit_feed::partnerit_kb::{collectors, person_author, AgentFact, Catalog, Change, ChangeEvent, Fact, Kb, Note, NoteKind, Run, Target};
 use partnerit_feed::partnerit_systems::{Host, RecordKind, Registry, System};
 use partnerit_kb_tools::{Settings, SettingsTarget, Switches};
 use serde::{Deserialize, Serialize};
@@ -543,6 +543,17 @@ pub struct AgentFactView {
     pub redacted: usize,
 }
 
+/// The last run of a collector on the host: what the document lists under "Sources".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CollectorRunView {
+    pub collector: String,
+    pub command: String,
+    pub collected_at: String,
+    /// False: the output was cut or not understood, so the run marks no key as gone.
+    pub complete: bool,
+    pub redacted: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HostFacts {
     pub host_id: String,
@@ -552,6 +563,8 @@ pub struct HostFacts {
     pub given_name: Option<String>,
     pub collected: Vec<CollectedFactView>,
     pub agent: Vec<AgentFactView>,
+    /// By collector; also those that found nothing.
+    pub runs: Vec<CollectorRunView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -592,7 +605,7 @@ fn origin_view(o: &partnerit_feed::partnerit_kb::Origin) -> OriginView {
     OriginView { from: shown(&o.from), device: o.device.clone(), remote_host: o.remote_host.clone(), imported_at: o.imported_at.clone() }
 }
 
-fn host_facts(h: &Host, collected: &[Fact], agent: &[AgentFact]) -> HostFacts {
+fn host_facts(h: &Host, collected: &[Fact], agent: &[AgentFact], runs: Vec<Run>) -> HostFacts {
     use partnerit_feed::partnerit_kb::Confidence;
     let agent = agent
         .iter()
@@ -638,8 +651,15 @@ fn host_facts(h: &Host, collected: &[Fact], agent: &[AgentFact]) -> HostFacts {
             }
         })
         .collect();
+    let runs = runs
+        .into_iter()
+        .map(|r| {
+            let (command, redacted) = passed(&r.command);
+            CollectorRunView { collector: r.collector, command, collected_at: r.collected_at, complete: r.complete, redacted }
+        })
+        .collect();
     let row = crate::registry::host_row(h, &Default::default(), &Default::default());
-    HostFacts { host_id: row.host_id, short_id: row.short_id, machine_name: row.machine_name, given_name: row.given_name, collected, agent }
+    HostFacts { host_id: row.host_id, short_id: row.short_id, machine_name: row.machine_name, given_name: row.given_name, collected, agent, runs }
 }
 
 /// The facts of a host, or of every host of a system, as data: those the collectors read and those agents recorded,
@@ -648,14 +668,14 @@ pub fn facts(registry: &Registry, kb: &Kb, kind: &str, id: &str) -> Result<Facts
     let subject = subject(registry, kind, id)?;
     let name = subject.name();
     Ok(match &subject {
-        Subject::Host(h) => FactsView { kind: Kind::Host, id: h.id.clone(), name, hosts: vec![host_facts(h, &kb.facts(&h.id), &kb.agent_facts(&h.id, &h.systems))] },
+        Subject::Host(h) => FactsView { kind: Kind::Host, id: h.id.clone(), name, hosts: vec![host_facts(h, &kb.facts(&h.id), &kb.agent_facts(&h.id, &h.systems), kb.runs(&h.id))] },
         Subject::System(s) => {
             let mut hosts: Vec<Host> = registry.hosts().into_iter().filter(|h| h.systems.contains(&s.id)).collect();
             hosts.sort_by_key(|h| (h.shown_name().unwrap_or("").to_lowercase(), h.id.clone()));
             // Like the system's document: the agents' facts of this system's placement and the hosts' own, and of a
             // cluster or an account only what belongs to this system's scope.
             let catalog = partnerit_feed::catalog_of(registry);
-            let hosts = hosts.iter().map(|h| kb.facts_in_system(&catalog, &h.id, &s.id).map(|(c, a)| host_facts(h, &c, &a)).map_err(kb_error)).collect::<Result<_, _>>()?;
+            let hosts = hosts.iter().map(|h| kb.facts_in_system(&catalog, &h.id, &s.id).map(|(c, a)| host_facts(h, &c, &a, kb.runs(&h.id))).map_err(kb_error)).collect::<Result<_, _>>()?;
             FactsView { kind: Kind::System, id: s.id.clone(), name, hosts }
         }
     })
@@ -1071,6 +1091,9 @@ mod tests {
         assert_eq!((v.kind, v.id.as_str(), v.name.as_str()), (Kind::Host, a.id.as_str(), "web01"));
         let h = &v.hosts[0];
         assert_eq!(h.collected.len(), collected.len());
+        // The runs behind them, as the document's sources list them.
+        assert_eq!(h.runs.iter().map(|r| (r.collector.clone(), r.command.clone(), r.collected_at.clone(), r.complete)).collect::<Vec<_>>(), f.kb.runs(&a.id).into_iter().map(|r| (r.collector, r.command, r.collected_at, r.complete)).collect::<Vec<_>>());
+        assert!(!h.runs.is_empty());
         let cv = h.collected.iter().find(|x| x.key == c.key).unwrap();
         assert_eq!((cv.collector.as_str(), cv.confidence), (c.collector.as_str(), "read"));
         assert!(!cv.command.is_empty() && cv.collected_at.ends_with('Z'));

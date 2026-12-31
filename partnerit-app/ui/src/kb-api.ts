@@ -396,6 +396,15 @@ export interface AgentFact {
   redacted: number
 }
 
+/** The last run of a collector on a host; `complete: false`: its output was cut or not understood, and it marks nothing gone. */
+export interface CollectorRun {
+  collector: string
+  command: string
+  collected_at: string
+  complete: boolean
+  redacted: number
+}
+
 export interface HostFacts {
   host_id: string
   short_id: string
@@ -403,6 +412,8 @@ export interface HostFacts {
   given_name?: string | null
   collected: CollectedFact[]
   agent: AgentFact[]
+  /** By collector, also those that found nothing. Absent from an older core. */
+  runs?: CollectorRun[]
 }
 
 /** The command `kb_facts {kind, id}`: one host's, or every host of a system's, facts as data. */
