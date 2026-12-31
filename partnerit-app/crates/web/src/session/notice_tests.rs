@@ -333,3 +333,32 @@ async fn a_navigation_asked_for_is_known_by_its_loader() {
         assert!(b.ws.inner.st().tabs[TAB].asking_for.is_none());
     }
 }
+
+/// job-9wea: an acceptance withdrawn while the certificate of a page that has come is still being checked counts for that
+/// page: the tab is emptied, and the person is asked. Nobody accepts the certificate the page came with any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_acceptance_withdrawn_during_the_check_empties_the_tab() {
+    use base64::Engine;
+    let mut b = Scripted::new().await;
+    let der = b"FAKE certificate bytes";
+    let (origin, fingerprint) = (origin_of(PANEL).unwrap(), crate::tls::fingerprint_der(der));
+    b.ws.decide_certificate(&origin, &fingerprint, true);
+    b.asked("PANEL", PANEL).await;
+    b.requests("PANEL", PANEL).await;
+    b.commits("PANEL", PANEL).await;
+    b.held.lock().unwrap().push("Page.getNavigationHistory");
+    let leaf = base64::engine::general_purpose::STANDARD.encode(der);
+    let state = json!({"certificateSecurityState": {"certificate": [leaf], "certificateNetworkError": "net::ERR_CERT_AUTHORITY_INVALID"}});
+    b.event(Some("S"), "Security.visibleSecurityStateChanged", json!({"visibleSecurityState": state})).await;
+    let check = b.command("Page.getNavigationHistory", "none", Value::Null).await;
+    b.ws.decide_certificate(&origin, &fingerprint, false);
+    b.answer(&check, json!({"currentIndex": 0, "entries": [{"id": 1, "url": PANEL}]})).await;
+    b.command("Page.navigate", "url", json!("about:blank")).await;
+    loop {
+        if let SessionEvent::Certificate(q) = b.questions.recv().await.expect("the session goes on") {
+            assert_eq!((q.error.as_str(), q.fingerprint), (CERT_DIFFERS_FROM_CHECK, Some(fingerprint)));
+            break;
+        }
+    }
+    assert!(b.ws.certificate_blocked(&origin));
+}

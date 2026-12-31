@@ -38,6 +38,8 @@ struct Split {
     split: Arc<AtomicBool>,
     /// The other certificate for every client that offers http/1.1 alone, as a browser's WebSocket does.
     split_sockets: Arc<AtomicBool>,
+    /// The other certificate for every client: the server has changed it.
+    changed: Arc<AtomicBool>,
     offers: Offers,
 }
 
@@ -54,7 +56,7 @@ impl ResolvesServerCert for Split {
         let offer: Vec<Vec<u8>> = hello.alpn().into_iter().flatten().map(<[u8]>::to_vec).collect();
         let socket = offer == [b"http/1.1".to_vec()];
         self.offers.lock().unwrap().push((browser, offer));
-        Some(if browser && self.split.load(Ordering::SeqCst) || socket && self.split_sockets.load(Ordering::SeqCst) { self.other.clone() } else { self.checked.clone() })
+        Some(if self.changed.load(Ordering::SeqCst) || browser && self.split.load(Ordering::SeqCst) || socket && self.split_sockets.load(Ordering::SeqCst) { self.other.clone() } else { self.checked.clone() })
     }
 }
 
@@ -147,6 +149,7 @@ struct Bound {
     other: Cert,
     split: Arc<AtomicBool>,
     split_sockets: Arc<AtomicBool>,
+    changed: Arc<AtomicBool>,
     offers: Offers,
     origin: String,
     ws: WebSession,
@@ -160,8 +163,8 @@ async fn bound() -> Bound {
     let (checked, other) = (cert(&provider), cert(&provider));
     assert_ne!(checked.fingerprint, other.fingerprint);
     let split = Arc::new(AtomicBool::new(false));
-    let (split_sockets, offers) = (Arc::new(AtomicBool::new(false)), Offers::default());
-    let port = serve(Split { checked: checked.key.clone(), other: other.key.clone(), split: split.clone(), split_sockets: split_sockets.clone(), offers: offers.clone() });
+    let (split_sockets, changed, offers) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Offers::default());
+    let port = serve(Split { checked: checked.key.clone(), other: other.key.clone(), split: split.clone(), split_sockets: split_sockets.clone(), changed: changed.clone(), offers: offers.clone() });
     let origin = format!("https://127.0.0.1:{port}");
 
     let profile_root = tempfile::tempdir().unwrap();
@@ -183,7 +186,7 @@ async fn bound() -> Bound {
             }
         });
     }
-    Bound { checked, other, split, split_sockets, offers, origin, ws, tab, log, _dirs: [profile_root, downloads] }
+    Bound { checked, other, split, split_sockets, changed, offers, origin, ws, tab, log, _dirs: [profile_root, downloads] }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -298,13 +301,17 @@ async fn going_back_to_a_page_with_a_refused_certificate_answers_at_once() {
         eprintln!("SKIPPED: no Chromium-family browser: {e}");
         return;
     }
-    let Bound { checked, origin, ws, tab, _dirs, .. } = bound().await;
+    let Bound { checked, other, changed, origin, ws, tab, _dirs, .. } = bound().await;
     ws.decide_certificate(&origin, &checked.fingerprint, true);
+    ws.decide_certificate(&origin, &other.fingerprint, false);
     for path in ["/live", "/other"] {
         let n = ws.navigate(&tab, &format!("{origin}{path}"), WAIT).await.expect("the navigation");
         assert_eq!(n.title, "Bound page", "{n:?}");
     }
-    ws.decide_certificate(&origin, &checked.fingerprint, false);
+    // The server changes to the certificate that is refused. The one of the pages shown stays accepted: withdrawn while the
+    // session still checks what those pages came with, it empties the tab, as it should, and there is no page to go back from
+    // (job-9wea, `session/notice_tests.rs`).
+    changed.store(true, Ordering::SeqCst);
 
     let asked = Instant::now();
     let n = ws.back(&tab, WAIT).await.expect("the navigation");
