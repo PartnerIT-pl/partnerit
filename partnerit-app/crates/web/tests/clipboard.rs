@@ -222,6 +222,17 @@ impl Panel {
     }
 
     /// What the page wrote down since it was opened.
+    /// The log once it holds `what`: a busy computer handles the last input later than [`Panel::log`] waits. After 10 s as it is.
+    async fn log_with(&self, what: &str) -> String {
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = self.log().await;
+            if log.contains(what) || tokio::time::Instant::now() > until {
+                return log;
+            }
+        }
+    }
+
     async fn log(&self) -> String {
         tokio::time::sleep(Duration::from_millis(400)).await;
         self.log.lock().unwrap().clone()
@@ -322,7 +333,7 @@ async fn pastes_of_the_person(p: &Panel) {
         p.input(&[UserInput::Paste { text: text.into() }, key(true), key(false), UserInput::Paste { text: "FAKE-2".into() }]);
         p.click(200.0);
         p.paste("FAKE-password");
-        let log = p.log().await;
+        let log = p.log_with("password=FAKE-password").await;
         assert!(log.contains(&format!("field={text};insertFromPaste field={text}z;insertText field={text}zFAKE-2;insertFromPaste")), "{host}: {log}");
         assert!(log.contains("password=FAKE-password"), "{host}: {log}");
         p.ws.end_user_control().await;
@@ -331,11 +342,11 @@ async fn pastes_of_the_person(p: &Panel) {
     p.ws.begin_user_control().await;
     p.click(380.0);
     p.paste("FAKE line 1\nFAKE line 2");
-    let log = p.log().await;
+    let log = p.log_with("own:true").await;
     assert!(log.contains("own:true:FAKE line 1\nFAKE line 2") && log.matches("own:").count() == 1, "{log}");
     // A page cannot read it, also right after.
     p.click(170.0);
-    assert!(p.log().await.contains("read:NotAllowedError"));
+    assert!(p.log_with("read:NotAllowedError").await.contains("read:NotAllowedError"));
     // Longer than one `text` event carries.
     p.paste(&"FAKE ".repeat(10_000));
     assert!(p.log().await.matches("FAKE").count() > 1000);
