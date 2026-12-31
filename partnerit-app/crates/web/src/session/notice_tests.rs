@@ -17,6 +17,8 @@ struct Scripted {
     generation: u64,
     commands: mpsc::UnboundedReceiver<Value>,
     steps: u32,
+    /// The commands the test answers itself ([`Scripted::answer`]).
+    held: Arc<Mutex<Vec<&'static str>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -26,6 +28,8 @@ impl Scripted {
         let (generation, mut out) = channel.attach().unwrap();
         let (tx, commands) = mpsc::unbounded_channel();
         let browser = channel.clone();
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let by_test = held.clone();
         tokio::spawn(async move {
             while let Some(r) = out.recv().await {
                 let v: Value = serde_json::from_slice(r.strip_suffix(b"\0").unwrap()).unwrap();
@@ -33,7 +37,9 @@ impl Scripted {
                     let e = json!({"method": "Target.attachedToTarget", "params": {"sessionId": "S", "waitingForDebugger": true, "targetInfo": {"targetId": TAB, "type": "page", "url": "about:blank", "title": ""}}});
                     browser.deliver(generation, e.to_string().into_bytes()).await;
                 }
-                browser.deliver(generation, json!({"id": v["id"], "result": {}}).to_string().into_bytes()).await;
+                if !by_test.lock().unwrap().iter().any(|m| v["method"] == *m) {
+                    browser.deliver(generation, json!({"id": v["id"], "result": {}}).to_string().into_bytes()).await;
+                }
                 let _ = tx.send(v);
             }
         });
@@ -44,7 +50,7 @@ impl Scripted {
         for url in [SHOWN, PANEL] {
             ws.decide_origin(&origin_of(url).unwrap(), true);
         }
-        Scripted { ws, questions, channel, generation, commands, steps: 0, _dir: dir }
+        Scripted { ws, questions, channel, generation, commands, steps: 0, held, _dir: dir }
     }
 
     async fn event(&self, session: Option<&str>, method: &str, params: Value) {
@@ -66,6 +72,16 @@ impl Scripted {
             }
         };
         tokio::time::timeout(Duration::from_secs(30), wanted).await.unwrap_or_else(|_| panic!("no {method} {value}"))
+    }
+
+    async fn answer(&self, command: &Value, result: Value) {
+        assert!(self.channel.deliver(self.generation, json!({"id": command["id"], "result": result}).to_string().into_bytes()).await);
+    }
+
+    /// The root frame loads nothing any more: what it began last ended, with or without a document.
+    async fn stops(&mut self) {
+        self.event(Some("S"), "Page.frameStoppedLoading", json!({"frameId": TAB})).await;
+        self.handled().await;
     }
 
     /// Every event before this has been handled: a request of a session that is no tab's is refused after them.
@@ -229,4 +245,91 @@ async fn without_the_beginning_a_refusal_still_shows() {
     b.requests("NEW", SHOWN).await;
     b.commits("NEW", SHOWN).await;
     assert_eq!(b.notice(), None);
+}
+
+/// job-9fu2: a navigation that ended without a document (a download, an answer 204, one that was stopped) waits for none any
+/// more. What the page asks for later in the background is none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_navigation_that_brought_no_document_awaits_none() {
+    for asked in [true, false] {
+        let mut b = Scripted::new().await;
+        b.asked("PAGE", PANEL).await;
+        b.requests("PAGE", PANEL).await;
+        b.commits("PAGE", PANEL).await;
+        b.stops().await;
+        let file = format!("{PANEL}file");
+        if asked {
+            b.asked("FILE", &file).await;
+        } else {
+            b.begins("FILE", &file).await;
+        }
+        b.requests("FILE", &file).await;
+        b.stops().await;
+        b.certificate_refused(1).await;
+        assert_eq!(b.notice(), None, "asked for: {asked}");
+        // The next one that is refused shows, and its own end does not take the notice away.
+        b.begins("OWN", PANEL).await;
+        b.requests("OWN", PANEL).await;
+        b.certificate_refused(2).await;
+        b.stops().await;
+        assert_eq!(b.notice().as_deref(), Some(PANEL), "asked for: {asked}");
+    }
+}
+
+/// A frame of the page that has loaded is not the tab's navigation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_that_has_loaded_ends_nothing() {
+    let mut b = Scripted::new().await;
+    b.asked("PANEL", PANEL).await;
+    b.requests("PANEL", PANEL).await;
+    b.event(Some("S"), "Page.frameStoppedLoading", json!({"frameId": "FRAME"})).await;
+    b.handled().await;
+    b.certificate_refused(1).await;
+    assert_eq!(b.notice().as_deref(), Some(PANEL));
+}
+
+/// job-9fu2: a navigation the browser refused to begin was asked for, but the page's own one to the same site later was not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_navigation_that_never_began_lends_its_place_to_no_other() {
+    for answer in [json!({"errorText": "net::ERR_ABORTED"}), json!({"errorText": "net::ERR_ABORTED", "loaderId": "NEVER"})] {
+        let mut b = Scripted::new().await;
+        b.held.lock().unwrap().push("Page.navigate");
+        let ws = b.ws.clone();
+        let call = tokio::spawn(async move { ws.navigate(TAB, PANEL, Duration::from_secs(20)).await });
+        let c = b.command("Page.navigate", "url", json!(PANEL)).await;
+        b.answer(&c, answer.clone()).await;
+        let _ = call.await.unwrap();
+        b.begins("NEW", SHOWN).await;
+        b.requests("NEW", SHOWN).await;
+        b.begins("OLD", PANEL).await;
+        b.commits("NEW", SHOWN).await;
+        b.requests("OLD", PANEL).await;
+        b.certificate_refused(1).await;
+        assert_eq!(b.notice(), None, "{answer}");
+    }
+}
+
+/// The browser writes the address in its own way, and may answer before or after its event is handled: the loader it names is
+/// the navigation that was asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_navigation_asked_for_is_known_by_its_loader() {
+    for begun_first in [true, false] {
+        let mut b = Scripted::new().await;
+        b.begins("FIRST", SHOWN).await;
+        b.requests("FIRST", SHOWN).await;
+        let n = b.ws.mark_api_nav(TAB, "http://127.0.0.1:1/");
+        if begun_first {
+            b.begins("PANEL", PANEL).await;
+            b.handled().await;
+        }
+        b.ws.asked_loader(TAB, n, Some("PANEL"));
+        if !begun_first {
+            b.begins("PANEL", PANEL).await;
+        }
+        b.commits("FIRST", SHOWN).await;
+        b.requests("PANEL", PANEL).await;
+        b.certificate_refused(1).await;
+        assert_eq!(b.notice().as_deref(), Some(PANEL), "{begun_first}");
+        assert!(b.ws.inner.st().tabs[TAB].asking_for.is_none());
+    }
 }

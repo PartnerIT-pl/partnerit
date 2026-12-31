@@ -103,8 +103,9 @@ pub(crate) struct Tab {
     /// The navigations the root frame began and that brought no document yet, the newest last, at most [`MAX_BEGUN`]: whose
     /// a document request or a commit is ([`Tab::request_of`], [`Tab::committed`]).
     begun: Vec<Begun>,
-    /// The origin of a navigation this library asked for and the browser has not begun yet.
-    asking_for: Option<String>,
+    /// The navigation this library asked for and has not seen begin, with the number of the asking.
+    asking_for: Option<(u64, Asked)>,
+    asks: u64,
     /// The tab's last top-level document request: its address without the fragment, and its method. (Its `networkId`, the
     /// loader of the document it brings, comes only with the `Network` domain on.)
     request: Option<(String, String)>,
@@ -129,9 +130,13 @@ impl Tab {
 
     /// The root frame began a navigation (`Page.frameStartedNavigating`).
     fn navigation_begun(&mut self, loader: &str, url: &str, within_document: bool) {
-        // By origin alone: the browser writes the address in its own way. A page's own navigation to the same origin in this
-        // moment counts as asked for, which can only show a notice, never hide one.
-        let asked = self.asking_for.is_some() && self.asking_for == origin_of(url);
+        let asked = match &self.asking_for {
+            // By origin alone: the browser writes the address in its own way. A page's own navigation to the same origin in
+            // this moment counts as asked for, which can only show a notice, never hide one.
+            Some((_, Asked::Origin(o))) => origin_of(url).as_ref() == Some(o),
+            Some((_, Asked::Loader(l))) => l == loader,
+            None => false,
+        };
         if asked {
             self.asking_for = None;
         }
@@ -143,6 +148,22 @@ impl Tab {
             self.begun.remove(0);
         }
         self.begun.push(Begun { loader: loader.to_owned(), url: cut_address(without_fragment(url)), asked, requested: false, left: false });
+    }
+
+    /// The browser answered the asking `number`, or nobody waits for it any more. With the loader it named, that navigation is
+    /// the one asked for, whatever its address; the browser's answer may be read before the event of its beginning is handled.
+    /// Without one it began before this, or never will: a later one of the page is not taken for it (job-9fu2).
+    fn asked_answered(&mut self, number: u64, loader: Option<&str>) {
+        let begun = loader.and_then(|l| self.begun.iter_mut().find(|b| b.loader == l));
+        let seen = begun.is_some();
+        if let Some(b) = begun {
+            b.asked = true;
+            b.left = false;
+        }
+        // Another navigation may have been asked for meanwhile.
+        if self.asking_for.as_ref().is_some_and(|(n, _)| *n == number) {
+            self.asking_for = loader.filter(|l| !seen && self.loader != *l).map(|l| (number, Asked::Loader(l.to_owned())));
+        }
     }
 
     /// Whose the top-level document request is that the browser holds now.
@@ -180,6 +201,12 @@ impl Tab {
         }
         self.loader = loader.to_owned();
     }
+}
+
+/// What is known of a navigation this library asked for, until it begins.
+enum Asked {
+    Origin(String),
+    Loader(String),
 }
 
 /// A navigation of a tab's root frame.
@@ -932,10 +959,20 @@ impl WebSession {
         })
     }
 
-    fn mark_api_nav(&self, tab: &str, url: &str) {
+    /// The number of this asking, for [`WebSession::asked_loader`].
+    fn mark_api_nav(&self, tab: &str, url: &str) -> u64 {
+        let mut st = self.inner.st();
+        let Some(t) = st.tabs.get_mut(tab) else { return 0 };
+        t.api_nav = Some((url.to_owned(), Instant::now(), Some("api".to_owned())));
+        t.asks += 1;
+        t.asking_for = origin_of(url).map(|o| (t.asks, Asked::Origin(o)));
+        t.asks
+    }
+
+    /// [`Tab::asked_answered`].
+    fn asked_loader(&self, tab: &str, number: u64, loader: Option<&str>) {
         if let Some(t) = self.inner.st().tabs.get_mut(tab) {
-            t.api_nav = Some((url.to_owned(), Instant::now(), Some("api".to_owned())));
-            t.asking_for = origin_of(url);
+            t.asked_answered(number, loader.filter(|l| !l.is_empty()));
         }
     }
 
@@ -963,9 +1000,11 @@ impl WebSession {
         let calling = Navigating::new(self, tab);
         let mut repeats = 0;
         let (v, dialog) = loop {
-            self.mark_api_nav(tab, url);
+            let number = self.mark_api_nav(tab, url);
             self.clear_refusal(tab);
-            let (v, dialog) = self.navigate_once(tab, url, &s, &mut clock).await?;
+            let answer = self.navigate_once(tab, url, &s, &mut clock).await;
+            self.asked_loader(tab, number, answer.as_ref().ok().and_then(|(v, _)| v.as_ref()).map(|v| str_of(v, "loaderId")));
+            let (v, dialog) = answer?;
             let v = v.unwrap_or_default();
             let error = str_of(&v, "errorText");
             if !error.is_empty() {
@@ -1099,7 +1138,16 @@ impl WebSession {
         }
     }
 
-    async fn history_move(&self, tab: &str, wait: Duration, act: impl std::future::Future<Output = Result<Value>>) -> Result<Navigated> {
+    /// `url` is the page that is moved to.
+    async fn history_move(&self, tab: &str, url: &str, wait: Duration, act: impl std::future::Future<Output = Result<Value>>) -> Result<Navigated> {
+        let number = self.mark_api_nav(tab, url);
+        let r = self.history_moved(tab, wait, act).await;
+        // The browser names no loader here. What it was to begin has begun by now, also when a dialog holds it.
+        self.asked_loader(tab, number, None);
+        r
+    }
+
+    async fn history_moved(&self, tab: &str, wait: Duration, act: impl std::future::Future<Output = Result<Value>>) -> Result<Navigated> {
         let until = Instant::now() + wait;
         let nav0 = *self.seq_rx(tab, |t| &t.nav_seq)?.borrow();
         self.clear_refusal(tab);
@@ -1139,9 +1187,8 @@ impl WebSession {
         let before = h["entries"].as_array().and_then(|e| e.iter().take(i).rev().find(|e| !e["id"].as_i64().is_some_and(|id| lost.contains(&id))));
         let Some(entry) = before else { return Err(WebError::NoHistory) };
         let id = entry["id"].clone();
-        self.mark_api_nav(tab, entry["url"].as_str().unwrap_or_default());
         let ws = self.clone();
-        self.history_move(tab, wait, async move { ws.call_tab("Page.navigateToHistoryEntry", json!({"entryId": id}), &s, ws.inner.conn.default_timeout()).await }).await
+        self.history_move(tab, entry["url"].as_str().unwrap_or_default(), wait, async move { ws.call_tab("Page.navigateToHistoryEntry", json!({"entryId": id}), &s, ws.inner.conn.default_timeout()).await }).await
     }
 
     /// Loads the tab's page again.
@@ -1149,9 +1196,8 @@ impl WebSession {
         self.refuse_if_dialog(tab)?;
         let s = self.tab_session(tab)?;
         let url = self.inner.st().tabs.get(tab).map(|t| t.url.clone()).unwrap_or_default();
-        self.mark_api_nav(tab, &url);
         let ws = self.clone();
-        self.history_move(tab, wait, async move { ws.call_tab("Page.reload", json!({}), &s, ws.inner.conn.default_timeout()).await }).await
+        self.history_move(tab, &url, wait, async move { ws.call_tab("Page.reload", json!({}), &s, ws.inner.conn.default_timeout()).await }).await
     }
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -1542,6 +1588,16 @@ fn handle(ws: &WebSession, ev: Event) {
                 t.navigation_begun(str_of(p, "loaderId"), str_of(p, "url"), within);
             }
         }
+        // The root frame loads nothing any more. Measured with Chromium 159: it comes after every navigation that ended, also
+        // one without a document (a download, an answer 204, one that was stopped), and not while another one is under way,
+        // whether the page shown finishes meanwhile or a new one comes. Without it such a navigation awaited its document for
+        // ever, and a refused request the page made later in the background counted as its refusal (job-9fu2).
+        "Page.frameStoppedLoading" => {
+            let Some(s) = from else { return };
+            if let Some(t) = inner.st().tabs.get_mut(str_of(p, "frameId")).filter(|t| t.session == s) {
+                t.awaited = false;
+            }
+        }
         "Page.loadEventFired" => {
             let Some(s) = from else { return };
             let tab = {
@@ -1899,6 +1955,7 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         refused_page: None,
                         begun: Vec::new(),
                         asking_for: None,
+                        asks: 0,
                         request: None,
                         navigating: 0,
                         reported: None,

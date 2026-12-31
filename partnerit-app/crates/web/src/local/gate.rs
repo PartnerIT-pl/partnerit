@@ -111,6 +111,7 @@ pub const EVENTS: &[&str] = &[
     "Page.frameNavigated",
     "Page.frameRequestedNavigation",
     "Page.frameStartedNavigating",
+    "Page.frameStoppedLoading",
     "Page.javascriptDialogClosed",
     "Page.javascriptDialogOpening",
     "Page.loadEventFired",
