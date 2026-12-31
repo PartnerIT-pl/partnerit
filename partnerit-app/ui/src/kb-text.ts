@@ -42,7 +42,7 @@ export const isClearedAccess = (key: string, value: unknown): boolean => value =
 export const shortId = (id: string) => id.slice(0, 8)
 
 /** A catalogue key cannot hold the dot or the hyphen of a collector's identifier. */
-const keyOf = (id: string) => id.replace(/[^a-z0-9]+/gi, '_')
+export const keyOf = (id: string) => id.replace(/[^a-z0-9]+/gi, '_')
 
 /** What a collector reads, in the user's language where the page knows the collector; else the application's English.
  *  The catalogues hold `kb.purpose.<id>` and `kb.topic.<topic>` for every collector of the application: the test

@@ -102,7 +102,7 @@ function closed(saved: boolean): void {
 }
 function goToDraft(): void {
   const d = other.value
-  if (d) selectTarget(d.target, undefined, d.system)
+  if (d) selectTarget(d.target, d.system)
   void focusIn('[data-testid=kb-note-text]')
 }
 </script>

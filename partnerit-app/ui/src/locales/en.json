@@ -2418,21 +2418,14 @@
       "unassignedLast": "{host} was taken out of {system} and waits under “Without a system”. Its notes there are kept and show again if it returns.",
       "in": "In"
     },
-    "tabs": {
-      "label": "Document and facts",
-      "document": "Document",
-      "facts": "Facts"
-    },
     "document": {
       "generated": "Written {time} · {size}",
       "file": "File",
-      "showAs": "Show as",
-      "formatted": "Formatted",
-      "plain": "Plain text",
-      "table": "Facts",
-      "redacted": "Detected secrets in this document are shown as markers: {n}. Their values are not in this window.",
-      "none": "No document yet.",
-      "noneHint": "It is written when facts are collected or a note is added, to"
+      "redacted": "Detected secrets in this file are shown as markers: {n}. Their values are not in this window.",
+      "none": "This file does not exist yet.",
+      "noneHint": "It is written when facts are collected or a note is added, to",
+      "title": "The file agents read",
+      "hint": "PartnerIT writes it for the agents from the facts and the notes on this page. It is in English."
     },
     "notes": {
       "imported": "Imported from the server {time}",
@@ -2529,7 +2522,7 @@
       "firewall": "Firewall",
       "ssh_host_keys": "SSH host keys",
       "firewall_rules": "Firewall rules",
-      "access": "Ways to connect"
+      "access": "Ways in"
     },
     "purpose": {
       "linux_identity": "Reads the operating system name and version, the kernel, the host name, the virtualisation, the boot time and the time zone.",
@@ -2624,21 +2617,18 @@
       "personTitle": "Entered or confirmed by a person",
       "agentTitle": "Recorded by agents",
       "collectedTitle": "Read by collectors",
-      "agentNone": "No agent has recorded a fact here yet. Agents record what they learn with the kb_fact tool.",
-      "collectedNone": "No collector has read this host yet.",
       "none": "No facts yet.",
       "noneHint": "Collectors read facts when a connection to the host succeeds; agents record what they learn with the kb_fact tool.",
       "noHosts": "This system has no hosts.",
       "conflict": "Conflict",
       "collectedValue": "Collected value:",
-      "conflictHint": "A collector read another value for this item. The collected value counts: the document shows it.",
-      "conflictHintPerson": "A collector read another value for this item. Connections use the person's value; the document shows the collected one.",
-      "conflictHintElsewhere": "A collector read another value for this item. The document shows the collected value.",
+      "conflictHint": "A collector read another value here. The collected value counts, and it is the one agents are told.",
+      "conflictHintPerson": "A collector read another value here. Connections use the person's value; agents are told the collected one.",
+      "conflictHintElsewhere": "A collector read another value here. Agents are told the collected one.",
       "showCollected": "Show the collected fact",
       "cleared": "Removed by the person",
       "agrees": "Agrees with the collected value",
       "disputed": "Another value was recorded too",
-      "toConfirm": "To be confirmed: read, but its meaning could not be checked",
       "basis": "How it was learned:",
       "personBasis": {
         "entered": "entered in the Systems view",
@@ -2650,13 +2640,6 @@
       "importedFrom": "Imported from the server (device {device}) {time}",
       "yes": "yes",
       "no": "no",
-      "tableLabel": "Facts read by collectors on {host}",
-      "col": {
-        "item": "Item",
-        "value": "Value",
-        "source": "Source",
-        "read": "Read"
-      },
       "channel": {
         "ssh": "Over SSH",
         "rdp": "Over RDP",
@@ -2825,6 +2808,318 @@
       "done": "{name} was deleted",
       "left": "Something that belonged to it could not be removed. The log of the core says what.",
       "others": "If someone else added it to the server first, its entry stays there for the others."
+    },
+    "fact": {
+      "title": "What is known",
+      "openAll": "Open all",
+      "closeAll": "Close all",
+      "readAt": "Last read {time}",
+      "incomplete": "not everything was read",
+      "incompleteCount": "Collectors that did not read everything: {n}",
+      "never": "Not read yet",
+      "unsure": "to be confirmed",
+      "unsureHint": "To be confirmed: the value was read, but PartnerIT could not check what it means here.",
+      "nearlyFull": "nearly full",
+      "all": "Show all {n}",
+      "fewer": "Show fewer",
+      "filter": {
+        "label": "Filter",
+        "example": "port, service or value",
+        "count": "Facts left: {n}",
+        "clear": "Show everything"
+      },
+      "detail": {
+        "show": "Keys and sources",
+        "hide": "Hide keys and sources",
+        "key": "Key",
+        "source": "Source",
+        "first": "first read {time}",
+        "conversation": "Conversation:"
+      },
+      "group": {
+        "system": "System and hardware",
+        "network": "Network and ports",
+        "storage": "Storage",
+        "services": "Services and software",
+        "containers": "Containers",
+        "accounts": "Accounts and keys",
+        "updates": "Updates and firewall",
+        "role": "Role and dependencies",
+        "cluster": "Kubernetes",
+        "cloud": "Cloud account",
+        "config": "Configuration",
+        "other": "Other",
+        "ways": "Facts behind the ways in"
+      },
+      "overview": {
+        "host": "Host",
+        "noOpen": "none, all only local",
+        "more": "and {n} more",
+        "processors": "{n} CPU",
+        "memory": "{size} RAM",
+        "services": "services {n}",
+        "containers": "containers {n} of {all}",
+        "namespaces": "namespaces {n}",
+        "workloads": "workloads {n}",
+        "resources": "resources {n}",
+        "regions": "regions {n}",
+        "line": {
+          "system": "System",
+          "power": "Processors, memory",
+          "disk": "Fullest disk",
+          "ports": "Open ports",
+          "running": "Running",
+          "updates": "Pending updates",
+          "read": "Last read",
+          "conflicts": "Conflicts",
+          "cluster": "Kubernetes",
+          "account": "Account",
+          "inside": "In it"
+        }
+      },
+      "way": {
+        "of": "{protocol}, {id}",
+        "k8s": "Context {name}",
+        "cloud": "Profile {name}"
+      },
+      "source": {
+        "title": "Sources",
+        "hint": "The collectors only read. Each entry says when it last ran and what it ran.",
+        "command": "Command",
+        "files": "Reads files, runs no command:",
+        "connection": "A connection from PartnerIT, {channel}"
+      },
+      "value": {
+        "none": "none",
+        "hypervisor": "a hypervisor is present",
+        "installerRegistry": "Registry of the Windows installer",
+        "running": "running",
+        "stopped": "stopped",
+        "paused": "paused",
+        "exited": "exited",
+        "created": "created, not started",
+        "restarting": "restarting",
+        "dead": "dead",
+        "unknownImage": "image not known",
+        "noService": "no service",
+        "unknown": "not known",
+        "cache": "cache of {name}",
+        "default": "default",
+        "expandable": "expandable",
+        "truncated": "cut"
+      },
+      "label": {
+        "host_name": "Host name",
+        "host_fqdn": "FQDN",
+        "host_domain": "Domain",
+        "os_release_pretty_name": "Operating system",
+        "os_release_name": "Name of the system",
+        "os_release_version_id": "System version",
+        "os_release_version": "Full system version",
+        "os_release_version_codename": "Code name",
+        "os_release_id": "System identifier",
+        "os_release_id_like": "Related distributions",
+        "os_release_platform_id": "Platform",
+        "os_build": "Build",
+        "os_kernel_name": "Kernel",
+        "os_kernel_release": "Kernel version",
+        "os_arch": "Architecture",
+        "virt_type": "Virtualisation",
+        "host_boot_time": "Started (UTC)",
+        "time_zone": "Time zone",
+        "hw_vendor": "Hardware vendor",
+        "hw_product": "Hardware model",
+        "cpu_count": "Processors",
+        "cpu_model": "Processor model",
+        "mem_total_bytes": "Memory",
+        "mem_swap_bytes": "Swap",
+        "net_interfaces": "Interfaces",
+        "net_ipv4_addresses": "IPv4 addresses, interface not read",
+        "net_route_default_ipv4": "Default route (IPv4)",
+        "net_dns_servers": "DNS servers",
+        "net_dns_search": "DNS search domains",
+        "pkg_manager": "Package manager",
+        "pkg_count": "Installed packages",
+        "windows_features": "Windows roles and features",
+        "container_tools": "Container tools",
+        "container_docker_image_count": "Docker images",
+        "container_podman_image_count": "Podman images",
+        "accounts_login_shell_count": "Accounts with a login shell",
+        "accounts_enabled_local_count": "Enabled local accounts",
+        "ssh_host_keys": "SSH host keys",
+        "updates_pending_count": "Pending updates",
+        "updates_source": "Counted from",
+        "updates_hotfix_count": "Installed updates",
+        "updates_newest_hotfix": "Newest update",
+        "firewall_tools": "Firewall tools",
+        "firewall_active_services": "Active firewall services",
+        "firewall_loaded_modules": "Loaded firewall modules",
+        "firewall_nft_rule_count": "nftables rules",
+        "firewall_iptables_rule_count": "iptables rules",
+        "k8s_version": "Kubernetes version",
+        "k8s_distribution": "Distribution",
+        "k8s_uid": "Cluster identifier",
+        "k8s_ns_count": "Namespaces in the cluster",
+        "k8s_cloud_service": "Cloud service",
+        "k8s_cloud_account": "Cloud account",
+        "k8s_cloud_region": "Region",
+        "k8s_cloud_cluster": "Name in the cloud",
+        "k8s_cloud_record": "Record of the account",
+        "cloud_account": "Account number",
+        "cloud_alias": "Account name",
+        "cloud_partition": "Part of the cloud",
+        "cloud_tenant": "Tenant"
+      },
+      "family": {
+        "fs": {
+          "title": "File systems",
+          "index": "Mount point"
+        },
+        "disk": {
+          "title": "Disks",
+          "index": "Disk"
+        },
+        "pool": {
+          "title": "ZFS pools",
+          "index": "Pool"
+        },
+        "lvm_vg": {
+          "title": "LVM volume groups",
+          "index": "Volume group"
+        },
+        "lvm_lv": {
+          "title": "LVM logical volumes",
+          "index": "Volume"
+        },
+        "net_iface": {
+          "title": "Interfaces",
+          "index": "Interface"
+        },
+        "net_listen": {
+          "title": "Listening ports",
+          "index": "Port"
+        },
+        "pkg_version": {
+          "title": "Notable packages",
+          "index": "Package",
+          "value": "Version"
+        },
+        "svc": {
+          "title": "Services",
+          "index": "Service",
+          "enabled": "Starts with the system"
+        },
+        "container": {
+          "title": "Containers",
+          "index": "Container"
+        },
+        "accounts_group": {
+          "title": "Administrator groups",
+          "index": "Group"
+        },
+        "firewall_profile": {
+          "title": "Firewall profiles",
+          "index": "Profile"
+        },
+        "k8s_api": {
+          "title": "Additional API groups",
+          "index": "API group"
+        },
+        "k8s_storageclass": {
+          "title": "Storage classes",
+          "index": "Class",
+          "value": "Provisioner"
+        },
+        "k8s_ingressclass": {
+          "title": "Ingress classes",
+          "index": "Class"
+        },
+        "cloud_eks": {
+          "title": "Kubernetes clusters of the account",
+          "index": "Cluster",
+          "value": "Version"
+        },
+        "ns": {
+          "title": "Namespaces",
+          "index": "Namespace"
+        },
+        "ns_workload": {
+          "title": "Workloads",
+          "index": "Namespace / workload",
+          "value": "Images"
+        },
+        "ns_gitops": {
+          "title": "GitOps applications",
+          "index": "Namespace / application",
+          "value": "Repository"
+        },
+        "ns_host": {
+          "title": "Host names of ingresses and routes",
+          "index": "Namespace / host name",
+          "value": "Services",
+          "via": "Kind of object"
+        },
+        "region_resource": {
+          "title": "Resources",
+          "index": "Region / resource",
+          "value": "Identifier"
+        }
+      },
+      "field": {
+        "device": "Device",
+        "type": "Type",
+        "size_bytes": "Size",
+        "use_percent": "Used",
+        "health": "State",
+        "free_bytes": "Free",
+        "ipv4": "IPv4",
+        "ipv6": "IPv6",
+        "addresses": "Addresses",
+        "process": "Program",
+        "state": "State",
+        "enabled": "Enabled",
+        "image": "Image",
+        "tool": "Tool",
+        "member_count": "Members",
+        "kinds": "Kinds",
+        "controller": "Controller",
+        "default": "Default",
+        "exists": "Exists",
+        "workload_count": "Workloads",
+        "host_count": "Host names",
+        "purpose": "Purpose",
+        "containers": "Containers",
+        "owner": "Managed by",
+        "path": "Path",
+        "automated": "Synchronises by itself",
+        "self_heal": "Repairs changes",
+        "suspended": "Suspended",
+        "via": "Kind of object",
+        "class": "Class",
+        "arn": "ARN",
+        "version": "Version",
+        "endpoint": "Address",
+        "created": "Created",
+        "group": "Resource group",
+        "location": "Location",
+        "tags": "Tags",
+        "network_tags": "Network tags",
+        "ready_lines": "Lines at login",
+        "reached_from": "Reached from",
+        "last_used": "Last used",
+        "retired": "No longer used",
+        "core": "Core",
+        "config": "Configuration file",
+        "context": "Context",
+        "server": "Server",
+        "identity": "Signed in as",
+        "rights": "Rights",
+        "client_version": "Version of kubectl",
+        "verified_at": "Checked",
+        "profile": "Profile",
+        "region": "Region",
+        "login": "Login"
+      }
     }
   },
   "rdp": {

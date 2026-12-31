@@ -43,7 +43,7 @@ const every = computed({
 const listed = computed(() => (all.value ? props.hosts : props.hosts.slice(0, FIRST)))
 
 function show(h: HostRow): void {
-  selectTarget({ kind: 'host', id: h.host_id }, undefined, props.system.id)
+  selectTarget({ kind: 'host', id: h.host_id }, props.system.id)
   emit('shown')
 }
 </script>

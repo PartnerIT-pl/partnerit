@@ -3001,14 +3001,15 @@ Then report the exact output of step 2.`
       return `"${sys.textContent?.trim().replace(/\s+/g, ' ')}" / "${host.textContent?.trim().replace(/\s+/g, ' ')}"`
     })
 
-    await step('the document of the system: its state, file and time as the application gives them', async () => {
+    await step('the file agents read about the system: its state, path and time as the application gives them', async () => {
       item('kb-system', systemId)!.click()
       await waitFor('the detail of the system', () => byId('kb-detail')?.dataset.id === systemId)
-      byId('kb-tab-document')!.click()
-      const panel = await waitFor('the document panel', () => {
+      const panel = await waitFor('the part with the file', () => {
         const p = byId('kb-document')
         return p && p.dataset.exists !== undefined ? p : null
       })
+      if (byId('kb-document-toggle')!.getAttribute('aria-expanded') !== 'true') byId('kb-document-toggle')!.click()
+      await waitFor('the opened file', () => panel.dataset.open === 'true' && (byId('kb-document-text') || byId('kb-document-none')))
       const doc = await invoke<{ exists: boolean; path: string; text: string | null; redacted: number }>('kb_document', { kind: 'system', id: systemId })
       if ((panel.dataset.exists === 'true') !== doc.exists) throw new Error(`the panel says exists=${panel.dataset.exists}, the application ${doc.exists}`)
       if (doc.exists) {

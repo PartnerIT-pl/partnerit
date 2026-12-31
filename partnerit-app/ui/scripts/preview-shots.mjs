@@ -978,7 +978,6 @@ const VIEWS = [
   // The Systems view and the question "which system is this host?" (src/preview/kb-mock.ts); all named kb-…
   ['kb-system', 'view=kb&kbsel=shop'],
   ['kb-list', 'view=kb'],
-  ['kb-plain', 'view=kb&kbsel=shop&kbplain=1'],
   ['kb-collection', 'view=kb&kbsel=shop&kbchange=1'],
   // Finding an item, the person's own notes, and what a person adds, edits and deletes by hand (job-7qhx.23).
   ['kb-filter', 'view=kb&kbfilter=web'],
@@ -1384,11 +1383,26 @@ const VIEWS = [
   ['kt-hold', 'panel=approvals&holds=cluster'],
   ['kt-hold-two', 'panel=approvals&holds=clusters'],
   ['kb-reach', 'view=kb&kbsel=web01&kbat=manage'],
-  ['kb-facts', 'view=kb&kbsel=web01&kbtab=facts'],
-  ['kb-facts-system', 'view=kb&kbsel=shop&kbtab=facts'],
-  ['kb-facts-person', 'view=kb&kbsel=db01&kbtab=facts'],
-  ['kb-facts-jump', 'view=kb&kbsel=web01&kbtab=facts&kbjump=1'],
-  ['kb-facts-none', 'view=kb&kbsel=bare&kbtab=facts'],
+  // What is known about an item, in groups (KbDescription.vue): a server with everything, closed and open; a small device; a
+  // system, a cluster and an account; the filter, the sources, the file agents read, and nothing known yet.
+  ['kb-facts', 'view=kb&kbsel=web01&kbopen=none'],
+  ['kb-facts-open', 'view=kb&kbsel=web01&kbopen=system,network,storage,services'],
+  ['kb-facts-more', 'view=kb&kbsel=web01&kbopen=containers,accounts,updates,role,config,ways'],
+  ['kb-facts-detail', 'view=kb&kbsel=web01&kbopen=system,storage,role&kbdetail=1'],
+  ['kb-facts-small', 'view=kb&kbsel=mail01&kbopen=none'],
+  ['kb-facts-windows', 'view=kb&kbsel=web02&kbopen=services,updates'],
+  ['kb-facts-system', 'view=kb&kbsel=shop&kbopen=none'],
+  ['kb-facts-system-open', 'view=kb&kbsel=shop&kbopen=storage,network'],
+  ['kb-facts-person', 'view=kb&kbsel=db01&kbopen=ways'],
+  ['kb-facts-jump', 'view=kb&kbsel=web01&kbopen=none&kbjump=fact'],
+  ['kb-facts-filter', 'view=kb&kbsel=shop&kbfind=443'],
+  ['kb-facts-filter-none', 'view=kb&kbsel=web01&kbfind=no-such-thing'],
+  ['kb-facts-sources', 'view=kb&kbsel=web01&kbopen=sources'],
+  ['kb-facts-file', 'view=kb&kbsel=web01&kbopen=file'],
+  ['kb-facts-old-core', 'view=kb&kbsel=web01&kbfacts=old&kbopen=network,sources'],
+  ['kb-facts-cluster', 'view=kb&targets=on&targetsel=prod-eu&kbopen=cluster'],
+  ['kb-facts-account', 'view=kb&targets=on&targetsel=shop-aws&kbopen=cloud,sources'],
+  ['kb-facts-none', 'view=kb&kbsel=bare&kbat=describe'],
   ['core-failed-taken-window', 'screen=core-failed&cores=remote&link=core_link_taken_over&takenby=window'],
   ['login-link-down', 'screen=login&link=reconnecting'],
   ['login-link-down-remote', 'screen=login&cores=remote&link=reconnecting'],
@@ -1783,7 +1797,7 @@ if (args.includes('--rows')) {
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
-const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500, 'agent-title-sessions': 2600 }
+const TALL = { 'kb-facts-open': 2300, 'kb-facts-more': 2500, 'kb-facts-detail': 1900, 'kb-facts-system-open': 1900, 'kb-facts-cluster': 1700, 'kb-facts-account': 1200, 'kb-facts-sources': 1600, 'kb-facts-file': 1500, 'kb-facts-small': 1100, 'kb-facts-person': 1100, 'kb-facts-system': 1000, 'sessions-control-agents': 2300, 'sessions-control-own': 2500, 'agent-title-sessions': 2600 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
 const DIALOG = /(^|&)(dialog|upddialog|notes|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|kbmerge|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
@@ -7735,29 +7749,99 @@ const inTerm = '#panel-1 .xterm-screen'
     ok((await evaluate(`document.querySelector('[data-testid=kb-detail]').dataset.id`)) === next, 'Enter shows the focused item', await evaluate(`document.querySelector('[data-testid=kb-detail]').dataset.id`))
     await key('End')
     ok((await evaluate(`document.activeElement.dataset.testid`)).startsWith('kb-unassigned'), 'End moves to the last item (a host without a system)', await active())
-    await evaluate(`document.querySelector('[data-testid=kb-tabs] [aria-selected=true]').focus()`)
-    await key('ArrowRight')
-    ok((await active()) === 'kb-tab-facts' && (await shown('kb-facts')), 'ArrowRight in the tabs selects and shows the next one', await active())
-    await key('Home')
-    ok((await active()) === 'kb-tab-document' && (await shown('kb-document')), 'Home goes back to the first tab', await active())
     await key('Escape')
     await sleep(300)
     ok(!(await shown('kb-view')), 'Escape closes the view', 'still open')
     ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard is back in the terminal', await active())
 
-    // The facts tab: a conflicting agent fact leads to the collected fact it disagrees with.
-    await open(`view=kb&kbsel=web01&kbtab=facts${extra}`)
-    await waitFor(`document.querySelector('[data-testid=kb-agent-fact-collected]')`)
-    ok((await evaluate(`document.querySelector('[data-testid=kb-agent-fact]')?.dataset.conflict`)) === 'true', 'the agent fact in conflict comes first, marked', 'not first')
-    await evaluate(`document.querySelector('[data-testid=kb-agent-fact-collected]').focus()`)
+    // The motion of the groups: it runs, ends in the right place, can turn back half-way, and is absent when less motion is asked for.
+    for (const motion of [true, false]) {
+      await setup({ motion })
+      await open(`view=kb&kbsel=web01&kbopen=none${extra}`)
+      await sleep(motion ? 400 : 100)
+      const steps = await evaluate(`(async () => {
+        const fold = document.querySelector('[data-testid=kb-facts-group-storage]'), body = fold.querySelector('.fold-body'), button = fold.querySelector('.fold-button')
+        const height = () => Math.round(body.getBoundingClientRect().height)
+        const running = () => fold.getAnimations({ subtree: true }).length
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+        button.click()
+        await wait(0)
+        await new Promise(requestAnimationFrame)
+        const started = running()
+        await wait(60)
+        const half = height()
+        button.click()
+        await wait(320)
+        const back = height()
+        button.click()
+        await wait(320)
+        return { started, half, back, full: height(), whole: Math.round(body.querySelector('.fold-inner').getBoundingClientRect().height), left: running() }
+      })()`)
+      if (motion) ok(steps.started > 0 && steps.half > 0 && steps.half < steps.full && steps.back === 0 && steps.full === steps.whole && steps.left === 0, 'a group opens by growing, turns back half-way and ends whole', JSON.stringify(steps))
+      else ok(steps.started === 0 && steps.half === steps.full && steps.back === 0 && steps.full === steps.whole, 'with less motion a group is open at once', JSON.stringify(steps))
+      // The filter: the groups that stay glide; a value read again is marked for a moment, and the mark goes away.
+      const moved = await evaluate(`(async () => {
+        const field = document.querySelector('[data-testid=kb-facts-filter]')
+        field.value = 'app.role'
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame)
+        const n = document.querySelector('[data-testid=kb-facts-groups]').getAnimations({ subtree: true }).filter((a) => a.transitionProperty === 'transform').length
+        await new Promise((r) => setTimeout(r, 400))
+        return [n, document.querySelectorAll('[data-testid=kb-facts-groups] > .fold').length]
+      })()`)
+      ok((moved[0] > 0) === motion && moved[1] === 1, motion ? 'the group a filter leaves glides to its place' : 'with less motion it is there at once', String(moved))
+      await open(`view=kb&kbsel=web01&kbopen=network&kbfresh=1${extra}`)
+      await waitFor(`document.querySelector('[data-testid=kb-collected-fact][data-changed=true]')`)
+      const marked = await evaluate(`[...document.querySelectorAll('[data-changed=true]')].map((e) => (e.dataset.key ?? e.dataset.testid) + ':' + (e.getAnimations({ subtree: true }).some((a) => a.animationName === 'fact-changed'))).join()`)
+      ok(marked === `kb-facts-group-network:${motion},net.listen[tcp/443].process:${motion},kb-facts-group-storage:${motion}`, motion ? 'a value that changed is marked, also on the line of its closed group, and the mark fades' : 'with less motion the mark stands still', marked)
+      await waitFor(`!document.querySelector('[data-changed=true]')`, 4000)
+      ok(true, 'and the mark is taken away', '')
+    }
+    await setup({})
+
+    // What is known, in groups: a group opens from its line, a conflict leads to the fact and on to the collected one, and the
+    // filter and Escape in it.
+    await open(`view=kb&kbsel=web01&kbopen=none${extra}`)
+    const fold = (id) => evaluate(`(() => { const f = document.querySelector('[data-testid=kb-facts-group-${id}]'); const b = f.querySelector('.fold-body'); return [f.querySelector('.fold-button').getAttribute('aria-expanded'), getComputedStyle(b).visibility, b.getBoundingClientRect().height > 0].join() })()`)
+    ok((await fold('storage')) === 'false,hidden,false', 'a group is closed and hidden from the keyboard', await fold('storage'))
+    await evaluate(`document.querySelector('[data-testid=kb-facts-group-storage-toggle]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await fold('storage')) === 'true,visible,true' && (await active()) === 'kb-facts-group-storage-toggle', 'Enter opens it and the keyboard stays on its line', `${await fold('storage')} ${await active()}`)
+    await key('Tab')
+    ok((await active()) === 'kb-facts-detail', 'Tab goes into the opened group', await active())
+    await evaluate(`document.querySelector('[data-testid=kb-facts-conflict]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    const recorded = await evaluate(`(() => { const a = document.activeElement; return [a?.dataset.testid, a?.dataset.id, a?.dataset.conflict, a?.dataset.target].join('/') })()`)
+    ok(recorded === 'kb-agent-fact/afact-0002/true/true', 'a conflict in the list on top opens its group and leads to the recorded fact, marked', recorded)
+    await evaluate(`document.activeElement.querySelector('[data-testid=kb-agent-fact-collected]').focus()`)
     await key('Enter')
     await sleep(300)
     const row = await evaluate(`(() => { const a = document.activeElement; return a?.dataset.testid === 'kb-collected-fact' ? a.dataset.id + '/' + a.dataset.target : String(a?.dataset.testid) })()`)
-    ok(row === 'fact-w01-04/true', 'Enter on "Show the collected fact" moves the keyboard to that row, marked', row)
-    const regions = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-collected]')].every((r) => r.tabIndex === 0 && r.getAttribute('aria-label'))`)
-    const by = await evaluate(`[...document.querySelectorAll('[data-testid^=kb-facts-person], [data-testid=kb-facts-agent]')].map((s) => s.dataset.testid + ':' + [...s.querySelectorAll('[data-testid=kb-agent-fact-author]')].filter((a) => /alice/.test(a.textContent)).length).join()`)
-    ok(by === 'kb-facts-person:1,kb-facts-agent:0', "a person's fact stands in a part of its own, not among the agents'", by)
-    ok(regions, 'the table of collected facts is a named region the keyboard can scroll', 'no name or tab stop')
+    ok(row === 'fact-w01-04/true', 'Enter on "Show the collected fact" moves the keyboard to that fact, marked', row)
+    ok(await evaluate(`(() => { const a = document.activeElement.getBoundingClientRect(), p = document.querySelector('[data-testid=kb-detail]').getBoundingClientRect(); return a.top >= p.top && a.bottom <= p.bottom })()`), 'and that fact is in sight', 'scrolled out')
+    await evaluate(`document.querySelector('[data-testid=kb-facts-all]').click()`)
+    await sleep(300)
+    const named = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-collected], [data-testid=kb-facts-agent], [data-testid=kb-facts-person]')].every((r) => document.getElementById(r.getAttribute('aria-labelledby'))?.textContent.trim())`)
+    ok(named, 'every block of facts is named by the line that says whose it is', 'a block without a name')
+    const by = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-person], [data-testid=kb-facts-agent]')].filter((s) => /alice/.test(s.querySelector('[data-testid=kb-agent-fact-author]').textContent)).map((s) => s.dataset.testid).join()`)
+    const emptied = await evaluate(`document.querySelector('[data-testid=kb-person-fact][data-key="access.ssh[2222].account"] [data-testid=kb-agent-fact-cleared]')?.textContent`)
+    ok(emptied === 'Removed by the person', 'a field a person emptied says so', String(emptied))
+    ok(by === 'kb-facts-person', "a person's fact stands in a block of its own, not among the agents'", by)
+    await evaluate(`document.querySelector('[data-testid=kb-facts-filter]').focus()`)
+    await page('Input.insertText', { text: 'nginx 443' })
+    await sleep(300)
+    const left = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-groups] > .fold')].map((f) => f.dataset.testid + ':' + (f.dataset.open === 'true') + ':' + [...f.querySelectorAll('[data-testid=kb-fact-row]')].map((r) => r.querySelector('th').textContent)).join()`)
+    ok(left === 'kb-facts-group-network:true:tcp/443', 'the filter leaves the rows that match, whole and open', left)
+    await key('Escape')
+    await sleep(300)
+    ok((await evaluate(`document.querySelector('[data-testid=kb-facts-filter]').value`)) === '' && (await shown('kb-view')), 'Escape empties the filter and leaves the view open', 'the view closed or the text stayed')
+    ok((await evaluate(`document.querySelectorAll('[data-testid=kb-facts-groups] > .fold').length`)) === 10, 'and every group is back', await evaluate(`document.querySelectorAll('[data-testid=kb-facts-groups] > .fold').length`))
+    await evaluate(`document.querySelector('[data-testid=kb-document-toggle]').click()`)
+    await sleep(300)
+    ok((await shown('kb-document-text')) && (await evaluate(`document.querySelector('[data-testid=kb-document-text]').textContent.startsWith('# ')`)), 'the file agents read opens as plain text', 'not shown')
+
     await open(`view=kb&kb=failonce${extra}`)
     await waitFor(`document.querySelector('[data-testid=kb-retry]')`)
     await evaluate(`document.querySelector('[data-testid=kb-retry]').focus()`)

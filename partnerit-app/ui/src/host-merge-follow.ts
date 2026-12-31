@@ -27,7 +27,7 @@ function followKb(gone: string, view: MergedView): void {
   }
   if (kb.selected?.kind !== 'host' || kb.selected.id !== gone) return
   const pane = kb.pane
-  selectTarget({ kind: 'host', id: kept }, undefined, kb.via)
+  selectTarget({ kind: 'host', id: kept }, kb.via)
   // The page changes under the person; in a compact window the list stays when it was the list.
   kb.pane = pane
   registry.followed = view

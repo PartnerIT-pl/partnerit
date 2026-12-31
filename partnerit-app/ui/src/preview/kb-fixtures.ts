@@ -3,7 +3,8 @@
 // web01 is in two systems (Shop and Billing): it is listed under both, its notes belong to one or the other, and the
 // switches of both apply to it together with its own. web02, web03 and web04 are clones (job-7t6): copies of one disk
 // image with the same SSH host key under three names, and web02 and web04 also share an RDP certificate.
-import type { AgentFact, AttachReport, CollectedFact, CollectorInfo, DocumentView, FactsView, FactValue, HostFacts, HostRow, LookupView, NotesView, Overview, SettingsView, SystemRow, SystemSwitches } from '../kb-api'
+import type { AttachReport, CollectorInfo, DocumentView, FactsView, FactValue, HostFacts, HostRow, LookupView, NotesView, Overview, SettingsView, SystemRow, SystemSwitches } from '../kb-api'
+import { ago, factSets } from './fact-fixtures'
 
 export const SHOP = '5f1c2a9e-0000-4000-8000-00000000a001'
 export const BILLING = '5f1c2a9e-0000-4000-8000-00000000a002'
@@ -17,9 +18,6 @@ export const WEB03 = '6f80abc2-0000-4000-8000-00000000b007'
 export const WEB04 = '7091bcd3-0000-4000-8000-00000000b008'
 const REMOTE = '9e8d7c6b-0000-4000-8000-00000000c001'
 const REMOTE2 = '9e8d7c6b-0000-4000-8000-00000000c002'
-
-const hour = 3600_000
-const ago = (h: number) => new Date(Date.parse('2026-12-09T09:30:00.000Z') - h * hour).toISOString()
 
 function host(id: string, name: string | null, systems: string[], last: number, address?: string, duplicateOf: HostRow['duplicate_of'] = []): HostRow {
   const a = address ?? (name ? `${name}:22` : '192.0.2.40:22')
@@ -104,7 +102,7 @@ export const overview: Overview = {
     },
   ],
   unassigned_hosts: [
-    { host_id: MAIL01, short_id: MAIL01.slice(0, 8), machine_name: 'mail01.example.test', address: 'mail01.example.test:22', system_ids: [], facts: 0, notes: 1, last_collected: null, document: null, switches: { collection_disabled: false, disabled_count: 0 } },
+    { host_id: MAIL01, short_id: MAIL01.slice(0, 8), machine_name: 'mail01.example.test', address: 'mail01.example.test:22', system_ids: [], facts: 14, notes: 1, last_collected: ago(3), document: null, switches: { collection_disabled: false, disabled_count: 0 } },
   ],
 }
 
@@ -363,163 +361,30 @@ export function attachReport(systemId: string, name: string, secrets: boolean): 
   }
 }
 
-// ---- the facts as data (kb_facts): web01 has collected facts and agents' facts (one in conflict, one agreeing, one
-// only an agent knows, one imported with a secret's marker) and one of a person; db01 collected ones and two of people, both in
-// conflict (one entered here, one that came from the server); every other host none.
+// ---- the facts as data (kb_facts): fact-fixtures.ts says what each host has
 
-const collected = (id: string, key: string, value: FactValue, collector: string, command: string, at: number, extra: Partial<CollectedFact> = {}): CollectedFact => ({
-  id,
-  key,
-  value,
-  collector,
-  command,
-  collected_at: ago(at),
-  confidence: 'read',
-  origin: null,
-  redacted: 0,
-  ...extra,
-})
+const FACTS = factSets({ web01: WEB01, db01: DB01, mail01: MAIL01, web02: WEB02, prodEu: 'c1000000-0000-4000-8000-000000000001', shopAws: 'a1000000-0000-4000-8000-000000000001', shop: SHOP, billing: BILLING })
 
-const COLLECTED: Record<string, CollectedFact[]> = {
-  [WEB01]: [
-    collected('fact-w01-01', 'os.release.pretty_name', 'Debian GNU/Linux 12 (bookworm)', 'linux.identity', 'cat /etc/os-release', 30),
-    collected('fact-w01-02', 'kernel.release', '6.1.0-28-amd64', 'linux.identity', 'uname -r', 30),
-    collected('fact-w01-03', 'hw.processors', 4, 'linux.resources', 'nproc', 30),
-    collected('fact-w01-04', 'linux.listening', ['22/tcp', '80/tcp', '443/tcp'], 'linux.listening', 'ss -H -tulpn', 1),
-    collected('fact-w01-05', 'linux.services', ['nginx', 'ssh', 'cron', 'php8.2-fpm'], 'linux.services', 'systemctl list-units --type=service --state=running --no-legend', 1),
-    collected('fact-w01-06', 'app.database', 'postgres://shop:[REDACTED:password:1]@db01.example.test/shop', 'linux.services', 'systemctl cat php8.2-fpm', 1, { redacted: 1 }),
-    collected('fact-w01-07', 'linux.updates.pending', 7, 'linux.updates', 'apt list --upgradable', 1, { confidence: 'to_confirm' }),
-    collected('fact-w01-08', 'linux.firewall.active', false, 'linux.firewall', 'nft list ruleset', 1, {
-      origin: { from: 'server', device: 'd3v1ce00-0000-4000-8000-000000000002', remote_host: REMOTE, imported_at: ago(150) },
-    }),
-  ],
-  [DB01]: [
-    collected('fact-d01-01', 'os.release.pretty_name', 'Rocky Linux 9.5 (Blue Onyx)', 'linux.identity', 'cat /etc/os-release', 40),
-    collected('fact-d01-02', 'linux.listening', ['22/tcp', '5432/tcp'], 'linux.listening', 'ss -H -tulpn', 20),
-    collected('fact-d01-03', 'linux.services', ['postgresql-16', 'sshd', 'chronyd'], 'linux.services', 'systemctl list-units --type=service --state=running --no-legend', 20),
-    collected('fact-d01-04', 'access.ssh.main.port', 22, 'linux.sshd', 'sshd -T', 20),
-    collected('fact-d01-05', 'access.ssh.main.account', 'root', 'connection.ssh', 'ssh login', 20),
-  ],
-}
+/** kbfresh: values the collectors read again meanwhile, web01's fullest file system and what listens on its port 443. */
+let fresh = false
+export const refreshFacts = () => (fresh = true)
+const FRESH: Record<string, FactValue> = { 'fs[/var].use_percent': 94, 'net.listen[tcp/443].process': ['nginx', 'angie'] }
 
-const agentFact = (f: Omit<AgentFact, 'origin' | 'redacted' | 'system_id' | 'conflict' | 'collected_fact_id'> & Partial<AgentFact>): AgentFact => ({
-  origin: null,
-  redacted: 0,
-  system_id: null,
-  conflict: false,
-  collected_fact_id: null,
-  ...f,
-})
-
-const AGENT: Record<string, AgentFact[]> = {
-  [WEB01]: [
-    agentFact({
-      id: 'afact-0001',
-      key: 'app.reverse_proxy',
-      subject: 'service',
-      value: 'nginx in front of php8.2-fpm',
-      basis: 'read /etc/nginx/sites-enabled/shop',
-      protocol: 'ssh',
-      session: 'ai-web01',
-      author: 'claude:7f3c9a10-0000-4000-8000-000000000001',
-      recorded_at: ago(3),
-    }),
-    agentFact({
-      id: 'afact-0002',
-      key: 'linux.listening',
-      subject: 'port',
-      value: ['22/tcp', '443/tcp'],
-      basis: 'the firewall panel lists only 22 and 443',
-      protocol: 'web',
-      session: 'ai-web-admin-example-test',
-      author: 'copilot:2c4e6a80-0000-4000-8000-000000000002',
-      recorded_at: ago(26),
-      system_id: SHOP,
-      conflict: true,
-      collected_fact_id: 'fact-w01-04',
-    }),
-    agentFact({
-      id: 'afact-0003',
-      key: 'os.release.pretty_name',
-      subject: 'os',
-      value: 'Debian GNU/Linux 12 (bookworm)',
-      basis: 'the login banner of the console',
-      protocol: 'ssh',
-      session: 'ai-web01',
-      author: 'claude:7f3c9a10-0000-4000-8000-000000000001',
-      recorded_at: ago(28),
-      collected_fact_id: 'fact-w01-01',
-    }),
-    agentFact({
-      id: 'afact-0004',
-      key: 'app.payment_settings',
-      subject: 'service',
-      value: '/etc/billing/env holds DB_PASSWORD=[REDACTED:password:1]',
-      basis: 'read by an administrator of another workstation',
-      protocol: 'ssh',
-      session: null,
-      author: 'claude:9a1b2c30-0000-4000-8000-000000000003',
-      recorded_at: ago(200),
-      system_id: BILLING,
-      origin: { from: 'server', device: 'd3v1ce00-0000-4000-8000-000000000002', remote_host: REMOTE, imported_at: ago(150) },
-      redacted: 1,
-    }),
-    // The person emptied the account of a way in.
-    agentFact({
-      id: 'afact-0005',
-      key: 'access.ssh.main.account',
-      subject: 'config',
-      value: '',
-      basis: 'entered in the Systems view',
-      protocol: 'other',
-      session: null,
-      author: 'user:alice.example',
-      recorded_at: ago(2),
-    }),
-  ],
-  [DB01]: [
-    agentFact({
-      id: 'afact-0006',
-      key: 'access.ssh.main.port',
-      subject: 'network',
-      value: 2222,
-      basis: 'entered in the Systems view',
-      protocol: 'other',
-      session: null,
-      author: 'user:alice.example',
-      recorded_at: ago(2),
-      conflict: true,
-      collected_fact_id: 'fact-d01-04',
-    }),
-    agentFact({
-      id: 'afact-0007',
-      key: 'access.ssh.main.account',
-      subject: 'network',
-      value: 'deploy',
-      basis: 'entered in the Systems view',
-      protocol: 'other',
-      session: null,
-      author: 'user:bob.example',
-      recorded_at: ago(30),
-      origin: { from: 'server', device: 'd3v1ce00-0000-4000-8000-000000000002', remote_host: REMOTE, imported_at: ago(28) },
-      conflict: true,
-      collected_fact_id: 'fact-d01-05',
-    }),
-  ],
-}
-
-function hostFacts(h: HostRow, system: string | null): HostFacts {
+function hostFacts(h: HostRow, system: string | null, old: boolean): HostFacts {
   // A host's own agent facts with those of its systems (of the one system, in that system's view), as kb_view.rs does.
-  const agent = (AGENT[h.host_id] ?? []).filter((f) => f.system_id === null || (system ? f.system_id === system : h.system_ids.includes(f.system_id)))
-  return { host_id: h.host_id, short_id: h.host_id.slice(0, 8), machine_name: h.machine_name, collected: COLLECTED[h.host_id] ?? [], agent }
+  const own = FACTS[h.host_id] ?? { collected: [], agent: [], runs: [] }
+  const agent = own.agent.filter((f) => f.system_id === null || (system ? f.system_id === system : h.system_ids.includes(f.system_id)))
+  const collected = fresh && h.host_id === WEB01 ? own.collected.map((f) => (Object.hasOwn(FRESH, f.key) ? { ...f, value: FRESH[f.key]!, id: `${f.id}-new` } : f)) : own.collected
+  return { host_id: h.host_id, short_id: h.host_id.slice(0, 8), machine_name: h.machine_name, given_name: h.given_name ?? null, collected, agent, ...(old ? {} : { runs: own.runs }) }
 }
 
-/** The answer of `kb_facts` for a system (its hosts by name) or a host, from the mock's current lists. */
-export function facts(kind: 'system' | 'host', id: string, name: string, all: HostRow[]): FactsView {
+/** The answer of `kb_facts` for a system (its hosts by name) or a host, from the mock's current lists. `old`: from a core that
+ *  does not say when its collectors ran. */
+export function facts(kind: 'system' | 'host', id: string, name: string, all: HostRow[], old = false): FactsView {
   if (kind === 'host') {
     const h = all.find((x) => x.host_id === id)!
-    return { kind, id, name, hosts: [hostFacts(h, null)] }
+    return { kind, id, name, hosts: [hostFacts(h, null, old)] }
   }
   const members = all.filter((h) => h.system_ids.includes(id)).sort((a, b) => (a.machine_name ?? '').localeCompare(b.machine_name ?? ''))
-  return { kind, id, name, hosts: members.map((h) => hostFacts(h, id)) }
+  return { kind, id, name, hosts: members.map((h) => hostFacts(h, id, old)) }
 }

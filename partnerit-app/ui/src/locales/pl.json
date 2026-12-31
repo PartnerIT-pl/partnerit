@@ -2418,21 +2418,14 @@
       "unassignedLast": "{host} został wyjęty z systemu {system} i czeka w grupie „Bez systemu”. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci.",
       "in": "W systemach:"
     },
-    "tabs": {
-      "label": "Dokument i fakty",
-      "document": "Dokument",
-      "facts": "Fakty"
-    },
     "document": {
       "generated": "Zapisany {time} · {size}",
       "file": "Plik",
-      "showAs": "Pokaż jako",
-      "formatted": "Sformatowany",
-      "plain": "Zwykły tekst",
-      "table": "Fakty",
-      "redacted": "Wykryte w tym dokumencie sekrety są pokazane jako znaczniki: {n}. Ich wartości nie ma w tym oknie.",
-      "none": "Nie ma jeszcze dokumentu.",
-      "noneHint": "Zostanie zapisany po zebraniu faktów albo dodaniu notatki, w pliku"
+      "redacted": "Wykryte w tym pliku sekrety są pokazane jako znaczniki: {n}. Ich wartości nie ma w tym oknie.",
+      "none": "Tego pliku jeszcze nie ma.",
+      "noneHint": "Powstanie po zebraniu faktów albo dodaniu notatki, tutaj:",
+      "title": "Plik, który czytają agenci",
+      "hint": "PartnerIT zapisuje go dla agentów z faktów i notatek z tej strony. Jest po angielsku."
     },
     "notes": {
       "imported": "Pobrana z serwera {time}",
@@ -2529,7 +2522,7 @@
       "firewall": "Zapora",
       "ssh_host_keys": "Klucze hosta SSH",
       "firewall_rules": "Reguły zapory",
-      "access": "Sposoby połączenia"
+      "access": "Drogi dostępu"
     },
     "purpose": {
       "linux_identity": "Odczytuje nazwę i wersję systemu, jądro, nazwę hosta, wirtualizację, czas uruchomienia i strefę czasową.",
@@ -2624,21 +2617,18 @@
       "personTitle": "Wpisane lub potwierdzone ręcznie",
       "agentTitle": "Zapisane przez agentów",
       "collectedTitle": "Odczytane przez kolektory",
-      "agentNone": "Żaden agent nie zapisał tu jeszcze faktu. Agenci zapisują to, czego się dowiedzą, narzędziem kb_fact.",
-      "collectedNone": "Żaden kolektor nie odczytał jeszcze tego hosta.",
       "none": "Nie ma jeszcze faktów.",
       "noneHint": "Kolektory odczytują fakty po udanym połączeniu z hostem, a agenci zapisują to, czego się dowiedzą, narzędziem kb_fact.",
       "noHosts": "Ten system nie ma hostów.",
       "conflict": "Rozbieżność",
       "collectedValue": "Wartość odczytana:",
-      "conflictHint": "Kolektor odczytał dla tej pozycji inną wartość. Obowiązuje wartość odczytana i to ją pokazuje dokument.",
-      "conflictHintPerson": "Kolektor odczytał dla tej pozycji inną wartość. Połączenia używają wartości wpisanej ręcznie, a dokument pokazuje odczytaną.",
-      "conflictHintElsewhere": "Kolektor odczytał dla tej pozycji inną wartość. Dokument pokazuje wartość odczytaną.",
+      "conflictHint": "Kolektor odczytał tu inną wartość. Obowiązuje wartość odczytana i to ją dostają agenci.",
+      "conflictHintPerson": "Kolektor odczytał tu inną wartość. Połączenia używają wartości wpisanej ręcznie, a agenci dostają odczytaną.",
+      "conflictHintElsewhere": "Kolektor odczytał tu inną wartość. Agenci dostają wartość odczytaną.",
       "showCollected": "Pokaż odczytany fakt",
       "cleared": "Usunięte przez osobę",
       "agrees": "Zgodny z wartością odczytaną",
       "disputed": "Zapisano też inną wartość",
-      "toConfirm": "Do potwierdzenia: odczytano, ale nie udało się sprawdzić znaczenia",
       "basis": "Skąd to wiadomo:",
       "personBasis": {
         "entered": "wpisano w widoku Systemy",
@@ -2650,13 +2640,6 @@
       "importedFrom": "Pobrany z serwera (urządzenie {device}) {time}",
       "yes": "tak",
       "no": "nie",
-      "tableLabel": "Fakty odczytane przez kolektory na hoście {host}",
-      "col": {
-        "item": "Pozycja",
-        "value": "Wartość",
-        "source": "Źródło",
-        "read": "Odczyt"
-      },
       "channel": {
         "ssh": "Przez SSH",
         "rdp": "Przez RDP",
@@ -2825,6 +2808,318 @@
       "done": "Usunięto: {name}",
       "left": "Czegoś, co do niego należało, nie udało się usunąć. Szczegóły są w dzienniku rdzenia.",
       "others": "Jeśli wcześniej dodał go na serwer ktoś inny, wpis zostanie tam dla pozostałych osób."
+    },
+    "fact": {
+      "title": "Co wiadomo",
+      "openAll": "Rozwiń wszystko",
+      "closeAll": "Zwiń wszystko",
+      "readAt": "Ostatni odczyt {time}",
+      "incomplete": "nie wszystko odczytano",
+      "incompleteCount": "Kolektory, które nie odczytały wszystkiego: {n}",
+      "never": "Jeszcze nie odczytano",
+      "unsure": "do potwierdzenia",
+      "unsureHint": "Do potwierdzenia: wartość odczytano, ale PartnerIT nie mógł sprawdzić, co tu oznacza.",
+      "nearlyFull": "prawie pełny",
+      "all": "Pokaż wszystkie ({n})",
+      "fewer": "Pokaż mniej",
+      "filter": {
+        "label": "Filtruj",
+        "example": "port, usługa albo wartość",
+        "count": "Pasujące fakty: {n}",
+        "clear": "Pokaż wszystko"
+      },
+      "detail": {
+        "show": "Klucze i źródła",
+        "hide": "Ukryj klucze i źródła",
+        "key": "Klucz",
+        "source": "Źródło",
+        "first": "pierwszy odczyt {time}",
+        "conversation": "Rozmowa:"
+      },
+      "group": {
+        "system": "System i sprzęt",
+        "network": "Sieć i porty",
+        "storage": "Pamięć masowa",
+        "services": "Usługi i oprogramowanie",
+        "containers": "Kontenery",
+        "accounts": "Konta i klucze",
+        "updates": "Aktualizacje i zapora",
+        "role": "Rola i zależności",
+        "cluster": "Kubernetes",
+        "cloud": "Konto chmury",
+        "config": "Konfiguracja",
+        "other": "Inne",
+        "ways": "Fakty o drogach dostępu"
+      },
+      "overview": {
+        "host": "Host",
+        "noOpen": "żaden, wszystkie tylko lokalnie",
+        "more": "i jeszcze {n}",
+        "processors": "{n} CPU",
+        "memory": "{size} RAM",
+        "services": "usługi {n}",
+        "containers": "kontenery {n} z {all}",
+        "namespaces": "przestrzenie nazw {n}",
+        "workloads": "obciążenia {n}",
+        "resources": "zasoby {n}",
+        "regions": "regiony {n}",
+        "line": {
+          "system": "System",
+          "power": "Procesory, pamięć",
+          "disk": "Najpełniejszy dysk",
+          "ports": "Otwarte porty",
+          "running": "Działają",
+          "updates": "Oczekujące aktualizacje",
+          "read": "Ostatni odczyt",
+          "conflicts": "Rozbieżności",
+          "cluster": "Kubernetes",
+          "account": "Konto",
+          "inside": "Zawartość"
+        }
+      },
+      "way": {
+        "of": "{protocol}, {id}",
+        "k8s": "Kontekst {name}",
+        "cloud": "Profil {name}"
+      },
+      "source": {
+        "title": "Źródła",
+        "hint": "Kolektory tylko czytają. Przy każdym widać, kiedy działał ostatnio i co uruchomił.",
+        "command": "Polecenie",
+        "files": "Czyta pliki, nie uruchamia poleceń:",
+        "connection": "Połączenie z PartnerIT, {channel}"
+      },
+      "value": {
+        "none": "brak",
+        "hypervisor": "działa hipernadzorca",
+        "installerRegistry": "Rejestr instalatora Windows",
+        "running": "działa",
+        "stopped": "zatrzymana",
+        "paused": "wstrzymana",
+        "exited": "zakończony",
+        "created": "utworzony, nieuruchomiony",
+        "restarting": "uruchamia się ponownie",
+        "dead": "uszkodzony",
+        "unknownImage": "obraz nieznany",
+        "noService": "brak usługi",
+        "unknown": "nieznane",
+        "cache": "pamięć podręczna {name}",
+        "default": "domyślna",
+        "expandable": "rozszerzalna",
+        "truncated": "ucięto"
+      },
+      "label": {
+        "host_name": "Nazwa hosta",
+        "host_fqdn": "FQDN",
+        "host_domain": "Domena",
+        "os_release_pretty_name": "System operacyjny",
+        "os_release_name": "Nazwa systemu",
+        "os_release_version_id": "Wersja systemu",
+        "os_release_version": "Pełna wersja systemu",
+        "os_release_version_codename": "Nazwa kodowa",
+        "os_release_id": "Identyfikator systemu",
+        "os_release_id_like": "Pokrewne dystrybucje",
+        "os_release_platform_id": "Platforma",
+        "os_build": "Kompilacja",
+        "os_kernel_name": "Jądro",
+        "os_kernel_release": "Wersja jądra",
+        "os_arch": "Architektura",
+        "virt_type": "Wirtualizacja",
+        "host_boot_time": "Uruchomiony (UTC)",
+        "time_zone": "Strefa czasowa",
+        "hw_vendor": "Producent sprzętu",
+        "hw_product": "Model sprzętu",
+        "cpu_count": "Procesory",
+        "cpu_model": "Model procesora",
+        "mem_total_bytes": "Pamięć",
+        "mem_swap_bytes": "Pamięć wymiany",
+        "net_interfaces": "Interfejsy",
+        "net_ipv4_addresses": "Adresy IPv4, bez odczytanego interfejsu",
+        "net_route_default_ipv4": "Trasa domyślna (IPv4)",
+        "net_dns_servers": "Serwery DNS",
+        "net_dns_search": "Domeny wyszukiwania DNS",
+        "pkg_manager": "Menedżer pakietów",
+        "pkg_count": "Zainstalowane pakiety",
+        "windows_features": "Role i funkcje Windows",
+        "container_tools": "Narzędzia kontenerów",
+        "container_docker_image_count": "Obrazy Dockera",
+        "container_podman_image_count": "Obrazy Podmana",
+        "accounts_login_shell_count": "Konta z powłoką logowania",
+        "accounts_enabled_local_count": "Włączone konta lokalne",
+        "ssh_host_keys": "Klucze hosta SSH",
+        "updates_pending_count": "Oczekujące aktualizacje",
+        "updates_source": "Źródło tej liczby",
+        "updates_hotfix_count": "Zainstalowane aktualizacje",
+        "updates_newest_hotfix": "Najnowsza aktualizacja",
+        "firewall_tools": "Narzędzia zapory",
+        "firewall_active_services": "Działające usługi zapory",
+        "firewall_loaded_modules": "Załadowane moduły zapory",
+        "firewall_nft_rule_count": "Reguły nftables",
+        "firewall_iptables_rule_count": "Reguły iptables",
+        "k8s_version": "Wersja Kubernetesa",
+        "k8s_distribution": "Dystrybucja",
+        "k8s_uid": "Identyfikator klastra",
+        "k8s_ns_count": "Przestrzenie nazw w klastrze",
+        "k8s_cloud_service": "Usługa chmury",
+        "k8s_cloud_account": "Konto chmury",
+        "k8s_cloud_region": "Region",
+        "k8s_cloud_cluster": "Nazwa w chmurze",
+        "k8s_cloud_record": "Wpis konta chmury",
+        "cloud_account": "Numer konta",
+        "cloud_alias": "Nazwa konta",
+        "cloud_partition": "Część chmury",
+        "cloud_tenant": "Dzierżawa"
+      },
+      "family": {
+        "fs": {
+          "title": "Systemy plików",
+          "index": "Punkt montowania"
+        },
+        "disk": {
+          "title": "Dyski",
+          "index": "Dysk"
+        },
+        "pool": {
+          "title": "Pule ZFS",
+          "index": "Pula"
+        },
+        "lvm_vg": {
+          "title": "Grupy woluminów LVM",
+          "index": "Grupa woluminów"
+        },
+        "lvm_lv": {
+          "title": "Woluminy logiczne LVM",
+          "index": "Wolumin"
+        },
+        "net_iface": {
+          "title": "Interfejsy",
+          "index": "Interfejs"
+        },
+        "net_listen": {
+          "title": "Nasłuchujące porty",
+          "index": "Port"
+        },
+        "pkg_version": {
+          "title": "Ważniejsze pakiety",
+          "index": "Pakiet",
+          "value": "Wersja"
+        },
+        "svc": {
+          "title": "Usługi",
+          "index": "Usługa",
+          "enabled": "Uruchamia się z systemem"
+        },
+        "container": {
+          "title": "Kontenery",
+          "index": "Kontener"
+        },
+        "accounts_group": {
+          "title": "Grupy administratorów",
+          "index": "Grupa"
+        },
+        "firewall_profile": {
+          "title": "Profile zapory",
+          "index": "Profil"
+        },
+        "k8s_api": {
+          "title": "Dodatkowe grupy API",
+          "index": "Grupa API"
+        },
+        "k8s_storageclass": {
+          "title": "Klasy pamięci masowej",
+          "index": "Klasa",
+          "value": "Dostawca woluminów"
+        },
+        "k8s_ingressclass": {
+          "title": "Klasy Ingress",
+          "index": "Klasa"
+        },
+        "cloud_eks": {
+          "title": "Klastry Kubernetesa tego konta",
+          "index": "Klaster",
+          "value": "Wersja"
+        },
+        "ns": {
+          "title": "Przestrzenie nazw",
+          "index": "Przestrzeń nazw"
+        },
+        "ns_workload": {
+          "title": "Obciążenia",
+          "index": "Przestrzeń nazw / obciążenie",
+          "value": "Obrazy"
+        },
+        "ns_gitops": {
+          "title": "Aplikacje GitOps",
+          "index": "Przestrzeń nazw / aplikacja",
+          "value": "Repozytorium"
+        },
+        "ns_host": {
+          "title": "Nazwy hostów Ingress i tras",
+          "index": "Przestrzeń nazw / nazwa hosta",
+          "value": "Usługi",
+          "via": "Rodzaj obiektu"
+        },
+        "region_resource": {
+          "title": "Zasoby",
+          "index": "Region / zasób",
+          "value": "Identyfikator"
+        }
+      },
+      "field": {
+        "device": "Urządzenie",
+        "type": "Typ",
+        "size_bytes": "Rozmiar",
+        "use_percent": "Zajęte",
+        "health": "Stan",
+        "free_bytes": "Wolne",
+        "ipv4": "IPv4",
+        "ipv6": "IPv6",
+        "addresses": "Adresy",
+        "process": "Program",
+        "state": "Stan",
+        "enabled": "Włączony",
+        "image": "Obraz",
+        "tool": "Narzędzie",
+        "member_count": "Członkowie",
+        "kinds": "Rodzaje",
+        "controller": "Kontroler",
+        "default": "Domyślna",
+        "exists": "Istnieje",
+        "workload_count": "Obciążenia",
+        "host_count": "Nazwy hostów",
+        "purpose": "Przeznaczenie",
+        "containers": "Kontenery",
+        "owner": "Zarządzane przez",
+        "path": "Ścieżka",
+        "automated": "Synchronizuje się samo",
+        "self_heal": "Naprawia zmiany",
+        "suspended": "Wstrzymane",
+        "via": "Rodzaj obiektu",
+        "class": "Klasa",
+        "arn": "ARN",
+        "version": "Wersja",
+        "endpoint": "Adres",
+        "created": "Utworzono",
+        "group": "Grupa zasobów",
+        "location": "Lokalizacja",
+        "tags": "Tagi",
+        "network_tags": "Tagi sieciowe",
+        "ready_lines": "Wiersze przy logowaniu",
+        "reached_from": "Połączono z",
+        "last_used": "Ostatnio użyte",
+        "retired": "Już nieużywane",
+        "core": "Rdzeń",
+        "config": "Plik konfiguracji",
+        "context": "Kontekst",
+        "server": "Serwer",
+        "identity": "Zalogowano jako",
+        "rights": "Uprawnienia",
+        "client_version": "Wersja kubectl",
+        "verified_at": "Sprawdzono",
+        "profile": "Profil",
+        "region": "Region",
+        "login": "Logowanie"
+      }
     }
   },
   "rdp": {

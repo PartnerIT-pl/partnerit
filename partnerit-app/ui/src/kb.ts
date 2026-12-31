@@ -29,10 +29,6 @@ import {
   type Target,
 } from './kb-api'
 
-/** The two long descriptions of an item. Its notes stand above them, the settings of its collection in "Manage". */
-export type KbTab = 'document' | 'facts'
-export const KB_TABS: readonly KbTab[] = ['document', 'facts']
-
 /** Collection settings the user changed and has not saved: the whole list of switched-off collectors. */
 export interface Draft {
   disabled: string[]
@@ -72,7 +68,9 @@ export const kb = reactive({
   selected: null as Target | null,
   /** For a host shown from the list, the system it was listed under (the row that is marked); null otherwise. */
   via: null as string | null,
-  tab: 'document' as KbTab,
+  /** Which groups of facts (kb-facts.ts, and the sources and the file under them) the person opened or closed; the others are
+   *  as the page finds best. It stays so from one item to the next: whoever looks at ports looks at them on the next host. */
+  folds: {} as Record<string, boolean>,
   /** What the person typed to find an item of the list. */
   filter: '',
   /** The part "Manage" of the detail is open; it stays so from one item to the next. */
@@ -165,7 +163,7 @@ export function resetKb(): void {
     overview: null,
     selected: null,
     via: null,
-    tab: 'document',
+    folds: {},
     filter: '',
     manage: false,
     status: null,
@@ -290,15 +288,14 @@ export async function loadDetail(): Promise<void> {
   kb.settingsProblem = settings.status === 'rejected' ? asApiError(settings.reason) : null
 }
 
-/** Shows a system or a host; `tab` chooses what of it, `via` the system row of the list a host was chosen in. */
-export function selectTarget(to: Target, tab?: KbTab, via: string | null = null): void {
+/** Shows a system or a host; `via` is the system row of the list a host was chosen in. */
+export function selectTarget(to: Target, via: string | null = null): void {
   // A link made before a merge leads to the kept host.
   const target = to.kind === 'host' ? { ...to, id: merges.follow(to.id) } : to
   const changed = !sameTarget(kb.selected, target)
   kb.selected = { ...target }
   kb.via = target.kind === 'host' ? via : null
   kb.pane = 'detail'
-  if (tab) kb.tab = tab
   if (!changed) return
   kb.saveProblem = null
   kb.saved = null

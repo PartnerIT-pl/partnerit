@@ -2618,6 +2618,7 @@ async function scenario(): Promise<void> {
   // A dialog of the ways in is for the record shown, so a record is shown first.
   const access = q.get('targetsel') ? [targetsMock, accessMock] : [accessMock, targetsMock]
   if (screen === 'workspace') for (const mock of access) await mock.scenario()
+  if (screen === 'workspace' && q.get('targetsel')) await kbMock.showFacts()
   // The update dialogs, from the status bar or from the screen of a failed link (updates-mock.ts).
   if (screen === 'workspace' || screen === 'core-failed') await updatesMock.scenario()
   if (screen === 'workspace' && tabWindowsMock.own !== 'main') await tabWindowsMock.scenario()

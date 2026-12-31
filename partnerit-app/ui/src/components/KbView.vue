@@ -7,12 +7,13 @@
 //   - the list (KbList.vue), with a field that finds an item; it has the keyboard when the view opens;
 //   - the page of the item that is shown, in the order in which it is needed (job-7qhx.23): what it is and where (the
 //     address, the systems), Connect, what needs attention (no system yet, duplicate keys); then the host's ways in
-//     (AccessList.vue) or the system's hosts (KbMembers.vue); the open issues (OpenIssues.vue); the notes, the newest first (KbNotes.vue); the long
-//     descriptions as tabs (KbDescription.vue); and at the end, closed, "Manage" with the host's systems, the
-//     settings of the collection and the history (KbManage.vue).
+//     (AccessList.vue) or the system's hosts (KbMembers.vue); the open issues (OpenIssues.vue); the notes, the newest first (KbNotes.vue); what is
+//     known, in groups by what it is about, with an overview over them and the sources and the file agents read under them
+//     (KbDescription.vue); and at the end, closed, "Manage" with the host's systems, the settings of the collection and the
+//     history (KbManage.vue).
 // A Kubernetes cluster or a cloud account is a host's row in the registry's lists (`kind`) and has a page of its own order
 // (targets.ts has what only they have): how it is reached and the state of its login (TargetWays.vue), the web panels inside it (TargetWebPages.vue), its systems with the
-// part that is theirs (TargetPlacements.vue), the notes, what was collected (TargetCollection.vue), then the same end. A
+// part that is theirs (TargetPlacements.vue), the notes, the collection with its button (TargetCollection.vue), then the same end. A
 // production mark that its name suggested is a question on its page, without effect until the person answers.
 // Rare actions on the item (edit, add to a system, delete) are in the menu beside Connect.
 // A compact window shows one pane at a time, with a way back to the list.
@@ -28,12 +29,13 @@ import { useI18n } from 'vue-i18n'
 import type { AddedByAgent, AddedByPerson, HostDeleted, HostRow, SystemDeleted, SystemHead, SystemRow, Target } from '../kb-api'
 import { coreTag } from '../cores'
 import { app } from '../state'
-import { closeKb, followScope, hostRow, isHost, kb, reloadKb, selectTarget, systemRow, targetInScope } from '../kb'
+import { closeKb, docId, followScope, hostRow, isHost, kb, reloadKb, selectTarget, systemRow, targetInScope } from '../kb'
 import { closeKbDialog, kbDialogs, openKbDialog } from '../kb-dialogs'
 import { cloneGroups, listParts } from '../clones'
 import { authorText, kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
+import { moves } from '../motion'
 import { closeView, ui } from '../panels'
 import { keepSystemLocal, hostAddress, hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
 import { focusActiveTerminal } from '../workspace'
@@ -171,11 +173,19 @@ followTargets()
 /** Shows an item (a host as listed under `via`). In a compact window the page replaces the list, and after a search the
  *  person is done with the list: then the keyboard goes to the page's heading. */
 function show(target: Target, via: string | null = null, found = false): void {
-  selectTarget(target, undefined, via)
+  selectTarget(target, via)
   void nextTick(() => {
     if (found || !document.querySelector('.kb-pane')?.getClientRects().length) detailHeading.value?.focus()
   })
 }
+
+// The page of another item comes in as one thing. What is known about it follows when it is read (KbDescription.vue).
+watch(
+  () => kb.selected && docId(kb.selected),
+  (id, before) => {
+    if (id && before && moves()) void nextTick(() => detail.value?.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' }))
+  },
+)
 
 /** Another item is shown from the page itself: what was pressed is gone, so the keyboard goes to the new heading. */
 function shown(): void {

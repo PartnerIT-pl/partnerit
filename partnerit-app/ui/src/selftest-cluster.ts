@@ -274,8 +274,8 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     const collectors = [...document.querySelectorAll('[data-testid=target-report-collector]')].map((li) => `${(li as HTMLElement).dataset.collector}:${(li as HTMLElement).dataset.status}`)
     result.commands = commands
     result.collectors = collectors
-    // What the collection learned reaches the record's document and facts.
-    byId('kb-tab-document')!.click()
+    // What the collection learned reaches the file agents read and the facts of the record, and the page shows both.
+    if (byId('kb-document-toggle')?.getAttribute('aria-expanded') !== 'true') (await waitFor('the part with the file', () => byId('kb-document-toggle'))).click()
     const doc = await waitForAsync('the document of the cluster', async () => {
       const d = await invoke<{ exists: boolean; text: string | null }>('kb_document', { kind: 'host', id: recordId })
       return d.exists && d.text && d.text.includes('k3s') ? d : null
@@ -284,10 +284,13 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
       const t = byId('kb-document-text')?.textContent ?? ''
       return t.includes('k3s') ? t : null
     }, 10000)
-    byId('kb-tab-facts')!.click()
     const facts = JSON.stringify(await invoke('kb_facts', { kind: 'host', id: recordId }))
     for (const key of ['k8s.version', 'k8s.distribution', `ns[${NAMESPACE}]`]) if (!facts.includes(key)) throw new Error(`the facts of the record lack ${key}`)
     if (!doc.text || !shownText) throw new Error('no document')
+    const cluster = await waitFor('the group of the cluster in the page', () => byId('kb-facts-group-cluster'))
+    if (cluster.dataset.open !== 'true') byId('kb-facts-group-cluster-toggle')!.click()
+    for (const key of ['k8s.version', 'k8s.distribution']) await waitFor(`${key} in the page`, () => cluster.querySelector(`[data-testid=kb-collected-fact][data-key="${key}"]`)?.textContent?.includes('k3s') || null, 5000)
+    await waitFor('the namespace in the page', () => [...cluster.querySelectorAll('[data-testid=kb-fact-table][data-family=ns] [data-testid=kb-fact-row] th')].some((th) => th.textContent?.trim() === NAMESPACE) || null, 5000)
     return `${commands.length} commands, all reads (${[...new Set(commands.map(verbOf))].join(', ')}); collectors ${collectors.join(', ')}`
   })
 
