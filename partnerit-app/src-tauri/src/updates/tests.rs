@@ -470,6 +470,23 @@ fn the_window_s_method_follows_its_installation() {
 }
 
 #[test]
+fn a_snap_is_left_to_the_store() {
+    let r = published("0.3.0");
+    let snap = install(Kind::Snap, "x86_64");
+    // The release has a .deb for this computer and polkit works: neither is used.
+    let p = window_part(&snap, "0.2.9", Some(&r), true, true, true);
+    assert_eq!((p.freshness, p.method, p.elevation, p.can_update), (Freshness::Outdated, Method::Manual, None, false));
+    assert_eq!((p.blocked, p.command), (Some("snap"), None));
+    assert_eq!(window_file(Kind::Snap, "0.3.0", "x86_64"), None);
+    assert_eq!(repository_argv(Kind::Snap, "0.3.0", &["partnerit"]), None);
+    assert_eq!(file_argv(Kind::Snap, &[]), None);
+    // Its core comes with the window; a core of another kind does not.
+    assert!(local_with_window(&snap, Some(&snap)));
+    assert!(!local_with_window(&snap, Some(&install(Kind::Deb, "x86_64"))));
+    assert_eq!(core_command(&snap, "0.3.0"), (Method::Manual, None));
+}
+
+#[test]
 fn nothing_is_offered_without_a_newer_release() {
     let i = install(Kind::Rpm, "x86_64");
     let p = window_part(&i, "0.3.0", Some(&published("0.3.0")), true, true, true);

@@ -4,6 +4,8 @@
 //! - **AppImage** (Linux, the window only): the AppImage runtime sets `APPIMAGE` (the image file) and `APPDIR` (where it
 //!   is mounted); the executable must lie under `APPDIR`, so a variable inherited by a program started from inside an
 //!   AppImage is not taken for its own;
+//! - **a snap** (Linux): the executable lies in a revision of the snap `partnerit` under snapd's mount directory. Told by
+//!   the path, not by `SNAP`: programs started from any other snap inherit that variable, and the core has none of it;
 //! - **a package** (Linux): the package database says which package owns the executable (`pacman -Qqo`, `rpm -qf`,
 //!   `dpkg-query -S`; only the databases the computer has are asked). The package must be one of PartnerIT's
 //!   (`partnerit`, `partnerit-core`, the AUR `-bin` packages). Whether the project's package repository is set up is read
@@ -37,6 +39,8 @@ pub enum Kind {
     Arch,
     /// Linux: the window's AppImage.
     AppImage,
+    /// Linux: the snap (the window and the core in one). snapd updates it from the store by itself.
+    Snap,
     /// Linux: the core for this account only, in `~/.local` (no root).
     UserLocal,
     /// Built from source, copied by hand, or a system without published builds.
@@ -53,7 +57,7 @@ pub struct Install {
     pub arch: String,
     /// The installed file: the executable, or the AppImage file for an AppImage.
     pub path: String,
-    /// The package that owns the executable (`partnerit`, `partnerit-core`, `partnerit-bin`...).
+    /// The package that owns the executable (`partnerit`, `partnerit-core`, `partnerit-bin`...), or the snap's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     /// A package only: the project's package repository is set up on the computer.
@@ -97,6 +101,10 @@ const DNF_REPO: &str = "/etc/yum.repos.d/partnerit.repo";
 const APT_SOURCE: &str = "/etc/apt/sources.list.d/partnerit.sources";
 const PACMAN_CONF: &str = "/etc/pacman.conf";
 
+/// Where snapd mounts the snaps: `/snap` on Ubuntu and Debian, the other one on Fedora, Arch Linux and openSUSE (there
+/// `/snap` is at most a link to it, and the executable's path is canonical).
+const SNAP_MOUNTS: [&str; 2] = ["/snap", "/var/lib/snapd/snap"];
+
 /// Finds how the program at `facts.exe` is installed.
 pub fn detect(facts: &Facts<'_>, probe: &dyn Probe) -> Install {
     let dir = facts.exe.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -129,6 +137,13 @@ fn linux(facts: &Facts<'_>, probe: &dyn Probe, install: &mut Install) {
             return;
         }
     }
+    if let Some(name) = snap_of(facts.exe, probe) {
+        install.kind = Kind::Snap;
+        install.package = Some(name);
+        // The mounted snap is read-only for everyone.
+        install.writable = false;
+        return;
+    }
     let exe = facts.exe.to_string_lossy();
     // Only the databases the computer has: a Fedora with dpkg installed for some tool keeps an empty dpkg database.
     let owners: [(Kind, &str, &str, Vec<&str>); 3] = [
@@ -158,6 +173,16 @@ fn linux(facts: &Facts<'_>, probe: &dyn Probe, install: &mut Install) {
             install.kind = Kind::UserLocal;
         }
     }
+}
+
+/// The snap of PartnerIT that holds `exe`: `<mounts>/partnerit/<revision>/...` with the snap's own description.
+fn snap_of(exe: &Path, probe: &dyn Probe) -> Option<String> {
+    let (mounts, rest) = SNAP_MOUNTS.iter().find_map(|m| Some((Path::new(m), exe.strip_prefix(m).ok()?)))?;
+    let mut parts = rest.components();
+    let name = parts.next()?.as_os_str().to_str()?;
+    let revision = parts.next()?;
+    let known = PACKAGES.contains(&name) && probe.exists(&mounts.join(name).join(revision).join("meta/snap.yaml"));
+    known.then(|| name.to_string())
 }
 
 /// The PartnerIT package named in a package database's answer about a file.
@@ -351,6 +376,24 @@ mod tests {
         assert_eq!((i.kind, i.path.as_str(), i.writable), (Kind::AppImage, "/home/me/Apps/partnerit_0.2.9_amd64.AppImage", true));
         // A program started from inside the AppImage inherits the variables but is not under APPDIR.
         assert_eq!(linux("/usr/bin/partnerit-core", &c).kind, Kind::Manual);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_snap_is_told_by_the_place_of_its_program() {
+        // Ubuntu: dpkg knows nothing of it, and is not asked.
+        let c = Computer::default().file("/snap/partnerit/x1/meta/snap.yaml", "").file("/var/lib/dpkg/status", "").answer("dpkg-query", "partnerit: x\n");
+        for exe in ["/snap/partnerit/x1/usr/bin/partnerit-app", "/snap/partnerit/x1/usr/bin/partnerit-core"] {
+            let i = linux(exe, &c);
+            assert_eq!((i.kind, i.package.as_deref(), i.repository, i.writable), (Kind::Snap, Some("partnerit"), false, false), "{exe}");
+        }
+        let c = Computer::default().file("/var/lib/snapd/snap/partnerit/12/meta/snap.yaml", "");
+        assert_eq!(linux("/var/lib/snapd/snap/partnerit/12/usr/bin/partnerit-app", &c).kind, Kind::Snap);
+        // Started from another snap (a terminal in one), or a program of another snap.
+        let c = Computer::default().env("SNAP", "/snap/partnerit/x1").file("/snap/partnerit/x1/meta/snap.yaml", "").file("/snap/code/9/meta/snap.yaml", "");
+        assert_eq!(linux("/usr/bin/partnerit", &c).kind, Kind::Manual);
+        assert_eq!(linux("/snap/code/9/usr/bin/partnerit", &c).kind, Kind::Manual);
+        assert_eq!(linux("/snap/partnerit/notes", &c).kind, Kind::Manual);
     }
 
     #[cfg(unix)]

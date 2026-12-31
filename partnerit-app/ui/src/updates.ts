@@ -46,6 +46,7 @@ export type InstallKind =
   | 'rpm'
   | 'arch'
   | 'app_image'
+  | 'snap'
   | 'user_local'
   | 'manual'
 
@@ -62,7 +63,12 @@ export interface InstallInfo {
 }
 
 /** Why the window's update cannot start although there is one. */
-export type UpdateBlocked = 'appimage_not_writable' | 'no_release_file' | 'manual'
+export type UpdateBlocked =
+  | 'appimage_not_writable'
+  | 'no_release_file'
+  /** snapd updates the snap from the store by itself. */
+  | 'snap'
+  | 'manual'
 
 export interface WindowPart {
   version: string

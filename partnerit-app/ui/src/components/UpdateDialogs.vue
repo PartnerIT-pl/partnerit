@@ -132,6 +132,8 @@ const title = computed(() => {
 const HEAD_ICON: Record<string, IconName> = { failed: 'alert', blocked: 'info', done: 'check', restart: 'refresh', restarting: 'refresh' }
 const headTone = computed(() => (run.value?.step === 'failed' ? 'danger' : undefined))
 
+// A reason without a text of its own yet is said in the general words, never as a bare key.
+const blockedKey = (d: RunDialog) => (d.blocked && te(`updates.blocked.${d.blocked}`) ? `updates.blocked.${d.blocked}` : 'updates.blocked.manual')
 const methodText = (d: RunDialog) => (d.method && te(`updates.method.${d.method}`) ? t(`updates.method.${d.method}`) : t('updates.method.manual'))
 const elevationText = (d: RunDialog) => {
   if (d.elevation === 'uac') return t('updates.elevation.uac')
@@ -314,7 +316,7 @@ function openCores(): void {
           <!-- An update the window cannot carry out. -->
           <template v-else-if="run.step === 'blocked'">
             <p class="message" data-tone="info" data-testid="update-blocked" :data-reason="run.blocked">
-              <Icon name="info" /><span>{{ t(`updates.blocked.${run.blocked ?? 'manual'}`, { from: run.from ?? '?', to: run.to ?? '?' }) }}</span>
+              <Icon name="info" /><span>{{ t(blockedKey(run), { from: run.from ?? '?', to: run.to ?? '?' }) }}</span>
             </p>
           </template>
         </div>

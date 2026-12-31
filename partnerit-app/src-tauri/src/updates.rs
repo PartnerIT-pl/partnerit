@@ -39,6 +39,10 @@
 //! - *AppImage*: the new AppImage is downloaded next to the old one, checked, made executable and renamed over it
 //!   (atomic on one file system; the file keeps its old name, so desktop entries keep working). When the folder is not
 //!   writable the window says so and changes nothing (no elevation for a file the person put there).
+//! - *Snap* (`snap`): snapd updates it from the store by itself, a release file must not be installed beside it, and
+//!   `snap refresh` refuses while the application runs, so a command typed into its own terminal cannot work either. The
+//!   window says that the store updates it (`blocked: snap`) and does nothing. The core is in the same snap; snapd does not count
+//!   it among the snap's running programs, and one that runs goes on in its old revision, with its terminals, until it ends.
 //! - *Anything else* (built from source, macOS, the AUR `-bin` packages): `manual`, with the release page.
 //!
 //! **The restart of the window.** After a package or AppImage update the window starts its new version and exits
@@ -610,7 +614,7 @@ pub struct WindowPart {
     pub elevation: Option<Elevation>,
     /// The person may start the update now (an update exists and the window can carry it out or type it).
     pub can_update: bool,
-    /// Why it cannot, when there is an update: `appimage_not_writable`, `no_release_file`, `manual`.
+    /// Why it cannot, when there is an update: `appimage_not_writable`, `no_release_file`, `snap` (the store updates it), `manual`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<&'static str>,
     /// `terminal`: the command typed into the tab.
@@ -779,6 +783,7 @@ pub fn window_part(install: &Install, running: &str, latest: Option<&Release>, p
     let file = window_file(install.kind, &release.version, &install.arch);
     let published = file.as_deref().is_some_and(|f| release.asset(f).is_some()) && sums_name(&install.os, &install.arch).is_some_and(|s| release.asset(s).is_some());
     match part.method {
+        Method::Manual if install.kind == Kind::Snap => part.blocked = Some("snap"),
         Method::Manual => part.blocked = Some("manual"),
         Method::Terminal => {
             part.command = window_command(install, &release.version, release, with_core);
@@ -856,7 +861,8 @@ pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>)
             None => (Method::Manual, None),
         },
         Kind::UserLocal | Kind::WindowsFolder | Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => (Method::Wizard, None),
-        Kind::AppImage | Kind::Manual => (Method::Manual, None),
+        // A snap: the store updates it; nothing for the person to type.
+        Kind::AppImage | Kind::Snap | Kind::Manual => (Method::Manual, None),
     }
 }
 
@@ -904,6 +910,7 @@ pub fn local_with_window(window: &Install, core: Option<&Install>) -> bool {
     let Some(core) = core else { return false };
     match window.kind {
         Kind::Deb | Kind::Rpm | Kind::Arch => core.kind == window.kind && core.package.as_deref() == Some("partnerit-core"),
+        Kind::Snap => core.kind == Kind::Snap,
         Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => folder_of(&core.path) == folder_of(&window.path),
         _ => false,
     }
