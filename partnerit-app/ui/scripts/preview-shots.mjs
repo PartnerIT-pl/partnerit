@@ -1696,6 +1696,7 @@ const VIEWS = [
   ['upd-toast-failed', 'tab=1&update=outdated&upddialog=toast-failed'],
   ['upd-blocked', 'tab=1&update=outdated&updmethod=app_image&updblocked=appimage_not_writable&upddialog=blocked'],
   ['upd-blocked-manual', 'tab=1&update=outdated&updblocked=manual&upddialog=blocked'],
+  ['upd-blocked-snap', 'tab=1&update=outdated&updmethod=manual&updblocked=snap&upddialog=blocked'],
   ['upd-command', 'tab=1&update=outdated&cores=remote&coreupd=unlinked&upddialog=command'],
   ['upd-wizard', 'tab=1&update=outdated&cores=remote&coreupd=wizard&upddialog=wizard'],
   ['upd-tab', 'tab=1&update=outdated&cores=remote&coreupd=outdated&upddialog=tab'],
@@ -10288,6 +10289,14 @@ const inTerm = '#panel-1 .xterm-screen'
     await sleep(100)
     ok((await active()) === 'update-cancel', 'the confirmation starts at Cancel', await active())
     ok((await shown('update-local-core')) && (await shown('update-mismatch-list')) && (await shown('update-method')) && (await shown('update-elevation')), 'it says how, the rights, the local core and the cores that stop matching', '')
+    // A snap: the store updates it. The dialog names no download and no page to install from (job-l7rf).
+    for (const [lang, words, button] of [['en', /Snap Store.*once the window is closed.*nothing to download/, /^What’s new in 0\.3\.0$/], ['pl', /Snap Store.*po zamknięciu okna.*Niczego nie trzeba pobierać/, /^Co nowego w 0\.3\.0$/]]) {
+      await open(`tab=1&update=outdated&updmethod=manual&updblocked=snap&lang=${lang}${extra}`)
+      await evaluate(`document.querySelector('[data-testid=update-window]').click()`)
+      await waitFor(`document.querySelector('[data-testid=update-blocked]')`)
+      const said = await evaluate(`document.querySelector('[data-testid=update-blocked]').textContent.trim()`), offered = await evaluate(`document.querySelector('[data-testid=update-release-page]').textContent.trim()`)
+      ok(words.test(said) && button.test(offered) && (await active()) === 'update-close', `${lang}: the update of a snap is left to the store`, `${said} | ${offered} | ${await active()}`)
+    }
     // Every route that restarts the window says that it comes back without its tabs (job-rxth), and nothing more is said to
     // go on in this computer's core when the update ends it.
     for (const [method, local] of [['installer', 1], ['package', 1], ['package_file', 1], ['app_image', 0], ['terminal', 1]]) {

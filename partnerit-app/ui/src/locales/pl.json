@@ -6566,9 +6566,11 @@
     "blocked": {
       "appimage_not_writable": "Twoje konto nie może zapisywać w folderze tego pliku AppImage, więc okno nie zastąpi go wersją {to}. Pobierz nowy plik AppImage ze strony wydania.",
       "no_release_file": "Wydanie {to} nie ma jeszcze pliku dla tej instalacji. Zainstaluj je ze strony wydania albo sprawdź ponownie później.",
+      "snap": "Snap Store sam zainstaluje tę aktualizację po zamknięciu okna. Niczego nie trzeba pobierać.",
       "manual": "Okno nie może zaktualizować tej instalacji: zbudowano ją ze źródeł, zainstalowano z innego źródła pakietów albo działa na macOS. Zainstaluj wersję {to} ze strony wydania."
     },
     "releasePage": "Otwórz stronę wydania",
+    "whatsNew": "Co nowego w {to}",
     "command": {
       "title": "Zaktualizuj rdzeń na {host}",
       "titleLocal": "Zaktualizuj PartnerIT na tym komputerze",

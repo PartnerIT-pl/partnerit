@@ -14,7 +14,8 @@
 //     current one marked, the file with the bytes so far and the size, and a "Hide" that leaves the update running (the
 //     status bar shows it, and opens this again). A failure says what happened and what to do in words by its code,
 //     offers the terminal command the window names instead, keeps the window's English detail folded, and offers Try
-//     again where trying again can help, or "Check for updates" where the newest version is not known. An update the window cannot carry out says why and leads to the release page.
+//     again where trying again can help, or "Check for updates" where the newest version is not known. An update the window cannot carry out says why and leads to the release
+//     page; a snap is updated by its store, so there the page is only for reading what is new.
 //   - The restart into a version that is installed already (job-ks9z): an upgrade from outside the window. It says that the
 //     window runs the older version, that the window comes back without its tabs, and what the upgrade itself does to the
 //     core on this computer. The keyboard starts at Cancel; Restart the window is the primary button. Then the wait
@@ -132,8 +133,6 @@ const title = computed(() => {
 const HEAD_ICON: Record<string, IconName> = { failed: 'alert', blocked: 'info', done: 'check', restart: 'refresh', restarting: 'refresh' }
 const headTone = computed(() => (run.value?.step === 'failed' ? 'danger' : undefined))
 
-// A reason without a text of its own yet is said in the general words, never as a bare key.
-const blockedKey = (d: RunDialog) => (d.blocked && te(`updates.blocked.${d.blocked}`) ? `updates.blocked.${d.blocked}` : 'updates.blocked.manual')
 const methodText = (d: RunDialog) => (d.method && te(`updates.method.${d.method}`) ? t(`updates.method.${d.method}`) : t('updates.method.manual'))
 const elevationText = (d: RunDialog) => {
   if (d.elevation === 'uac') return t('updates.elevation.uac')
@@ -316,7 +315,7 @@ function openCores(): void {
           <!-- An update the window cannot carry out. -->
           <template v-else-if="run.step === 'blocked'">
             <p class="message" data-tone="info" data-testid="update-blocked" :data-reason="run.blocked">
-              <Icon name="info" /><span>{{ t(blockedKey(run), { from: run.from ?? '?', to: run.to ?? '?' }) }}</span>
+              <Icon name="info" /><span>{{ t(`updates.blocked.${run.blocked ?? 'manual'}`, { from: run.from ?? '?', to: run.to ?? '?' }) }}</span>
             </p>
           </template>
         </div>
@@ -345,7 +344,9 @@ function openCores(): void {
         <template v-else-if="run.step === 'blocked'">
           <button type="button" class="btn" autofocus data-testid="update-close" @click="cancel">{{ t('updates.run.close') }}</button>
           <button v-if="run.blocked === 'no_release_file'" type="button" class="btn" data-testid="update-check-first" @click="checkFromDialog"><Icon name="refresh" />{{ t('updates.check.again') }}</button>
-          <button type="button" class="btn btn-primary" data-testid="update-release-page" @click="openReleasePage"><Icon name="globe" />{{ t('updates.releasePage') }}</button>
+          <!-- The store brings the snap: the page is only for reading there. -->
+          <button v-if="run.blocked === 'snap'" type="button" class="btn" data-testid="update-release-page" @click="openReleasePage"><Icon name="globe" />{{ t('updates.whatsNew', { to: run.to ?? '?' }) }}</button>
+          <button v-else type="button" class="btn btn-primary" data-testid="update-release-page" @click="openReleasePage"><Icon name="globe" />{{ t('updates.releasePage') }}</button>
         </template>
         <template v-else>
           <button type="button" class="btn" autofocus data-testid="update-close" @click="cancel">{{ t('updates.run.close') }}</button>

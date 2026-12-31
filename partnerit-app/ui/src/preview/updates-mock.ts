@@ -11,7 +11,7 @@
 //                         updcorelate=<ms>: a core's status takes that long after a press
 //   updmethod=installer|package|package_file|app_image|terminal|manual  how this window is updated (default package)
 //   updelev=uac|polkit|sudo|none  what asks for rights (default: as the method's)
-//   updblocked=appimage_not_writable|no_release_file|manual  the window's update cannot start, for that reason
+//   updblocked=appimage_not_writable|no_release_file|snap|manual  the window's update cannot start, for that reason
 //   updmismatch=0|1|3     how many linked cores would stop matching (default 2); updlocal=0: the local core is not
 //                         updated with the window; updknown=0|mixed: the release names no protocols, so none (or only
 //                         the first) of them is known to stop linking, the others may
@@ -125,10 +125,10 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
   }
 
   const install: InstallInfo = {
-    kind: method === 'installer' ? (elevation === 'uac' ? 'windows_installer_machine' : 'windows_installer_user') : method === 'app_image' ? 'app_image' : method === 'terminal' ? 'arch' : method === 'manual' ? 'manual' : 'rpm',
+    kind: method === 'installer' ? (elevation === 'uac' ? 'windows_installer_machine' : 'windows_installer_user') : method === 'app_image' ? 'app_image' : method === 'terminal' ? 'arch' : blocked === 'snap' ? 'snap' : method === 'manual' ? 'manual' : 'rpm',
     os: method === 'installer' ? 'windows' : 'linux',
     arch: 'x86_64',
-    path: method === 'installer' ? 'C:\\Program Files\\PartnerIT\\partnerit.exe' : '/usr/bin/partnerit',
+    path: method === 'installer' ? 'C:\\Program Files\\PartnerIT\\partnerit.exe' : blocked === 'snap' ? '/snap/partnerit/current/usr/bin/partnerit' : '/usr/bin/partnerit',
     repository: method === 'package',
     writable: blocked !== 'appimage_not_writable',
   }

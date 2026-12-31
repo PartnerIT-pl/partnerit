@@ -6566,9 +6566,11 @@
     "blocked": {
       "appimage_not_writable": "Your account cannot write to the folder of this AppImage, so the window cannot replace it with {to}. Download the new AppImage from the release page.",
       "no_release_file": "The release {to} has no file for this installation yet. Install it from the release page, or check again later.",
+      "snap": "The Snap Store installs this update by itself once the window is closed. There is nothing to download.",
       "manual": "The window cannot update this installation: it was built from source, installed from another package source, or runs on macOS. Install {to} from the release page."
     },
     "releasePage": "Open the release page",
+    "whatsNew": "What’s new in {to}",
     "command": {
       "title": "Update the core on {host}",
       "titleLocal": "Update PartnerIT on this computer",
