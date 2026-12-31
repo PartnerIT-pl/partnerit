@@ -190,7 +190,7 @@ async function setup({ width = 1280, height = 800, dark = false, forced = false,
     ],
   })
   // 200 % text: the browser's default font sizes, which the page's rem units follow (the OS text scale's route).
-  await page('Page.setFontSizes', { fontSizes: { standard: 16 * scale, fixed: 13 * scale } })
+  await page('Page.setFontSizes', { fontSizes: { standard: Math.round(16 * scale), fixed: Math.round(13 * scale) } })
 }
 
 // Under load (a heavy build beside the run, the first compile of a module by Vite) a page can take long to mount: the
@@ -322,9 +322,13 @@ const LINT = `(() => {
     const s = strip.getBoundingClientRect()
     for (const tab of strip.querySelectorAll('.tab')) {
       const t = tab.getBoundingClientRect()
-      if (t.left < s.left - 1 && t.right > s.left + 1 && strip.dataset.fadeStart !== 'true') out.push('a tab is cut by the start of the tab strip without a fade')
+      // Inside the strip's edge line: what ends under the line is not seen.
+      if (t.left < s.left - 1 && t.right > s.left + strip.clientLeft + 1 && strip.dataset.fadeStart !== 'true') out.push('a tab is cut by the start of the tab strip without a fade')
       if (t.right > s.right + 1 && t.left < s.right - 1 && strip.dataset.fadeEnd !== 'true') out.push('a tab is cut by the end of the tab strip without a fade')
     }
+    // A tab is read from its start, so the strip comes to rest at the beginning of one (job-ejmw).
+    const cutStart = [...strip.querySelectorAll('.tab')].find((e) => { const t = e.getBoundingClientRect(); return t.left < s.left - 1 && t.right > s.left + strip.clientLeft + 1 })
+    if (cutStart) out.push('the tab strip rests with its first tab cut: ' + name(cutStart))
     if (strip.querySelector('.tab') && s.width < 4) out.push('the tab strip is squeezed to ' + Math.round(s.width) + ' px')
   }
   // The first column of a table starts in one line under its heading, also in a row that carries a mark at its start.
@@ -3406,7 +3410,11 @@ const inTerm = '#panel-1 .xterm-screen'
     }
     ok(seen.length === 0, `ArrowRight through all ${total} tabs keeps the selected tab whole and clear of the fades`, seen.join('; '))
     ok(await evaluate(`document.activeElement === [...document.querySelectorAll('[role=tab]')].pop()`), 'the arrows reach the last tab', await active())
-    ok(await evaluate(`document.querySelector('.tabstrip').dataset.fadeStart === 'true' && document.querySelector('.tabstrip').dataset.fadeEnd === 'false'`), 'at the last tab the strip fades out at its start only', await evaluate(`JSON.stringify(document.querySelector('.tabstrip').dataset)`))
+    ok(await evaluate(`document.querySelector('.tabstrip').dataset.edgeStart === 'true' && document.querySelector('.tabstrip').dataset.fadeStart === 'false' && document.querySelector('.tabstrip').dataset.fadeEnd === 'false'`), 'at the last tab the strip begins at an edge with the beginning of a tab, and its end does not fade', await evaluate(`JSON.stringify(document.querySelector('.tabstrip').dataset)`))
+    // Scrolled by the person a tab may be cut there: then the strip fades, as at its end.
+    await evaluate(`document.querySelector('.tabstrip').scrollLeft -= 30`)
+    await sleep(100)
+    ok(await evaluate(`document.querySelector('.tabstrip').dataset.fadeStart === 'true' && document.querySelector('.tabstrip').dataset.edgeStart === 'false'`), 'scrolled by hand to the middle of a tab the strip fades out at its start', await evaluate(`JSON.stringify(document.querySelector('.tabstrip').dataset)`))
     await key('Home')
     await sleep(100)
     ok((await evaluate(clear)) === 'ok' && (await evaluate(`document.activeElement === document.querySelector('[role=tab]')`)), 'Home goes back to the first tab, in view', await evaluate(clear))
@@ -3418,6 +3426,45 @@ const inTerm = '#panel-1 .xterm-screen'
     const strip = await evaluate(`Math.round(document.querySelector('.tabstrip').getBoundingClientRect().width)`)
     ok(strip >= 10 * 32 - 2, 'and the tab strip keeps its floor of 10rem', `${strip} px`)
     ok((await evaluate(clear)) === 'ok', 'and the selected tab is whole in it', await evaluate(clear))
+    await setup({})
+  })
+
+  // Whichever tab is selected, the first one in view has its icon, the start of its name and its mark, the selected one is
+  // whole, and another one stands beside it (job-ejmw).
+  await group(mode, 'the first tab in view', async (ok) => {
+    const sizes = [[800, 600, 1], [800, 600, 1.5], [800, 600, 2], [1024, 700, 2], [1280, 800, 1], [1280, 800, 2]]
+    const pages = [['tabs=mixed', 'tab=1&tabs=mixed'], ['a view after four tabs', 'tab=1&view=incidents'], ['a held menu entry', 'tab=1&appliance=1&holds=menu']]
+    const read = `(() => { const strip = document.querySelector('.tabstrip'), s = strip.getBoundingClientRect(), rem = parseFloat(getComputedStyle(document.documentElement).fontSize), wrong = []
+      const box = (e) => e.getBoundingClientRect(), tabs = [...strip.querySelectorAll('.tab')], sel = strip.querySelector('[data-selected=true]'), first = tabs.find((e) => box(e).right > s.left + 2)
+      if (box(first).left < s.left - 1) wrong.push('the first tab is cut by ' + Math.round(s.left - box(first).left))
+      if (box(first.querySelector('.tab-title')).width < 1.9 * rem) wrong.push('its name has ' + Math.round(box(first.querySelector('.tab-title')).width) + ' px')
+      if (box(sel).left < s.left - 1 || box(sel).right > s.right + 1) wrong.push('the selected tab is cut')
+      if (!tabs.some((e) => e !== sel && Math.min(box(e).right, s.right) - Math.max(box(e).left, s.left) > 2 * rem - 1)) wrong.push('no other tab in view')
+      if (strip.dataset.overflow === 'true' && box(tabs.at(-1)).right < s.right - 2) wrong.push('an empty end')
+      if (strip.scrollLeft > 1 && strip.dataset.edgeStart !== 'true') wrong.push('no edge at the start')
+      return wrong.join(', ') })()`
+    const still = `new Promise((done) => { let n = 0; const o = new MutationObserver((all) => (n += all.length)); o.observe(document.querySelector('.topbar'), { attributes: true, subtree: true, attributeFilter: ['data-cramped', 'data-edge-start', 'data-overflow'] }); o.observe(document.querySelector('.tabs-area'), { childList: true }); setTimeout(() => done(n), 400) })`
+    // The Polish tools are the longer ones: every size with them, and the smallest window in English too.
+    for (const [lang, [width, height, scale]] of [['en', sizes[2]], ...sizes.map((size) => ['pl', size])]) {
+      await setup({ width, height, scale })
+      const seen = []
+      for (const [what, query] of pages) {
+        await open(`${query}&lang=${lang}${extra}`)
+        const n = await evaluate(`document.querySelectorAll('[role=tab]').length`)
+        // Forwards, then backwards: where the strip rests must not depend on where it came from.
+        for (const i of [...Array(n).keys(), ...[...Array(n).keys()].reverse()]) {
+          await evaluate(`document.querySelectorAll('[role=tab]')[${i}].click()`)
+          let wrong = 'not read'
+          for (let turn = 0; turn < 20 && wrong; turn++) {
+            await sleep(60)
+            wrong = await evaluate(read)
+          }
+          if (wrong) seen.push(`${what}, tab ${i + 1}: ${wrong}`)
+          if (i === 2 && (await sleep(200), await evaluate(still))) seen.push(`${what}, tab ${i + 1}: the strip does not come to rest`)
+        }
+      }
+      ok(!seen.length, `${width}x${height} at ${scale * 100} % (${lang}): the first tab in view can be read, the selected one is whole`, seen.join('; '))
+    }
     await setup({})
   })
 

@@ -368,6 +368,8 @@ function onTabAux(e: MouseEvent, tab: StripTab): void {
 // Each end with tabs past it fades out (components.css); the marks follow the strip as it scrolls.
 const overflowing = ref(false)
 const fadeStart = ref(false)
+/** Tabs lie before the strip's start, and none is cut there: the start is an edge, as its end is. */
+const edgeStart = ref(false)
 const fadeEnd = ref(false)
 // The fade is 2.5rem, narrower when the selected tab leaves less room beside it: a fade never covers the selected tab.
 const FADE_REM = 2.5
@@ -375,15 +377,84 @@ const fade = ref(0)
 /** A tab that waits for the person lies outside the part of the strip in view: the list of tabs says so. */
 const hiddenAsks = ref(false)
 let stripObserver: ResizeObserver | null = null
+/** The tab that the strip's start cuts. */
+function cutAtStart(strip: HTMLElement): HTMLElement | undefined {
+  const start = strip.getBoundingClientRect().left + strip.clientLeft
+  return [...strip.querySelectorAll<HTMLElement>('.tab')].find((el) => {
+    const b = el.getBoundingClientRect()
+    return b.left < start - 1 && b.right > start + 1
+  })
+}
+// A tab is read from its start: its icon, its name, then its mark. Cut there it was a mark without a name (job-ejmw). So
+// wherever the strip comes to rest, it begins with the beginning of a tab. The widths that takes are set on single tabs
+// and measured anew each time.
+function fitTab(el: HTMLElement, width: number): void {
+  el.style.setProperty('--tab-fit', `${width}px`)
+  el.dataset.fit = 'true'
+}
+function releaseFits(): void {
+  for (const el of tablist.value?.querySelectorAll<HTMLElement>('.tab[data-fit]') ?? []) {
+    el.style.removeProperty('--tab-fit')
+    delete el.dataset.fit
+  }
+}
+function settleStart(strip: HTMLElement, selected: HTMLElement, margin: number, rem: number): void {
+  const cut = cutAtStart(strip)
+  if (!cut || cut === selected) return
+  const start = strip.getBoundingClientRect().left + strip.clientLeft
+  const end = start + strip.clientWidth
+  const box = (el: HTMLElement) => el.getBoundingClientRect()
+  // The whole tab, when the selected one stays in view and clear of the fade at the end.
+  const hidden = start - box(cut).left
+  const last = !selected.nextElementSibling
+  if (box(selected).right + hidden + (last ? 0 : margin) <= end) {
+    strip.scrollLeft -= hidden
+    return
+  }
+  // The tab in the room it has, while that holds all of it but the end of its name: 3rem of a name can be told apart.
+  const seen = box(cut).right - start
+  const least = box(cut).width - Math.max(0, (cut.querySelector('.tab-title')?.getBoundingClientRect().width ?? 0) - 3 * rem)
+  const narrow = (width: number) => {
+    fitTab(cut, width)
+    strip.scrollLeft -= start - box(cut).left
+  }
+  if (seen >= least) return narrow(seen)
+  // The selected tab gives up what is missing when it would otherwise be the only one in view.
+  const others = [...strip.querySelectorAll<HTMLElement>('.tab')].filter((el) => el !== cut && el !== selected && box(el).left >= start - 1 && box(el).left < end + seen - 2 * rem)
+  const both = seen + box(selected).width
+  const width = Math.min(least, both - 10 * rem)
+  if (!others.length && width >= 5.5 * rem) {
+    fitTab(selected, both - width)
+    return narrow(width)
+  }
+  // Else it leaves the view: the strip moves on, and at its end the tabs in view take the room, first one whose name is cut.
+  const over = seen - (strip.scrollWidth - strip.clientWidth - strip.scrollLeft)
+  if (over > 0) {
+    const missing = (el: HTMLElement) => {
+      const name = el.querySelector<HTMLElement>('.tab-title')
+      return name ? name.scrollWidth - name.clientWidth : 0
+    }
+    let left = over
+    const short = others.find((el) => box(el).right <= end + 1 && missing(el) > 0)
+    if (short) {
+      const more = Math.min(left, missing(short) + 1)
+      fitTab(short, box(short).width + more)
+      left -= more
+    }
+    if (left > 0) fitTab(selected, box(selected).width + left)
+  }
+  strip.scrollLeft += seen
+}
 function markEdges(): void {
   const strip = tablist.value
   if (!strip) return
   // scrollLeft is negative in a right-to-left strip; its magnitude is the distance from the start either way.
   const from = Math.abs(strip.scrollLeft)
   const room = strip.scrollWidth - strip.clientWidth
-  fadeStart.value = overflowing.value && from > 1
   fadeEnd.value = overflowing.value && from < room - 1
   const box = strip.getBoundingClientRect()
+  fadeStart.value = overflowing.value && from > 1 && Boolean(cutAtStart(strip))
+  edgeStart.value = overflowing.value && from > 1 && !fadeStart.value
   hiddenAsks.value =
     overflowing.value &&
     [...strip.querySelectorAll<HTMLElement>('.tab[data-asking], .tab[data-person-asks=true], .tab[data-wants=true]')].some((el) => {
@@ -411,6 +482,7 @@ function settleStrip(): void {
     const end = at + selected.offsetWidth + margin
     if (start < strip.scrollLeft) strip.scrollLeft = start
     else if (end > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = end - strip.clientWidth
+    settleStart(strip, selected, margin, rem)
   }
   markEdges()
 }
@@ -468,8 +540,10 @@ function settleBar(): void {
 const settleSoon = () =>
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
+      releaseFits()
       settleBar()
-      settleStrip()
+      // The selected tab's cap follows the room measured there, so the strip is measured once it is on the page.
+      void nextTick(settleStrip)
     }),
   )
 onMounted(() => {
@@ -859,6 +933,7 @@ watch(
         :data-overflow="overflowing"
         :data-fade-start="fadeStart"
         :data-fade-end="fadeEnd"
+        :data-edge-start="edgeStart"
         :style="{ '--strip-room': stripRoom ? `${stripRoom}px` : undefined, '--fade': overflowing ? `${fade}px` : undefined }"
         @scroll.passive="markEdges"
         @keydown="onTabKey"
@@ -990,7 +1065,8 @@ watch(
         button-testid="tab-list"
         menu-testid="tab-list-menu"
       >
-        <template #button><Icon v-if="hiddenAsks" name="message" /><span class="tab-list-count">{{ strip.length }}</span><Icon name="chevronDown" /></template>
+        <!-- The message stands in the arrow's place: a wider button would change the strip's room while the strip settles. -->
+        <template #button><span class="tab-list-count">{{ strip.length }}</span><Icon :name="hiddenAsks ? 'message' : 'chevronDown'" /></template>
         <button
           v-for="tab in strip"
           :key="tab.key"

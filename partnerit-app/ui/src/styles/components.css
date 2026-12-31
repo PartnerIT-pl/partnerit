@@ -369,7 +369,14 @@
 .tabstrip[data-overflow='true'] {
   --fade: 2.5rem;
   --edge: var(--border-width);
-  border-inline-end: var(--edge) solid var(--border-strong);
+  border-inline: var(--edge) solid transparent;
+  border-inline-end-color: var(--border-strong);
+}
+
+/* The strip comes to rest at the beginning of a tab (TerminalWorkspace.vue), so with tabs before it the start is an edge too;
+   it fades only while the person's own scrolling cuts a tab there. */
+.tabstrip[data-edge-start='true'] {
+  border-inline-start-color: var(--border-strong);
 }
 
 .tabstrip[data-fade-start='true'] {
@@ -2368,6 +2375,10 @@ input[type='checkbox'] {
     -webkit-mask-image: none !important;
     mask-image: none !important;
     border-inline-end-color: CanvasText;
+  }
+
+  .tabstrip[data-edge-start='true'] {
+    border-inline-start-color: CanvasText;
   }
 
   .tool[aria-expanded='true']::after {

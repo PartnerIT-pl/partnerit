@@ -1950,6 +1950,16 @@
   padding-block-end: var(--border-width);
 }
 
+/* The width a tab is given so that the strip begins with the beginning of a tab (settleStart in TerminalWorkspace.vue): it goes
+   before every width above. */
+.topbar .tabstrip > .tab[data-fit='true'][class] {
+  box-sizing: border-box;
+  flex: none;
+  inline-size: var(--tab-fit);
+  min-inline-size: 0;
+  max-inline-size: none;
+}
+
 /* The button for two tabs together stands before the first tab and keeps its place when the tabs scroll. */
 .split-menu {
   flex: none;
