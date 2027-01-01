@@ -511,9 +511,20 @@ mod tests {
         let ssh = dir.path().join("ssh");
         std::fs::write(&ssh, "#!/bin/sh\nwhile :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done\n").unwrap();
         std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // A process that another test forks meanwhile may still have the file open for writing (ETXTBSY): wait until it runs.
+        for attempt in 0.. {
+            match Command::new(&ssh).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true).spawn() {
+                Ok(mut c) => {
+                    c.kill().await.unwrap();
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 100 => tokio::time::sleep(Duration::from_millis(50)).await,
+                Err(e) => panic!("{e}"),
+            }
+        }
         let target = SshTarget { host: "db1".into(), user: None, port: None, options: vec![] };
         let p = login(ssh.as_os_str(), &target, None, std::future::pending()).await;
-        assert_eq!((p.login, p.code.as_deref()), ("failed", Some("output_too_large")));
+        assert_eq!((p.login, p.code.as_deref()), ("failed", Some("output_too_large")), "{:?}", p.detail);
     }
 
     #[test]

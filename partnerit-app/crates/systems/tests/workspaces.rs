@@ -271,12 +271,12 @@ fn a_deletion_is_final_and_the_earliest_one_counts() {
     let s = system(&r, "shop", Some(&w));
     let known = r.workspace(&w).unwrap();
     let deleted = |to: &str, at: &str| WorkspaceDownload { deleted: vec![DeletedWorkspace { id: w.clone(), moved_to: Some(to.into()), deleted_at: at.into(), deleted_by: None }], ..Default::default() };
-    assert!(r.sync_workspaces(&deleted(&a, "2027-01-02T00:00:00.000Z")).unwrap());
-    let back = WorkspaceDownload { workspaces: vec![Workspace { name_at: "2028-01-01T00:00:00.000Z".into(), ..known }], ..Default::default() };
+    assert!(r.sync_workspaces(&deleted(&a, "2127-01-02T00:00:00.000Z")).unwrap());
+    let back = WorkspaceDownload { workspaces: vec![Workspace { name_at: "2128-01-01T00:00:00.000Z".into(), ..known }], ..Default::default() };
     assert!(!r.sync_workspaces(&back).unwrap(), "a later change does not bring it back");
     assert_eq!(r.workspace_content(&a).unwrap().systems, [s.clone()]);
-    assert!(r.sync_workspaces(&deleted(&b, "2027-01-01T00:00:00.000Z")).unwrap());
-    assert!(!r.sync_workspaces(&deleted(&a, "2027-01-02T00:00:00.000Z")).unwrap());
+    assert!(r.sync_workspaces(&deleted(&b, "2127-01-01T00:00:00.000Z")).unwrap());
+    assert!(!r.sync_workspaces(&deleted(&a, "2127-01-02T00:00:00.000Z")).unwrap());
     assert_eq!(r.workspace_content(&b).unwrap().systems, [s]);
 }
 
@@ -287,7 +287,8 @@ fn a_move_after_a_cycle_settles_the_workspace_that_is_shown_at_the_top() {
     let (_d, r) = registry();
     let (a, b, c) = (space(&r, "A", None), space(&r, "B", None), space(&r, "C", None));
     let set = |id: &str, parent: &str, at: &str| Workspace { parent: Some(parent.into()), parent_at: at.into(), ..r.workspace(id).unwrap() };
-    let both = WorkspaceDownload { workspaces: vec![set(&a, &b, "2027-01-01T00:00:00.000Z"), set(&b, &a, "2027-01-02T00:00:00.000Z")], ..Default::default() };
+    // Later than the clock of any computer that runs this: `space` takes the real time.
+    let both = WorkspaceDownload { workspaces: vec![set(&a, &b, "2127-01-01T00:00:00.000Z"), set(&b, &a, "2127-01-02T00:00:00.000Z")], ..Default::default() };
     r.sync_workspaces(&both).unwrap();
     assert_eq!((r.workspace_tree().parent(&a), r.workspace_tree().parent(&b)), (Some(b.as_str()), None));
     r.move_workspace(&a, Some(&c)).unwrap();
