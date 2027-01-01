@@ -58,6 +58,8 @@ export interface InstallInfo {
   path: string
   package?: string
   repository: boolean
+  /** An rpm package that a store built (COPR, openSUSE Build Service); absent means no. */
+  store?: boolean
   writable: boolean
   distro?: string
 }

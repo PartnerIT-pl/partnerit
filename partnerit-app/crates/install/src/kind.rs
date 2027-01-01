@@ -62,6 +62,10 @@ pub struct Install {
     pub package: Option<String>,
     /// A package only: the project's package repository is set up on the computer.
     pub repository: bool,
+    /// An RPM package that a store built from source (Fedora COPR, the openSUSE Build Service): updates come from that
+    /// store through the package manager, and a release file must not replace it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub store: bool,
     /// This account may write the installed file's folder (an AppImage is replaced in place; a Windows installation
     /// whose folder is not writable is updated through the UAC prompt).
     pub writable: bool,
@@ -115,6 +119,7 @@ pub fn detect(facts: &Facts<'_>, probe: &dyn Probe) -> Install {
         path: facts.exe.display().to_string(),
         package: None,
         repository: false,
+        store: false,
         writable: probe.writable(&dir),
         distro: None,
     };
@@ -148,7 +153,7 @@ fn linux(facts: &Facts<'_>, probe: &dyn Probe, install: &mut Install) {
     // Only the databases the computer has: a Fedora with dpkg installed for some tool keeps an empty dpkg database.
     let owners: [(Kind, &str, &str, Vec<&str>); 3] = [
         (Kind::Arch, "/var/lib/pacman/local", "pacman", vec!["-Qqo", &exe]),
-        (Kind::Rpm, "/var/lib/rpm", "rpm", vec!["-qf", "--qf", "%{NAME}\\n", &exe]),
+        (Kind::Rpm, "/var/lib/rpm", "rpm", vec!["-qf", "--qf", "%{NAME}\\n%{VENDOR}\\n", &exe]),
         (Kind::Deb, "/var/lib/dpkg/status", "dpkg-query", vec!["-S", &exe]),
     ];
     for (kind, db, program, args) in owners {
@@ -165,6 +170,7 @@ fn linux(facts: &Facts<'_>, probe: &dyn Probe, install: &mut Install) {
             Kind::Arch => probe.read(Path::new(PACMAN_CONF)).is_some_and(|c| pacman_has_repository(&c)),
             _ => false,
         };
+        install.store = kind == Kind::Rpm && out.lines().nth(1).is_some_and(is_store);
         return;
     }
     if let Some(home) = probe.env("HOME").filter(|h| !h.is_empty()) {
@@ -185,13 +191,18 @@ fn snap_of(exe: &Path, probe: &dyn Probe) -> Option<String> {
     known.then(|| name.to_string())
 }
 
+/// The vendor that a store writes into the packages it builds; the project's own packages have none.
+fn is_store(vendor: &str) -> bool {
+    vendor.starts_with("obs://") || vendor.starts_with("Fedora Project COPR") || vendor.starts_with("Fedora Copr")
+}
+
 /// The PartnerIT package named in a package database's answer about a file.
 fn owner(kind: Kind, out: &str) -> Option<String> {
     let line = out.lines().map(str::trim).find(|l| !l.is_empty())?;
     let name = match kind {
         // `partnerit: /usr/bin/partnerit` (a diversion adds lines that start with `diversion by`).
         Kind::Deb => line.split_once(':')?.0.trim(),
-        // `pacman -Qqo` and `rpm -qf --qf '%{NAME}\n'` print the bare name.
+        // `pacman -Qqo` prints the bare name, and the query of `rpm` has it on the first line.
         _ => line,
     };
     let name = name.split(':').next().unwrap_or(name); // `partnerit:amd64` (multi-arch)
@@ -336,6 +347,19 @@ mod tests {
         let i = linux("/usr/bin/partnerit", &c);
         assert_eq!((i.kind, i.package.as_deref(), i.repository, i.distro.as_deref()), (Kind::Rpm, Some("partnerit"), true, Some("fedora")));
         assert!(!i.writable, "/usr/bin is not the account's");
+    }
+
+    #[test]
+    fn a_package_that_a_store_built_is_told_by_its_vendor() {
+        let of = |vendor: &str| linux("/usr/bin/partnerit-app", &Computer::default().file("/var/lib/rpm", "").answer("rpm", &format!("partnerit\n{vendor}\n")));
+        for vendor in ["Fedora Project COPR (someone/partnerit)", "obs://build.opensuse.org/home:someone:partnerit"] {
+            let i = of(vendor);
+            assert_eq!((i.kind, i.package.as_deref(), i.store), (Kind::Rpm, Some("partnerit"), true), "{vendor}");
+        }
+        assert!(!of("(none)").store, "the project's own package");
+        // A core of an earlier version does not send the field.
+        let old = serde_json::to_value(of("(none)")).unwrap();
+        assert!(old.get("store").is_none() && !serde_json::from_value::<Install>(old).unwrap().store);
     }
 
     #[test]

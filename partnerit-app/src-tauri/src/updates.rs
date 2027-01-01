@@ -36,6 +36,8 @@
 //!   (without the repository: `sudo pacman -U <release URLs>`, which checks the packages' signatures); the person reads
 //!   it, presses Enter and answers sudo and pacman there.
 //! - *No `pkexec`* (no polkit) on a deb or rpm system: the same terminal tab, with the `sudo` form of the command.
+//! - *An rpm package that a store built* (Fedora COPR, the openSUSE Build Service): the same terminal tab, with the
+//!   package manager's command for the store's packages; the release files never replace them.
 //! - *AppImage*: the new AppImage is downloaded next to the old one, checked, made executable and renamed over it
 //!   (atomic on one file system; the file keeps its old name, so desktop entries keep working). When the folder is not
 //!   writable the window says so and changes nothing (no elevation for a file the person put there).
@@ -763,6 +765,7 @@ pub fn window_part(install: &Install, running: &str, latest: Option<&Release>, p
     let aur = install.package.as_deref().is_some_and(|p| p.ends_with("-bin"));
     part.method = match install.kind {
         Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => Method::Installer,
+        Kind::Rpm if install.store => Method::Terminal,
         Kind::Deb | Kind::Rpm if !pkexec => Method::Terminal,
         Kind::Deb | Kind::Rpm if install.repository => Method::Package,
         Kind::Deb | Kind::Rpm => Method::PackageFile,
@@ -813,9 +816,21 @@ fn window_command(install: &Install, version: &str, release: &Release, with_core
             }
             Some(format!("sudo pacman -U {}", urls.iter().map(|u| sq(u)).collect::<Vec<_>>().join(" ")))
         }
+        Kind::Rpm if install.store => Some(store_command(install, if with_core { &["partnerit", "partnerit-core"] } else { &["partnerit"] })),
         Kind::Rpm => Some(format!("sudo dnf upgrade --refresh {}", packages(Kind::Rpm, v, with_core).join(" "))),
         Kind::Deb => Some(format!("sudo apt-get update && sudo apt-get install --only-upgrade {}", packages(Kind::Deb, v, with_core).join(" "))),
         _ => None,
+    }
+}
+
+/// The command that updates packages from the store they came from. No version is named: the store builds a release some
+/// time after it is published.
+fn store_command(install: &Install, packages: &[&str]) -> String {
+    let packages = packages.join(" ");
+    if install.distro.as_deref().is_some_and(|d| d.starts_with("opensuse") || d.starts_with("sle")) {
+        format!("sudo zypper refresh && sudo zypper update {packages}")
+    } else {
+        format!("sudo dnf upgrade --refresh {packages}")
     }
 }
 
@@ -844,6 +859,7 @@ pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>)
         return (Method::Manual, None);
     }
     match install.kind {
+        Kind::Rpm if install.store => (Method::Terminal, Some(store_command(install, &["partnerit-core"]))),
         Kind::Rpm if install.repository => (Method::Terminal, Some(format!("sudo dnf upgrade --refresh {}", pin("partnerit-core")))),
         Kind::Deb if install.repository => (Method::Terminal, Some(format!("sudo apt-get update && sudo apt-get install --only-upgrade {}", pin("partnerit-core")))),
         Kind::Arch if install.repository => (Method::Terminal, Some("sudo pacman -Syu".into())),
@@ -909,7 +925,7 @@ pub fn mismatching(rows: &[crate::cores::Row], window: &str, to: &str, to_protoc
 pub fn local_with_window(window: &Install, core: Option<&Install>) -> bool {
     let Some(core) = core else { return false };
     match window.kind {
-        Kind::Deb | Kind::Rpm | Kind::Arch => core.kind == window.kind && core.package.as_deref() == Some("partnerit-core"),
+        Kind::Deb | Kind::Rpm | Kind::Arch => core.kind == window.kind && core.store == window.store && core.package.as_deref() == Some("partnerit-core"),
         Kind::Snap => core.kind == Kind::Snap,
         Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => folder_of(&core.path) == folder_of(&window.path),
         _ => false,
@@ -1323,6 +1339,7 @@ fn install_from(v: &Value) -> Option<Install> {
         path: text("path").unwrap_or_default(),
         package: text("package"),
         repository: v.get("repository").and_then(Value::as_bool).unwrap_or(false),
+        store: v.get("store").and_then(Value::as_bool).unwrap_or(false),
         writable: v.get("writable").and_then(Value::as_bool).unwrap_or(false),
         distro: text("distro"),
     })
@@ -1351,7 +1368,7 @@ pub fn core_part(core: &str, version: Option<String>, compatible: Option<bool>, 
     let (method, command) = core_command(&install, target);
     part.method = method;
     part.target = Some(target.to_string());
-    if local && matches!(install.kind, Kind::Deb | Kind::Rpm) && pkexec {
+    if local && matches!(install.kind, Kind::Deb | Kind::Rpm) && !install.store && pkexec {
         // The local core on this computer: the window can run its package update under polkit itself.
         part.method = if install.repository { Method::Package } else { Method::PackageFile };
         part.elevation = Some(Elevation::Polkit);

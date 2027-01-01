@@ -10,7 +10,7 @@ fn install(kind: Kind, arch: &str) -> Install {
         Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine | Kind::WindowsFolder => "windows",
         _ => "linux",
     };
-    Install { kind, os: os.into(), arch: arch.into(), path: "/usr/bin/partnerit-app".into(), package: Some("partnerit".into()), repository: true, writable: false, distro: None }
+    Install { kind, os: os.into(), arch: arch.into(), path: "/usr/bin/partnerit-app".into(), package: Some("partnerit".into()), repository: true, store: false, writable: false, distro: None }
 }
 
 /// The assets of v0.2.9 exactly as published (from `gh release view v0.2.9`), for another version.
@@ -484,6 +484,28 @@ fn a_snap_is_left_to_the_store() {
     assert!(local_with_window(&snap, Some(&snap)));
     assert!(!local_with_window(&snap, Some(&install(Kind::Deb, "x86_64"))));
     assert_eq!(core_command(&snap, "0.3.0"), (Method::Manual, None));
+}
+
+#[test]
+fn a_package_of_a_store_is_updated_from_that_store() {
+    let r = published("0.3.0");
+    let of = |distro: &str, repository| Install { store: true, repository, distro: Some(distro.into()), ..install(Kind::Rpm, "x86_64") };
+    // polkit works and the release has the files: neither they nor the project's repository replace the store's package.
+    for repository in [false, true] {
+        let p = window_part(&of("fedora", repository), "0.2.9", Some(&r), true, true, true);
+        assert_eq!((p.method, p.elevation, p.can_update, p.blocked), (Method::Terminal, Some(Elevation::Sudo), true, None));
+        assert_eq!(p.command.as_deref(), Some("sudo dnf upgrade --refresh partnerit partnerit-core"));
+    }
+    let suse = of("opensuse-tumbleweed", false);
+    assert_eq!(window_part(&suse, "0.2.9", Some(&r), false, true, false).command.as_deref(), Some("sudo zypper refresh && sudo zypper update partnerit"));
+    assert_eq!(core_command(&suse, "0.3.0"), (Method::Terminal, Some("sudo zypper refresh && sudo zypper update partnerit-core".into())));
+    assert_eq!(core_command(&of("fedora", false), "0.3.0").1.as_deref(), Some("sudo dnf upgrade --refresh partnerit-core"));
+    // A core of the store beside the project's window (or the other way round) is not replaced with the window.
+    let core = Install { package: Some("partnerit-core".into()), ..suse.clone() };
+    assert!(local_with_window(&suse, Some(&core)) && !local_with_window(&install(Kind::Rpm, "x86_64"), Some(&core)));
+    // The core on this computer without the window's package, although polkit works.
+    let c = core_part(crate::cores::LOCAL, Some("0.2.9".into()), Some(true), None, true, Some(suse), "0.3.0", Some(&r), false, true);
+    assert_eq!((c.method, c.command.as_deref(), c.can_update), (Method::Terminal, Some("sudo zypper refresh && sudo zypper update partnerit-core"), true));
 }
 
 #[test]
