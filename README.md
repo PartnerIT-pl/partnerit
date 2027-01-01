@@ -124,6 +124,7 @@ tells you that a command waits.
 |---|---|---|
 | Fedora, RHEL, Rocky, Alma | x86_64, aarch64 | signed DNF repository |
 | Debian, Ubuntu, Raspberry Pi OS | amd64, arm64 | signed APT repository |
+| openSUSE Tumbleweed, Leap 16.1 | x86_64 | [openSUSE Build Service](https://github.com/PartnerIT-pl/partnerit/wiki/Installation#opensuse-zypper) |
 | Arch Linux | x86_64, aarch64 | signed pacman repository |
 | Other Linux | x86_64, aarch64 | AppImage from the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
 | Windows | x86_64 | `PartnerIT_<x.y.z>_x64-setup.exe` from the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest), or `choco install partnerit` ([Chocolatey](https://community.chocolatey.org/packages/partnerit)) |
