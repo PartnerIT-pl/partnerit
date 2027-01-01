@@ -69,7 +69,8 @@ key_opensuse() {
   title "openSUSE Build Service"
   local user="${OBS_USER:-partnerit}"
   ssh-keygen -q -t ed25519 -N '' -C "partnerit-stores obs=api.opensuse.org" -f "$tmp/obs"
-  echo "A new key was made for this only. Add this line as an SSH public key in the profile of the openSUSE account $user:"
+  echo "A new key was made for this only. Add this line as an SSH public key in the profile of the openSUSE account $user
+(https://idp-portal.suse.com/univention/selfservice/ , My Profile):"
   echo; cat "$tmp/obs.pub"; echo
   read -rp "Press Enter when it is added, or type n to leave openSUSE as it is: " answer
   [ -z "$answer" ] || { echo "Left as it is."; return 0; }
