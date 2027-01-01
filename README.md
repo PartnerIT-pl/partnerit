@@ -210,7 +210,7 @@ The [Wiki](https://github.com/PartnerIT-pl/partnerit/wiki) describes every part:
   [tips](https://github.com/PartnerIT-pl/partnerit/wiki/Tips-and-tricks)
 - **Trust it:** [privacy policy](PRIVACY.md), [privacy and network](https://github.com/PartnerIT-pl/partnerit/wiki/Privacy-and-network),
   [secrets](https://github.com/PartnerIT-pl/partnerit/wiki/Secrets), [audit](https://github.com/PartnerIT-pl/partnerit/wiki/Audit),
-  [reporting a vulnerability](SECURITY.md)
+  [code signing policy](CODE_SIGNING.md), [reporting a vulnerability](SECURITY.md)
 - **Build it:** [architecture](https://github.com/PartnerIT-pl/partnerit/wiki/Architecture),
   [building and testing](https://github.com/PartnerIT-pl/partnerit/wiki/Building-and-testing)
 
