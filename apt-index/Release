@@ -1,12 +1,12 @@
 Architectures: amd64 arm64
-Date: Wed, 30 Dec 2026 22:48:06 +0000
+Date: Fri, 01 Jan 2027 13:09:13 +0000
 Description: PartnerIT packages (the files are the assets of the GitHub releases)
 Label: PartnerIT
 Origin: PartnerIT
 Suite: apt
 SHA256:
- 41fa5bc1e8290e07bf6ed0c3df9d1bf3f4e3317e3172d64ed8428778b5ae3a97            52391 Packages
- 0d7e36f1990417f6b3553045e251889a654440f4cab7fd63be90997598e77ac8             9120 Packages.xz
+ a2a33c7729b3e3fbddc70f5630f4a1e14b93d487a94e62795c8bee6a146ec5e0            55499 Packages
+ edfac4c60af4b57833129e8d7b586bc115d446c2dd14cf6e743327f67e4c2b85             9592 Packages.xz
 SHA512:
- 2732f795b2c10d1dbde82eab82cf84773b1683d19a8347fadfbea4f350733e59b37b09788229eac64de846715bf2297cd82528767fb60573a18c85aff5aee13e            52391 Packages
- 7f988af1764c9cdaead0ef73f9660adc16c8094379050b87bb2ead478f5785d93bab6051ce0a24842be9177f28591a55bdecaf6bec5da2f12c41bab9a59146e6             9120 Packages.xz
+ f20d8d28efcecfe9dc3d5f660f36cb89ccc83d2f9ba052e701651e8078ca2c2e814a85ea652001b8105807c6a58e1bd97bb16d595338314f0ae1c1bba449bf40            55499 Packages
+ 24bd0f62aa097545baf6580b1f4592a95a75a73b89b3e9c37215815cace55e60b88ac7cfb734e9f55f6e14466107d6a88d602504e58b5a751975df38f0f96c3d             9592 Packages.xz
