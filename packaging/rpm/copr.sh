@@ -22,7 +22,9 @@ export COPR_CONFIG="${COPR_CONFIG:-$(cat ~/.config/copr)}"
 chroots=(fedora-43-x86_64 fedora-43-aarch64 fedora-44-x86_64 fedora-44-aarch64 fedora-45-x86_64 fedora-45-aarch64)
 
 docker run --rm -i --name partnerit-copr -e COPR_CONFIG -v "$dir:/in:ro" -e SRPM="$srpm" -e CHROOTS="${chroots[*]}" fedora:latest bash -euo pipefail <<'IN'
-printf "%s\n" "$COPR_CONFIG" >/dev/shm/copr; unset COPR_CONFIG
+# One line of each setting, the last one: a text pasted twice has them twice, and copr-cli refuses that.
+{ echo "[copr-cli]"; awk -F= '{ k = $1; gsub(/[ \t\r]/, "", k) } k ~ /^(login|username|token|copr_url)$/ { sub(/\r$/, ""); v[k] = $0 } END { for (k in v) print v[k] }' <<<"$COPR_CONFIG"; } >/dev/shm/copr
+unset COPR_CONFIG
 dnf -q -y install copr-cli >/dev/null 2>&1 </dev/null
 copr() { copr-cli --config /dev/shm/copr "$@" </dev/null; }
 account="$(copr whoami)"
