@@ -226,8 +226,11 @@ send_snap() {
   case "$channel" in edge|beta|candidate|stable) ;; *) usage_error "unknown channel $channel" ;; esac
   if [ -n "${SNAPCRAFT_STORE_CREDENTIALS:-}" ]; then
     docker run --rm --name "partnerit-snap-upload-$$" -e SNAPCRAFT_STORE_CREDENTIALS -v "$out/snap/$snap:/upload/$snap:ro" --entrypoint snapcraft "$SNAPCRAFT" \
-      upload --release="$channel" "/upload/$snap"
-    return
+      upload --release="$channel" "/upload/$snap" 2>&1 | tee "$work/upload.log" && return 0
+    # The store has the file. Until it allows classic confinement, a person there has to let every version through.
+    grep -q "NEEDS REVIEW) confinement 'classic' not allowed" "$work/upload.log" || die "the Snap Store did not take the snap"
+    echo "${GITHUB_ACTIONS:+::warning::}The Snap Store has $v and holds it for a review: classic confinement is not granted yet"
+    return 0
   fi
   [ -t 0 ] || { echo "stores.sh: run this in a terminal of your own: it asks for a login" >&2; exit 2; }
   # The store holds a classic snap for a person's review until classic confinement is granted: "needs review" is expected.
