@@ -2,7 +2,7 @@
 Hash: SHA512
 
 Architectures: amd64 arm64
-Date: Fri, 01 Jan 2027 13:09:13 +0000
+Date: Fri, 01 Jan 2027 13:11:37 +0000
 Description: PartnerIT packages (the files are the assets of the GitHub releases)
 Label: PartnerIT
 Origin: PartnerIT
@@ -15,17 +15,17 @@ SHA512:
  24bd0f62aa097545baf6580b1f4592a95a75a73b89b3e9c37215815cace55e60b88ac7cfb734e9f55f6e14466107d6a88d602504e58b5a751975df38f0f96c3d             9592 Packages.xz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEvpW9L+Vh/PO5hYDTXgSHo8maLaMFAms3pXkACgkQXgSHo8ma
-LaMGeg/9GcgUKAUEDoq1Ocxc5HKCdr+WNmonB5yVaBBLaUZfjL5p75HSLoI3z/NO
-sF9auU6ttKV6mTTctjnu4NidjtJOI4Phuh4KPyYMdbM1LWDg05cROC2MI6vUoH9c
-F+HDpPNeoZyc/8kwQr3r2lgzOBCjjBgcOdeHC6EIFGhgKpSTD8fi6Zzw+9NIfm10
-n2eHeXRWk6L7YhGtIB6JroNf2zLw5xWMKT8UdhZrkMyKoFaJhpo3aV/E+gNC0cLP
-THJn5fyjOGZ6qR0i/kG0P14T3oPeO/IelKwouyRPbPgBue/tUTY3KIJI0c2fUitM
-Ainuivg0EKqdcpzM9xs/PEty0WHvd9P25bzfVhKaE8g5JDfqOY9weA1iImrCySbP
-GZdd1wnuTpmCPdilx+kgVg3QA0e3OLHwFMVWBRl0w9bf9tKv460HK2CgENUKdbIc
-a07lbkcZnjgX9GryqN4EfZVRPQmWWWhH+p7o8dk4FNt93V2ifODb4rn3agvLxL0s
-5/29Wnv1hoo7zaptn2oKpipRGaby+ZSzAGI4VyjM9EAc3Z5fCMkAKvLTkNJEci2g
-Y61gpohN2vVV36laPpFR7wawVjeGauRUifzX+f4bMSrrL1h3CICcRhWS7RwTZJy2
-29mAtjV4+RfM6uJThHOwYMyLYpmjcg7sycAYelNiK/42ARxYzE4=
-=hnW+
+iQIzBAEBCgAdFiEEvpW9L+Vh/PO5hYDTXgSHo8maLaMFAms3pgkACgkQXgSHo8ma
+LaP7mw//Qevnn6pCKtAeFlt88WLTnAUWWMZreJ9atVU1Ko/Thw6HsBA6S9Bwpmpc
+PLIl8jb/l7fU7y9tfPLi4/YSwHswDK6nzSq7uQynDYBJhmc53nQdK+y/yKK8Zher
+syawopYwVjyaSgdZAiASzK1Za2GA/hxFa8tolprTjNcCVizYMNYhQT0ApCo9f+Z7
+Pc1VUPM5KSHxi6gtQUVxraMMFDV+WFUFE9EY8SJ4xF9lv3/YoxrOm9Y5x7pZh8VW
+rsL+tUpuBGCutX3voRSQOt+OqOsTg5dQ/R41Xov4R2vg/Wzjh4TcvIffXvSAK0Vq
+Hdq+tMphqHSaLKI5x0T0sDaqxJ+p/CGhGZwTrxB5breEFrR7fperJMUiItCm2lj6
+GpIHjVkMI7Dm+38zf4IvjRk2CRRcyaOZykoXuV+eThSkpV3qaVEQV/XvXeU38U4r
+AggslDFV2iQs1SjmbmNTuDz6+AkwHL4jIK406pqZ6GV7tpEQvoGP9uqVVst3whTy
+jjvqIPieWKpUXZX+GFX1TDDTLLUtFsfi5+X47XHExyyj9xpmy3O4S/pbdoUINZDq
+dHdQm2ZrifQXkHDwFBc9H1Ttn4AUGxLx8rX2KMNGqE8Momb/jKSoTYnQm3gKr7/0
+ishFg0jKsPaZpkccCYocIGgc1WtGzRkm67KHncdjduBlKJvWbhg=
+=clOT
 -----END PGP SIGNATURE-----
