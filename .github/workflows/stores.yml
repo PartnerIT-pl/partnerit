@@ -1,0 +1,222 @@
+# Takes a published release to the public package stores: winget, Chocolatey, the Snap Store, Fedora COPR and the openSUSE Build
+# Service (scripts/stores.sh does the work and says what each of them gets).
+#
+# Runs:
+#   - started by release.yml when a release is complete. A run of its own, because a store that does not answer must not make the
+#     release look broken;
+#   - by hand, for a version that is already released, or to repeat one store ("only").
+#
+# Each store needs a repository secret, and a store without one is left out with a warning:
+#   WINGET_TOKEN                  a classic GitHub token with the scope public_repo: the pull request comes from its account's fork
+#   CHOCO_API_KEY                 https://community.chocolatey.org/account
+#   SNAPCRAFT_STORE_CREDENTIALS   what "snapcraft export-login" writes
+#   COPR_CONFIG                   the text of https://copr.fedorainfracloud.org/api/
+#   OBS_SSH_KEY                   a private SSH key made only for this, whose public half the openSUSE account knows
+# scripts/store-keys.sh asks for them and saves them. All but the last end after some months: the store's job then fails.
+#
+# The Windows packages are installed, started and removed on a Windows machine before either is sent.
+name: Stores
+
+run-name: Stores ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version, vMAJOR.MINOR.PATCH"
+        required: true
+        type: string
+      only:
+        description: "Stores, comma separated"
+        required: false
+        default: "winget,chocolatey,snap,copr,opensuse"
+        type: string
+      send:
+        description: "Send the packages (off: only make and test them)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stores
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  windows-packages:
+    name: make the Windows packages
+    if: ${{ contains(inputs.only, 'winget') || contains(inputs.only, 'chocolatey') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/stores.sh prepare "$VERSION" --out out --only winget,chocolatey
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-packages
+          path: out
+          if-no-files-found: error
+
+  windows-test:
+    name: install, start and remove the Windows packages
+    needs: windows-packages
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-packages
+          path: out
+      - name: Chocolatey
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:LOCALAPPDATA\Programs\PartnerIT"
+          choco install partnerit --source "$PWD\out\chocolatey" --yes --no-progress
+          if ($LASTEXITCODE) { throw "choco install ended with $LASTEXITCODE" }
+          $v = (& "$dir\partnerit-core.exe" --version) -join ' '
+          if ($v -notlike "*$($env:VERSION.TrimStart('v'))*") { throw "the core says '$v'" }
+          $p = Start-Process "$dir\partnerit-app.exe" -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { throw "the window ended with $($p.ExitCode)" }
+          Get-Process partnerit* | Stop-Process -Force
+          Start-Sleep 3
+          choco uninstall partnerit --yes --no-progress
+          if ($LASTEXITCODE) { throw "choco uninstall ended with $LASTEXITCODE" }
+          for ($i = 0; (Test-Path "$dir\partnerit-app.exe") -and $i -lt 20; $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\partnerit-app.exe") { throw 'the window is still there after choco uninstall' }
+      - name: winget
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:LOCALAPPDATA\Programs\PartnerIT"
+          $m = (Get-ChildItem out\winget -Recurse -Filter PartnerIT.PartnerIT.yaml).DirectoryName
+          winget --version
+          winget settings --enable LocalManifestFiles
+          winget validate --manifest $m --disable-interactivity
+          if ($LASTEXITCODE) { throw "winget validate ended with $LASTEXITCODE" }
+          winget install --manifest $m --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+          if ($LASTEXITCODE) { throw "winget install ended with $LASTEXITCODE" }
+          if (-not (Test-Path "$dir\partnerit-app.exe")) { throw 'winget install left no window' }
+          winget uninstall --manifest $m --silent --disable-interactivity
+          if ($LASTEXITCODE) { throw "winget uninstall ended with $LASTEXITCODE" }
+          for ($i = 0; (Test-Path "$dir\partnerit-app.exe") -and $i -lt 20; $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\partnerit-app.exe") { throw 'the window is still there after winget uninstall' }
+
+  winget:
+    needs: windows-test
+    if: ${{ inputs.send && contains(inputs.only, 'winget') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-packages
+          path: out
+      - env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::warning::WINGET_TOKEN is not set: $VERSION was not sent to winget"; exit 0; }
+          scripts/stores.sh send winget "$VERSION" --out out
+
+  chocolatey:
+    needs: windows-test
+    if: ${{ inputs.send && contains(inputs.only, 'chocolatey') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-packages
+          path: out
+      - env:
+          CHOCO_KEY: ${{ secrets.CHOCO_API_KEY }}
+        run: |
+          [ -n "$CHOCO_KEY" ] || { echo "::warning::CHOCO_API_KEY is not set: $VERSION was not sent to Chocolatey"; exit 0; }
+          scripts/stores.sh send chocolatey "$VERSION" --out out
+
+  snap:
+    if: ${{ contains(inputs.only, 'snap') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/stores.sh prepare "$VERSION" --out out --only snap
+      - name: Start its window
+        run: |
+          packaging/snap/smoke.sh "out/snap/partnerit_${VERSION#v}_amd64.snap" smoke | tee smoke.txt
+          grep -q 'the window started' smoke.txt
+      - if: ${{ inputs.send }}
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          [ -n "$SNAPCRAFT_STORE_CREDENTIALS" ] || { echo "::warning::SNAPCRAFT_STORE_CREDENTIALS is not set: $VERSION was not sent to the Snap Store"; exit 0; }
+          scripts/stores.sh send snap "$VERSION" --out out
+
+  source-package:
+    name: make the source package
+    if: ${{ contains(inputs.only, 'copr') || contains(inputs.only, 'opensuse') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/stores.sh prepare "$VERSION" --out out --only rpm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-package
+          path: out
+          if-no-files-found: error
+
+  # Waits for COPR's builds, so a version that does not build there is seen here.
+  copr:
+    needs: source-package
+    if: ${{ inputs.send && contains(inputs.only, 'copr') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-package
+          path: out
+      - env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        run: |
+          [ -n "$COPR_CONFIG" ] || { echo "::warning::COPR_CONFIG is not set: $VERSION was not sent to COPR"; exit 0; }
+          scripts/stores.sh send copr "$VERSION" --out out
+
+  opensuse:
+    needs: source-package
+    if: ${{ inputs.send && contains(inputs.only, 'opensuse') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-package
+          path: out
+      - env:
+          OBS_SSH_KEY: ${{ secrets.OBS_SSH_KEY }}
+        run: |
+          [ -n "$OBS_SSH_KEY" ] || { echo "::warning::OBS_SSH_KEY is not set: $VERSION was not sent to openSUSE"; exit 0; }
+          scripts/stores.sh send opensuse "$VERSION" --out out

@@ -126,7 +126,7 @@ tells you that a command waits.
 | Debian, Ubuntu, Raspberry Pi OS | amd64, arm64 | signed APT repository |
 | Arch Linux | x86_64, aarch64 | signed pacman repository |
 | Other Linux | x86_64, aarch64 | AppImage from the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
-| Windows | x86_64 | `PartnerIT_<x.y.z>_x64-setup.exe` from the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
+| Windows | x86_64 | `PartnerIT_<x.y.z>_x64-setup.exe` from the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest), or `choco install partnerit` ([Chocolatey](https://community.chocolatey.org/packages/partnerit)) |
 
 Linux needs glibc 2.35 or newer (Ubuntu 22.04 and later). macOS releases are not planned: we have no Mac to
 build and test them on.

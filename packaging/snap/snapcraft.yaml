@@ -1,0 +1,137 @@
+# The classic snap of PartnerIT (amd64), made from the published .deb files. A template: scripts/stores.sh fills in the version and the
+# signed checksums of the two files, and builds it.
+name: partnerit
+title: PartnerIT
+base: core24
+version: '@VERSION@'
+summary: AI agents work on your servers while you watch and approve
+description: |
+  PartnerIT is a desktop application for IT administrators and DevOps engineers. It runs the coding agent you already
+  use and gives it guarded access to your systems over SSH, RDP, VNC, web panels, device consoles, Kubernetes and the
+  cloud. You see the sessions live, type the passwords yourself and approve risky commands before they run.
+license: AGPL-3.0-only
+website: https://github.com/PartnerIT-pl/partnerit
+source-code: https://github.com/PartnerIT-pl/partnerit
+issues: https://github.com/PartnerIT-pl/partnerit/issues
+icon: icon.png
+grade: stable
+confinement: classic
+compression: lzo
+platforms:
+  amd64:
+
+apps:
+  partnerit:
+    command: usr/bin/partnerit-app
+    desktop: usr/share/applications/partnerit.desktop
+  core:
+    command: usr/bin/partnerit-core
+
+# Two rules of this recipe, and why:
+#
+# 1. No environment variable is set (no wrapper, no `environment:`). PartnerIT starts terminals, agents and browsers, and
+#    a classic snap's LD_LIBRARY_PATH, GIO_* or GTK_* would reach the computer's own programs and break them. Paths that
+#    are compiled into the libraries are replaced in the files instead (the table in the part `finish`).
+#
+# 2. `enable-patchelf` is not used. It patches every library, and patchelf 0.18 moves the ELF note with the build ID but
+#    leaves the program header pointing at the old, overwritten place. Mesa's libgallium reads its own build ID through
+#    that header and crashes (SIGSEGV) before the first page is drawn. It would also change the bundled `bd`, which the
+#    core refuses when its checksum differs. Only the executables are patched: their DT_RPATH also serves every library
+#    they load, as long as a library has no DT_RUNPATH of its own (removed below).
+parts:
+  partnerit:
+    plugin: dump
+    source: https://github.com/PartnerIT-pl/partnerit/releases/download/v$CRAFT_PROJECT_VERSION/partnerit_${CRAFT_PROJECT_VERSION}_amd64.deb
+    source-type: deb
+    source-checksum: sha256/@SHA256_WINDOW@
+    stage-packages: [libwebkit2gtk-4.1-0, libgtk-3-0t64, glib-networking]
+    override-build: |
+      craftctl default
+      rm -f "$CRAFT_PART_INSTALL/usr/share/applications/partnerit-entra.desktop"
+
+  core:
+    plugin: dump
+    source: https://github.com/PartnerIT-pl/partnerit/releases/download/v$CRAFT_PROJECT_VERSION/partnerit-core_${CRAFT_PROJECT_VERSION}_amd64.deb
+    source-type: deb
+    source-checksum: sha256/@SHA256_CORE@
+    prime: [usr/bin/partnerit-core, usr/lib/partnerit-core, usr/share/doc/partnerit-core]
+
+  finish:
+    after: [partnerit, core]
+    plugin: nil
+    build-packages: [patchelf, python3]
+    override-prime: |
+      craftctl default
+      cd "$CRAFT_PRIME"
+      L=usr/lib/x86_64-linux-gnu
+
+      # GLib of the snap's own: the base has one, but its module directory is the computer's (see the table), and Snapcraft
+      # leaves out packages that the base has.
+      T=$(mktemp -d); ( cd "$T"; apt-get download libglib2.0-0t64; dpkg-deb -x libglib2.0-0t64_*.deb x )
+      cp -a "$T"/x/$L/lib*.so* $L/; rm -rf "$T"
+
+      # Programs, data and documentation of the staged packages that nothing here uses: only the executables of PartnerIT
+      # and of WebKitGTK stay. The licences (usr/share/doc) stay.
+      find usr/bin -mindepth 1 ! -name partnerit-app ! -name partnerit-core -delete
+      find usr/share -mindepth 1 -maxdepth 1 ! -name applications ! -name doc ! -name icons -exec rm -rf {} +
+      find usr/share/icons -mindepth 1 -maxdepth 1 ! -name hicolor -exec rm -rf {} +
+      rm -rf etc var lib usr/libexec usr/sbin $L/dri $L/perl* $L/libgtk-3-0t64 $L/webkit2gtk-4.1/MiniBrowser
+
+      CRAFT_NAME="$CRAFT_PROJECT_NAME" python3 - <<'PY'
+      import glob, os, subprocess
+
+      L = "usr/lib/x86_64-linux-gnu"
+      HERE = b"/snap/" + os.environ["CRAFT_NAME"].encode() + b"/current/"
+      # library, path compiled into it, name of the link at the root of the snap, where the link leads. A path is replaced
+      # by one of the same length; repeated slashes fill it up.
+      TABLE = [
+          # WebKitGTK starts its helper processes from here; without them there is no page at all.
+          ("libwebkit2gtk-4.1.so.0", b"/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1", "wk", f"{L}/webkit2gtk-4.1"),
+          # The computer's modules are built for another GLib and C library; libgiognutls among them is what gives HTTPS.
+          # The compiler keeps only the first 32 bytes of .../gio/modules as data (the rest, "dules", is in the
+          # instructions), so the link is called "modules" and its first two letters are what is written.
+          ("libgio-2.0.so.0", b"/usr/lib/x86_64-linux-gnu/gio/mo", "mo|dules", f"{L}/gio/modules"),
+          # The computer's backend belongs to another version of Mesa.
+          ("libgbm.so.1", b"/usr/lib/x86_64-linux-gnu/gbm", "gbm", f"{L}/gbm"),
+      ]
+      for lib, old, link, target in TABLE:
+          f = os.path.realpath(f"{L}/{lib}")
+          end = link.split("|")[0].encode()
+          new = HERE + b"/" * (len(old) - len(HERE) - len(end)) + end
+          assert len(new) == len(old), (lib, new)
+          with open(f, "rb") as h:
+              data = h.read()
+          n = data.count(old)
+          assert n, f"{lib}: {old} is not in it any more"
+          os.chmod(f, 0o644)
+          with open(f, "wb") as h:
+              h.write(data.replace(old, new))
+          assert os.path.isdir(target), target
+          os.symlink(target, link.replace("|", ""))
+          print(f"{lib}: {n} path(s) replaced")
+
+      def dynamic(f):
+          return subprocess.run(["readelf", "-d", f], capture_output=True, text=True).stdout
+
+      def patchelf(*a):
+          subprocess.run(["patchelf", *a], check=True)
+
+      base = "/snap/core24/current"
+      programs = ["usr/bin/partnerit-app", "usr/bin/partnerit-core", *glob.glob(f"{L}/webkit2gtk-4.1/WebKit*Process")]
+      assert len(programs) == 5, programs
+      for p in programs:
+          up = "$ORIGIN/" + os.path.relpath(L, os.path.dirname(p))
+          patchelf("--set-interpreter", f"{base}/lib64/ld-linux-x86-64.so.2", "--force-rpath", "--set-rpath",
+                   f"{up}:{up}/pulseaudio:{up}/libproxy:{base}/lib/x86_64-linux-gnu:{base}/usr/lib/x86_64-linux-gnu", p)
+      for f in glob.glob("usr/lib/**/*.so*", recursive=True):
+          if not os.path.islink(f) and "RUNPATH" in dynamic(f):
+              print("runpath removed:", f)
+              os.chmod(f, 0o644)
+              patchelf("--remove-rpath", f)
+      PY
+
+lint:
+  ignore:
+    # The libraries are found through the executables' DT_RPATH (rule 2 above).
+    - classic
+    - library

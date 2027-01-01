@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>partnerit</id>
+    <version>@VERSION@</version>
+    <packageSourceUrl>https://github.com/PartnerIT-pl/partnerit</packageSourceUrl>
+    <owners>partnerit</owners>
+    <title>PartnerIT</title>
+    <authors>PartnerIT</authors>
+    <projectUrl>https://github.com/PartnerIT-pl/partnerit</projectUrl>
+    <iconUrl>https://cdn.statically.io/gh/PartnerIT-pl/partnerit/v@VERSION@/partnerit-app/src-tauri/icons/128x128.png</iconUrl>
+    <licenseUrl>https://github.com/PartnerIT-pl/partnerit/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectSourceUrl>https://github.com/PartnerIT-pl/partnerit</projectSourceUrl>
+    <docsUrl>https://github.com/PartnerIT-pl/partnerit/wiki</docsUrl>
+    <bugTrackerUrl>https://github.com/PartnerIT-pl/partnerit/issues</bugTrackerUrl>
+    <tags>partnerit ssh rdp vnc devops sysadmin ai-agents terminal kubernetes</tags>
+    <summary>Lets AI agents work on your servers while you watch, type the passwords and approve the risky commands.</summary>
+    <description>PartnerIT is a desktop application for IT administrators and DevOps engineers. It runs the coding agent you already use and gives it guarded access to your systems over SSH, RDP, VNC, web panels, device consoles, Kubernetes and the cloud. You see the sessions live, type the passwords yourself and approve risky commands before they run.
+
+The package installs PartnerIT for the current user only, together with the PartnerIT core for this computer.</description>
+    <releaseNotes>https://github.com/PartnerIT-pl/partnerit/releases/tag/v@VERSION@</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

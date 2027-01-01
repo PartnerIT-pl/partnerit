@@ -685,3 +685,17 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
     secrets: inherit
+
+  # The public package stores get the version last, in a run of their own (.github/workflows/stores.yml): a store that fails does
+  # not change the result of the release. Needs the files of Linux and Windows and their signed checksums.
+  stores:
+    needs: [plan, publish-linux, publish-windows, sign-checksums]
+    if: ${{ !cancelled() && needs.publish-linux.result == 'success' && needs.publish-windows.result == 'success' && needs.sign-checksums.result == 'success' && needs.plan.outputs.repos == 'true' && !contains(needs.plan.outputs.version, '-') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - run: gh workflow run stores.yml --repo "$GITHUB_REPOSITORY" --ref main -f version="$VERSION"
