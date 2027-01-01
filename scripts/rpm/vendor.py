@@ -6,6 +6,9 @@
       crate of Cargo.lock to be present, not its contents. The Windows crates carry prebuilt import libraries, which a
       package built from source must not have, and they are most of the size. Compiled files in the other crates (test
       data for other systems) are removed; a build that needed one would fail.
+  vendor.py crates <Cargo.lock> <dir of .crate files>...
+      Checks downloaded crates against the lock file. cargo does it when it downloads one, not when it takes it from a
+      cache that an earlier run filled.
   vendor.py compiled <dir>
       Lists the compiled files below a directory; exits 1 when there are any.
   vendor.py npm <package-lock.json> <dir>
@@ -80,6 +83,19 @@ def package_of(manifest):
     return package["name"], package["version"]
 
 
+def crates(lock, folders):
+    import tomllib
+    sums = {f"{p['name']}-{p['version']}.crate": p["checksum"] for p in tomllib.loads(pathlib.Path(lock).read_text())["package"] if "checksum" in p}
+    checked = 0
+    for file in sorted(f for folder in folders for f in pathlib.Path(folder).glob("*.crate")):
+        if file.name in sums:
+            if hashlib.sha256(file.read_bytes()).hexdigest() != sums[file.name]:
+                sys.exit(f"{file.name}: the downloaded crate does not match the lock file")
+            checked += 1
+    if checked != len(sums):
+        sys.exit(f"{checked} of the {len(sums)} crates of the lock file are in the cache of cargo")
+
+
 def npm(lock, out):
     out = pathlib.Path(out)
     out.mkdir(parents=True)
@@ -114,6 +130,8 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["stub", vendor, manifest, *targets] if targets:
             stub(vendor, manifest, targets)
+        case ["crates", lock, *folders] if folders:
+            crates(lock, folders)
         case ["compiled", top]:
             found = list(compiled(top))
             print(*found, sep="\n")

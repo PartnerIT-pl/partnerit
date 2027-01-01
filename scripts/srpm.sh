@@ -73,7 +73,7 @@ curl -fsSL -o "$src/beads-$BD_VERSION.tar.gz" "$BD_URL" || die "cannot download 
 sum="$(sha256sum "$src/beads-$BD_VERSION.tar.gz" | cut -d' ' -f1)"
 [ "$sum" = "$BD_SHA256" ] || die "the source of bd $BD_VERSION has the checksum $sum, expected $BD_SHA256"
 cp "$ROOT/packaging/rpm/_constraints" "$src/"
-sed -e "s/@VERSION@/$v/" -e "s/@BD_VERSION@/$BD_VERSION/" -e "s/@BD_COMMIT@/$BD_COMMIT/" \
+sed -e "s/@VERSION@/$v/g" -e "s/@BD_VERSION@/$BD_VERSION/" -e "s/@BD_COMMIT@/$BD_COMMIT/" \
   -e "s/@CHANGELOG_DATE@/$(LC_ALL=C date -u -d "@$epoch" '+%a %b %d %Y')/" "$ROOT/packaging/rpm/partnerit.spec" >"$src/partnerit.spec"
 
 . "$ROOT/scripts/tool-image.sh"
@@ -93,6 +93,11 @@ pack() { # <archive> <path>...: the same bytes for the same files
   tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --mtime="@$SOURCE_DATE_EPOCH" --format=gnu -cf - "$@" | zstd -q -19 -T2 -o "$archive"
 }
 app="partnerit-$V/partnerit-app"
+# The unpacked copies of an earlier run are not used, and the archives are checked before they are unpacked again.
+rm -rf "$CARGO_HOME/registry/src"
+cargo fetch --quiet --locked --manifest-path "$app/Cargo.toml"
+python3 -I /vendor.py crates "$app/Cargo.lock" "$CARGO_HOME"/registry/cache/*
+rm -rf "$CARGO_HOME/registry/src"
 # The configuration that cargo prints is in the spec.
 cargo vendor --quiet --locked --versioned-dirs --manifest-path "$app/Cargo.toml" "partnerit-$V/vendor/crates" >/dev/null
 python3 -I /vendor.py stub "partnerit-$V/vendor/crates" "$app/Cargo.toml" $TARGETS
