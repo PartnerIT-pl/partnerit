@@ -25,7 +25,7 @@ export OSC_PASSWORD
 fi
 docker run --rm --name partnerit-obs --tmpfs /root -v "$dir/sources:/in:ro" -e V="$v" -e OSC_USERNAME="$user" -e OSC_PASSWORD -e OBS_SSH_KEY \
   -e OSC_APIURL=https://api.opensuse.org opensuse/tumbleweed:latest bash -euo pipefail -c '
-zypper -q --non-interactive install --no-recommends osc git-core openssh-common openssh-clients >/dev/null
+zypper -q --non-interactive install --no-recommends osc git-core openssh-common openssh-clients findutils diffutils >/dev/null
 if [ -n "${OBS_SSH_KEY:-}" ]; then
   # osc reads the key from a file (/root is in memory), and asks for a password unless the file has an empty one.
   ( umask 077; mkdir -p /root/.ssh /root/.config/osc; printf "%s\n" "$OBS_SSH_KEY" >/root/.ssh/obs

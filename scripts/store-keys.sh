@@ -51,7 +51,7 @@ key_snap() {
   [[ "$yes" == [yY] ]] || { echo "Left as it is."; return 0; }
   docker run --rm -it --name "partnerit-store-keys-$$" -v "$tmp:/keys" --entrypoint bash "$SNAPCRAFT" -c '
     snapcraft export-login --snaps=partnerit --acls=package_access,package_push,package_release,package_update --expires="$(date -u -d "+1 year" +%Y-%m-%dT%H:%M:%SZ)" /keys/snap &&
-    chown "$1" /keys/snap' keys "$(id -u):$(id -g)" && [ -s "$tmp/snap" ] || { refused "The sign-in did not work."; return 0; }
+    chown "$1" /keys/snap' keys "$(id -u):$(id -g)" && [ -s "$tmp/snap" ] || { echo "The sign-in did not work. Once more:"; key_snap; return 0; }
   save SNAPCRAFT_STORE_CREDENTIALS <"$tmp/snap"
 }
 

@@ -116,7 +116,7 @@ jobs:
           winget install --manifest $m --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
           if ($LASTEXITCODE) { throw "winget install ended with $LASTEXITCODE" }
           if (-not (Test-Path "$dir\partnerit-app.exe")) { throw 'winget install left no window' }
-          winget uninstall --manifest $m --silent --disable-interactivity
+          winget uninstall --manifest $m --silent --disable-interactivity --accept-source-agreements
           if ($LASTEXITCODE) { throw "winget uninstall ended with $LASTEXITCODE" }
           for ($i = 0; (Test-Path "$dir\partnerit-app.exe") -and $i -lt 20; $i++) { Start-Sleep 1 }
           if (Test-Path "$dir\partnerit-app.exe") { throw 'the window is still there after winget uninstall' }
