@@ -115,6 +115,7 @@ tells you that a command waits.
   signature before it installs an update.
 
 [Every connection PartnerIT can make, and how to run it without the internet](https://github.com/PartnerIT-pl/partnerit/wiki/Privacy-and-network) ·
+[Privacy policy](PRIVACY.md) ·
 [Security policy](SECURITY.md)
 
 ## Install
@@ -206,7 +207,7 @@ The [Wiki](https://github.com/PartnerIT-pl/partnerit/wiki) describes every part:
   [systems, knowledge base and issues](https://github.com/PartnerIT-pl/partnerit/wiki/Systems-knowledge-base-and-issues),
   [keyboard](https://github.com/PartnerIT-pl/partnerit/wiki/Window-and-keyboard),
   [tips](https://github.com/PartnerIT-pl/partnerit/wiki/Tips-and-tricks)
-- **Trust it:** [privacy and network](https://github.com/PartnerIT-pl/partnerit/wiki/Privacy-and-network),
+- **Trust it:** [privacy policy](PRIVACY.md), [privacy and network](https://github.com/PartnerIT-pl/partnerit/wiki/Privacy-and-network),
   [secrets](https://github.com/PartnerIT-pl/partnerit/wiki/Secrets), [audit](https://github.com/PartnerIT-pl/partnerit/wiki/Audit),
   [reporting a vulnerability](SECURITY.md)
 - **Build it:** [architecture](https://github.com/PartnerIT-pl/partnerit/wiki/Architecture),
