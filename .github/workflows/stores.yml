@@ -40,8 +40,9 @@ on:
 permissions:
   contents: read
 
+# One run at a time for the same stores. GitHub keeps only one waiting run of a group, so other stores have a group of their own.
 concurrency:
-  group: stores
+  group: stores-${{ inputs.only }}
   cancel-in-progress: false
 
 env:
