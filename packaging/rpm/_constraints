@@ -1,0 +1,11 @@
+<!-- The openSUSE Build Service: the smallest worker that can build PartnerIT. -->
+<constraints>
+  <hardware>
+    <memory>
+      <size unit="G">8</size>
+    </memory>
+    <disk>
+      <size unit="G">15</size>
+    </disk>
+  </hardware>
+</constraints>
