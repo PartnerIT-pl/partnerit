@@ -225,8 +225,8 @@ send_snap() {
   [ -s "$out/snap/$snap" ] || die "$snap is missing: run prepare first"
   case "$channel" in edge|beta|candidate|stable) ;; *) usage_error "unknown channel $channel" ;; esac
   if [ -n "${SNAPCRAFT_STORE_CREDENTIALS:-}" ]; then
-    docker run --rm --name "partnerit-snap-upload-$$" -e SNAPCRAFT_STORE_CREDENTIALS -v "$out/snap/$snap:/upload/$snap:ro" -w /upload "$SNAPCRAFT" \
-      upload --release="$channel" "$snap"
+    docker run --rm --name "partnerit-snap-upload-$$" -e SNAPCRAFT_STORE_CREDENTIALS -v "$out/snap/$snap:/upload/$snap:ro" --entrypoint snapcraft "$SNAPCRAFT" \
+      upload --release="$channel" "/upload/$snap"
     return
   fi
   [ -t 0 ] || { echo "stores.sh: run this in a terminal of your own: it asks for a login" >&2; exit 2; }
