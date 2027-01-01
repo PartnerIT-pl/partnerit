@@ -50,14 +50,14 @@ key_snap() {
   read -rp "Sign in now with the e-mail and the password of the Ubuntu One account? [y/N] " yes
   [[ "$yes" == [yY] ]] || { echo "Left as it is."; return 0; }
   docker run --rm -it --name "partnerit-store-keys-$$" -v "$tmp:/keys" --entrypoint bash "$SNAPCRAFT" -c '
-    snapcraft export-login --snaps=partnerit --acls=package_access,package_push,package_release,package_update --expires="$(date -u -d "+1 year" +%Y-%m-%dT%H:%M:%S)" /keys/snap &&
+    snapcraft export-login --snaps=partnerit --acls=package_access,package_push,package_release,package_update --expires="$(date -u -d "+1 year" +%Y-%m-%dT%H:%M:%SZ)" /keys/snap &&
     chown "$1" /keys/snap' keys "$(id -u):$(id -g)" && [ -s "$tmp/snap" ] || { refused "The sign-in did not work."; return 0; }
   save SNAPCRAFT_STORE_CREDENTIALS <"$tmp/snap"
 }
 
 key_copr() {
   title "Fedora COPR"
-  echo "Open https://copr.fedorainfracloud.org/api/ signed in, and copy the whole text that begins with [copr-cli]."
+  echo "Sign in at https://copr.fedorainfracloud.org with the Fedora account, open https://copr.fedorainfracloud.org/api/ and copy the whole text that begins with [copr-cli]."
   echo "Paste it here (it is not shown), then press Enter and Ctrl+D."
   stty -echo; answer="$(cat)"; stty echo; echo
   [ -n "$answer" ] || { echo "Left as it is."; return 0; }
@@ -70,7 +70,7 @@ key_opensuse() {
   local user="${OBS_USER:-partnerit}"
   ssh-keygen -q -t ed25519 -N '' -C "partnerit-stores obs=api.opensuse.org" -f "$tmp/obs"
   echo "A new key was made for this only. Add this line as an SSH public key in the profile of the openSUSE account $user
-(https://idp-portal.suse.com/univention/selfservice/ , My Profile):"
+(https://id.suse.com/if/user/#/settings , Credentials, SSH Public Key):"
   echo; cat "$tmp/obs.pub"; echo
   read -rp "Press Enter when it is added, or type n to leave openSUSE as it is: " answer
   [ -z "$answer" ] || { echo "Left as it is."; return 0; }

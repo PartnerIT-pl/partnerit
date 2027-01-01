@@ -94,8 +94,17 @@ jobs:
           if (Test-Path "$dir\partnerit-app.exe") { throw 'the window is still there after choco uninstall' }
       - name: winget
         shell: pwsh
+        timeout-minutes: 8
         run: |
           $ErrorActionPreference = 'Stop'
+          # winget asks SmartScreen about an installer of a local manifest, and nobody is here to answer its window for an unsigned
+          # one. Only on this machine, which is thrown away.
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Force | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' EnableSmartScreen 0 -Type DWord
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' SmartScreenEnabled 'Off'
+          New-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -Force | Out-Null
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' LowRiskFileTypes '.exe'
+          $env:SEE_MASK_NOZONECHECKS = '1'
           $dir = "$env:LOCALAPPDATA\Programs\PartnerIT"
           $m = (Get-ChildItem out\winget -Recurse -Filter PartnerIT.PartnerIT.yaml).DirectoryName
           winget --version

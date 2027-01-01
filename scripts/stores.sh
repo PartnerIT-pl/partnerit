@@ -234,7 +234,7 @@ send_snap() {
   docker run --rm -it --name "partnerit-snap-upload-$$" -v "$out/snap/$snap:/upload/$snap:ro" -w /upload --entrypoint bash "$SNAPCRAFT" -c '
     set -e
     f=/dev/shm/login
-    snapcraft export-login --snaps=partnerit --acls=package_access,package_push,package_release,package_update --expires="$(date -u -d "+1 day" +%Y-%m-%dT%H:%M:%S)" "$f"
+    snapcraft export-login --snaps=partnerit --acls=package_access,package_push,package_release,package_update --expires="$(date -u -d "+1 day" +%Y-%m-%dT%H:%M:%SZ)" "$f"
     export SNAPCRAFT_STORE_CREDENTIALS; SNAPCRAFT_STORE_CREDENTIALS=$(cat "$f"); rm -f "$f"
     snapcraft upload --release="$2" "$1"' upload "$snap" "$channel"
 }
