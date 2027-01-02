@@ -35,3 +35,5 @@ README under [Protection limits](README.md#protection-limits).
 - The window installs an update only after it has checked that signature with the key built into it.
 - Release builds run on GitHub Actions from a public tag, with actions pinned to a commit.
 - GitHub scans the code (CodeQL), the dependencies (Dependabot) and every push for secrets.
+- The code that reads terminal output, commands, telnet and VNC data is fuzzed when it changes and every night
+  ([`partnerit-app/fuzz`](partnerit-app/fuzz/README.md)). What the fuzzer finds goes to private alerts.
