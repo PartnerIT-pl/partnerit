@@ -1,0 +1,38 @@
+# OpenSSF Scorecard: an automatic score of how the project is run (pinned actions, permissions, dependencies, reviews). The results are
+# public: https://scorecard.dev/viewer/?uri=github.com/PartnerIT-pl/partnerit
+#
+# They are not sent to the code scanning alerts: those stay for CodeQL and the fuzzer. The service takes the results only from a job with
+# approved actions, without write permissions of the workflow and without `env` or `defaults`
+# (https://github.com/ossf/scorecard-action#workflow-restrictions).
+name: Scorecard
+on:
+  branch_protection_rule:
+  schedule:
+    - cron: "23 5 * * 1"
+  push:
+    branches: [main]
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  analysis:
+    name: Scorecard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # signs the results published at api.scorecard.dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+          fail_on_publish_error: true
