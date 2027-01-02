@@ -1,19 +1,15 @@
 # Code signing policy
 
-**State on 2027-01-01:** the Windows files of PartnerIT are not code-signed yet. We are applying to the SignPath Foundation, which signs
-open-source projects free of charge. This page is the policy that applies once the project is accepted:
+**State on 2027-01-02:** the Windows files of PartnerIT are not code-signed, so Windows can warn about an unknown publisher. Check a
+download with the [signed checksum files](https://github.com/PartnerIT-pl/partnerit/wiki/Installation#checking-a-download-by-hand) of the
+release. This page is the policy that applies once the project has a code signing certificate.
 
-> Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-The publisher shown by Windows will then be "SignPath Foundation". Until then, and for every other system, check a download with the
-[signed checksum files](https://github.com/PartnerIT-pl/partnerit/wiki/Installation#checking-a-download-by-hand) of the release.
-
-## What is signed
+## What will be signed
 
 - Only PartnerIT's own programs and installer, built from this repository by GitHub Actions
-  ([`release.yml`](.github/workflows/release.yml)) from the version's tag. Nothing built on a private computer is signed.
-- Programs of other open-source projects that come in the installer are not signed in PartnerIT's name.
-- Every signing request is approved by hand, one release at a time.
+  ([`release.yml`](.github/workflows/release.yml)) from the version's tag. Nothing built on a private computer will be signed.
+- Programs of other open-source projects that come in the installer will not be signed in PartnerIT's name.
+- Every signing request will be approved by hand, one release at a time.
 
 ## Roles
 
@@ -36,4 +32,4 @@ Windows: **Settings → Apps → Installed apps → PartnerIT → Uninstall**. L
 
 ## Reporting a problem
 
-Report a signed file that looks wrong through [SECURITY.md](SECURITY.md), or to SignPath at support@signpath.io.
+Report a file that looks wrong through [SECURITY.md](SECURITY.md).
