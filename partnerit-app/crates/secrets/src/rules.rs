@@ -962,8 +962,8 @@ pub(crate) static RULES: &[Rule] = &[
     words(
         "text.secret.cmdline.stdin-password",
         "A password written on the command line and given to a program on its standard input (echo … | sudo -S, chpasswd, passwd --stdin, docker login --password-stdin).",
-        // The programs that write it, the here-string, and the two readers behind a bare literal of PowerShell.
-        &["echo", "printf", "write-output", "yes", "<<<", "stdin", "sudo"],
+        // What the rule looks for on a line. Not the programs: PowerShell writes a bare literal, and the readers are many.
+        &["|", "<<<"],
         crate::cmdline::Form::Input,
     ),
     words(

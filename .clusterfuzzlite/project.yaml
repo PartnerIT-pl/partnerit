@@ -1,0 +1,8 @@
+homepage: "https://github.com/PartnerIT-pl/partnerit"
+main_repo: "https://github.com/PartnerIT-pl/partnerit"
+language: rust
+base_os_version: ubuntu-24-04
+fuzzing_engines:
+  - libfuzzer
+sanitizers:
+  - address

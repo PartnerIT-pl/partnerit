@@ -80,7 +80,7 @@
 //! than with output stitched from a paint.
 
 use crate::drawing::{Drawing, Frames};
-use partnerit_osc::OscBound;
+use partnerit_osc::{OscBound, WholeCharacters};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
@@ -217,9 +217,8 @@ pub struct ScreenModel {
     /// `(generation, line)`: the generation the last repaint started and the first line number written after it (see
     /// [`ScreenModel::first_line_after_repaint`]).
     repainted: Option<(u64, u64)>,
-    /// The start of a marker character's UTF-8 encoding at the end of the last chunk, held back until the next
-    /// one shows whether it is a marker (see [`ScreenModel::neutralise`]).
-    carry: Vec<u8>,
+    /// Holds back a character cut by the end of a chunk: [`neutralise`] and the emulator read whole ones.
+    characters: WholeCharacters,
     /// Reused buffer of [`ScreenModel::process`].
     scratch: Vec<u8>,
     drawing: Drawing,
@@ -262,6 +261,24 @@ fn mark_at(b: &[u8]) -> Option<usize> {
 /// Whether `b` starts with any marker character: a tab's first cell or padding.
 fn any_marker_at(b: &[u8]) -> bool {
     mark_at(b).is_some() || b.starts_with(&PAD)
+}
+
+/// Replaces marker characters that arrive in the output with U+10FFF0 (also one column), so only [`ScreenModel::tab`] makes
+/// markers. `input` has whole characters ([`WholeCharacters`]).
+fn neutralise(input: Cow<'_, [u8]>) -> Cow<'_, [u8]> {
+    if !input.contains(&MARK_PREFIX[0]) {
+        return input;
+    }
+    let mut out = input.into_owned();
+    let mut i = 0;
+    while let Some(at) = out[i..].iter().position(|&b| b == MARK_PREFIX[0]) {
+        i += at;
+        if any_marker_at(&out[i..]) {
+            out[i..i + 4].copy_from_slice(&NOT_A_MARK);
+        }
+        i += 1;
+    }
+    Cow::Owned(out)
 }
 
 /// One row of the screen as text with its tab markers turned back into tabs: a tab's first marker followed by all
@@ -333,7 +350,7 @@ impl ScreenModel {
             status: ModelStatus::Unknown,
             generation: 0,
             repainted: None,
-            carry: Vec::new(),
+            characters: WholeCharacters::default(),
             scratch: Vec::new(),
             osc: OscBound::default(),
             drawing: Drawing::default(),
@@ -361,7 +378,7 @@ impl ScreenModel {
         self.log_total = 0;
         self.generation += 1;
         self.status = ModelStatus::Live;
-        self.carry.clear();
+        self.characters = WholeCharacters::default();
         self.osc = OscBound::default();
         self.frames = Frames::default();
         self.drawing.restarted();
@@ -399,7 +416,7 @@ impl ScreenModel {
             w.feed(bytes);
         }
         self.drawing.feed(bytes);
-        let bytes = self.neutralise(bytes);
+        let bytes = neutralise(self.characters.take(Cow::Borrowed(bytes)));
         let bytes = self.osc.bound(bytes);
         let drawn = match self.frames.draw(&bytes) {
             Cow::Owned(v) => Some(v),
@@ -430,40 +447,6 @@ impl ScreenModel {
         for line in done {
             self.push_log(line);
         }
-    }
-
-    /// Replaces marker characters that arrive in the output with U+10FFF0 (also one column), so only [`Self::tab`]
-    /// makes markers. A marker's encoding split between two chunks is completed from the next one first.
-    fn neutralise<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
-        let input: Cow<'a, [u8]> = if self.carry.is_empty() {
-            Cow::Borrowed(bytes)
-        } else {
-            let mut v = std::mem::take(&mut self.carry);
-            v.extend_from_slice(bytes);
-            Cow::Owned(v)
-        };
-        if !input.contains(&MARK_PREFIX[0]) {
-            return input;
-        }
-        let mut out = Vec::with_capacity(input.len());
-        let mut i = 0;
-        while i < input.len() {
-            let rest = &input[i..];
-            if rest[0] == MARK_PREFIX[0] {
-                if rest.len() < 4 && MARK_PREFIX.starts_with(rest) {
-                    self.carry = rest.to_vec();
-                    break;
-                }
-                if any_marker_at(rest) {
-                    out.extend_from_slice(&NOT_A_MARK);
-                    i += 4;
-                    continue;
-                }
-            }
-            out.push(rest[0]);
-            i += 1;
-        }
-        Cow::Owned(out)
     }
 
     /// One tab byte of the stream (see "Tabs" in the module documentation): puts into `out` what the emulator gets
@@ -1266,6 +1249,18 @@ mod tests {
         // Other plane-16 characters pass unchanged.
         assert_eq!(text20("\u{10FFFD}\u{100000}\r\n".as_bytes()), ["\u{10FFFD}\u{100000}"]);
         assert_eq!(decode_tabs("x\u{10FFF8}y"), "x y");
+    }
+
+    /// `vte` lost the space when a chunk ended inside the `ą`.
+    #[test]
+    fn a_character_cut_by_the_end_of_a_chunk_costs_no_other() {
+        let text = "ą ó 日 本".as_bytes();
+        for n in 0..=text.len() {
+            let mut m = model(20, 2, b"");
+            m.feed(&text[..n]);
+            m.feed(&text[n..]);
+            assert_eq!(m.visible_lines()[0], "ą ó 日 本", "cut at {n}");
+        }
     }
 
     #[test]

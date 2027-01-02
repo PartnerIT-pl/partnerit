@@ -1,0 +1,11 @@
+# For projects/partnerit/ in https://github.com/google/oss-fuzz. Not sent yet: see README.md one directory up.
+homepage: "https://github.com/PartnerIT-pl/partnerit"
+main_repo: "https://github.com/PartnerIT-pl/partnerit"
+language: rust
+# PLACEHOLDER: the maintainer's address, which must belong to a Google account; it gets the findings.
+primary_contact: "REPLACE-ME@example.invalid"
+base_os_version: ubuntu-24-04
+fuzzing_engines:
+  - libfuzzer
+sanitizers:
+  - address

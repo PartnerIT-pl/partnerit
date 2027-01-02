@@ -46,7 +46,7 @@
 //! (DCS, APC, PM, SOS). Of the operating system commands the model uses only the title; a link, a copied text (OSC 52) or
 //! a working directory (OSC 7) is not in the paint. The clients get every byte of all of them.
 
-use partnerit_osc::OscBound;
+use partnerit_osc::{OscBound, WholeCharacters};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
@@ -232,6 +232,8 @@ pub struct Model {
     pending: Vec<u8>,
     /// Bounds an operating system command for the emulator alone: the clients get it whole.
     osc: OscBound,
+    /// Holds back a character cut by the end of a read, also for the emulator alone.
+    characters: WholeCharacters,
 }
 
 struct Csi {
@@ -332,6 +334,7 @@ impl Model {
             key_flags: [KeyFlags::default(), KeyFlags::default()],
             pending: Vec::new(),
             osc: OscBound::default(),
+            characters: WholeCharacters::default(),
         }
     }
 
@@ -362,7 +365,7 @@ impl Model {
         if bytes.is_empty() {
             return;
         }
-        self.parser.process(&self.osc.bound(Cow::Borrowed(bytes)));
+        self.parser.process(&self.osc.bound(self.characters.take(Cow::Borrowed(bytes))));
         out.extend_from_slice(bytes);
         if self.main.is_some() && !self.parser.screen().alternate_screen() {
             self.main = None;
@@ -971,6 +974,17 @@ mod tests {
         assert_eq!(out, [&b"\x1b[?4"[..], &read[..read.len() - 5]].concat(), "the clients get every byte but the unfinished sequence");
         assert_eq!((m.alternate_screen(), m.pending.as_slice()), (true, &b"\x1b[?10"[..]));
         assert!(m.main.as_ref().unwrap().contents().contains("end") && !m.main.as_ref().unwrap().contents().contains("ALT"));
+    }
+
+    /// `vte` lost the space when a read ended inside the `ą`.
+    #[test]
+    fn a_character_cut_by_the_end_of_a_read_costs_no_other() {
+        let text = "ą ó 日 本".as_bytes();
+        for n in 0..=text.len() {
+            let mut m = Model::new(20, 2);
+            assert_eq!(feed_all(&mut m, &[&text[..n], &text[n..]]).out, text, "the clients get every byte");
+            assert_eq!(m.parser.screen().contents(), "ą ó 日 本", "cut at {n}");
+        }
     }
 
     #[test]

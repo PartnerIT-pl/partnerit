@@ -1,7 +1,8 @@
-//! The bound on one operating system command (OSC: `ESC ]` up to BEL or `ESC \`) in a terminal's output, shared by the
-//! two screen models: the core's (`partnerit-pty`) and the guard's (`partnerit-term-proto`). Both feed the `vt100`
-//! emulator, whose parser (`vte`) keeps the whole command until its end, which the program writing to the terminal
-//! decides. A crate of its own because neither of the two should depend on the other.
+//! What a terminal's output goes through before the emulator: the bound on one operating system command (OSC: `ESC ]` up to
+//! BEL or `ESC \`), and the hold on a character cut by the end of a chunk ([`WholeCharacters`]). Shared by the two screen
+//! models: the core's (`partnerit-pty`) and the guard's (`partnerit-term-proto`). Both feed the `vt100` emulator, whose parser
+//! (`vte`) keeps the whole command until its end, which the program writing to the terminal decides. A crate of its own
+//! because neither of the two should depend on the other.
 
 use std::borrow::Cow;
 
@@ -69,9 +70,65 @@ impl OscBound {
     }
 }
 
+/// Gives the emulator whole characters: the first bytes of one that the end of a chunk cut wait for the next chunk.
+///
+/// `vte` 0.15 can complete such a character itself, but then it drops the one behind it when a third one is cut by the four
+/// bytes it looks at: `ą`, a space and `ó` came without the space when a chunk ended inside the `ą`. Nothing is shown later
+/// because of the hold: the emulator draws no part of a character either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WholeCharacters {
+    held: [u8; 3],
+    len: usize,
+}
+
+/// How many bytes at the end of `bytes` are the start of a character whose end is missing.
+fn cut_character(bytes: &[u8]) -> usize {
+    let cut = |n: &usize| {
+        let tail = &bytes[bytes.len() - n..];
+        tail[0] >= 0xC0 && std::str::from_utf8(tail).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+    };
+    (1..=bytes.len().min(3)).find(cut).unwrap_or(0)
+}
+
+impl WholeCharacters {
+    /// What the emulator gets of the next chunk.
+    pub fn take<'a>(&mut self, mut bytes: Cow<'a, [u8]>) -> Cow<'a, [u8]> {
+        if self.len > 0 {
+            bytes.to_mut().splice(..0, self.held[..self.len].iter().copied());
+        }
+        self.len = cut_character(&bytes);
+        let whole = bytes.len() - self.len;
+        self.held[..self.len].copy_from_slice(&bytes[whole..]);
+        match bytes {
+            Cow::Borrowed(b) => Cow::Borrowed(&b[..whole]),
+            Cow::Owned(mut b) => {
+                b.truncate(whole);
+                Cow::Owned(b)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_character_cut_by_the_end_of_a_chunk_comes_whole() {
+        let text = "ą ó 日本 👩x".as_bytes();
+        for n in 0..=text.len() {
+            let mut w = WholeCharacters::default();
+            let parts = [w.take(Cow::Borrowed(&text[..n])).into_owned(), w.take(Cow::Borrowed(&text[n..])).into_owned()];
+            assert!(parts.iter().all(|p| std::str::from_utf8(p).is_ok()), "cut at {n}");
+            assert_eq!(parts.concat(), text);
+        }
+        // Byte by byte, and bytes that start no character go on at once.
+        let mut w = WholeCharacters::default();
+        assert_eq!(text.iter().flat_map(|b| w.take(Cow::Borrowed(&[*b])).into_owned()).collect::<Vec<_>>(), text);
+        for broken in [b"a\x85".as_slice(), b"\xC3(", b"\xFF", b"\xED\xA0", b"\xF5", b"\xE6\x9C\x1B"] {
+            assert_eq!(&*w.take(Cow::Borrowed(broken)), broken);
+        }
+    }
 
     #[test]
     fn a_command_without_an_end_is_cut_and_what_follows_it_is_not() {

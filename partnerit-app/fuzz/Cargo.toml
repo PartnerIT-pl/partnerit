@@ -1,0 +1,87 @@
+# The fuzz targets (README.md here). A workspace of its own: the application's builds, tests and releases never see it.
+[package]
+name = "partnerit-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+partnerit-classify = { path = "../crates/classify" }
+partnerit-console = { path = "../crates/console" }
+partnerit-osc = { path = "../crates/osc" }
+partnerit-patterns = { path = "../crates/patterns" }
+partnerit-picture = { path = "../crates/picture" }
+partnerit-secrets = { path = "../crates/secrets" }
+partnerit-term-proto = { path = "../crates/term-proto" }
+partnerit-vnc = { path = "../crates/vnc" }
+# `test-util`: the clock of a session stands still while it has nothing to do, so a timeout costs no time.
+tokio = { version = "1", features = ["rt", "time", "test-util"] }
+vt100 = "0.18"
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "command_guard"
+path = "fuzz_targets/command_guard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guard_patterns"
+path = "fuzz_targets/guard_patterns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osc_bound"
+path = "fuzz_targets/osc_bound.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "picture_encoder"
+path = "fuzz_targets/picture_encoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secret_redaction"
+path = "fuzz_targets/secret_redaction.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "telnet"
+path = "fuzz_targets/telnet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal_screen"
+path = "fuzz_targets/terminal_screen.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vnc_session"
+path = "fuzz_targets/vnc_session.rs"
+test = false
+doc = false
+bench = false

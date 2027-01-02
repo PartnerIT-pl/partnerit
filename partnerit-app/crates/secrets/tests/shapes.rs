@@ -467,6 +467,17 @@ fn a_value_that_leaves_the_window_is_hidden_whole() {
     finds(&format!("sudo -S id <<< ⟦Fk9Q{}⟧\n", "x9".repeat(1500)));
 }
 
+/// The literal alone, with which PowerShell writes, in front of every kind of reader.
+#[test]
+fn a_literal_piped_into_a_program_that_reads_a_password() {
+    for reader in ["chpasswd", "sudo chpasswd -e"] {
+        finds(&format!("'root:⟦Fk9Q-EXAMPLE-I3⟧' | {reader}\n"));
+    }
+    for reader in ["passwd root", "kinit admin", "cryptsetup open /dev/sdb1 x", "gh secret set NAME", "gh auth login --with-token", "gpg --batch --passphrase-fd 0 -d x.gpg", "sudo -S id", "docker login --password-stdin"] {
+        finds(&format!("'⟦Fk9Q7zX3⟧' | {reader}\n"));
+    }
+}
+
 /// A long command in front of the word that says that it reads a password.
 #[test]
 fn many_options_do_not_hide_what_a_command_reads() {

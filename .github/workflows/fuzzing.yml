@@ -1,0 +1,95 @@
+# Fuzzing of the code that reads what a remote machine or an agent sends (partnerit-app/fuzz), with ClusterFuzzLite.
+#
+# Runs:
+#   - for a pull request and a push to main that touch the crates or the fuzz targets: a short run;
+#   - every night: a long one, which also keeps the inputs it learned (a cache of this repository) for all later runs;
+#   - by hand, for a run of any length.
+#
+# A finding may be a vulnerability, and this repository is public, so logs and artifacts are open to everybody. The targets are
+# therefore run by .clusterfuzzlite/run.sh, which shows only the name of a target with a finding, and not by the action
+# run_fuzzers, which shows everything. The details go to the code scanning alerts (Security tab), which only people with write
+# access can read. A pull request gets no alert, because GitHub would show it there: its author repeats the run
+# (partnerit-app/fuzz/README.md).
+#
+# The pinned action starts the image gcr.io/oss-fuzz-base/clusterfuzzlite-build-fuzzers:v1, and run.sh the one of run-fuzzers:
+# Google moves these tags. What runs there gets no secret and no token of this job.
+name: Fuzzing
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - "partnerit-app/crates/**"
+      - "partnerit-app/fuzz/**"
+      - ".clusterfuzzlite/**"
+      - ".github/workflows/fuzzing.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: "41 1 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds of fuzzing, shared by all targets"
+        required: false
+        default: "4800"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzzing-${{ github.event_name }}-${{ github.ref }}
+  # A newer commit makes the short run of the older one pointless; a long run is left to finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      security-events: write # the alerts; a pull request from a fork has no such right
+    env:
+      LONG: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      SECONDS_TO_RUN: ${{ inputs.seconds || (github.event_name == 'schedule' && '4800') || '600' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the targets
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: rust
+          sanitizer: address
+          keep-unaffected-fuzz-targets: true
+      - name: Get the inputs of earlier runs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz-store/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-
+      - name: Drop the inputs that add nothing
+        if: env.LONG == 'true' && hashFiles('fuzz-store/corpus/**') != ''
+        run: .clusterfuzzlite/run.sh "$GITHUB_WORKSPACE" prune 600
+      - name: Fuzz
+        run: |
+          mode="code-change"
+          if [ "$LONG" = true ]; then mode="batch"; fi
+          .clusterfuzzlite/run.sh "$GITHUB_WORKSPACE" "$mode" "$SECONDS_TO_RUN"
+      - name: Keep the inputs
+        if: ${{ !cancelled() && env.LONG == 'true' && hashFiles('fuzz-store/corpus/**') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz-store/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Make the report for the maintainers
+        id: report
+        if: ${{ failure() && github.event_name != 'pull_request' && hashFiles('out/artifacts/**') != '' }}
+        run: .clusterfuzzlite/findings.py "$GITHUB_WORKSPACE" findings.sarif
+      - name: Send it to the code scanning alerts
+        if: ${{ failure() && steps.report.outcome == 'success' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: findings.sarif
